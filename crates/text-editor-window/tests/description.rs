@@ -168,3 +168,13 @@ fn a_name_without_documentation_gets_a_plain_message() {
     session.answer(Err(Problem::NoServer));
     assert_eq!(session.editor.message(), "No language server is ready for this file");
 }
+
+#[test]
+fn a_click_on_a_name_after_a_message_lets_the_cursor_rest() {
+    let mut session = Session::with("one();");
+    session.editor.screen(20, 40);
+    session.press("C-x q");
+    assert!(!rest(&mut session));
+    session.editor.click(0, 1, false);
+    assert!(rest(&mut session));
+}

@@ -321,6 +321,7 @@ impl Editor {
         let file = self.file();
         let head = file.view.position(file.document.text(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
+        self.message.clear();
         self.marking = false;
         self.in_pane = false;
         self.close_list();
