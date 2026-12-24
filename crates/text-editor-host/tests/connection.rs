@@ -1,18 +1,23 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use text_editor_protocol::Call;
-use text_editor_window::{Connection, Editor, Effect, Key, News};
+use text_editor_window::{Connection, Editor, Effect, Key, Kind, News, PluginJob, PluginNews};
 
 const LONG: Duration = Duration::from_secs(20);
 
-fn start() -> (Connection, Receiver<News>) {
+/// Starts a host with its data in a folder.
+fn start_in(data: &Path) -> (Connection, Receiver<News>) {
     let (sender, news) = channel();
-    let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("TEXT_EDITOR_DATA", data);
     let connection = Connection::start(
         || Ok(host),
         move |news| {
@@ -41,7 +46,7 @@ fn an_editor_changes_a_file_through_a_real_host() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("a.txt");
     fs::write(&path, "two\n").unwrap();
-    let (connection, news) = start();
+    let (connection, news) = start_in(folder.path());
     let mut editor = Editor::default();
     let effects = editor.open(path.to_str().unwrap());
     settle(&mut editor, &connection, &news, effects);
@@ -54,8 +59,44 @@ fn an_editor_changes_a_file_through_a_real_host() {
 }
 
 #[test]
+fn an_open_file_gets_the_colors_of_a_new_plugin() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.rs");
+    fs::write(&path, "// a\n").unwrap();
+    let (connection, news) = start_in(folder.path());
+    let mut editor = Editor::default();
+    let effects = editor.open(path.to_str().unwrap());
+    settle(&mut editor, &connection, &news, effects);
+    let package = shared::rust();
+    let mut effects = editor.set_plugins(vec![shared::version(&package)]);
+    let is_colored = |editor: &mut Editor| {
+        let parts = &editor.screen(9, 40).rows[0].parts;
+        parts.iter().any(|part| part.kind == Some(Kind::Comment))
+    };
+    while !is_colored(&mut editor) {
+        for effect in std::mem::take(&mut effects) {
+            match effect {
+                Effect::Send(request) => connection.send(request),
+                Effect::Plugins(PluginJob::Read(_)) => {
+                    effects.extend(editor.hear_plugins(PluginNews::Package(package.clone())));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        if effects.is_empty() {
+            match news.recv_timeout(LONG).unwrap() {
+                News::Reply(reply) => effects = editor.receive(reply),
+                News::Event(event) => editor.hear(event),
+                News::Closed(reason) => panic!("{reason}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn the_host_ends_with_its_connection() {
-    let (connection, news) = start();
+    let folder = tempfile::tempdir().unwrap();
+    let (connection, news) = start_in(folder.path());
     drop(connection);
     assert_eq!(news.recv_timeout(LONG).unwrap(), News::Closed("The host has ended".into()));
 }
