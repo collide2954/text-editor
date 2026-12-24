@@ -1,0 +1,119 @@
+use std::ops::Range;
+
+use crate::{Change, Side};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    pub const fn cursor(position: usize) -> Self {
+        Self { anchor: position, head: position }
+    }
+
+    pub fn range(self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// One or more selections in the order of the text. The primary one is the last that was added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selections {
+    list: Vec<Selection>,
+    primary: usize,
+}
+
+impl Default for Selections {
+    fn default() -> Self {
+        Self { list: vec![Selection::default()], primary: 0 }
+    }
+}
+
+impl Selections {
+    pub fn new(list: Vec<Selection>) -> Self {
+        let primary = list.len().saturating_sub(1);
+        Self::with_primary(list, primary)
+    }
+
+    fn with_primary(list: Vec<Selection>, primary: usize) -> Self {
+        let mut marked: Vec<_> = list
+            .into_iter()
+            .enumerate()
+            .map(|(at, selection)| (selection, at == primary))
+            .collect();
+        marked.sort_by_key(|(selection, _)| (selection.range().start, selection.range().end));
+        let mut merged: Vec<(Selection, bool)> = Vec::with_capacity(marked.len());
+        for (selection, is_primary) in marked {
+            match merged.last_mut() {
+                Some((previous, was_primary)) if meet(*previous, selection) => {
+                    *previous = join(*previous, selection);
+                    *was_primary |= is_primary;
+                }
+                _ => merged.push((selection, is_primary)),
+            }
+        }
+        if merged.is_empty() {
+            return Self::default();
+        }
+        let primary = merged.iter().position(|(_, is_primary)| *is_primary).unwrap_or(0);
+        Self { list: merged.into_iter().map(|(selection, _)| selection).collect(), primary }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Selection> + '_ {
+        self.list.iter().copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn primary(&self) -> Selection {
+        self.list[self.primary]
+    }
+
+    #[must_use]
+    pub fn only_primary(&self) -> Self {
+        Self { list: vec![self.primary()], primary: 0 }
+    }
+
+    pub(crate) fn map(&self, move_one: impl FnMut(Selection) -> Selection) -> Self {
+        Self::with_primary(self.iter().map(move_one).collect(), self.primary)
+    }
+
+    pub(crate) fn after(&self, change: &Change) -> Self {
+        self.map(|selection| Selection::cursor(change.map(selection.range().end, Side::After)))
+    }
+
+    pub(crate) fn within(&self, length: usize) -> Self {
+        self.map(|selection| Selection {
+            anchor: selection.anchor.min(length),
+            head: selection.head.min(length),
+        })
+    }
+}
+
+fn meet(first: Selection, second: Selection) -> bool {
+    let (first, second) = (first.range(), second.range());
+    second.start < first.end || second.start == first.end && (first.is_empty() || second.is_empty())
+}
+
+fn join(first: Selection, second: Selection) -> Selection {
+    let start = first.range().start;
+    let end = first.range().end.max(second.range().end);
+    let backward = first.head < first.anchor || second.head < second.anchor;
+    if backward {
+        Selection { anchor: end, head: start }
+    } else {
+        Selection { anchor: start, head: end }
+    }
+}

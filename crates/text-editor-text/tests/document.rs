@@ -1,0 +1,154 @@
+use proptest::prelude::*;
+use text_editor_text::{Document, Motion, Selection, Selections, Text};
+
+fn document(text: &str, selections: &[(usize, usize)]) -> Document {
+    let mut document = Document::new(Text::from(text));
+    let list = selections.iter().map(|&(anchor, head)| Selection { anchor, head }).collect();
+    document.select(&Selections::new(list));
+    document
+}
+
+fn heads(document: &Document) -> Vec<usize> {
+    document.selections().iter().map(|selection| selection.head).collect()
+}
+
+#[test]
+fn typing_happens_at_each_cursor() {
+    let mut document = document("a\nb\nc", &[(0, 0), (2, 2), (4, 4)]);
+    document.insert("- ");
+    assert_eq!(document.text().to_string(), "- a\n- b\n- c");
+    assert_eq!(heads(&document), [2, 6, 10]);
+}
+
+#[test]
+fn typing_replaces_a_selection() {
+    let mut document = document("one two", &[(7, 4)]);
+    document.insert("2");
+    assert_eq!(document.text().to_string(), "one 2");
+    assert_eq!(heads(&document), [5]);
+}
+
+#[test]
+fn cursors_that_meet_become_one() {
+    let mut document = document("ab", &[(1, 1), (2, 2)]);
+    document.delete_backward();
+    assert_eq!(document.text().to_string(), "");
+    assert_eq!(heads(&document), [0]);
+}
+
+#[test]
+fn a_burst_of_typing_is_one_step_of_undo() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    document.insert("b");
+    document.end_step();
+    document.insert("c");
+    document.undo();
+    assert_eq!(document.text().to_string(), "ab");
+    document.undo();
+    assert_eq!(document.text().to_string(), "");
+    document.redo();
+    document.redo();
+    assert_eq!(document.text().to_string(), "abc");
+    assert_eq!(document.redo(), Vec::new());
+}
+
+#[test]
+fn a_move_ends_the_step() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    document.move_to(Motion::LineStart, false);
+    document.insert("b");
+    document.undo();
+    assert_eq!(document.text().to_string(), "a");
+}
+
+#[test]
+fn undo_keeps_the_branch_that_a_new_edit_leaves() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("first");
+    document.undo();
+    document.insert("second");
+    document.undo();
+    assert_eq!(document.branches(), 2);
+    document.redo_branch(0);
+    assert_eq!(document.text().to_string(), "first");
+    document.undo();
+    document.redo();
+    assert_eq!(document.text().to_string(), "first");
+}
+
+#[test]
+fn undo_brings_the_selection_back() {
+    let mut document = document("one two", &[(4, 7)]);
+    document.insert("x");
+    document.undo();
+    assert_eq!(document.selections().primary(), Selection { anchor: 4, head: 7 });
+}
+
+#[test]
+fn up_and_down_remember_the_column() {
+    let mut document = document("long line\nab\nlong line", &[(7, 7)]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [12]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [20]);
+    document.move_to(Motion::Up, true);
+    assert_eq!(document.selections().primary(), Selection { anchor: 20, head: 12 });
+}
+
+#[test]
+fn the_start_of_a_line_is_its_first_letter_and_then_its_edge() {
+    let mut document = document("    let", &[(7, 7)]);
+    document.move_to(Motion::LineStart, false);
+    assert_eq!(heads(&document), [4]);
+    document.move_to(Motion::LineStart, false);
+    assert_eq!(heads(&document), [0]);
+}
+
+#[test]
+fn a_cut_without_a_selection_takes_the_line() {
+    let mut document = document("one\ntwo\nthree", &[(5, 5)]);
+    let (text, _) = document.cut();
+    assert_eq!(text, "two\n");
+    assert_eq!(document.text().to_string(), "one\nthree");
+}
+
+#[test]
+fn a_kill_takes_the_rest_of_the_line_and_then_its_end() {
+    let mut document = document("one\ntwo", &[(1, 1)]);
+    assert_eq!(document.kill_line().0, "ne");
+    assert_eq!(document.kill_line().0, "\n");
+    assert_eq!(document.text().to_string(), "otwo");
+}
+
+#[test]
+fn each_edit_returns_the_change_that_repeats_it_elsewhere() {
+    let mut document = document("ab", &[(1, 1)]);
+    let mut copy = Text::from("ab");
+    let mut changes = vec![document.insert("x"), document.delete_backward()];
+    changes.extend(document.undo());
+    for change in changes {
+        change.apply(&mut copy).unwrap();
+    }
+    assert_eq!(copy.to_string(), document.text().to_string());
+}
+
+proptest! {
+    #[test]
+    fn enough_undo_always_reaches_the_first_text(
+        typed in prop::collection::vec(("[a-z\n]{0,4}", any::<bool>()), 0..12),
+    ) {
+        let mut document = document("start\nhere", &[(0, 0), (6, 8)]);
+        for (text, ends) in &typed {
+            if text.is_empty() { document.delete_backward(); } else { document.insert(text); }
+            if *ends { document.end_step(); }
+        }
+        let last = document.text().to_string();
+        let mut steps = 0;
+        while !document.undo().is_empty() { steps += 1; }
+        prop_assert_eq!(document.text().to_string(), "start\nhere");
+        for _ in 0..steps { document.redo(); }
+        prop_assert_eq!(document.text().to_string(), last);
+    }
+}

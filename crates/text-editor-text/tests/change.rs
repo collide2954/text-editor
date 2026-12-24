@@ -1,0 +1,78 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use proptest::prelude::*;
+use text_editor_text::{Change, ChangeError, Edit, Side, Text};
+
+fn change(edits: &[(usize, usize, &str)]) -> Change {
+    Change::new(edits.iter().map(|&(from, to, text)| Edit::new(from..to, text)).collect()).unwrap()
+}
+
+#[test]
+fn edits_use_positions_of_the_text_before_the_change() {
+    let mut text = Text::from("one two three");
+    change(&[(0, 3, "1"), (8, 13, "3")]).apply(&mut text).unwrap();
+    assert_eq!(text.to_string(), "1 two 3");
+}
+
+#[test]
+fn edits_that_overlap_are_refused() {
+    let edits = vec![Edit::new(0..4, "a"), Edit::new(3..5, "b")];
+    assert_eq!(Change::new(edits), Err(ChangeError::Overlap));
+}
+
+#[test]
+fn an_edit_past_the_end_leaves_the_text_alone() {
+    let mut text = Text::from("abc");
+    let result = change(&[(0, 1, "x"), (2, 9, "y")]).apply(&mut text);
+    assert_eq!(result, Err(ChangeError::OutOfBounds));
+    assert_eq!(text.to_string(), "abc");
+}
+
+#[test]
+fn a_change_from_outside_is_checked_too() {
+    let bad = postcard::to_allocvec(&vec![Edit::new(0..4, "a"), Edit::new(3..5, "b")]).unwrap();
+    assert!(postcard::from_bytes::<Change>(&bad).is_err());
+    let good = change(&[(1, 2, "é")]);
+    let bytes = postcard::to_allocvec(&good).unwrap();
+    assert_eq!(postcard::from_bytes::<Change>(&bytes).unwrap(), good);
+}
+
+#[test]
+fn a_position_moves_with_the_text_around_it() {
+    let insert = change(&[(3, 3, "xx")]);
+    assert_eq!(insert.map(2, Side::After), 2);
+    assert_eq!(insert.map(3, Side::Before), 3);
+    assert_eq!(insert.map(3, Side::After), 5);
+    assert_eq!(insert.map(4, Side::Before), 6);
+
+    let replace = change(&[(2, 6, "z")]);
+    assert_eq!(replace.map(2, Side::After), 2);
+    assert_eq!(replace.map(4, Side::Before), 2);
+    assert_eq!(replace.map(4, Side::After), 3);
+    assert_eq!(replace.map(6, Side::Before), 3);
+    assert_eq!(replace.map(7, Side::Before), 4);
+}
+
+fn text_and_edits() -> impl Strategy<Value = (String, Vec<(usize, usize, String)>)> {
+    "[a-zé🦀\n]{0,40}".prop_flat_map(|text| {
+        let length = text.chars().count();
+        let edits = prop::collection::vec((0..=length, 0..=length, "[a-zß\n]{0,5}"), 0..5);
+        (Just(text), edits)
+    })
+}
+
+proptest! {
+    #[test]
+    fn the_inverse_brings_the_text_back((before, edits) in text_and_edits()) {
+        let edits = edits
+            .into_iter()
+            .map(|(a, b, text)| Edit::new(a.min(b)..a.max(b), text))
+            .collect();
+        if let Ok(change) = Change::new(edits) {
+            let mut text = Text::from(before.as_str());
+            let inverse = change.apply(&mut text).unwrap();
+            inverse.apply(&mut text).unwrap();
+            prop_assert_eq!(text.to_string(), before);
+        }
+    }
+}

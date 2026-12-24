@@ -1,0 +1,248 @@
+use crate::history::History;
+use crate::{Change, Edit, Place, Selection, Selections, Text};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    LinesUp(usize),
+    LinesDown(usize),
+    Start,
+    End,
+}
+
+/// A text with its selections and its history.
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    text: Text,
+    selections: Selections,
+    history: History,
+    columns: Vec<usize>,
+}
+
+impl Document {
+    pub fn new(text: Text) -> Self {
+        Self { text, ..Self::default() }
+    }
+
+    pub const fn text(&self) -> &Text {
+        &self.text
+    }
+
+    pub const fn selections(&self) -> &Selections {
+        &self.selections
+    }
+
+    pub fn select(&mut self, selections: &Selections) {
+        self.selections = selections.within(self.text.len());
+        self.columns.clear();
+        self.history.end_step();
+    }
+
+    pub fn insert(&mut self, text: &str) -> Change {
+        self.columns.clear();
+        self.replace(|_, selection| Edit::new(selection.range(), text))
+    }
+
+    pub fn delete_backward(&mut self) -> Change {
+        self.delete(Text::previous_character)
+    }
+
+    pub fn delete_forward(&mut self) -> Change {
+        self.delete(Text::next_character)
+    }
+
+    pub fn delete_word_backward(&mut self) -> Change {
+        self.delete(Text::previous_word)
+    }
+
+    pub fn delete_word_forward(&mut self) -> Change {
+        self.delete(Text::next_word)
+    }
+
+    pub fn copy(&self) -> String {
+        self.cut_edits().iter().map(|edit| self.text.slice(edit.range.clone())).collect()
+    }
+
+    pub fn cut(&mut self) -> (String, Change) {
+        self.end_step();
+        let text = self.copy();
+        let edits = self.cut_edits();
+        let change = self.apply(edits);
+        self.end_step();
+        (text, change)
+    }
+
+    pub fn kill_line(&mut self) -> (String, Change) {
+        self.end_step();
+        let edits = self.selections.iter().map(|selection| {
+            let end = self.text.line_end(self.text.place(selection.head).line);
+            let end = if end == selection.head { (end + 1).min(self.text.len()) } else { end };
+            Edit::new(selection.head..end, "")
+        });
+        let edits = without_overlap(edits.collect());
+        let text = edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect();
+        let change = self.apply(edits);
+        self.end_step();
+        (text, change)
+    }
+
+    pub fn end_step(&mut self) {
+        self.history.end_step();
+    }
+
+    pub fn undo(&mut self) -> Vec<Change> {
+        let step = self.history.undo();
+        self.replay(step)
+    }
+
+    pub fn redo(&mut self) -> Vec<Change> {
+        let step = self.history.redo(None);
+        self.replay(step)
+    }
+
+    pub fn redo_branch(&mut self, branch: usize) -> Vec<Change> {
+        let step = self.history.redo(Some(branch));
+        self.replay(step)
+    }
+
+    pub fn branches(&self) -> usize {
+        self.history.branches()
+    }
+
+    pub fn move_to(&mut self, motion: Motion, extend: bool) {
+        self.history.end_step();
+        let vertical = match motion {
+            Motion::Up => Some((1, true)),
+            Motion::Down => Some((1, false)),
+            Motion::LinesUp(lines) => Some((lines, true)),
+            Motion::LinesDown(lines) => Some((lines, false)),
+            _ => None,
+        };
+        let text = &self.text;
+        if vertical.is_some() {
+            if self.columns.len() != self.selections.len() {
+                self.columns = self.selections.iter().map(|s| text.place(s.head).column).collect();
+            }
+        } else {
+            self.columns.clear();
+        }
+        let mut columns = self.columns.iter().copied();
+        self.selections = self.selections.map(|selection| {
+            let head = match vertical {
+                Some((lines, up)) => {
+                    let column = columns.next().unwrap_or(0);
+                    vertical_target(text, selection.head, lines, up, column)
+                }
+                None => target(text, selection, motion, extend),
+            };
+            Selection { anchor: if extend { selection.anchor } else { head }, head }
+        });
+    }
+
+    fn delete(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
+        self.columns.clear();
+        self.replace(|text, selection| {
+            let range = if selection.is_empty() {
+                Selection { anchor: selection.head, head: to(text, selection.head) }.range()
+            } else {
+                selection.range()
+            };
+            Edit::new(range, "")
+        })
+    }
+
+    fn replace(&mut self, edit: impl Fn(&Text, Selection) -> Edit) -> Change {
+        let edits = self.selections.iter().map(|selection| edit(&self.text, selection)).collect();
+        self.apply(without_overlap(edits))
+    }
+
+    fn apply(&mut self, edits: Vec<Edit>) -> Change {
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        if change.is_empty() {
+            return Change::default();
+        }
+        let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
+        let after = self.selections.after(&change);
+        let before = std::mem::replace(&mut self.selections, after);
+        self.history.record(change.clone(), inverse, before, self.selections.clone());
+        change
+    }
+
+    fn cut_edits(&self) -> Vec<Edit> {
+        let nothing_selected = self.selections.iter().all(Selection::is_empty);
+        let edits = self.selections.iter().map(|selection| {
+            if nothing_selected {
+                let line = self.text.place(selection.head).line;
+                let end = (self.text.line_end(line) + 1).min(self.text.len());
+                Edit::new(self.text.line_start(line)..end, "")
+            } else {
+                Edit::new(selection.range(), "")
+            }
+        });
+        without_overlap(edits.collect())
+    }
+
+    fn replay(&mut self, step: Option<(Vec<Change>, Selections)>) -> Vec<Change> {
+        let Some((changes, selections)) = step else { return Vec::new() };
+        for change in &changes {
+            let _ = change.apply(&mut self.text);
+        }
+        self.selections = selections;
+        self.columns.clear();
+        changes
+    }
+}
+
+fn without_overlap(edits: Vec<Edit>) -> Vec<Edit> {
+    let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        match kept.last_mut() {
+            Some(last) if edit.range.start < last.range.end => {
+                last.range.end = last.range.end.max(edit.range.end);
+            }
+            _ => kept.push(edit),
+        }
+    }
+    kept
+}
+
+fn vertical_target(text: &Text, head: usize, lines: usize, up: bool, column: usize) -> usize {
+    let line = text.place(head).line;
+    if up && line == 0 {
+        return 0;
+    }
+    if !up && line + 1 >= text.line_count() {
+        return text.len();
+    }
+    let line = if up { line.saturating_sub(lines) } else { line.saturating_add(lines) };
+    text.position(Place { line: line.min(text.line_count() - 1), column })
+}
+
+fn target(text: &Text, selection: Selection, motion: Motion, extend: bool) -> usize {
+    let head = selection.head;
+    let line = text.place(head).line;
+    let collapses = !extend && !selection.is_empty();
+    match motion {
+        Motion::Left if collapses => selection.range().start,
+        Motion::Right if collapses => selection.range().end,
+        Motion::Left => text.previous_character(head),
+        Motion::Right => text.next_character(head),
+        Motion::WordLeft => text.previous_word(head),
+        Motion::WordRight => text.next_word(head),
+        Motion::LineStart => {
+            let letter = text.first_letter(line);
+            if head == letter { text.line_start(line) } else { letter }
+        }
+        Motion::LineEnd => text.line_end(line),
+        Motion::Start => 0,
+        Motion::End => text.len(),
+        Motion::Up | Motion::Down | Motion::LinesUp(_) | Motion::LinesDown(_) => head,
+    }
+}
