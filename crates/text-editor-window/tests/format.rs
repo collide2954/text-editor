@@ -212,3 +212,35 @@ fn a_usual_form_above_the_view_does_not_move_the_view() {
     session.reply(format, Ok(Answer::Change(change)));
     assert_eq!(session.editor.screen(10, 40).rows[0].line, top + 2);
 }
+
+#[test]
+fn the_cursor_keeps_its_place_in_a_long_file() {
+    let lines = |change: fn(usize) -> String| (0..2500).map(change).collect::<String>();
+    let cases: [(fn(usize) -> String, fn(usize) -> String); 3] = [
+        (
+            |line| if line % 2499 == 0 { "a=1;\n".into() } else { "same\n".into() },
+            |line| if line % 2499 == 0 { "\na = 1;\n".into() } else { "same\n".into() },
+        ),
+        (|line| format!("a{line}=1;\n"), |line| format!("    a{line} = 1;\n")),
+        (|line| format!("a{line}='b'\n"), |line| format!("a{line}=\"b\"\n")),
+    ];
+    for (old, new) in cases {
+        let (old, new) = (lines(old), lines(new));
+        let mut session = Session::with(&old);
+        for _ in 0..900 {
+            session.press("down");
+        }
+        let line = |session: &mut Session| session.editor.screen(20, 40).place;
+        assert_eq!(line(&mut session), "901:1");
+        let here = session.editor.document().text().line(900);
+        let format = save(&mut session);
+        session.reply(format, Ok(whole(&old, &new)));
+        assert_eq!(session.text(), new);
+        let place = line(&mut session);
+        let number = place.split(':').next().unwrap().parse::<usize>().unwrap() - 1;
+        let letters = |line: Option<String>| line.unwrap().replace([' ', '\'', '"'], "");
+        let now = session.editor.document().text().line(number);
+        assert_eq!(letters(now), letters(here), "{place}");
+        assert!((900..=901).contains(&number), "{place}");
+    }
+}
