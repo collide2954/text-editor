@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::{Element, Size, Subscription, Task, Theme};
-use text_editor_window::Key;
+use text_editor_window::{Key, Screen};
 
 use crate::options::Options;
 use crate::page::{FONT, Input};
@@ -108,6 +108,11 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
                 }
             }
             println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.place);
+            // Plain text is drawn faster than a file with colors.
+            if !has_colors(&app.screen) {
+                eprintln!("The file has no colors. Install its plugin, or give it with --plugin.");
+                return iced::exit();
+            }
             return Task::none();
         }
         Event::Step(Step::Type(character), start) => {
@@ -125,6 +130,28 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
     app.update(Message::Input(input)).map(Event::App)
 }
 
+fn has_colors(screen: &Screen) -> bool {
+    screen.rows.iter().flat_map(|row| &row.parts).any(|part| part.kind.is_some())
+}
+
 fn view(app: &App) -> Element<'_, Event, Theme, Timed> {
     app.view().map(Event::App)
+}
+
+#[cfg(test)]
+mod tests {
+    use text_editor_window::{Editor, Kind};
+
+    use super::*;
+
+    #[test]
+    fn a_plain_file_has_no_colors() {
+        let mut editor = Editor::default();
+        editor.press(Key::character('a'));
+        let mut screen = editor.screen(9, 40);
+        assert!(!has_colors(&screen));
+        let part = screen.rows.iter_mut().flat_map(|row| &mut row.parts).next();
+        part.unwrap().kind = Some(Kind::Keyword);
+        assert!(has_colors(&screen));
+    }
 }
