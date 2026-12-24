@@ -18,6 +18,7 @@ struct Session {
     connection: Connection,
     news: Receiver<News>,
     next: u64,
+    shown: Grid,
 }
 
 impl Session {
@@ -30,7 +31,7 @@ impl Session {
                 let _ = sender.send(news);
             },
         );
-        let mut session = Self { connection, news, next: 1 };
+        let mut session = Self { connection, news, next: 1, shown: Grid::default() };
         session.ask(Call::Open { path: path.to_str().unwrap().into() }).unwrap();
         session
     }
@@ -53,19 +54,20 @@ impl Session {
         }
     }
 
-    fn next_news(&self) -> News {
-        self.news.recv_timeout(LONG).unwrap()
+    fn next_news(&mut self) -> News {
+        let news = self.news.recv_timeout(LONG).unwrap();
+        if let News::Event(Event::Terminal { grid, .. }) = &news {
+            self.shown = grid.clone();
+        }
+        news
     }
 
     /// Waits for a picture of the terminal that shows a text.
-    fn wait_for(&self, text: &str) -> Grid {
-        loop {
-            if let News::Event(Event::Terminal { grid, .. }) = self.next_news()
-                && shown(&grid).contains(text)
-            {
-                return grid;
-            }
+    fn wait_for(&mut self, text: &str) -> &Grid {
+        while !shown(&self.shown).contains(text) {
+            self.next_news();
         }
+        &self.shown
     }
 }
 
