@@ -578,12 +578,10 @@ pub mod tests {
             is_modified: true,
             place: "10:9".into(),
             faults: 1,
-            terminal: None,
-            documentation: None,
-            list: None,
             bottom: "Command: sa".into(),
             bottom_cursor: Some(11),
             choices: vec![("save".into(), "C-x C-s".into())],
+            ..Screen::default()
         }
     }
 

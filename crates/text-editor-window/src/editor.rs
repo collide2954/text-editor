@@ -15,7 +15,8 @@ use crate::completion::{List, Places};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::key::{Key, Name};
-use crate::screen::{Screen, length};
+use crate::moves::{Still, Tracker};
+use crate::screen::{Pane, Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
 pub use definition::Here;
@@ -148,6 +149,9 @@ pub struct Editor {
     documentation: Option<Documentation>,
     /// The keys go to the pane below the file.
     in_pane: bool,
+    /// The last pane, until the next key.
+    leaving: Option<Pane>,
+    tracker: Tracker,
     /// The rows and cells of the window for the file and the terminal.
     size: (usize, usize),
 }
@@ -184,6 +188,8 @@ impl Default for Editor {
             terminal: None,
             documentation: None,
             in_pane: false,
+            leaving: None,
+            tracker: Tracker::default(),
             size: (24, 80),
         }
     }
@@ -224,6 +230,17 @@ impl Editor {
         shown(&self.pending)
     }
 
+    /// Lets the text glide and the panes slide, or not.
+    pub const fn set_motion(&mut self, is_on: bool) {
+        self.tracker.is_on = is_on;
+    }
+
+    /// Shows the final state of all that moves.
+    fn stop_motion(&mut self) {
+        self.tracker.stop();
+        self.leaving = None;
+    }
+
     /// Takes the size of the window. A terminal is as wide as the window.
     pub fn set_size(&mut self, rows: usize, cells: usize) -> Vec<Effect> {
         self.size = (rows, cells);
@@ -262,6 +279,7 @@ impl Editor {
             is_active,
         });
         let has_pane = terminal.is_some() || documentation.is_some();
+        let all = rows;
         let rows = if has_pane { rest(rows) } else { rows };
         let file = &mut self.files[self.current];
         file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
@@ -270,7 +288,16 @@ impl Editor {
             file.view.follow(&file.document);
         }
         let list = self.list_pane();
+        let choices = self.shown_choices();
+        let moves = self.tracker.compare(Still {
+            file: self.file().id(),
+            has_pane,
+            has_names: list.is_some(),
+            has_choices: !choices.is_empty(),
+        });
         let file = self.file();
+        let lines = file.view.lines();
+        let around = moves.text.map_or(0, |_| all);
         let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
@@ -288,17 +315,21 @@ impl Editor {
             None => self.message.clone(),
         };
         Screen {
-            rows: file.view.rows(&file.document, &file.colors, &file.faults),
+            above: file.rows(lines.start.saturating_sub(around)..lines.start),
+            below: file.rows(lines.end..lines.end + around),
+            rows: file.rows(lines),
             faults: file.faults.iter().filter(|fault| fault.is_error).count(),
             name: self.name().to_owned(),
             is_modified: self.is_modified(),
             place: format!("{}:{}", place.line + 1, place.column + 1),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
-            choices: self.shown_choices(),
+            choices,
+            leaving: self.leaving.clone(),
             terminal,
             documentation,
             list,
+            moves,
         }
     }
 
@@ -315,6 +346,7 @@ impl Editor {
     }
 
     pub fn scroll(&mut self, lines: isize) {
+        self.tracker.glide();
         let file = self.file_mut();
         file.view.scroll(lines, file.document.text());
     }
@@ -324,6 +356,7 @@ impl Editor {
         let file = self.file();
         let head = file.view.position(file.document.text(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
+        self.stop_motion();
         self.message.clear();
         self.marking = false;
         self.in_pane = false;
@@ -362,6 +395,7 @@ impl Editor {
     }
 
     fn press_one(&mut self, key: Key) -> Vec<Effect> {
+        self.stop_motion();
         self.message.clear();
         self.last_saves.clear();
         self.file_mut().follows = true;
@@ -417,6 +451,7 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
+        self.stop_motion();
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if let Some(prompt) = &mut self.prompt {
@@ -541,7 +576,11 @@ impl Editor {
     }
 
     fn close_terminal(&mut self) {
-        self.terminal = None;
+        let terminal = self.terminal.take().filter(|_| self.documentation.is_none());
+        self.leaving = terminal.map(|Terminal { grid, .. }| {
+            let height = self.pane_height();
+            Pane::Terminal(TerminalPane { grid, height, is_active: self.in_pane })
+        });
         self.in_pane &= self.documentation.is_some();
         self.file_mut().follows = true;
     }
@@ -610,7 +649,10 @@ impl Editor {
 
     fn next_fault(&mut self) {
         match self.file().next_fault() {
-            Some(cursor) => self.file_mut().document.select(&Selections::new(vec![cursor])),
+            Some(cursor) => {
+                self.tracker.glide();
+                self.file_mut().document.select(&Selections::new(vec![cursor]));
+            }
             None => self.message = "Nothing is wrong".into(),
         }
     }
@@ -651,6 +693,9 @@ impl Editor {
             Command::EndOfFile => Motion::End,
             _ => return self.run_other(command),
         };
+        if command.is_scroll() {
+            self.tracker.glide();
+        }
         let extend = extend || self.marking;
         self.file_mut().document.move_to(motion, extend);
         Vec::new()

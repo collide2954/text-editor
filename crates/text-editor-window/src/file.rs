@@ -5,7 +5,7 @@ use text_editor_protocol::{Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
-use crate::screen::View;
+use crate::screen::{Row, View};
 
 /// How many changes stay for answers that arrive late.
 const OLD_CHANGES: usize = 1000;
@@ -112,6 +112,11 @@ impl File {
 
     pub fn cursor(&self) -> usize {
         self.document.selections().primary().head
+    }
+
+    /// The rows for some lines of the text.
+    pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
+        self.view.rows(lines, &self.document, &self.colors, &self.faults)
     }
 
     /// The part of the text with the name at a position, or right before it.

@@ -9,6 +9,7 @@ mod documentation;
 mod editor;
 mod file;
 mod key;
+mod moves;
 mod screen;
 mod terminal;
 
@@ -18,7 +19,8 @@ pub use connection::{Connection, News, install, start_command};
 pub use documentation::DocumentationPane;
 pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
+pub use moves::Moves;
 pub use screen::length as cells;
-pub use screen::{Mark, Part, Row, Screen};
-pub use terminal::TerminalPane;
+pub use screen::{Mark, Pane, Part, Row, Screen};
+pub use terminal::{TerminalPane, rest};
 pub use text_editor_protocol::{Grid, Hue, Kind, Run};

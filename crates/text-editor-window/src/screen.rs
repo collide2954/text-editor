@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::documentation::DocumentationPane;
+use crate::moves::Moves;
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
@@ -44,10 +45,20 @@ impl Row {
     }
 }
 
+/// A pane below the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Terminal(TerminalPane),
+    Documentation(DocumentationPane),
+}
+
 /// All that the window draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
     pub rows: Vec<Row>,
+    /// The rows around the others, as long as the text can glide.
+    pub above: Vec<Row>,
+    pub below: Vec<Row>,
     pub name: String,
     pub is_modified: bool,
     pub place: String,
@@ -58,9 +69,12 @@ pub struct Screen {
     pub terminal: Option<TerminalPane>,
     /// It takes the place of the terminal.
     pub documentation: Option<DocumentationPane>,
+    /// The pane that was there before, as long as it can slide away.
+    pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
     /// The names and keys of the commands that match, with the best one first.
     pub choices: Vec<(String, String)>,
+    pub moves: Moves,
 }
 
 /// The part of the text that is on the screen.
@@ -130,14 +144,31 @@ impl View {
         Some((row, cell.min(self.cells - 1)))
     }
 
-    pub fn rows(&self, document: &Document, colors: &Colors, faults: &[Fault]) -> Vec<Row> {
+    /// The lines on the screen.
+    pub const fn lines(&self) -> Range<usize> {
+        self.top..self.top + self.rows
+    }
+
+    pub fn rows(
+        &self,
+        lines: Range<usize>,
+        document: &Document,
+        colors: &Colors,
+        faults: &[Fault],
+    ) -> Vec<Row> {
         let text = document.text();
         let current = text.place(document.selections().primary().head).line;
-        let lines = self.top..text.line_count().min(self.top + self.rows);
+        let lines = lines.start..lines.end.min(text.line_count());
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let (first, last) = (text.line_start(lines.start), text.line_end(lines.end - 1));
+        let faults = faults.iter().filter(|fault| fault.start <= last && fault.end >= first);
+        let faults: Vec<_> = faults.collect();
         let row = |line| {
             let mut row = self.row(document, line, colors.line(line));
             row.is_current = line == current;
-            for fault in faults {
+            for fault in &faults {
                 let marked = fault.start..fault.end.max(fault.start + 1);
                 if let Some(cells) = self.covered(text, line, &marked) {
                     row.faults.push(Mark { cells, is_error: fault.is_error });
