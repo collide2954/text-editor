@@ -1,0 +1,152 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Problem, Span};
+use text_editor_window::Effect;
+
+const A: FileId = FileId(0);
+const B: FileId = FileId(1);
+
+fn two_files() -> Session {
+    let mut session = Session::with("one\ntwo");
+    session.open(B, "/src/b.rs", "three");
+    session
+}
+
+#[test]
+fn each_file_keeps_its_text_its_cursor_and_its_undo() {
+    let mut session = Session::with("one\ntwo");
+    session.press("down x");
+    session.open(B, "/src/b.rs", "three");
+    session.press("y");
+    assert_eq!((session.editor.name(), session.text().as_str()), ("b.rs", "ythree"));
+    session.press("C-x b RET");
+    assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "one\nxtwo"));
+    session.press("z");
+    assert_eq!(session.text(), "one\nxztwo");
+    session.press("C-z C-z");
+    assert_eq!(session.text(), "one\ntwo");
+}
+
+#[test]
+fn an_open_path_is_shown_and_not_opened_again() {
+    let mut session = two_files();
+    session.press("C-x C-f");
+    session.write("/a.rs");
+    session.press("RET");
+    assert_eq!(session.calls, []);
+    assert_eq!(session.editor.name(), "a.rs");
+}
+
+#[test]
+fn another_way_to_write_an_open_path_shows_the_same_file() {
+    let mut session = two_files();
+    session.press("x");
+    session.open(FileId(2), "/src/b.rs", "three");
+    assert_eq!(session.text(), "xthree");
+    assert_eq!(session.calls.last().unwrap().call, Call::Close { file: FileId(2) });
+}
+
+#[test]
+fn a_part_of_a_name_or_a_path_finds_an_open_file() {
+    let mut session = two_files();
+    session.open(FileId(2), "/test/b.rs", "");
+    session.press("C-x b");
+    assert_eq!(session.editor.prompt().unwrap().label, "Go to file (default b.rs): ");
+    let choices = session.editor.screen(9, 40).choices;
+    let paths: Vec<_> = choices.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, ["/src/b.rs", "/a.rs"]);
+    session.write("a.");
+    assert_eq!(session.editor.screen(9, 40).choices, [("a.rs".into(), "/a.rs".into())]);
+    session.press("RET");
+    assert_eq!(session.editor.name(), "a.rs");
+    session.press("C-x b s r c RET");
+    assert_eq!(session.text(), "three");
+    session.press("C-x b q RET");
+    assert_eq!(session.editor.message(), "No open file matches q");
+}
+
+#[test]
+fn a_single_file_has_no_other_one() {
+    let mut session = Session::with("");
+    session.press("C-x b");
+    assert_eq!(session.editor.message(), "No other file is open");
+}
+
+#[test]
+fn what_the_host_tells_goes_to_its_file() {
+    let mut session = two_files();
+    let fault = Fault { start: 0, end: 3, is_error: true, message: "bad".into() };
+    session.editor.hear(Event::Faults { file: A, edits: 0, faults: vec![fault] });
+    let lines = vec![vec![Span { start: 0, end: 3, kind: Kind::Keyword }]];
+    session.editor.hear(Event::Colors { file: A, edits: 0, first: 0, removed: 0, lines });
+    assert_eq!(session.editor.screen(9, 40).faults, 0);
+    session.press("C-x b RET");
+    let screen = session.editor.screen(9, 40);
+    assert_eq!((screen.faults, screen.bottom.as_str()), (1, "bad"));
+    assert_eq!(screen.rows[0].parts[0].kind, Some(Kind::Keyword));
+}
+
+#[test]
+fn a_save_belongs_to_its_file_when_another_one_shows() {
+    let mut session = two_files();
+    session.press("x C-x C-s");
+    let save = session.last(|call| matches!(call, Call::Save { file: B, .. }));
+    session.press("C-x b RET y");
+    session.reply(save, Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Saved /src/b.rs");
+    assert!(session.editor.is_modified());
+    session.press("C-x b RET");
+    assert!(!session.editor.is_modified());
+}
+
+#[test]
+fn an_overwrite_belongs_to_its_file_when_another_one_shows() {
+    let mut session = two_files();
+    session.press("x C-x C-s");
+    let save = session.last(|call| matches!(call, Call::Save { .. }));
+    session.press("C-x b RET");
+    session.reply(save, Err(Problem::ChangedOnDisk));
+    session.press("y");
+    assert_eq!(session.calls.last().unwrap().call, Call::Save { file: B, overwrite: true });
+}
+
+#[test]
+fn a_closed_file_gives_way_to_the_last_one() {
+    let mut session = two_files();
+    session.press("C-x k");
+    assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
+    assert_eq!(session.editor.name(), "a.rs");
+    session.press("C-x k");
+    assert_eq!((session.editor.name(), session.text().as_str()), ("", ""));
+    session.press("C-x k");
+    assert_eq!(session.editor.message(), "No file is open");
+}
+
+#[test]
+fn a_file_with_unsaved_changes_closes_only_after_a_yes() {
+    let mut session = two_files();
+    session.press("x C-x k");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "b.rs is not saved. Close it anyway? (y/n) ");
+    session.press("n");
+    assert_eq!(session.text(), "xthree");
+    session.press("C-x k y");
+    assert_eq!(session.editor.name(), "a.rs");
+}
+
+#[test]
+fn quitting_counts_the_unsaved_files_that_do_not_show() {
+    let mut session = two_files();
+    session.press("x C-x b RET C-x C-c");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "b.rs is not saved. Quit anyway? (y/n) ");
+    session.press("n x C-x C-c");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "2 files are not saved. Quit anyway? (y/n) ");
+    assert_eq!(session.effects, []);
+    session.press("y");
+    assert_eq!(session.effects, [Effect::Quit]);
+}

@@ -208,15 +208,6 @@ fn quitting_with_a_change_asks_first() {
 }
 
 #[test]
-fn another_file_does_not_replace_unsaved_text() {
-    let mut session = Session::with("");
-    session.write("a");
-    session.press("C-x C-f");
-    assert!(session.editor.prompt().is_none());
-    assert_eq!(session.editor.message(), "Save a.rs first");
-}
-
-#[test]
 fn each_default_key_can_be_read_and_each_command_has_help() {
     for (keys, command) in text_editor_window::DEFAULT_KEYS {
         for key in keys.split(' ') {

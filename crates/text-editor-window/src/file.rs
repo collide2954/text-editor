@@ -1,0 +1,111 @@
+use std::collections::VecDeque;
+
+use text_editor_protocol::{Fault, FileId};
+use text_editor_text::{Change, Document, Selection, Side, Text};
+
+use crate::colors::Colors;
+use crate::screen::View;
+
+/// How many changes stay for answers that arrive late.
+const OLD_CHANGES: usize = 1000;
+
+#[derive(Clone, Debug)]
+struct Host {
+    file: FileId,
+    path: String,
+}
+
+/// An open file, or the empty text that the editor starts with.
+#[derive(Debug, Default)]
+pub struct File {
+    host: Option<Host>,
+    pub document: Document,
+    pub view: View,
+    pub colors: Colors,
+    pub faults: Vec<Fault>,
+    /// The number of changes so far.
+    pub revision: u64,
+    pub saved: u64,
+    /// The turn in which the file was shown last.
+    pub shown: u64,
+    changes: VecDeque<Change>,
+}
+
+impl File {
+    pub fn new(file: FileId, path: String, text: &str) -> Self {
+        let text = Text::from(text);
+        Self {
+            host: Some(Host { file, path }),
+            colors: Colors::new(text.clone()),
+            document: Document::new(text),
+            ..Self::default()
+        }
+    }
+
+    pub fn id(&self) -> Option<FileId> {
+        self.host.as_ref().map(|host| host.file)
+    }
+
+    pub fn path(&self) -> &str {
+        self.host.as_ref().map_or("", |host| &host.path)
+    }
+
+    /// The last part of the path.
+    pub fn name(&self) -> &str {
+        self.path().rsplit(['/', '\\']).next().unwrap_or_default()
+    }
+
+    pub const fn is_modified(&self) -> bool {
+        self.revision != self.saved
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.document.selections().primary().head
+    }
+
+    /// Notes a change of the document, so that all that belongs to the text moves with it.
+    pub fn follow(&mut self, change: &Change) {
+        self.revision += 1;
+        self.colors.change(change);
+        move_faults(&mut self.faults, change);
+        self.changes.push_back(change.clone());
+        if self.changes.len() > OLD_CHANGES {
+            self.changes.pop_front();
+        }
+    }
+
+    /// Takes the faults of the text after some number of changes.
+    pub fn receive_faults(&mut self, revision: u64, mut faults: Vec<Fault>) {
+        let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
+        let old = self.changes.len().saturating_sub(newer);
+        for change in self.changes.range(old..) {
+            move_faults(&mut faults, change);
+        }
+        faults.sort_by_key(|fault| (fault.start, !fault.is_error));
+        self.faults = faults;
+    }
+
+    /// What is wrong on the line of the cursor.
+    pub fn fault_here(&self) -> Option<String> {
+        let text = self.document.text();
+        let line = |position| text.place(position).line;
+        let here = line(self.cursor());
+        let mut faults = self.faults.iter();
+        let fault = faults.find(|fault| (line(fault.start)..=line(fault.end)).contains(&here));
+        fault.map(|fault| fault.message.lines().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The start of the next fault after the cursor, or else of the first one.
+    pub fn next_fault(&self) -> Option<Selection> {
+        let head = self.cursor();
+        let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
+        next.map(|fault| Selection::cursor(fault.start))
+    }
+}
+
+fn move_faults(faults: &mut [Fault], change: &Change) {
+    for fault in faults {
+        fault.start = change.map(fault.start, Side::After);
+        fault.end = change.map(fault.end, Side::Before).max(fault.start);
+    }
+}

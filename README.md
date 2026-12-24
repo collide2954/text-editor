@@ -3,9 +3,9 @@
 An editor in Rust that keeps the keys, the minibuffer and the self-explaining help of Emacs. It has no
 extension language. Languages and other extras are plugins in WebAssembly, and each one stands alone.
 
-It is at an early stage. It opens one file at a time on this computer or in WSL. It has several cursors,
-an undo tree, Rust colors, the errors of `rust-analyzer`, staging and commits, and a terminal. Search,
-panes, settings and SSH are still missing.
+It is at an early stage. It opens files on this computer or in WSL. It has several cursors, an undo
+tree, Rust colors, the errors of `rust-analyzer`, staging and commits, and a terminal. Search, panes,
+settings and SSH are still missing.
 
 | Crate | Work |
 |:--|:--|
@@ -37,6 +37,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 
 | Key | Work |
 |:--|:--|
+| `C-x b`, `C-x k` | Go to another open file, or close the file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-g n` | Go to the next error |

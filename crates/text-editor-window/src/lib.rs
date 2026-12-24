@@ -4,6 +4,7 @@ mod colors;
 mod command;
 mod connection;
 mod editor;
+mod file;
 mod key;
 mod screen;
 mod terminal;

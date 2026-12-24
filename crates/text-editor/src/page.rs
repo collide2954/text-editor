@@ -408,13 +408,15 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 let x = EDGE + float(cursor) * advance;
                 fill(renderer, x, bottom + inset, 2.0, LINE, grays.text);
             }
+            let longest = screen.choices.iter().take(choices).map(|(name, _)| name.chars().count());
+            let second = EDGE + float(longest.max().unwrap_or(0).max(22) + 2) * advance;
             for (index, (name, keys)) in screen.choices.iter().take(choices).enumerate() {
                 let y = bottom + BAR + float(index) * LINE;
                 if index == 0 {
                     fill(renderer, 0.0, y, bounds.width, LINE, grays.line);
                 }
                 write(renderer, name, EDGE, y, grays.text);
-                write(renderer, keys, EDGE + 24.0 * advance, y, grays.quiet);
+                write(renderer, keys, second, y, grays.quiet);
             }
         });
     }
