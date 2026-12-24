@@ -73,8 +73,9 @@ jobs:
         with:
           name: release
           path: out
-      # Without the tag before, the notes would start at the last release of a plugin.
+      # Without the tag before, GitHub would start the notes at the last release of a plugin.
       - run: |
           before="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$GITHUB_REF_NAME^" || true)"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --generate-notes \
-            ${before:+--notes-start-tag "$before"} out/*
+          notes=(--notes "The first release.")
+          if [ -n "$before" ]; then notes=(--generate-notes --notes-start-tag "$before"); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest "${notes[@]}" out/*
