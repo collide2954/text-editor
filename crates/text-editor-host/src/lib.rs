@@ -4,6 +4,7 @@ mod allowed;
 mod files;
 mod git;
 mod later;
+mod packages;
 mod painter;
 mod plugin;
 mod plugins;
@@ -110,7 +111,9 @@ impl Host {
             }
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
             Call::Close { file } => self.files.close(*file)?,
-            Call::Allow { plugin } => self.plugins.allow(plugin)?,
+            Call::Plugins { active } => self.plugins.choose(active.clone()),
+            Call::Package { bytes } => self.plugins.take(bytes)?,
+            Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
             Call::Stage { file } => {
                 self.git.start(id, self.files.path(*file)?, Action::Stage);
                 return Ok(None);

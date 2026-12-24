@@ -96,7 +96,7 @@ fn the_next_fault_can_be_visited() {
 }
 
 fn asks() -> Event {
-    Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() }
+    Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "rust-analyzer".into() }
 }
 
 #[test]
@@ -108,11 +108,26 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     assert_eq!(editor.screen(9, 80).bottom, question);
     let effects = press(&mut editor, "C-c y");
     let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
-    assert_eq!(request.call, Call::Allow { plugin: "Rust".into() });
+    assert_eq!(
+        request.call,
+        Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }
+    );
     assert_eq!(press(&mut editor, "C-c y"), []);
     editor.hear(asks());
     assert_eq!(press(&mut editor, "C-c n"), []);
     assert_eq!(editor.message(), "The Rust plugin does not run rust-analyzer");
+}
+
+#[test]
+fn a_no_holds_until_the_program_ends() {
+    let mut editor = editor("");
+    editor.hear(asks());
+    press(&mut editor, "C-c n x");
+    editor.hear(asks());
+    assert_eq!(editor.screen(9, 80).bottom, "");
+    let other = Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "other".into() };
+    editor.hear(other);
+    assert!(editor.screen(9, 80).bottom.starts_with("The Rust plugin wants to run other."));
 }
 
 #[test]

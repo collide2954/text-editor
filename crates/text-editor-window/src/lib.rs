@@ -9,6 +9,7 @@ mod documentation;
 mod editor;
 mod file;
 mod key;
+mod question;
 mod screen;
 mod terminal;
 

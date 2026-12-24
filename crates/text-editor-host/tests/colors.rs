@@ -1,11 +1,11 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 
-use text_editor_host::serve;
-use text_editor_protocol::{
-    Call, Event, FileId, FromHost, Kind, Request, Span, VERSION, read, write,
-};
+use shared::{bring, rust, talk};
+use text_editor_protocol::{Call, Event, FileId, FromHost, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 
 /// The colors after some changes, put together as the window does it.
@@ -14,19 +14,13 @@ fn colors(name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
     let path = folder.path().join(name);
     fs::write(&path, text).unwrap();
     let path = path.to_str().unwrap().to_owned();
-    let mut calls = vec![Call::Hello { version: VERSION }, Call::Open { path }];
+    let count = changes.len() as u64;
+    let mut calls = bring(&rust()).to_vec();
+    calls.push(Call::Open { path });
     calls.extend(changes.into_iter().map(|change| Call::Edit { file: FileId(0), change }));
-    let count = calls.len() as u64 - 2;
-    let mut input = Vec::new();
-    for (id, call) in (0..).zip(calls) {
-        write(&mut input, &Request { id, call }).unwrap();
-    }
-    let mut output = Vec::new();
-    serve(folder.path(), &mut input.as_slice(), &mut output).unwrap();
-    let mut reader = output.as_slice();
     let mut all = Vec::new();
     let mut newest = 0;
-    while let Some(message) = read(&mut reader).unwrap() {
+    for message in talk(folder.path(), calls) {
         match message {
             FromHost::Event(Event::Colors { edits, first, removed, lines, .. }) => {
                 all.splice(first..first + removed, lines);

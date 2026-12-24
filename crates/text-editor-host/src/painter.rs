@@ -1,8 +1,9 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use text_editor_protocol::{Event, FileId, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
@@ -16,20 +17,46 @@ use crate::plugin::Grammar;
 /// What happens to a file with colors.
 #[derive(Debug)]
 pub enum Job {
-    Open(FileId, Text),
+    /// The number counts the edits that the text has already.
+    Open(FileId, Text, u64),
     Edit(FileId, Change),
+    /// Takes the colors away.
     Close(FileId),
 }
 
-/// Starts a thread that colors the files of one grammar. It ends with its sender.
-pub fn start(grammar: Grammar, tell: impl Fn(Event) + Send + 'static) -> Sender<Job> {
-    let (sender, jobs) = channel();
-    thread::spawn(move || {
-        if let Err(error) = paint(&grammar, &jobs, &tell) {
-            tell(Event::Notice(format!("The {} grammar does not load: {error}", grammar.name)));
-        }
-    });
-    sender
+/// A thread that colors the files of one grammar.
+#[derive(Debug)]
+pub struct Painter {
+    jobs: Sender<Job>,
+    thread: JoinHandle<()>,
+}
+
+impl Painter {
+    /// Starts the thread. It waits for the end of an old one, so that no old colors come after the
+    /// new ones.
+    pub fn start(
+        grammar: Arc<Grammar>,
+        old: Option<JoinHandle<()>>,
+        tell: impl Fn(Event) + Send + 'static,
+    ) -> Self {
+        let (jobs, waiting) = channel();
+        let thread = thread::spawn(move || {
+            let _ = old.map(JoinHandle::join);
+            if let Err(error) = paint(&grammar, &waiting, &tell) {
+                tell(Event::Notice(format!("The {} grammar does not load: {error}", grammar.name)));
+            }
+        });
+        Self { jobs, thread }
+    }
+
+    pub fn send(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    /// Lets the thread end after its last job.
+    pub fn end(self) -> JoinHandle<()> {
+        self.thread
+    }
 }
 
 type Lines = Vec<Vec<Span>>;
@@ -56,11 +83,12 @@ impl Brush {
         let engine = Engine::default();
         let mut store = WasmStore::new(&engine).map_err(|error| error.to_string())?;
         let language: Language =
-            store.load_language(&grammar.name, grammar.wasm).map_err(|error| error.to_string())?;
+            store.load_language(&grammar.name, &grammar.wasm).map_err(|error| error.to_string())?;
         let mut parser = Parser::new();
         parser.set_wasm_store(store).map_err(|error| error.to_string())?;
         parser.set_language(&language).map_err(|error| error.to_string())?;
-        let query = Query::new(&language, grammar.highlights).map_err(|error| error.to_string())?;
+        let query =
+            Query::new(&language, &grammar.highlights).map_err(|error| error.to_string())?;
         let kinds = query.capture_names().iter().map(|name| kind(name)).collect();
         Ok(Self { parser, query, kinds })
     }
@@ -168,11 +196,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
         let mut waiting = Vec::new();
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             let id = match job {
-                Job::Open(id, text) => {
+                Job::Open(id, text, edits) => {
                     let (tree, lines) = (None, Lines::new());
                     files.insert(
                         id,
-                        Painted { text, tree, edits: 0, lines, is_new: true, above: 0, below: 0 },
+                        Painted { text, tree, edits, lines, is_new: true, above: 0, below: 0 },
                     );
                     id
                 }
@@ -182,7 +210,9 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
                     id
                 }
                 Job::Close(id) => {
-                    files.remove(&id);
+                    if let Some(file) = files.remove(&id) {
+                        tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
+                    }
                     continue;
                 }
             };
@@ -263,7 +293,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::bundled;
+    use crate::plugin::tests::rust;
 
     const PARTS: [&str; 13] = [
         "",
@@ -290,7 +320,7 @@ mod tests {
 
     #[test]
     fn colors_of_the_changed_lines_fit_those_of_the_rest() {
-        let grammar = bundled().into_iter().find_map(|plugin| plugin.unwrap().grammar).unwrap();
+        let grammar = rust().grammar.unwrap();
         let brush = RefCell::new(Brush::new(&grammar).unwrap());
         let edit = (any::<prop::sample::Index>(), 0..12_usize, prop::sample::select(&PARTS[..]));
         let edits = prop::collection::vec((edit, any::<bool>()), 1..12);

@@ -1,69 +1,162 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
 
-use text_editor_protocol::{Answer, Call, Event, FileId, Problem};
+use text_editor_plugin::sha256;
+use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
+use crate::files::system;
 use crate::later::Later;
-use crate::painter::{self, Job};
-use crate::plugin::{Plugin, bundled};
+use crate::packages::Packages;
+use crate::painter::{self, Painter};
+use crate::plugin::Plugin;
 use crate::server::{self, Question, Server};
 
 type Tell = Arc<dyn Fn(Event) + Send + Sync>;
+/// What a server is known by: the plugin and the folder of the project.
+type Key = (String, PathBuf);
 
 struct File {
-    plugin: usize,
     path: PathBuf,
     text: Text,
-    root: PathBuf,
+    /// The number of edits so far.
+    edits: u64,
+    /// The plugin and the folder, if a plugin takes the file.
+    key: Option<Key>,
 }
 
 impl File {
-    /// What its server is known by.
-    fn key(&self) -> (usize, PathBuf) {
-        (self.plugin, self.root.clone())
+    fn is_of(&self, plugin: &str) -> bool {
+        self.key.as_ref().is_some_and(|(own, _)| own == plugin)
     }
 }
 
 /// The plugins of one window. Each starts with the first file that it takes.
 pub struct Plugins {
-    all: Vec<Plugin>,
+    all: BTreeMap<String, Plugin>,
+    /// What the window wants. A plugin can still wait for its package.
+    active: Vec<PluginVersion>,
+    packages: Packages,
     tell: Tell,
     allowed: Allowed,
-    painters: BTreeMap<usize, Sender<Job>>,
-    servers: BTreeMap<(usize, PathBuf), Server>,
+    painters: BTreeMap<String, Painter>,
+    /// The threads of painters that a new version replaces.
+    ending: BTreeMap<String, JoinHandle<()>>,
+    servers: BTreeMap<Key, Server>,
+    /// All open files, since a plugin for them can come later.
     files: BTreeMap<FileId, File>,
 }
 
 impl Plugins {
     pub fn new(data: &Path, tell: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let all = bundled().into_iter().filter_map(|plugin| {
-            plugin.map_err(|error| tell(Event::Notice(format!("A plugin is broken: {error}")))).ok()
-        });
         Self {
-            all: all.collect(),
+            all: BTreeMap::new(),
+            active: Vec::new(),
+            packages: Packages::new(data),
             tell: Arc::new(tell),
             allowed: Allowed::new(data),
             painters: BTreeMap::new(),
+            ending: BTreeMap::new(),
             servers: BTreeMap::new(),
             files: BTreeMap::new(),
         }
     }
 
-    /// Lets a plugin run its program from now on.
-    pub fn allow(&mut self, name: &str) -> Result<Answer, Problem> {
-        let found = self.all.iter().position(|plugin| plugin.name == name);
-        let server = found.and_then(|index| Some((index, self.all[index].server.clone()?)));
-        let Some((index, server)) = server else { return Err(Problem::UnknownPlugin) };
-        let added = self.allowed.add(name, &server.program);
-        added.map_err(|error| Problem::System(error.to_string()))?;
-        let files = self.files.iter().filter(|(_, file)| file.plugin == index);
-        let files: Vec<_> = files.map(|(id, _)| *id).collect();
-        for id in files {
-            self.serve(id);
+    /// Uses these plugins from now on, and says which packages are missing. An old version goes on
+    /// until the package of the new one is there.
+    pub fn choose(&mut self, active: Vec<PluginVersion>) -> Answer {
+        let is_gone = |id: &&String| active.iter().all(|plugin| plugin.id != **id);
+        let gone: Vec<_> = self.all.keys().filter(is_gone).cloned().collect();
+        for id in gone {
+            self.replace(&id, None);
+        }
+        self.active.clone_from(&active);
+        let mut lacking = Vec::new();
+        for version in active {
+            if self.all.get(&version.id).is_some_and(|plugin| plugin.hash == version.sha256) {
+                continue;
+            }
+            match self.packages.get(&version.sha256) {
+                Some(bytes) => self.load(&version, &bytes),
+                None => lacking.push(version.sha256),
+            }
+        }
+        Answer::Lacking(lacking)
+    }
+
+    /// Takes a package that was missing.
+    pub fn take(&mut self, bytes: &[u8]) -> Result<Answer, Problem> {
+        let hash = sha256(bytes);
+        // The window can have chosen another version since.
+        if let Some(version) = self.active.iter().find(|version| version.sha256 == hash).cloned() {
+            self.load(&version, bytes);
+            self.packages.add(bytes).map_err(system)?;
+        }
+        Ok(Answer::Done)
+    }
+
+    fn load(&mut self, version: &PluginVersion, bytes: &[u8]) {
+        let plugin = Plugin::read(bytes).and_then(|plugin| {
+            let is_right = plugin.id == version.id;
+            if is_right { Ok(plugin) } else { Err(format!("its package has {}", plugin.id)) }
+        });
+        match plugin {
+            Ok(plugin) => self.replace(&version.id, Some(plugin)),
+            Err(error) => {
+                let PluginVersion { id, version, .. } = version;
+                (self.tell)(Event::Notice(format!(
+                    "The plugin {id} {version} is refused: {error}"
+                )));
+            }
+        }
+    }
+
+    /// Puts a plugin in the place of its old version, and hands it the open files. A server with
+    /// the same program goes on.
+    fn replace(&mut self, id: &str, new: Option<Plugin>) {
+        let server = new.as_ref().and_then(|plugin| plugin.server.clone());
+        let old = match new {
+            Some(plugin) => self.all.insert(id.to_owned(), plugin),
+            None => self.all.remove(id),
+        };
+        let keeps_server = old.is_some_and(|old| old.server == server);
+        if let Some(painter) = self.painters.remove(id) {
+            for (file, _) in self.files.iter().filter(|(_, file)| file.is_of(id)) {
+                painter.send(painter::Job::Close(*file));
+            }
+            self.ending.insert(id.to_owned(), painter.end());
+        }
+        if !keeps_server {
+            self.servers.retain(|(plugin, _), _| plugin != id);
+        }
+        let files: Vec<_> = self.files.keys().copied().collect();
+        for file in files {
+            let Some(open) = self.files.get(&file) else { continue };
+            let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
+            if is_old && is_new && keeps_server {
+                self.color(file);
+            } else if is_old || is_new {
+                self.leave(file);
+                self.join(file);
+            }
+        }
+    }
+
+    /// Lets a plugin run a program from now on.
+    pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
+        let server = self.all.get(id).and_then(|plugin| plugin.server.as_ref());
+        // A new version can want another program than the one that the user has read.
+        if server.is_none_or(|server| server.program != program) {
+            return Err(Problem::UnknownPlugin);
+        }
+        self.allowed.add(id, program).map_err(system)?;
+        let files = self.files.iter().filter(|(_, file)| file.is_of(id));
+        let files: Vec<_> = files.map(|(file, _)| *file).collect();
+        for file in files {
+            self.serve(file);
         }
         Ok(Answer::Done)
     }
@@ -75,10 +168,10 @@ impl Plugins {
             (Call::Edit { file, change }, _) => self.edit(file, change),
             (Call::Save { file, .. }, _) => self.tell_servers(|| server::Job::Save(file)),
             (Call::Close { file }, _) => {
-                self.paint(file, Job::Close(file));
+                self.paint(file, painter::Job::Close(file));
                 self.tell_servers(|| server::Job::Close(file));
-                if let Some(file) = self.files.remove(&file) {
-                    self.end_unused(&file.key());
+                if let Some(key) = self.files.remove(&file).and_then(|file| file.key) {
+                    self.end_unused(&key);
                 }
             }
             _ => {}
@@ -87,85 +180,125 @@ impl Plugins {
 
     /// Answers a question about a file later.
     pub fn ask(&self, file: FileId, question: Question, later: Later) {
-        let Some(server) = self.files.get(&file).and_then(|file| self.servers.get(&file.key()))
-        else {
-            return;
-        };
-        server.send(server::Job::Ask(file, question, later));
+        let key = self.files.get(&file).and_then(|file| file.key.as_ref());
+        if let Some(server) = key.and_then(|key| self.servers.get(key)) {
+            server.send(server::Job::Ask(file, question, later));
+        }
     }
 
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {
-        let Some(index) = self.all.iter().position(|plugin| plugin.takes(&path)) else { return };
-        let plugin = self.all[index].clone();
-        let text = Text::from(text);
-        if let Some(grammar) = plugin.grammar {
-            let tell = Arc::clone(&self.tell);
-            let start = || painter::start(grammar, move |event| tell(event));
-            let painter = self.painters.entry(index).or_insert_with(start);
-            let _ = painter.send(Job::Open(id, text.clone()));
+        self.files.insert(id, File { path, text: Text::from(text), edits: 0, key: None });
+        self.join(id);
+    }
+
+    /// The plugin that takes a file.
+    fn owner(&self, path: &Path) -> Option<String> {
+        self.all.values().find(|plugin| plugin.takes(path)).map(|plugin| plugin.id.clone())
+    }
+
+    /// Hands a file to the plugin that takes it.
+    fn join(&mut self, id: FileId) {
+        let Some(path) = self.files.get(&id).map(|file| file.path.clone()) else { return };
+        let Some(plugin) = self.owner(&path) else { return };
+        let Plugin { name, server, .. } = &self.all[&plugin];
+        let (name, server) = (name.clone(), server.clone());
+        let roots = server.as_ref().map_or(&[][..], |server| &server.roots);
+        let root = self.home(&plugin, &path, root(&path, roots));
+        if let Some(file) = self.files.get_mut(&id) {
+            file.key = Some((plugin.clone(), root));
         }
-        let roots = plugin.server.as_ref().map_or(&[][..], |server| &server.roots);
-        let root = self.home(index, &path, root(&path, roots));
-        self.files.insert(id, File { plugin: index, path, text, root });
-        let Some(server) = plugin.server else { return };
-        if self.allowed.has(&plugin.name, &server.program) {
+        self.color(id);
+        let Some(server) = server else { return };
+        if self.allowed.has(&plugin, &server.program) {
             self.serve(id);
         } else {
-            (self.tell)(Event::Asks { plugin: plugin.name, program: server.program });
+            (self.tell)(Event::Asks { plugin, name, program: server.program });
         }
+    }
+
+    /// Takes a file away from its plugin, with all that the window shows of it.
+    fn leave(&mut self, id: FileId) {
+        self.paint(id, painter::Job::Close(id));
+        self.tell_servers(|| server::Job::Close(id));
+        if let Some(file) = self.files.get_mut(&id)
+            && file.key.take().is_some()
+        {
+            (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
+        }
+    }
+
+    /// Gives a file the colors of its plugin.
+    fn color(&mut self, id: FileId) {
+        let Some(file) = self.files.get(&id) else { return };
+        let Some((plugin, _)) = &file.key else { return };
+        let Some(grammar) = &self.all[plugin].grammar else { return };
+        if !self.painters.contains_key(plugin) {
+            let tell = Arc::clone(&self.tell);
+            let old = self.ending.remove(plugin);
+            let new = Painter::start(Arc::clone(grammar), old, move |event| tell(event));
+            self.painters.insert(plugin.clone(), new);
+        }
+        self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
     }
 
     /// The folder of the server for a file. Without a server for its own folder, it is one that led
     /// to the file, since a library needs no server of its own.
-    fn home(&mut self, plugin: usize, path: &Path, own: PathBuf) -> PathBuf {
-        if self.servers.contains_key(&(plugin, own.clone())) {
+    fn home(&mut self, plugin: &str, path: &Path, own: PathBuf) -> PathBuf {
+        if self.servers.contains_key(&(plugin.to_owned(), own.clone())) {
             return own;
         }
-        let mut servers = self.servers.iter_mut().filter(|((index, _), _)| *index == plugin);
+        let mut servers = self.servers.iter_mut().filter(|((id, _), _)| id == plugin);
         let found = servers.find_map(|((_, root), server)| server.has_found(path).then_some(root));
         found.cloned().unwrap_or(own)
     }
 
     /// Ends the servers without files, except one. The user can come back to the last project, and
     /// a server needs long to start.
-    fn end_unused(&mut self, except: &(usize, PathBuf)) {
+    fn end_unused(&mut self, except: &Key) {
         let files = &self.files;
-        let is_used = |key: &_| files.values().any(|file| file.key() == *key);
+        let is_used = |key: &_| files.values().any(|file| file.key.as_ref() == Some(key));
         self.servers.retain(|key, _| key == except || is_used(key));
     }
 
     fn edit(&mut self, id: FileId, change: Change) {
         if let Some(file) = self.files.get_mut(&id) {
             let _ = change.apply(&mut file.text);
+            file.edits += 1;
         }
         self.tell_servers(|| server::Job::Edit(id, change.clone()));
-        self.paint(id, Job::Edit(id, change));
+        self.paint(id, painter::Job::Edit(id, change));
     }
 
     fn serve(&mut self, id: FileId) {
         let Some(file) = self.files.get(&id) else { return };
-        let Some(server) = self.all[file.plugin].server.clone() else { return };
+        let Some(key) = file.key.clone() else { return };
+        let Some(server) = self.all[&key.0].server.clone() else { return };
         let tell = Arc::clone(&self.tell);
-        let (key, root) = (file.key(), file.root.clone());
         if !self.servers.contains_key(&key) {
-            let new =
-                Server::start(server.program, server.language, root, move |event| tell(event));
-            for (id, file) in self.files.iter().filter(|(_, file)| file.key() != key) {
+            let new = Server::start(server.program, server.language, key.1.clone(), move |event| {
+                tell(event);
+            });
+            let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| *other != key);
+            for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
                 new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
             }
             self.servers.insert(key.clone(), new);
         }
         for (other, server) in &self.servers {
-            let job = if *other == key { server::Job::Open } else { server::Job::OpenElsewhere };
-            server.send(job(id, file.path.clone(), file.text.clone()));
+            let (path, text) = (file.path.clone(), file.text.clone());
+            server.send(if *other == key {
+                server::Job::Open(id, path, text, file.edits)
+            } else {
+                server::Job::OpenElsewhere(id, path, text)
+            });
         }
         self.end_unused(&key);
     }
 
-    fn paint(&self, id: FileId, job: Job) {
-        let painter = self.files.get(&id).and_then(|file| self.painters.get(&file.plugin));
-        if let Some(painter) = painter {
-            let _ = painter.send(job);
+    fn paint(&self, id: FileId, job: painter::Job) {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        if let Some(painter) = key.and_then(|(plugin, _)| self.painters.get(plugin)) {
+            painter.send(job);
         }
     }
 
@@ -242,9 +375,12 @@ done
             fs::write(&program, script).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
             let mut plugins = Plugins::new(&folder.path().join("data"), |_| {});
-            plugins.all[0].grammar = None;
-            plugins.all[0].server.as_mut().unwrap().program = program.to_str().unwrap().into();
-            plugins.allow("Rust").unwrap();
+            let mut rust = crate::plugin::tests::rust();
+            rust.grammar = None;
+            let program = program.to_str().unwrap().to_owned();
+            rust.server.as_mut().unwrap().program.clone_from(&program);
+            plugins.replace("rust", Some(rust));
+            plugins.allow("rust", &program).unwrap();
             Self { folder, plugins }
         }
 

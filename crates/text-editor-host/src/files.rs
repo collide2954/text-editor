@@ -111,7 +111,7 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
 }
 
 /// Writes a new file beside the old one and puts it in its place, so a crash leaves one of the two.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let mut new = tempfile::Builder::new();
     #[cfg(unix)]

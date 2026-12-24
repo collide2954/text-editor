@@ -2,6 +2,7 @@ mod completion;
 mod definition;
 mod description;
 mod files;
+mod questions;
 mod rename;
 mod save;
 
@@ -15,6 +16,7 @@ use crate::completion::{List, Places};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::key::{Key, Name};
+use crate::question::Question;
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
@@ -134,9 +136,9 @@ pub struct Editor {
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
-    /// The plugins that want to run a program, with the program. They wait without the keyboard, so
-    /// that no typed letter is an answer.
-    asking: VecDeque<(String, String)>,
+    asking: VecDeque<Question>,
+    /// The questions with a no. They do not come again.
+    refused: Vec<Question>,
     /// A file that was opened during a prompt. It shows when the prompt is gone.
     late: Option<FileId>,
     list: Option<List>,
@@ -176,6 +178,7 @@ impl Default for Editor {
             back: Vec::new(),
             questions: VecDeque::new(),
             asking: VecDeque::new(),
+            refused: Vec::new(),
             late: None,
             list: None,
             asked: None,
@@ -275,12 +278,7 @@ impl Editor {
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
-            None if self.message.is_empty() && !self.asking.is_empty() => {
-                let (plugin, program) = &self.asking[0];
-                format!(
-                    "The {plugin} plugin wants to run {program}. C-c y allows it, C-c n does not."
-                )
-            }
+            None if self.message.is_empty() && !self.asking.is_empty() => self.asking[0].text(),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
                 file.fault_here().unwrap_or_else(title)
@@ -518,10 +516,8 @@ impl Editor {
                     self.files[index].receive_faults(edits, faults);
                 }
             }
-            Event::Asks { plugin, program } => {
-                if !self.asking.iter().any(|(known, _)| *known == plugin) {
-                    self.asking.push_back((plugin, program));
-                }
+            Event::Asks { plugin, name, program } => {
+                self.raise(Question::Run { plugin, name, program });
             }
             Event::Terminal { terminal: id, grid } => {
                 // The first pictures can arrive before the answer with the number.
@@ -593,19 +589,6 @@ impl Editor {
         if self.prompt.is_none() {
             self.prompt = self.questions.pop_front();
         }
-    }
-
-    fn answer_plugin(&mut self, is_allowed: bool) -> Vec<Effect> {
-        match self.asking.pop_front() {
-            Some((plugin, _)) if is_allowed => {
-                return vec![self.send(Call::Allow { plugin }, Waiting::Nothing)];
-            }
-            Some((plugin, program)) => {
-                self.message = format!("The {plugin} plugin does not run {program}");
-            }
-            None => self.message = "No plugin asks for anything".into(),
-        }
-        Vec::new()
     }
 
     fn next_fault(&mut self) {
@@ -681,8 +664,8 @@ impl Editor {
                 let file = self.file().id();
                 self.ask("Commit message: ".into(), Purpose::Commit { file });
             }
-            Command::Allow => return self.answer_plugin(true),
-            Command::Refuse => return self.answer_plugin(false),
+            Command::Accept => return self.say_yes(),
+            Command::Refuse => return self.say_no(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {

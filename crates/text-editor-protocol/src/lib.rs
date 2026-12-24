@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,9 +45,18 @@ pub enum Call {
     Close {
         file: FileId,
     },
-    /// Lets a plugin run its program.
+    /// Names all plugins of the window from now on. It comes before the first file.
+    Plugins {
+        active: Vec<PluginVersion>,
+    },
+    /// Brings a package that the host lacks.
+    Package {
+        bytes: Vec<u8>,
+    },
+    /// Lets a plugin run a program.
     Allow {
         plugin: String,
+        program: String,
     },
     /// Adds the saved file to the next commit.
     Stage {
@@ -106,6 +115,14 @@ pub enum Call {
     },
 }
 
+/// One version of a plugin, with the SHA-256 of its package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginVersion {
+    pub id: String,
+    pub version: String,
+    pub sha256: [u8; 32],
+}
+
 /// All that the host sends. `Reply` stays the first entry, so that any two versions can compare.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FromHost {
@@ -134,6 +151,8 @@ pub enum Event {
     /// A plugin wants to run a program on the host for the first time.
     Asks {
         plugin: String,
+        /// What the user calls the plugin.
+        name: String,
         program: String,
     },
     Terminal {
@@ -260,6 +279,8 @@ pub enum Answer {
         path: String,
         text: String,
     },
+    /// The packages that the host does not have, by their SHA-256.
+    Lacking(Vec<[u8; 32]>),
     Committed {
         summary: String,
     },

@@ -1,59 +1,45 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use text_editor_plugin::{Manifest, ServerProgram};
-
-/// The files of a plugin that comes with the host.
-struct Bundle {
-    manifest: &'static str,
-    files: &'static [(&'static str, &'static [u8])],
-}
-
-const BUNDLES: [Bundle; 1] = [Bundle {
-    manifest: include_str!("../../../plugins/rust/plugin.toml"),
-    files: &[
-        (
-            "grammar/tree-sitter-rust.wasm",
-            include_bytes!("../../../plugins/rust/grammar/tree-sitter-rust.wasm"),
-        ),
-        ("grammar/highlights.scm", include_bytes!("../../../plugins/rust/grammar/highlights.scm")),
-    ],
-}];
+use text_editor_plugin::{Package, ServerProgram, sha256};
 
 /// A parser in WebAssembly with the rules that name the parts of its tree.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Grammar {
     pub name: String,
-    pub wasm: &'static [u8],
-    pub highlights: &'static str,
+    pub wasm: Vec<u8>,
+    pub highlights: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Plugin {
+    pub id: String,
     pub name: String,
+    /// The SHA-256 of its package.
+    pub hash: [u8; 32],
     extensions: Vec<String>,
-    pub grammar: Option<Grammar>,
+    pub grammar: Option<Arc<Grammar>>,
     pub server: Option<ServerProgram>,
 }
 
 impl Plugin {
-    fn load(bundle: &Bundle) -> Result<Self, String> {
-        let manifest = Manifest::read(bundle.manifest)?;
-        let file = |name: &str| {
-            let found = bundle.files.iter().find(|(known, _)| *known == name);
-            found.map(|(_, bytes)| *bytes).ok_or_else(|| format!("{name} is missing"))
-        };
-        let grammar = manifest.grammar.map(|files| {
-            let highlights = std::str::from_utf8(file(&files.highlights)?);
-            Ok::<_, String>(Grammar {
-                name: files.name,
-                wasm: file(&files.wasm)?,
-                highlights: highlights.map_err(|error| error.to_string())?,
-            })
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let package = Package::read(bytes)?;
+        let grammar = package.manifest.grammar.as_ref().map(|files| {
+            Ok::<_, String>(Arc::new(Grammar {
+                name: files.name.clone(),
+                wasm: package.file(&files.wasm)?.to_vec(),
+                highlights: package.text(&files.highlights)?.to_owned(),
+            }))
         });
+        let grammar = grammar.transpose()?;
+        let manifest = package.manifest;
         Ok(Self {
+            id: manifest.id,
             name: manifest.name,
+            hash: sha256(bytes),
             extensions: manifest.extensions,
-            grammar: grammar.transpose()?,
+            grammar,
             server: manifest.server,
         })
     }
@@ -64,26 +50,21 @@ impl Plugin {
     }
 }
 
-/// The plugins that come with the host, or what is wrong with one.
-pub fn bundled() -> Vec<Result<Plugin, String>> {
-    BUNDLES.iter().map(Plugin::load).collect()
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use text_editor_plugin::pack_folder;
+
     use super::*;
 
-    #[test]
-    fn each_bundled_plugin_loads() {
-        for plugin in bundled() {
-            assert!(plugin.is_ok(), "{plugin:?}");
-        }
+    /// The Rust plugin of this repository.
+    pub fn rust() -> Plugin {
+        Plugin::read(&pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap()
     }
 
     #[test]
     fn a_plugin_takes_the_files_that_it_names() {
-        let plugins: Vec<_> = bundled().into_iter().flatten().collect();
-        assert!(plugins[0].takes(Path::new("/a/main.rs")));
-        assert!(!plugins[0].takes(Path::new("/a/main.r")) && !plugins[0].takes(Path::new("rs")));
+        let plugin = rust();
+        assert!(plugin.takes(Path::new("/a/main.rs")));
+        assert!(!plugin.takes(Path::new("/a/main.r")) && !plugin.takes(Path::new("rs")));
     }
 }

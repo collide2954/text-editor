@@ -1,6 +1,7 @@
-use std::env;
-use std::io::{self, BufReader, ErrorKind, stdin, stdout};
+use std::io::{self, BufReader, stdin, stdout};
 use std::process::ExitCode;
+
+use text_editor_plugin::data_folder;
 
 fn main() -> ExitCode {
     match run() {
@@ -13,10 +14,5 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<()> {
-    // Tests keep their data away from that of the user.
-    let data = match env::var_os("TEXT_EDITOR_DATA") {
-        Some(folder) => folder.into(),
-        None => env::home_dir().ok_or(ErrorKind::NotFound)?.join(".local/share/text-editor"),
-    };
-    text_editor_host::serve(&data, &mut BufReader::new(stdin()), &mut stdout())
+    text_editor_host::serve(&data_folder()?, &mut BufReader::new(stdin()), &mut stdout())
 }

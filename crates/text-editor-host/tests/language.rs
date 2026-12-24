@@ -1,6 +1,8 @@
 //! What a real language server knows about a small project.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -50,6 +52,9 @@ impl Session {
             },
         );
         let mut session = Self { folder, connection, news, next: 1 };
+        for call in shared::bring(&shared::rust()) {
+            session.ask(call).unwrap();
+        }
         session.ask(Call::Open { path: session.path("src/main.rs") }).unwrap();
         Some(session)
     }
@@ -93,7 +98,10 @@ impl Session {
     }
 
     fn allow(&mut self) {
-        assert_eq!(self.ask(Call::Allow { plugin: "Rust".into() }), Ok(Answer::Done));
+        assert_eq!(
+            self.ask(Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }),
+            Ok(Answer::Done)
+        );
     }
 }
 

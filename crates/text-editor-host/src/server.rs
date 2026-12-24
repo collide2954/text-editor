@@ -34,7 +34,8 @@ const DROPPED: [i32; 3] = [-32800, -32801, -32802];
 /// What happens to a file with a language server.
 #[derive(Debug)]
 pub enum Job {
-    Open(FileId, PathBuf, Text),
+    /// The number counts the edits that the text has already.
+    Open(FileId, PathBuf, Text, u64),
     /// A file that is open with another server. This one knows only its text on the disk.
     OpenElsewhere(FileId, PathBuf, Text),
     Edit(FileId, Change),
@@ -344,15 +345,15 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn pass(&mut self, job: Job) -> io::Result<()> {
         match job {
-            Job::Open(id, path, text) => {
+            Job::Open(id, path, text, edits) => {
                 let uri = uri(&path);
                 let document = json!({
                     "uri": uri,
                     "languageId": self.language,
-                    "version": 0,
+                    "version": edits,
                     "text": text.to_string(),
                 });
-                self.files.insert(id, Open { uri, path, texts: vec![(0, text)] });
+                self.files.insert(id, Open { uri, path, texts: vec![(edits, text)] });
                 self.notify("textDocument/didOpen", json!({ "textDocument": document }))
             }
             Job::OpenElsewhere(id, path, text) => {
@@ -779,7 +780,7 @@ mod tests {
     }
 
     fn open(text: &str) -> Job {
-        Job::Open(ID, "/work/a b.rs".into(), Text::from(text))
+        Job::Open(ID, "/work/a b.rs".into(), Text::from(text), 0)
     }
 
     fn ready() -> Job {
@@ -830,6 +831,16 @@ mod tests {
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
         assert_eq!(events, [Event::Faults { file: ID, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn a_text_that_comes_late_goes_on_counting() {
+        let open = Job::Open(ID, "/work/a.rs".into(), Text::from("a"), 7);
+        let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+        let (messages, _) = talk(vec![ready(), open, Job::Edit(ID, change)]);
+        let versions = messages[2..].iter().map(|message| &message["params"]["textDocument"]);
+        let versions: Vec<_> = versions.map(|document| document["version"].as_u64()).collect();
+        assert_eq!(versions, [Some(7), Some(8)]);
     }
 
     #[test]
@@ -1105,7 +1116,7 @@ mod tests {
         let other = FileId(4);
         let (_, results) = consult("a", |ask| {
             vec![
-                Job::Open(other, "/work/b.rs".into(), Text::from("a")),
+                Job::Open(other, "/work/b.rs".into(), Text::from("a"), 0),
                 ask(Question::Rename(0, "b".into())),
                 ask(Question::Format),
                 Job::Edit(other, Change::default()),
@@ -1171,7 +1182,12 @@ mod tests {
         let (sender, replies) = channel();
         let program = program.to_str().unwrap().to_owned();
         let server = Server::start(program, "rust".into(), folder.path().into(), |_| {});
-        server.send(Job::Open(ID, "/work/a.rs".into(), Text::from("a\n".repeat(1 << 20).as_str())));
+        server.send(Job::Open(
+            ID,
+            "/work/a.rs".into(),
+            Text::from("a\n".repeat(1 << 20).as_str()),
+            0,
+        ));
         let is_ready = |result: &Result<_, _>| *result != Err(Problem::NoServer);
         let result = std::iter::from_fn(|| {
             server.send(Job::Ask(ID, Question::Format, Later::new(7, sender.clone())));

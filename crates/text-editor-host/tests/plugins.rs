@@ -1,0 +1,147 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod shared;
+
+use std::fs;
+use std::path::Path;
+
+use shared::{bring, rust, talk, variant, version};
+use text_editor_protocol::{Answer, Call, Event, FileId, FromHost, Kind, Problem, Reply, Span};
+use text_editor_text::{Change, Edit};
+
+const FILE: FileId = FileId(0);
+const PROGRAM: &str = "text-editor-server-that-is-not-there";
+const COMMENTS: &str = "(line_comment) @comment";
+const NUMBERS: &str = "(integer_literal) @number";
+
+fn open(folder: &Path, text: &str) -> Call {
+    let path = folder.join("a.rs");
+    fs::write(&path, text).unwrap();
+    Call::Open { path: path.to_str().unwrap().into() }
+}
+
+fn answers(said: &[FromHost]) -> Vec<&Result<Answer, Problem>> {
+    let replies = said.iter().filter_map(|message| match message {
+        FromHost::Reply(Reply { id: 1.., result }) => Some(result),
+        _ => None,
+    });
+    replies.collect()
+}
+
+/// The colors at the end, put together as the window does it, and the edits that they belong to.
+fn colors(said: &[FromHost]) -> (Vec<Vec<Span>>, u64) {
+    let mut all = Vec::new();
+    let mut newest = 0;
+    for message in said {
+        if let FromHost::Event(Event::Colors { edits, first, removed, lines, .. }) = message {
+            all.splice(*first..first + removed, lines.iter().cloned());
+            newest = *edits;
+        }
+    }
+    (all, newest)
+}
+
+fn questions(said: &[FromHost]) -> Vec<&str> {
+    let programs = said.iter().filter_map(|message| match message {
+        FromHost::Event(Event::Asks { program, .. }) => Some(program.as_str()),
+        _ => None,
+    });
+    programs.collect()
+}
+
+fn notices(said: &[FromHost]) -> Vec<&str> {
+    let notices = said.iter().filter_map(|message| match message {
+        FromHost::Event(Event::Notice(notice)) => Some(notice.as_str()),
+        _ => None,
+    });
+    notices.collect()
+}
+
+const fn span(start: u32, end: u32, kind: Kind) -> Span {
+    Span { start, end, kind }
+}
+
+#[test]
+fn a_host_keeps_the_packages_that_it_got() {
+    let data = tempfile::tempdir().unwrap();
+    let package = rust();
+    let [plugins, package_call] = bring(&package);
+    let said = talk(data.path(), vec![plugins.clone(), package_call]);
+    let lacking = |hashes: &[_]| Ok(Answer::Lacking(hashes.to_vec()));
+    assert_eq!(answers(&said), [&lacking(&[version(&package).sha256]), &Ok(Answer::Done)]);
+    let said = talk(data.path(), vec![plugins, open(data.path(), "// a")]);
+    assert_eq!(answers(&said)[0], &lacking(&[]));
+    assert_eq!(colors(&said).0, [[span(0, 4, Kind::Comment)]]);
+}
+
+#[test]
+fn a_file_gets_the_colors_of_a_plugin_that_comes_later() {
+    let data = tempfile::tempdir().unwrap();
+    let change = Change::new(vec![Edit::new(0..0, "1;\n")]).unwrap();
+    let mut calls = vec![open(data.path(), "// a"), Call::Edit { file: FILE, change }];
+    calls.extend(bring(&rust()));
+    let said = talk(data.path(), calls);
+    let expected = vec![vec![span(0, 1, Kind::Constant)], vec![span(0, 4, Kind::Comment)]];
+    assert_eq!(colors(&said), (expected, 1));
+    assert_eq!(questions(&said), ["rust-analyzer"]);
+}
+
+#[test]
+fn a_new_version_colors_the_open_files_again() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();
+    calls.push(open(data.path(), "// a\n1;"));
+    let old = talk(data.path(), calls.clone());
+    assert_eq!(colors(&old).0, [vec![span(0, 4, Kind::Comment)], vec![]]);
+    calls.extend(bring(&variant("1.0.1", PROGRAM, NUMBERS)));
+    let new = talk(data.path(), calls.clone());
+    assert_eq!(colors(&new).0, [vec![], vec![span(0, 1, Kind::Constant)]]);
+    calls.push(Call::Plugins { active: Vec::new() });
+    assert_eq!(colors(&talk(data.path(), calls)).0, [[]; 0]);
+}
+
+#[test]
+fn a_new_version_with_another_program_asks_again() {
+    let data = tempfile::tempdir().unwrap();
+    let allow = |program: &str| Call::Allow { plugin: "rust".into(), program: program.into() };
+    let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();
+    calls.extend([open(data.path(), "1;"), allow(PROGRAM)]);
+    calls.extend(bring(&variant("1.0.1", PROGRAM, NUMBERS)));
+    let said = talk(data.path(), calls.clone());
+    assert_eq!(questions(&said), [PROGRAM]);
+    calls.extend(bring(&variant("1.0.2", "sh", NUMBERS)));
+    calls.push(allow(PROGRAM));
+    let said = talk(data.path(), calls);
+    assert_eq!(questions(&said), ["sh"]);
+    assert_eq!(answers(&said).last(), Some(&&Err(Problem::UnknownPlugin)));
+}
+
+#[test]
+fn a_package_that_nobody_wants_is_not_used() {
+    let data = tempfile::tempdir().unwrap();
+    let [_, package] = bring(&rust());
+    let said = talk(data.path(), vec![package, open(data.path(), "// a")]);
+    assert_eq!(answers(&said)[0], &Ok(Answer::Done));
+    assert_eq!(colors(&said).0, [[]; 0]);
+}
+
+#[test]
+fn a_package_that_does_not_fit_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let mut wrong = version(&rust());
+    wrong.id = "other".into();
+    let mut damaged = version(&rust());
+    damaged.sha256 = text_editor_plugin::sha256(b"damaged");
+    for (version, bytes, reason) in
+        [(wrong, rust(), "its package has rust"), (damaged, b"damaged".to_vec(), "is damaged")]
+    {
+        let calls = vec![
+            Call::Plugins { active: vec![version] },
+            Call::Package { bytes },
+            open(data.path(), "// a"),
+        ];
+        let said = talk(data.path(), calls);
+        assert!(notices(&said)[0].contains(reason), "{said:?}");
+        assert_eq!(colors(&said).0, [[]; 0]);
+    }
+}
