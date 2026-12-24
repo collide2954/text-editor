@@ -25,6 +25,14 @@ fn bottom(session: &mut Session) -> String {
     session.editor.screen(9, 80).bottom
 }
 
+/// Presses keys, and draws the window before each one as the program does.
+fn press(session: &mut Session, keys: &str) {
+    for key in keys.split(' ') {
+        bottom(session);
+        session.press(key);
+    }
+}
+
 /// What the thread with the plugins has to do since the last time.
 fn jobs(session: &mut Session) -> Vec<PluginJob> {
     let effects = std::mem::take(&mut session.effects).into_iter();
@@ -48,14 +56,14 @@ fn install() -> PluginJob {
 fn a_file_offers_its_plugin_and_nothing_happens_before_a_yes() {
     let mut session = with(Vec::new());
     assert_eq!(bottom(&mut session), OFFER);
-    session.press("y n RET");
+    press(&mut session, "y n RET");
     assert_eq!((session.text().as_str(), jobs(&mut session)), ("yn\n", vec![]));
     assert_eq!(bottom(&mut session), OFFER);
-    session.press("C-c y");
+    press(&mut session, "C-c y");
     assert_eq!(jobs(&mut session), [install()]);
     assert_eq!(session.editor.message(), "Downloading the Rust plugin");
     session.open(FileId(1), "/b.rs", "");
-    session.press("C-c y");
+    press(&mut session, "C-c y");
     assert_eq!(session.editor.message(), "Nothing asks for an answer");
     assert_eq!(jobs(&mut session), []);
 }
@@ -63,10 +71,10 @@ fn a_file_offers_its_plugin_and_nothing_happens_before_a_yes() {
 #[test]
 fn a_no_to_an_offer_holds() {
     let mut session = with(Vec::new());
-    session.press("C-c n");
+    press(&mut session, "C-c n");
     let message = "The Rust plugin is not installed. install-plugin gets it later.";
     assert_eq!(session.editor.message(), message);
-    session.press("x");
+    press(&mut session, "x");
     session.open(FileId(1), "/b.rs", "");
     assert_eq!(bottom(&mut session), "");
     assert_eq!(jobs(&mut session), []);
@@ -85,8 +93,29 @@ fn questions_come_in_their_order() {
     let (plugin, name, program) = ("a".into(), "A".into(), "b".into());
     session.editor.hear(Event::Asks { plugin, name, program });
     assert_eq!(bottom(&mut session), OFFER);
-    session.press("C-c n x");
+    press(&mut session, "C-c n x");
     assert!(bottom(&mut session).starts_with("The A plugin wants to run b."));
+}
+
+fn asks(program: &str) -> Event {
+    Event::Asks { plugin: "a".into(), name: "A".into(), program: program.into() }
+}
+
+#[test]
+fn a_question_that_was_never_shown_gets_no_answer() {
+    let mut session = Session::with("");
+    session.editor.hear(asks("one"));
+    session.editor.hear(asks("two"));
+    press(&mut session, "C-c y");
+    hear(&mut session, PluginNews::Failed("something else".into()));
+    session.calls.clear();
+    press(&mut session, "C-c y");
+    assert_eq!(session.calls, []);
+    assert!(bottom(&mut session).starts_with("The A plugin wants to run two."));
+    hear(&mut session, PluginNews::Failed("something else".into()));
+    press(&mut session, "C-c y");
+    let allow = Call::Allow { plugin: "a".into(), program: "two".into() };
+    assert_eq!(session.calls[0].call, allow);
 }
 
 #[test]
@@ -130,28 +159,28 @@ fn what_another_window_has_installed_reaches_the_host() {
 #[test]
 fn a_new_plugin_reaches_the_host_at_once() {
     let mut session = with(Vec::new());
-    session.press("M-x");
+    press(&mut session, "M-x");
     session.write("install-pl");
-    session.press("RET");
+    press(&mut session, "RET");
     assert_eq!(session.editor.screen(9, 80).choices, [("rust".into(), ".rs".into())]);
     session.write("Rust");
-    session.press("RET");
+    press(&mut session, "RET");
     assert_eq!(jobs(&mut session), [install()]);
     let message = "installed".to_owned();
     hear(&mut session, PluginNews::Active { plugins: vec![rust("1.0.0")], message });
     assert_eq!(session.calls.last().unwrap().call, Call::Plugins { active: vec![rust("1.0.0")] });
     assert_eq!(bottom(&mut session), "installed");
-    session.press("x");
+    press(&mut session, "x");
     assert_eq!(bottom(&mut session), "");
 }
 
 #[test]
 fn a_failure_is_shown_and_the_next_file_asks_again() {
     let mut session = with(Vec::new());
-    session.press("C-c y");
+    press(&mut session, "C-c y");
     hear(&mut session, PluginNews::Failed("there is no connection to GitHub".into()));
     assert_eq!(bottom(&mut session), "there is no connection to GitHub");
-    session.press("x");
+    press(&mut session, "x");
     assert_eq!(bottom(&mut session), "");
     session.open(FileId(1), "/b.rs", "");
     assert_eq!(bottom(&mut session), OFFER);
@@ -160,20 +189,20 @@ fn a_failure_is_shown_and_the_next_file_asks_again() {
 #[test]
 fn a_plugin_goes_back_by_its_name() {
     let mut session = with(Vec::new());
-    session.press("C-c n M-x");
+    press(&mut session, "C-c n M-x");
     session.write("restore-plugin");
-    session.press("RET");
+    press(&mut session, "RET");
     assert_eq!(session.editor.message(), "No plugin is installed");
     let mut session = with(vec![rust("1.1.0")]);
-    session.press("M-x");
+    press(&mut session, "M-x");
     session.write("restore-plugin");
-    session.press("RET");
+    press(&mut session, "RET");
     assert_eq!(session.editor.screen(9, 80).choices, [("rust".into(), "1.1.0".into())]);
     session.write("other");
-    session.press("RET");
+    press(&mut session, "RET");
     assert_eq!(session.editor.message(), "No plugin matches other");
-    session.press("M-x");
+    press(&mut session, "M-x");
     session.write("restore-plugin");
-    session.press("RET r RET");
+    press(&mut session, "RET r RET");
     assert_eq!(jobs(&mut session), [PluginJob::Restore(rust("1.1.0"))]);
 }

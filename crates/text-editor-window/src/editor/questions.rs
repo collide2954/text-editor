@@ -12,8 +12,33 @@ impl Editor {
         }
     }
 
+    /// The question for the line at the bottom, unless something else has the line.
+    pub(super) fn shown_question(&mut self) -> Option<String> {
+        if self.prompt.is_some() || !self.pending.is_empty() || !self.message.is_empty() {
+            return None;
+        }
+        let question = self.asking.front()?;
+        self.seen = Some(question.clone());
+        Some(question.text())
+    }
+
+    /// Takes the question that the user has read. One that something else covered shows up now, and
+    /// waits for the next answer.
+    fn take_question(&mut self) -> Option<Question> {
+        if self.asking.is_empty() {
+            self.message = "Nothing asks for an answer".into();
+            return None;
+        }
+        self.message.clear();
+        if self.seen.take().as_ref() == self.asking.front() {
+            self.asking.pop_front()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
-        match self.asking.pop_front() {
+        match self.take_question() {
             Some(Question::Run { plugin, program, .. }) => {
                 vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)]
             }
@@ -22,22 +47,17 @@ impl Editor {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
                 vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))]
             }
-            None => self.has_no_question(),
+            None => Vec::new(),
         }
     }
 
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
-        let Some(question) = self.asking.pop_front() else { return self.has_no_question() };
+        let Some(question) = self.take_question() else { return Vec::new() };
         self.message = question.refusal();
         // The user asks for updates with a command, and can do it again.
         if !matches!(question, Question::Update { .. }) {
             self.refused.push(question);
         }
-        Vec::new()
-    }
-
-    fn has_no_question(&mut self) -> Vec<Effect> {
-        self.message = "Nothing asks for an answer".into();
         Vec::new()
     }
 }

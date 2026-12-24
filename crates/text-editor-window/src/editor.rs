@@ -145,6 +145,8 @@ pub struct Editor {
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
     asking: VecDeque<Question>,
+    /// The last question that was on the screen.
+    seen: Option<Question>,
     /// The questions with a no. They do not come again.
     refused: Vec<Question>,
     /// The active plugins, once they are known.
@@ -190,6 +192,7 @@ impl Default for Editor {
             back: Vec::new(),
             questions: VecDeque::new(),
             asking: VecDeque::new(),
+            seen: None,
             refused: Vec::new(),
             plugins: None,
             downloading: Vec::new(),
@@ -287,15 +290,15 @@ impl Editor {
             file.view.follow(&file.document);
         }
         let list = self.list_pane();
+        let question = self.shown_question();
         let file = self.file();
         let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
-            None if self.message.is_empty() && !self.asking.is_empty() => self.asking[0].text(),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
-                file.fault_here().unwrap_or_else(title)
+                question.or_else(|| file.fault_here()).unwrap_or_else(title)
             }
             None => self.message.clone(),
         };

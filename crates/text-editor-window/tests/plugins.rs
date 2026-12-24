@@ -15,8 +15,13 @@ fn editor(text: &str) -> Editor {
     editor
 }
 
+/// Presses keys, and draws the window before each one as the program does.
 fn press(editor: &mut Editor, keys: &str) -> Vec<Effect> {
-    keys.split(' ').flat_map(|key| editor.press(key.parse().unwrap())).collect()
+    let press = |key: &str| {
+        editor.screen(9, 40);
+        editor.press(key.parse().unwrap())
+    };
+    keys.split(' ').flat_map(press).collect()
 }
 
 fn span(start: u32, end: u32, kind: Kind) -> Span {
@@ -113,6 +118,7 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
         Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }
     );
     assert_eq!(press(&mut editor, "C-c y"), []);
+    press(&mut editor, "x");
     editor.hear(asks());
     assert_eq!(press(&mut editor, "C-c n"), []);
     assert_eq!(editor.message(), "The Rust plugin does not run rust-analyzer");
