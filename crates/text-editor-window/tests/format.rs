@@ -10,6 +10,8 @@ use text_editor_window::Effect;
 const FILE: FileId = FileId(0);
 const SAVE: Call = Call::Save { file: FILE, overwrite: false };
 
+type Lines = fn(usize) -> String;
+
 fn whole(old: &str, new: &str) -> Answer {
     Answer::Change(Change::new(vec![Edit::new(0..old.chars().count(), new)]).unwrap())
 }
@@ -215,17 +217,17 @@ fn a_usual_form_above_the_view_does_not_move_the_view() {
 
 #[test]
 fn the_cursor_keeps_its_place_in_a_long_file() {
-    let lines = |change: fn(usize) -> String| (0..2500).map(change).collect::<String>();
-    let cases: [(fn(usize) -> String, fn(usize) -> String); 3] = [
-        (
+    let lines = |change: Lines| (0..2500).map(change).collect::<String>();
+    let cases: [[Lines; 2]; 3] = [
+        [
             |line| if line % 2499 == 0 { "a=1;\n".into() } else { "same\n".into() },
             |line| if line % 2499 == 0 { "\na = 1;\n".into() } else { "same\n".into() },
-        ),
-        (|line| format!("a{line}=1;\n"), |line| format!("    a{line} = 1;\n")),
-        (|line| format!("a{line}='b'\n"), |line| format!("a{line}=\"b\"\n")),
+        ],
+        [|line| format!("a{line}=1;\n"), |line| format!("    a{line} = 1;\n")],
+        [|line| format!("a{line}='b'\n"), |line| format!("a{line}=\"b\"\n")],
     ];
-    for (old, new) in cases {
-        let (old, new) = (lines(old), lines(new));
+    for case in cases {
+        let [old, new] = case.map(lines);
         let mut session = Session::with(&old);
         for _ in 0..900 {
             session.press("down");

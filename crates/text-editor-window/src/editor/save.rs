@@ -23,7 +23,7 @@ impl Editor {
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
         let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
         let without_file = files.iter().find(|file| file.id().is_none());
-        let problem = without_file.map(|file| file.not_saved()).unwrap_or_default();
+        let problem = without_file.map_or_default(|file| file.not_saved());
         // The user is asked about the others one by one.
         let waiting = files.iter().filter(|file| !file.changed_on_disk);
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
