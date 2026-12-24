@@ -803,9 +803,11 @@ pub mod tests {
         [old, new]
     }
 
+    /// A file with an open terminal at rest, and just after the terminal closes.
     fn after_a_closing() -> [Screen; 2] {
         let [closed, open] = after_an_opening();
-        let old = Screen { rows: closed.rows[..3].to_vec(), above: Vec::new(), ..open };
+        let rows = closed.rows[..3].to_vec();
+        let old = Screen { rows, above: Vec::new(), moves: Moves::default(), ..open };
         let leaving = old.terminal.clone().map(Pane::Terminal);
         let moves = Moves { pane: Some(2), text: Some(2), ..Moves::default() };
         [old, Screen { leaving, moves, ..closed }]
