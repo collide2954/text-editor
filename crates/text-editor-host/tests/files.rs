@@ -1,0 +1,147 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use std::fs;
+use std::path::Path;
+
+use tempfile::TempDir;
+use text_editor_host::serve;
+use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request, VERSION, read, write};
+use text_editor_text::{Change, Edit};
+
+const HELLO: Call = Call::Hello { version: VERSION };
+
+fn ask(calls: Vec<Call>) -> Vec<Result<Answer, Problem>> {
+    let mut input = Vec::new();
+    for (id, call) in (0..).zip(calls) {
+        write(&mut input, &Request { id, call }).unwrap();
+    }
+    let mut output = Vec::new();
+    serve(&mut input.as_slice(), &mut output).unwrap();
+    let mut reader = output.as_slice();
+    let mut results = Vec::new();
+    while let Some(Reply { id, result }) = read(&mut reader).unwrap() {
+        assert_eq!(id, results.len() as u64);
+        results.push(result);
+    }
+    results
+}
+
+fn open(path: &Path) -> Call {
+    Call::Open { path: path.to_str().unwrap().to_owned() }
+}
+
+fn edit(range: std::ops::Range<usize>, text: &str) -> Call {
+    let change = Change::new(vec![Edit::new(range, text)]).unwrap();
+    Call::Edit { file: FileId(0), change }
+}
+
+const SAVE: Call = Call::Save { file: FileId(0), overwrite: false };
+
+#[test]
+fn a_file_opens_changes_and_saves() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("main.rs");
+    fs::write(&path, "fn main() {}\n").unwrap();
+    let results = ask(vec![HELLO, open(&path), edit(3..7, "start"), SAVE]);
+    assert_eq!(results[0], Ok(Answer::Hello { version: VERSION }));
+    assert!(matches!(&results[1], Ok(Answer::Opened { text, .. }) if text == "fn main() {}\n"));
+    assert_eq!(results[2..], [Ok(Answer::Done), Ok(Answer::Done)]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "fn start() {}\n");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn windows_line_ends_stay_on_disk_and_never_reach_the_window() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    let results = ask(vec![HELLO, open(&path), edit(3..3, "\n1.5"), SAVE]);
+    assert!(matches!(&results[1], Ok(Answer::Opened { text, .. }) if text == "one\ntwo\n"));
+    assert_eq!(fs::read(&path).unwrap(), b"one\r\n1.5\r\ntwo\r\n");
+}
+
+#[test]
+fn a_file_with_mixed_line_ends_is_saved_as_it_was() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one\r\ntwo\nthree\r").unwrap();
+    ask(vec![HELLO, open(&path), edit(0..0, "x"), SAVE]);
+    assert_eq!(fs::read(&path).unwrap(), b"xone\r\ntwo\nthree\r");
+}
+
+#[test]
+fn a_new_file_starts_empty_and_appears_at_the_save() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("new.txt");
+    let results = ask(vec![HELLO, open(&path)]);
+    assert!(matches!(&results[1], Ok(Answer::Opened { text, .. }) if text.is_empty()));
+    assert!(!path.exists());
+    ask(vec![HELLO, open(&path), edit(0..0, "hi\n"), SAVE]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "hi\n");
+}
+
+#[test]
+fn a_file_that_is_not_text_does_not_open() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.bin");
+    fs::write(&path, [0xff, 0xfe, 0]).unwrap();
+    assert_eq!(ask(vec![HELLO, open(&path)])[1], Err(Problem::NotText));
+}
+
+#[test]
+fn a_change_outside_the_text_is_refused() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "abc").unwrap();
+    let results = ask(vec![HELLO, open(&path), edit(2..9, "x"), SAVE]);
+    assert_eq!(results[2], Err(Problem::BadChange));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "abc");
+}
+
+#[test]
+fn a_window_of_another_version_is_told_so() {
+    let results = ask(vec![Call::Hello { version: VERSION + 1 }, SAVE]);
+    assert_eq!(results, [Err(Problem::Version { host: VERSION }), Err(Problem::NoHello)]);
+}
+
+#[test]
+fn a_closed_file_is_unknown() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    let results = ask(vec![HELLO, open(&path), Call::Close { file: FileId(0) }, SAVE]);
+    assert_eq!(results[3], Err(Problem::UnknownFile));
+}
+
+#[test]
+fn a_file_that_another_program_changed_is_not_overwritten() {
+    use text_editor_host::Files;
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "mine").unwrap();
+    let mut files = Files::default();
+    let Ok(Answer::Opened { file, .. }) = files.open(path.to_str().unwrap()) else {
+        panic!("the file did not open");
+    };
+    fs::write(&path, "theirs, and longer").unwrap();
+    assert_eq!(files.save(file, false), Err(Problem::ChangedOnDisk));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs, and longer");
+    assert_eq!(files.save(file, true), Ok(Answer::Done));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_rights_and_the_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("run.sh");
+    let link = folder.path().join("link.sh");
+    fs::write(&path, "a").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+    symlink(&path, &link).unwrap();
+    ask(vec![HELLO, open(&link), edit(0..1, "b"), SAVE]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o750);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+}

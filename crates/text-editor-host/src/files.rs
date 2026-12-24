@@ -1,0 +1,119 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use text_editor_protocol::{Answer, FileId, Problem};
+use text_editor_text::{Change, Text};
+
+type Result = std::result::Result<Answer, Problem>;
+
+/// What tells one state of a file on disk from the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Debug)]
+struct File {
+    path: PathBuf,
+    text: Text,
+    windows_line_ends: bool,
+    stamp: Option<Stamp>,
+}
+
+/// The open files of one window.
+#[derive(Debug, Default)]
+pub struct Files {
+    open: BTreeMap<FileId, File>,
+    next: u32,
+}
+
+impl Files {
+    pub fn open(&mut self, path: &str) -> Result {
+        let (path, stamp, bytes) = match fs::canonicalize(path) {
+            Ok(path) => {
+                let stamp = stamp(&path).map_err(system)?;
+                let bytes = fs::read(&path).map_err(system)?;
+                (path, stamp, bytes)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                (std::path::absolute(path).map_err(system)?, None, Vec::new())
+            }
+            Err(error) => return Err(system(error)),
+        };
+        let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
+        let windows_line_ends = has_only_windows_line_ends(&text);
+        let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };
+        let file = FileId(self.next);
+        self.next += 1;
+        let shown = path.to_string_lossy().into_owned();
+        let state = File { path, text: Text::from(text.as_str()), windows_line_ends, stamp };
+        self.open.insert(file, state);
+        Ok(Answer::Opened { file, path: shown, text })
+    }
+
+    pub fn edit(&mut self, file: FileId, change: &Change) -> Result {
+        change.apply(&mut self.file(file)?.text).map_err(|_| Problem::BadChange)?;
+        Ok(Answer::Done)
+    }
+
+    pub fn save(&mut self, file: FileId, overwrite: bool) -> Result {
+        let file = self.file(file)?;
+        if !overwrite && stamp(&file.path).map_err(system)? != file.stamp {
+            return Err(Problem::ChangedOnDisk);
+        }
+        let text = file.text.to_string();
+        let text = if file.windows_line_ends { text.replace('\n', "\r\n") } else { text };
+        write_whole(&file.path, text.as_bytes()).map_err(system)?;
+        file.stamp = stamp(&file.path).map_err(system)?;
+        Ok(Answer::Done)
+    }
+
+    pub fn close(&mut self, file: FileId) -> Result {
+        self.open.remove(&file).map(|_| Answer::Done).ok_or(Problem::UnknownFile)
+    }
+
+    fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
+        self.open.get_mut(&file).ok_or(Problem::UnknownFile)
+    }
+}
+
+fn has_only_windows_line_ends(text: &str) -> bool {
+    let pairs = text.matches("\r\n").count();
+    pairs > 0 && pairs == text.matches('\n').count() && pairs == text.matches('\r').count()
+}
+
+fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
+    match fs::metadata(path) {
+        Ok(data) => Ok(Some(Stamp { length: data.len(), modified: data.modified().ok() })),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes a new file beside the old one and puts it in its place, so a crash leaves one of the two.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut new = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        new.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut new = new.prefix(".text-editor-").tempfile_in(folder)?;
+    new.write_all(bytes)?;
+    if let Ok(old) = fs::metadata(path) {
+        new.as_file().set_permissions(old.permissions())?;
+    }
+    new.as_file().sync_all()?;
+    new.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "it is the function of a map_err")]
+fn system(error: io::Error) -> Problem {
+    Problem::System(error.to_string())
+}
