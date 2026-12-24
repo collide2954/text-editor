@@ -13,16 +13,17 @@ pub enum Question {
 }
 
 impl Question {
-    pub fn text(&self) -> String {
+    /// What the user reads, with the keys for a yes and a no.
+    pub fn text(&self, yes: &str, no: &str) -> String {
         match self {
-            Self::Run { name, program, .. } => format!(
-                "The {name} plugin wants to run {program}. C-c y allows it, C-c n does not."
-            ),
+            Self::Run { name, program, .. } => {
+                format!("The {name} plugin wants to run {program}. {yes} allows it, {no} does not.")
+            }
             Self::Install { name, .. } => format!(
-                "There is a plugin for {name}. C-c y downloads it from GitHub, C-c n does not."
+                "There is a plugin for {name}. {yes} downloads it from GitHub, {no} does not."
             ),
             Self::Update { release, name, old } => format!(
-                "The {name} plugin {} can replace {old}. C-c y downloads it, C-c n does not.",
+                "The {name} plugin {} can replace {old}. {yes} downloads it, {no} does not.",
                 release.version
             ),
         }

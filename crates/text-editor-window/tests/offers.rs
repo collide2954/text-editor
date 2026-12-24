@@ -3,7 +3,7 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion};
+use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, TerminalId};
 use text_editor_window::{Download, Effect, PluginJob, PluginNews};
 
 const OFFER: &str = "There is a plugin for Rust. C-c y downloads it from GitHub, C-c n does not.";
@@ -116,6 +116,20 @@ fn a_question_that_was_never_shown_gets_no_answer() {
     press(&mut session, "C-c y");
     let allow = Call::Allow { plugin: "a".into(), program: "two".into() };
     assert_eq!(session.calls[0].call, allow);
+}
+
+#[test]
+fn a_question_names_keys_that_work_in_the_terminal() {
+    let mut session = with(Vec::new());
+    press(&mut session, "C-x t");
+    session.answer(Ok(Answer::Terminal { terminal: TerminalId(0) }));
+    let expected = "There is a plugin for Rust. M-x answer-yes downloads it from GitHub, \
+                    M-x answer-no does not.";
+    assert_eq!(bottom(&mut session), expected);
+    press(&mut session, "M-x");
+    session.write("answer-yes");
+    press(&mut session, "RET");
+    assert_eq!(jobs(&mut session), [install()]);
 }
 
 #[test]

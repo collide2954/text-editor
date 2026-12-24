@@ -19,7 +19,11 @@ impl Editor {
         }
         let question = self.asking.front()?;
         self.seen = Some(question.clone());
-        Some(question.text())
+        // A program in the terminal gets the other keys.
+        let in_terminal = self.in_pane && !self.in_documentation();
+        let (yes, no) =
+            if in_terminal { ("M-x answer-yes", "M-x answer-no") } else { ("C-c y", "C-c n") };
+        Some(question.text(yes, no))
     }
 
     /// Takes the question that the user has read. One that something else covered shows up now, and
