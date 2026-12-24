@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
@@ -39,6 +40,9 @@ struct Painted {
     edits: u64,
     lines: Lines,
     is_new: bool,
+    /// How many lines at the start and at the end no edit has touched since the last colors.
+    above: usize,
+    below: usize,
 }
 
 struct Brush {
@@ -61,12 +65,44 @@ impl Brush {
         Ok(Self { parser, query, kinds })
     }
 
+    /// Colors a file again. Only the lines that changed go through the rules of the grammar.
     fn lines(&mut self, file: &mut Painted) -> Lines {
         let text = file.text.to_string();
-        file.tree = self.parser.parse(&text, file.tree.as_ref());
+        let count = text.split('\n').count();
+        let old = file.tree.take();
+        let tree = self.parser.parse(&text, old.as_ref());
+        let (mut above, mut below) = (0, 0);
+        if let (Some(old), Some(tree), false) = (&old, &tree, file.is_new) {
+            (above, below) = (file.above, file.below);
+            for range in old.changed_ranges(tree) {
+                above = above.min(range.start_point.row);
+                below = below.min((count - 1).saturating_sub(range.end_point.row));
+            }
+        }
+        (file.above, file.below) = (usize::MAX, usize::MAX);
+        file.tree = tree;
         let Some(tree) = &file.tree else { return Lines::new() };
+        if above.saturating_add(below) >= count.min(file.lines.len()) {
+            (above, below) = (0, 0);
+        }
+        let start = file.text.byte(file.text.line_start(above));
+        let end = match below {
+            0 => text.len(),
+            _ => file.text.byte(file.text.line_start(count - below)) - 1,
+        };
+        let middle = self.part(tree, &text, start..end);
+        let old = &file.lines;
+        [&old[..above], &middle, &old[old.len() - below..]].concat()
+    }
+
+    /// The colors of whole lines.
+    fn part(&self, tree: &Tree, text: &str, part: Range<usize>) -> Lines {
         let mut found = Vec::new();
         let mut cursor = QueryCursor::new();
+        // An empty range would mean the whole text.
+        if !part.is_empty() {
+            cursor.set_byte_range(part.clone());
+        }
         let mut captures = cursor.captures(&self.query, tree.root_node(), text.as_bytes());
         while let Some((matched, index)) = captures.next() {
             let capture = matched.captures()[*index];
@@ -77,12 +113,15 @@ impl Brush {
         }
         // The inner part wins over the part around it, and the later rule over the earlier one.
         found.sort_by_key(|(range, rule, _)| (range.start, Reverse(range.end), *rule));
-        let mut painted = vec![None; text.len()];
+        let mut painted = vec![None; part.len()];
         for (range, _, kind) in found {
-            painted[range].fill(Some(kind));
+            let (from, to) = (range.start.max(part.start), range.end.min(part.end));
+            if from < to {
+                painted[from - part.start..to - part.start].fill(Some(kind));
+            }
         }
         let mut start = 0;
-        let lines = text.split('\n').map(|line| {
+        let lines = text[part].split('\n').map(|line| {
             let spans = spans(line, &painted[start..start + line.len()]);
             start += line.len() + 1;
             spans
@@ -127,7 +166,10 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             let id = match job {
                 Job::Open(id, text) => {
                     let (tree, lines) = (None, Lines::new());
-                    files.insert(id, Painted { text, tree, edits: 0, lines, is_new: true });
+                    files.insert(
+                        id,
+                        Painted { text, tree, edits: 0, lines, is_new: true, above: 0, below: 0 },
+                    );
                     id
                 }
                 Job::Edit(id, change) => {
@@ -159,6 +201,12 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
 /// Applies a change to the text, and tells the old tree which parts moved.
 fn follow(file: &mut Painted, change: &Change) {
     file.edits += 1;
+    if let (Some(first), Some(last)) = (change.edits().first(), change.edits().last()) {
+        let end = file.text.place(file.text.len()).line;
+        let after = end.saturating_sub(file.text.place(last.range.end).line);
+        file.above = file.above.min(file.text.place(first.range.start).line);
+        file.below = file.below.min(after);
+    }
     if let Some(tree) = &mut file.tree {
         // From the end to the start, so that no edit moves the places of the next one.
         for edit in change.edits().iter().rev() {
@@ -201,5 +249,62 @@ fn difference(file: FileId, edits: u64, old: &Lines, new: &Lines, all: bool) -> 
         first,
         removed: old.len() - first - last,
         lines: new[first..new.len() - last].to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::plugin::bundled;
+
+    const PARTS: [&str; 13] = [
+        "",
+        "\n",
+        "\"",
+        "/*",
+        "*/",
+        "//",
+        "{",
+        "}",
+        "(",
+        "fn é() {}\n",
+        "let a = 1;\n",
+        "r#\"",
+        "x!",
+    ];
+    const START: &str =
+        "/// é\nfn a(b: u8) -> u8 {\n    let c = \"d\n e\"; // f\n    b + 1\n}\n\nstruct G;\n";
+
+    fn painted(text: Text) -> Painted {
+        let lines = Lines::new();
+        Painted { text, tree: None, edits: 0, lines, is_new: true, above: 0, below: 0 }
+    }
+
+    #[test]
+    fn colors_of_the_changed_lines_fit_those_of_the_rest() {
+        let grammar = bundled().into_iter().find_map(|plugin| plugin.unwrap().grammar).unwrap();
+        let brush = RefCell::new(Brush::new(&grammar).unwrap());
+        let edit = (any::<prop::sample::Index>(), 0..12_usize, prop::sample::select(&PARTS[..]));
+        let edits = prop::collection::vec((edit, any::<bool>()), 1..12);
+        proptest!(ProptestConfig::with_cases(150), |(edits in edits)| {
+            let brush = &mut *brush.borrow_mut();
+            let mut file = painted(Text::from(START.repeat(3).as_str()));
+            file.lines = brush.lines(&mut file);
+            file.is_new = false;
+            for ((at, length, part), paints) in edits {
+                let from = at.index(file.text.len() + 1);
+                let to = (from + length).min(file.text.len());
+                follow(&mut file, &Change::new(vec![Edit::new(from..to, part)]).unwrap());
+                if paints {
+                    file.lines = brush.lines(&mut file);
+                    let whole = brush.lines(&mut painted(file.text.clone()));
+                    prop_assert_eq!(&file.lines, &whole);
+                }
+            }
+        });
     }
 }
