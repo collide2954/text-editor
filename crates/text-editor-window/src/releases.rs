@@ -21,6 +21,31 @@ const VISIT: Duration = Duration::from_secs(120);
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Why GitHub did not give what was asked.
+struct Failure {
+    text: String,
+    /// The next question would fail as well.
+    is_general: bool,
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Self { text, is_general: false }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        failure.text
+    }
+}
+
 /// Where releases come from, and which addresses belong to it.
 #[derive(Clone, Copy, Debug)]
 pub struct Source<'a> {
@@ -123,11 +148,12 @@ impl<'a> Visit<'a> {
             else {
                 continue;
             };
-            let Ok(head) = Head::read(&self.text(&manifest)?) else { continue };
-            if head.id != id || head.version != version {
-                continue;
-            }
-            if let Some(misfit) = head.misfit() {
+            let misfit = match self.head(&manifest, id, &version) {
+                Ok(head) => head.misfit(),
+                Err(failure) if failure.is_general => return Err(failure.text),
+                Err(Failure { text, .. }) => Some(format!("{id} {version} is broken: {text}")),
+            };
+            if let Some(misfit) = misfit {
                 newest.misfit.get_or_insert(misfit);
                 continue;
             }
@@ -135,6 +161,19 @@ impl<'a> Visit<'a> {
             break;
         }
         Ok(newest)
+    }
+
+    fn head(
+        &self,
+        manifest: &Asset,
+        id: &str,
+        version: &Version,
+    ) -> std::result::Result<Head, Failure> {
+        let head = Head::read(&self.text(manifest)?)?;
+        if head.id != id || head.version != *version {
+            return Err("its plugin.toml has another plugin or version".into());
+        }
+        Ok(head)
     }
 
     /// Downloads a package and compares it with its checksums.
@@ -164,28 +203,28 @@ impl<'a> Visit<'a> {
         serde_json::from_slice(&bytes).map_err(|_| "GitHub sent a list that makes no sense".into())
     }
 
-    fn text(&self, asset: &Asset) -> Result<String> {
+    fn text(&self, asset: &Asset) -> std::result::Result<String, Failure> {
         let bytes = self.get(&asset.browser_download_url, LONGEST_TEXT)?;
-        String::from_utf8(bytes).map_err(|_| format!("{} is not text", asset.name))
+        String::from_utf8(bytes).map_err(|_| format!("{} is not text", asset.name).into())
     }
 
-    fn get(&self, address: &str, limit: usize) -> Result<Vec<u8>> {
+    fn get(&self, address: &str, limit: usize) -> std::result::Result<Vec<u8>, Failure> {
         let mut address = address.to_owned();
         for _ in 0..=REDIRECTS {
             let uri: Uri = address.parse().map_err(|_| "GitHub sent a broken address")?;
             if !(self.source.allows)(&uri) {
                 let host = uri.host().unwrap_or("nothing");
-                return Err(format!("the download leads to {host}, which is not GitHub"));
+                return Err(format!("the download leads to {host}, which is not GitHub").into());
             }
             let left = self.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(SLOW.into());
+                return Err(Failure { text: SLOW.into(), is_general: true });
             }
             let request = self.agent.get(uri).config().timeout_global(Some(left.min(REQUEST)));
-            let mut response = request.build().call().map_err(|error| explain(&error))?;
+            let mut response = request.build().call().map_err(|error| failure(&error))?;
             if !response.status().is_redirection() {
                 let body = response.body_mut().with_config().limit(limit as u64);
-                return body.read_to_vec().map_err(|error| explain(&error));
+                return body.read_to_vec().map_err(|error| failure(&error));
             }
             let next = response.headers().get("location").and_then(|next| next.to_str().ok());
             next.ok_or("GitHub sent a broken address")?.clone_into(&mut address);
@@ -195,6 +234,15 @@ impl<'a> Visit<'a> {
 }
 
 const SLOW: &str = "GitHub took too long";
+
+fn failure(error: &Error) -> Failure {
+    let is_own = match error {
+        Error::StatusCode(code) => (400..500).contains(code) && ![403, 429].contains(code),
+        Error::BodyExceedsLimit(_) => true,
+        _ => false,
+    };
+    Failure { text: explain(error), is_general: !is_own }
+}
 
 fn explain(error: &Error) -> String {
     match error {
@@ -352,6 +400,33 @@ pub mod tests {
         assert_eq!(version(&found), "1.10.0");
         assert!(found.misfit.unwrap().starts_with("a 2.0.0 needs a plugin interface that fits ^2"));
         assert_eq!(load(&server).unwrap().1, plugin("a", "1.10.0").1);
+    }
+
+    #[test]
+    fn a_broken_release_does_not_hide_the_one_before() {
+        let mut server = Server::start();
+        server.release("a", "1.0.0", "1");
+        server.release("a", "1.1.0", "1");
+        let manifest = "/a-v1.1.0/plugin.toml";
+        for (answer, body, reason) in [
+            ("200 OK", &b"\xff"[..], "plugin.toml is not text"),
+            ("200 OK", b"id = 1", "invalid type"),
+            ("200 OK", &vec![b' '; LONGEST_TEXT + 1], "more than a plugin can have"),
+            ("404 No", b"", "the error 404"),
+        ] {
+            server.answer(manifest, answer, body);
+            let newest = newest(&server);
+            assert_eq!(version(&newest), "1.0.0");
+            let misfit = newest.misfit.unwrap();
+            assert!(misfit.starts_with("a 1.1.0 is broken: "), "{misfit}");
+            assert!(misfit.contains(reason), "{misfit}");
+        }
+        for answer in ["403 Forbidden", "500 Error"] {
+            server.answer(manifest, answer, b"");
+            let mut visit = Visit::new(server.source());
+            visit.list().unwrap();
+            assert!(visit.newest("a").is_err(), "{answer}");
+        }
     }
 
     #[test]
