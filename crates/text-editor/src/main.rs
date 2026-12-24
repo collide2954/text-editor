@@ -186,6 +186,10 @@ impl App {
     fn perform(&self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::Send(request) => {
+                #[cfg(feature = "speed")]
+                if let Some(reply) = speed::answer(&request, &self.editor) {
+                    return Task::done(Message::News(News::Reply(reply)));
+                }
                 self.connection.send(request);
                 Task::none()
             }

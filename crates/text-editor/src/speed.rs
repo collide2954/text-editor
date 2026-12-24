@@ -1,4 +1,5 @@
-//! Measures the time from a key to a finished frame in the real window with a real host.
+//! Measures the time from a key to a finished frame in the real window with a real host. The names
+//! that can go on are made up, so that no language server is needed.
 
 mod timed;
 
@@ -8,18 +9,23 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::{Element, Size, Subscription, Task, Theme};
-use text_editor_window::Key;
+use text_editor_protocol::{Answer, Call, Entry, Reply, Request};
+use text_editor_window::{Editor, Key};
 
 use crate::options::Options;
 use crate::page::{FONT, Input};
 use crate::{App, FONTS, Message};
-use timed::{Timed, clock};
+use timed::{Kind, Timed, clock};
 
 /// The limit at the 99th percentile, in milliseconds.
 const LIMIT: f64 = 8.0;
 const KEYS: u64 = 300;
 const SCROLLS: u64 = 200;
 const TEXT: &str = "let value = first.checked_add(second);\n";
+const KEYS_IN_LIST: u64 = 300;
+const NAME: &str = "checked_add";
+const ENTRIES: usize = 200;
+const KEYS_IN_GLIDE: u64 = 200;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -27,6 +33,11 @@ enum Step {
     Start,
     Type(char),
     Scroll,
+    /// Types a letter, which counts if a list is open.
+    TypeInList(char),
+    /// Starts a glide. The next letter comes before its end.
+    Glide(isize),
+    TypeInGlide(char),
     End,
 }
 
@@ -53,9 +64,39 @@ pub fn run(options: Options) -> ExitCode {
     }
     let clock = clock();
     println!("{}", clock.card);
-    let keys = line("key", &clock.keys);
-    line("scroll", &clock.scrolls);
-    if keys <= LIMIT { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let line = |name, kind| {
+        let times = clock.times.iter().filter(|(other, _)| *other == kind);
+        line(name, &times.map(|(_, time)| *time).collect::<Vec<_>>())
+    };
+    line("scroll", Kind::Scroll);
+    let keys = [
+        line("key", Kind::Key),
+        line("key in a list", Kind::KeyInList),
+        line("key in a glide", Kind::KeyInGlide),
+    ];
+    if keys.iter().all(|most| *most <= LIMIT) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Makes up names for the letters before the cursor. Each letter of [`NAME`] leaves fewer of them.
+pub fn answer(request: &Request, editor: &Editor) -> Option<Reply> {
+    let Call::Complete { position, .. } = request.call else { return None };
+    let text = editor.document().text();
+    let line = text.slice(text.line_start(text.place(position).line)..position);
+    let is_part = |letter: &char| letter.is_alphanumeric() || *letter == '_';
+    let start = position - line.chars().rev().take_while(is_part).count();
+    let entry = |number| {
+        let label = format!("{}{number}", &NAME[..=number % NAME.len()]);
+        Entry {
+            detail: "fn(self, usize) -> Option<usize>".into(),
+            filter: label.clone(),
+            range: start..position,
+            text: label.clone(),
+            stops: Vec::new(),
+            label,
+        }
+    };
+    let entries = (0..ENTRIES).map(entry).collect();
+    Some(Reply { id: request.id, result: Ok(Answer::Entries { list: request.id, entries }) })
 }
 
 /// Prints the times of one kind and returns the 99th percentile.
@@ -88,6 +129,14 @@ fn steps() -> UnboundedReceiver<Event> {
         for _ in 0..SCROLLS {
             step(16, Step::Scroll);
         }
+        thread::sleep(Duration::from_millis(500));
+        for (n, character) in (0..KEYS_IN_LIST).zip(format!(".{NAME};\n").chars().cycle()) {
+            step(23 + n * 17 % 47, Step::TypeInList(character));
+        }
+        for (n, character) in (0..KEYS_IN_GLIDE).zip(TEXT.chars().cycle()) {
+            step(200, Step::Glide(if n % 2 == 0 { 20 } else { -20 }));
+            step(16 + n * 17 % 47, Step::TypeInGlide(character));
+        }
         step(500, Step::End);
     });
     receiver
@@ -98,6 +147,7 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
         Event::App(message) => return app.update(message).map(Event::App),
         Event::Step(Step::End, _) => return iced::exit(),
         Event::Step(Step::Start, _) => {
+            app.editor.set_motion(true);
             if app.editor.prompt().is_some() {
                 let _ = app.update(Message::Input(Input::Key(Key::character('n'))));
             }
@@ -110,18 +160,33 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
             return Task::none();
         }
         Event::Step(Step::Type(character), start) => {
-            clock().waiting.push((true, start));
-            match character {
-                '\n' => Input::Key("RET".parse().unwrap_or(Key::character(' '))),
-                _ => Input::Key(Key::character(character)),
+            clock().waiting.push((Kind::Key, start));
+            typed(character)
+        }
+        Event::Step(Step::TypeInList(character), start) => {
+            if app.screen.list.is_some() {
+                clock().waiting.push((Kind::KeyInList, start));
             }
+            typed(character)
+        }
+        Event::Step(Step::Glide(lines), _) => Input::Wheel(lines),
+        Event::Step(Step::TypeInGlide(character), start) => {
+            clock().waiting.push((Kind::KeyInGlide, start));
+            typed(character)
         }
         Event::Step(Step::Scroll, start) => {
-            clock().waiting.push((false, start));
+            clock().waiting.push((Kind::Scroll, start));
             Input::Wheel(3)
         }
     };
     app.update(Message::Input(input)).map(Event::App)
+}
+
+fn typed(character: char) -> Input {
+    match character {
+        '\n' => Input::Key("RET".parse().unwrap_or(Key::character(' '))),
+        _ => Input::Key(Key::character(character)),
+    }
 }
 
 fn view(app: &App) -> Element<'_, Event, Theme, Timed> {

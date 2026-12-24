@@ -12,11 +12,12 @@ workspace = true
 
 [features]
 # Turns the program into a test of the time from a key to a finished frame.
-speed = ["dep:iced_wgpu"]
+speed = ["dep:iced_wgpu", "dep:text-editor-protocol"]
 
 [dependencies]
 iced.workspace = true
 iced_wgpu = { workspace = true, optional = true }
+text-editor-protocol = { workspace = true, optional = true }
 text-editor-window.workspace = true
 
 [target.'cfg(windows)'.dependencies]
