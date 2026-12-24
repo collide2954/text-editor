@@ -87,13 +87,15 @@ impl Grays {
     }
 }
 
+/// The grays are those of libadwaita 1.10: the view, its text, dim text, a line under the pointer,
+/// a selected item and the sidebar, each mixed with the page. The colors of code are not from there.
 pub const DARK: Grays = Grays {
-    page: color!(0x1e_1e_1e),
-    text: color!(0xde_de_de),
-    quiet: color!(0x7c_7c_7c),
-    line: color!(0x28_28_28),
-    selection: color!(0x4a_4a_4a),
-    bar: color!(0x33_33_33),
+    page: color!(0x1d_1d_20),
+    text: color!(0xff_ff_ff),
+    quiet: color!(0x99_99_9b),
+    line: color!(0x26_26_29),
+    selection: color!(0x48_48_4a),
+    bar: color!(0x2e_2e_32),
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
     keyword: color!(0xff_a3_48),
@@ -106,11 +108,11 @@ pub const DARK: Grays = Grays {
 
 pub const LIGHT: Grays = Grays {
     page: color!(0xff_ff_ff),
-    text: color!(0x1e_1e_1e),
-    quiet: color!(0x75_75_75),
-    line: color!(0xf3_f3_f3),
-    selection: color!(0xcc_cc_cc),
-    bar: color!(0xe4_e4_e4),
+    text: color!(0x33_33_38),
+    quiet: color!(0x8f_8f_91),
+    line: color!(0xf7_f7_f7),
+    selection: color!(0xd8_d8_d9),
+    bar: color!(0xeb_eb_ed),
     error: color!(0xc0_1c_28),
     warning: color!(0x9c_6e_03),
     keyword: color!(0xa8_3c_00),
