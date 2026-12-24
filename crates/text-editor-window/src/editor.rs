@@ -695,6 +695,8 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownFile => "The host does not know this file".into(),
         Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
+        Problem::NoServer => "No language server is ready for this file".into(),
+        Problem::Outdated => "The text changed in the meantime".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),
         Problem::BadChange => "The host refused a change. Save under a new name".into(),
         Problem::ChangedOnDisk => "The file changed on disk".into(),

@@ -122,6 +122,12 @@ impl Host {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
                 return Ok(None);
             }
+            Call::Complete { .. }
+            | Call::Import { .. }
+            | Call::Define { .. }
+            | Call::Describe { .. }
+            | Call::Rename { .. }
+            | Call::Format { .. } => return Err(Problem::NoServer),
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

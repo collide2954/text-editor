@@ -3,12 +3,13 @@
 //! A message is its length as four bytes, lowest first, and then its fields in the postcard format.
 
 use std::io::{self, ErrorKind, Read, Write};
+use std::ops::Range;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -72,6 +73,37 @@ pub enum Call {
         rows: u16,
         cells: u16,
     },
+    /// Asks how the name before a position can go on.
+    Complete {
+        file: FileId,
+        position: usize,
+    },
+    /// Asks for the changes that an entry of a list needs elsewhere in the file, such as an import.
+    /// The window sends this before the edit that puts the entry into the text.
+    Import {
+        file: FileId,
+        list: u64,
+        entry: usize,
+    },
+    /// Asks where the name at a position is defined.
+    Define {
+        file: FileId,
+        position: usize,
+    },
+    /// Asks what the name at a position is.
+    Describe {
+        file: FileId,
+        position: usize,
+    },
+    Rename {
+        file: FileId,
+        position: usize,
+        name: String,
+    },
+    /// Asks for the changes that put a file into its usual form.
+    Format {
+        file: FileId,
+    },
 }
 
 /// All that the host sends. `Reply` stays the first entry, so that any two versions can compare.
@@ -113,6 +145,38 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+/// One way to go on with a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub label: String,
+    /// The type or the module, for the eye only.
+    pub detail: String,
+    /// What the typed letters are compared with.
+    pub filter: String,
+    /// The part of the text that the entry replaces.
+    pub range: Range<usize>,
+    pub text: String,
+    /// The places in the new text that the user fills in, in their order, from its start. The last
+    /// one is where the cursor ends.
+    pub stops: Vec<Range<usize>>,
+}
+
+/// A position in a file, which can be one that is not open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spot {
+    /// The path as `Opened` gives it.
+    pub path: String,
+    pub position: usize,
+}
+
+/// A change of a file, which can be one that is not open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// The path as `Opened` gives it.
+    pub path: String,
+    pub change: Change,
 }
 
 /// What a terminal shows.
@@ -184,22 +248,52 @@ pub struct Reply {
     pub result: Result<Answer, Problem>,
 }
 
+/// Positions in an answer belong to the text at the time of the call. In a file that is not open they
+/// belong to the text on the disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
-    Hello { version: u32 },
-    Opened { file: FileId, path: String, text: String },
-    Committed { summary: String },
-    Terminal { terminal: TerminalId },
+    Hello {
+        version: u32,
+    },
+    Opened {
+        file: FileId,
+        path: String,
+        text: String,
+    },
+    Committed {
+        summary: String,
+    },
+    Terminal {
+        terminal: TerminalId,
+    },
+    Entries {
+        list: u64,
+        entries: Vec<Entry>,
+    },
+    Spots(Vec<Spot>),
+    /// The line with the name and its type, and the full documentation.
+    Description {
+        title: String,
+        text: String,
+    },
+    Change(Change),
+    Changes(Vec<FileChange>),
     Done,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
-    Version { host: u32 },
+    Version {
+        host: u32,
+    },
     NoHello,
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
+    /// No language server runs for the file, or it is not ready yet.
+    NoServer,
+    /// The text changed before the language server had an answer.
+    Outdated,
     NotText,
     BadChange,
     ChangedOnDisk,
