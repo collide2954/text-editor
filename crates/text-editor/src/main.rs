@@ -6,13 +6,16 @@ mod options;
 mod page;
 #[cfg(test)]
 mod slice;
+#[cfg(feature = "speed")]
+mod speed;
 
 use std::env;
 use std::process::ExitCode;
 
+use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
 use iced::theme::Mode;
-use iced::{Element, Subscription, Task, Theme, clipboard, system, theme, window};
+use iced::{Element, Font, Subscription, Task, Theme, clipboard, system, theme, window};
 use text_editor_window::{Command, Connection, Editor, Effect, News, Screen};
 
 use options::{Options, USAGE};
@@ -31,14 +34,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "speed")]
+    return speed::run(options);
+    #[cfg(not(feature = "speed"))]
+    start(options)
+}
+
+#[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own start"))]
+fn start(options: Options) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings { exit_on_close_request: false, ..window::Settings::default() };
-    let application = iced::application(move || App::new(&options), App::update, App::view)
-        .settings(settings)
-        .window(window)
-        .title(App::title)
-        .subscription(App::subscription)
-        .style(App::style);
+    let application =
+        iced::application(move || App::new(&options), App::update, App::view::<iced::Renderer>)
+            .settings(settings)
+            .window(window)
+            .title(App::title)
+            .subscription(App::subscription)
+            .style(App::style);
     match FONTS.into_iter().fold(application, iced::Application::font).run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -146,7 +158,10 @@ impl App {
         }))
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    fn view<Renderer>(&self) -> Element<'_, Message, Theme, Renderer>
+    where
+        Renderer: text::Renderer<Font = Font> + 'static,
+    {
         Element::from(Page::new(&self.screen, self.grays)).map(Message::Input)
     }
 }

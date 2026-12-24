@@ -102,11 +102,16 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
              && git config commit.gpgsign false && git add -A && git commit -qm Start"
         ),
     );
+    let data = shell(&distribution, &format!("rm -rf {PROJECT}-data && echo ~/{PROJECT}-data"));
     let file = format!("{PROJECT}/src/main.rs");
     let options = Options { wsl: Some(distribution.clone()), host: Some(host.into()), path: None };
     let (sender, news) = channel();
     let connection = Connection::start(
-        move || options.host_command(),
+        move || {
+            let mut command = options.host_command()?;
+            command.env("TEXT_EDITOR_DATA", data).env("WSLENV", "TEXT_EDITOR_DATA");
+            Ok(command)
+        },
         move |news| {
             let _ = sender.send(news);
         },
@@ -121,9 +126,8 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
         let mut parts = screen.rows[0].parts.iter();
         parts.any(|part| part.text == "fn" && part.kind == Some(Kind::Keyword))
     });
-    if session.editor.prompt().is_some() {
-        session.press("y");
-    }
+    session.wait("question", |screen| screen.bottom_cursor.is_some());
+    session.press("y");
 
     session.press("C-e RET");
     session.write("    let a: u8 = \"one\";");

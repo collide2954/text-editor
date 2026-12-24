@@ -1,11 +1,11 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{Quad, Style};
-use iced::advanced::text::{self, Paragraph as _, Renderer as _};
+use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{Tree, tree};
-use iced::advanced::{Clipboard, Renderer as _, Shell, Text, Widget, mouse};
+use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
 use iced::{
-    Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, color,
-    keyboard, window,
+    Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color, keyboard,
+    window,
 };
 use text_editor_window::{Hue, Key, Kind, Screen, TerminalPane};
 
@@ -197,7 +197,7 @@ fn words(content: String) -> Text<String, Font> {
     }
 }
 
-impl Widget<Input, Theme, Renderer> for Page<'_> {
+impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for Page<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -214,7 +214,7 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
         let state = tree.state.downcast_mut::<State>();
         if state.advance == 0.0 {
             let ruler = words("0".repeat(100));
-            let ruler = <Renderer as text::Renderer>::Paragraph::with_text(ruler.as_ref());
+            let ruler = Renderer::Paragraph::with_text(ruler.as_ref());
             state.advance = ruler.min_width() / 100.0;
         }
         layout::Node::new(limits.max())
@@ -420,7 +420,11 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
         });
     }
 }
-impl<'a> From<Page<'a>> for Element<'a, Input> {
+
+impl<'a, Renderer> From<Page<'a>> for Element<'a, Input, Theme, Renderer>
+where
+    Renderer: text::Renderer<Font = Font> + 'a,
+{
     fn from(page: Page<'a>) -> Self {
         Self::new(page)
     }
