@@ -36,6 +36,9 @@ pub struct Clock {
     /// The start of each key or scroll.
     pub waiting: Vec<(Kind, Instant)>,
     pub times: Vec<(Kind, Duration)>,
+    pub is_open: bool,
+    /// The start of the last scroll, if it moved the text.
+    pub glide: Option<Instant>,
 }
 
 static CLOCK: LazyLock<Mutex<Clock>> = LazyLock::new(Mutex::default);

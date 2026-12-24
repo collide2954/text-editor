@@ -5,7 +5,7 @@ use text_editor_window::{Screen, rest};
 
 use crate::page::float;
 
-const GLIDE: Duration = Duration::from_millis(120);
+pub const GLIDE: Duration = Duration::from_millis(120);
 const FADE: Duration = Duration::from_millis(80);
 /// The time between two frames while something moves. Most of it is free for the keys.
 ///
