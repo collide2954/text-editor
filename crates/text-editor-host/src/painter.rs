@@ -70,7 +70,11 @@ impl Brush {
         let text = file.text.to_string();
         let count = text.split('\n').count();
         let old = file.tree.take();
-        let tree = self.parser.parse(&text, old.as_ref());
+        let mut tree = self.parser.parse(&text, old.as_ref());
+        // Around an error, a tree that grew from an old one can differ from a new one.
+        if old.is_some() && tree.as_ref().is_some_and(|tree| tree.root_node().has_error()) {
+            tree = self.parser.parse(&text, None);
+        }
         let (mut above, mut below) = (0, 0);
         if let (Some(old), Some(tree), false) = (&old, &tree, file.is_new) {
             (above, below) = (file.above, file.below);
