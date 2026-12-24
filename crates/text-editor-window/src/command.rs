@@ -77,6 +77,11 @@ commands! {
 }
 
 impl Command {
+    /// Whether the command goes to a far place in the text.
+    pub const fn is_scroll(self) -> bool {
+        matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
+    }
+
     pub const fn is_deletion(self) -> bool {
         matches!(
             self,

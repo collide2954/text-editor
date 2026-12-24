@@ -2,7 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
+mod animations;
 mod keyboard;
+mod motion;
 mod options;
 mod page;
 #[cfg(test)]
@@ -90,6 +92,8 @@ enum Message {
     Rested(Here),
     Pasted(Option<String>),
     Mode(Mode),
+    /// Whether the system setting allows animations.
+    Animations(bool),
     CloseRequested,
 }
 
@@ -119,6 +123,10 @@ impl App {
             let _ = sender.unbounded_send(news);
         });
         let (sender, alarms) = unbounded();
+        let animations = sender.clone();
+        animations::watch(move |is_on| {
+            let _ = animations.unbounded_send(Message::Animations(is_on));
+        });
         let mut app = Self {
             editor: Editor::default(),
             connection,
@@ -188,6 +196,7 @@ impl App {
             Message::Mode(mode) => {
                 self.grays = if mode == Mode::Light { LIGHT } else { DARK };
             }
+            Message::Animations(is_on) => self.editor.set_motion(is_on),
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
         }
         let task = self.perform(effects);
@@ -205,6 +214,10 @@ impl App {
     fn perform(&self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::Send(request) => {
+                #[cfg(feature = "speed")]
+                if let Some(reply) = speed::answer(&request, &self.editor) {
+                    return Task::done(Message::News(News::Reply(reply)));
+                }
                 self.connection.send(request);
                 Task::none()
             }

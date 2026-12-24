@@ -36,6 +36,9 @@ text-editor --wsl Fedora --host text-editor-host-linux project/src/main.rs
 
 A save puts the file into the usual form of its language first. `--no-format` turns that off.
 
+Scrolls, panes and lists move for about a tenth of a second, and not at all when the "Animation
+effects" of Windows are off.
+
 ## Keys
 
 The keys are those of Emacs, and `M-x` lists every command. These are new:

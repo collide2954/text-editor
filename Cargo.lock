@@ -3802,9 +3802,12 @@ dependencies = [
  "iced",
  "iced_test",
  "iced_wgpu",
+ "proptest",
  "tempfile",
  "text-editor-plugin",
+ "text-editor-protocol",
  "text-editor-window",
+ "windows 0.62.2",
 ]
 
 [[package]]

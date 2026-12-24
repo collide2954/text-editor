@@ -17,15 +17,28 @@ use iced_wgpu::primitive::{self, Pipeline, Primitive};
 type Inner = iced::Renderer;
 type InnerScreen = <Inner as compositor::Default>::Compositor;
 
+/// What the user does while the clock runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Key,
+    Scroll,
+    /// A key while a list of names is open.
+    KeyInList,
+    /// A key while the text glides.
+    KeyInGlide,
+}
+
 /// The times so far, and what waits for the next frame.
 #[derive(Default)]
 pub struct Clock {
     /// The graphics card and its interface.
     pub card: String,
-    /// The start of each key or scroll, and whether it was a key.
-    pub waiting: Vec<(bool, Instant)>,
-    pub keys: Vec<Duration>,
-    pub scrolls: Vec<Duration>,
+    /// The start of each key or scroll.
+    pub waiting: Vec<(Kind, Instant)>,
+    pub times: Vec<(Kind, Duration)>,
+    pub is_open: bool,
+    /// The start of the last scroll, if it moved the text.
+    pub glide: Option<Instant>,
 }
 
 static CLOCK: LazyLock<Mutex<Clock>> = LazyLock::new(Mutex::default);
@@ -143,10 +156,8 @@ impl Compositor for Screen {
             let _ = card.poll(wgpu::PollType::wait_indefinitely());
         }
         let clock = &mut *clock();
-        for (is_key, start) in clock.waiting.drain(..) {
-            let times = if is_key { &mut clock.keys } else { &mut clock.scrolls };
-            times.push(start.elapsed());
-        }
+        let done = clock.waiting.drain(..).map(|(kind, start)| (kind, start.elapsed()));
+        clock.times.extend(done);
         Ok(())
     }
 

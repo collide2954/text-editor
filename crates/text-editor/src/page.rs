@@ -4,14 +4,15 @@ use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
 use iced::{
-    Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color, keyboard,
-    window,
+    Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color,
+    keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Hue, Key, Kind, ListPane, Screen, TerminalPane, cells,
+    DocumentationPane, Hue, Key, Kind, ListPane, Pane, Row, Screen, TerminalPane, cells, rest,
 };
 
 use crate::keyboard::keys;
+use crate::motion::{FRAME, Motion};
 
 pub const FONT: Font = Font::with_name("Adwaita Mono");
 
@@ -151,11 +152,42 @@ pub enum Input {
 pub struct Page<'a> {
     screen: &'a Screen,
     grays: Grays,
+    /// A moment in the middle of a movement, for a picture.
+    #[cfg(test)]
+    moment: Option<Motion>,
 }
 
 impl<'a> Page<'a> {
     pub const fn new(screen: &'a Screen, grays: Grays) -> Self {
-        Self { screen, grays }
+        Self {
+            screen,
+            grays,
+            #[cfg(test)]
+            moment: None,
+        }
+    }
+
+    fn documentation(&self) -> Option<&'a DocumentationPane> {
+        let leaving = match &self.screen.leaving {
+            Some(Pane::Documentation(pane)) => Some(pane),
+            _ => None,
+        };
+        self.screen.documentation.as_ref().or(leaving)
+    }
+
+    fn terminal(&self) -> Option<&'a TerminalPane> {
+        let leaving = match &self.screen.leaving {
+            Some(Pane::Terminal(pane)) => Some(pane),
+            _ => None,
+        };
+        self.screen.terminal.as_ref().or(leaving)
+    }
+
+    /// The height of an open pane with its bar, also while the pane slides away.
+    fn open_height(&self) -> f32 {
+        let height = self.documentation().map(|pane| pane.height);
+        let height = height.or(self.terminal().map(|pane| pane.height));
+        height.map_or(0.0, |rows| float(rows) * LINE + BAR)
     }
 
     /// The height of the pane below the file with its bar, and whether the keys go there.
@@ -174,6 +206,7 @@ struct State {
     is_down: bool,
     shift: bool,
     wheel: f32,
+    motion: Motion,
 }
 
 impl State {
@@ -188,7 +221,7 @@ fn gutter(advance: f32) -> f32 {
     EDGE + float(GUTTER_CELLS + 1) * advance
 }
 
-fn float(count: usize) -> f32 {
+pub fn float(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
@@ -248,7 +281,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
         match event {
-            Event::Window(window::Event::RedrawRequested(_)) => {
+            Event::Window(window::Event::RedrawRequested(now)) => {
                 let rows = whole((bounds.height - 2.0 * BAR) / LINE).max(1);
                 let cells =
                     whole((bounds.width - gutter(state.advance) - EDGE) / state.advance).max(1);
@@ -256,6 +289,9 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                     state.size = (rows, cells);
                     let width = whole((bounds.width - 2.0 * EDGE) / state.advance).max(1);
                     shell.publish(Input::Size { rows, cells, width });
+                }
+                if state.motion.follow(self.screen, rows, *now) {
+                    shell.request_redraw_at(*now + FRAME);
                 }
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -330,15 +366,27 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         _: mouse::Cursor,
         _: &Rectangle,
     ) {
-        let advance = tree.state.downcast_ref::<State>().advance;
-        let mut brush = Brush { renderer, bounds: layout.bounds(), advance };
-        let (height, _) = self.pane();
-        let bar = brush.bounds.height - 2.0 * BAR - height;
-        self.draw_rows(&mut brush, bar);
-        self.draw_list(&mut brush);
+        let State { advance, size: (rows, _), motion, .. } = tree.state.downcast_ref::<State>();
+        #[cfg(test)]
+        let motion = self.moment.as_ref().unwrap_or(motion);
+        let bounds = layout.bounds();
+        let mut brush = Brush { renderer, bounds, advance: *advance, alpha: 1.0 };
+        let height = self.open_height();
+        let hidden = height * (1.0 - motion.pane());
+        let bar = brush.bounds.height - 2.0 * BAR - (height - hidden);
+        if motion.moves_text() {
+            // The end of the rows moves with the pane, from one place at rest to the other.
+            let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
+            let end = (float(*rows) - taken) * LINE;
+            self.draw_gliding_rows(&mut brush, motion.text(), end);
+            self.draw_list(&mut brush, motion, end);
+        } else {
+            self.draw_rows(&mut brush, bar);
+            self.draw_list(&mut brush, motion, f32::INFINITY);
+        }
         self.draw_bar(&mut brush, bar);
-        self.draw_pane(&mut brush, bar + BAR);
-        self.draw_bottom(&mut brush);
+        self.draw_pane(&mut brush, bar + BAR, hidden);
+        self.draw_bottom(&mut brush, motion.list());
     }
 }
 
@@ -347,16 +395,19 @@ struct Brush<'a, Renderer> {
     renderer: &'a mut Renderer,
     bounds: Rectangle,
     advance: f32,
+    /// How much covers what is below, from nothing to one.
+    alpha: f32,
 }
 
 impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
     fn fill(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
         let bounds = Rectangle { x: self.bounds.x + x, y: self.bounds.y + y, width, height };
-        self.renderer.fill_quad(Quad { bounds, ..Quad::default() }, color);
+        self.renderer.fill_quad(Quad { bounds, ..Quad::default() }, color.scale_alpha(self.alpha));
     }
 
     fn write(&mut self, content: &str, x: f32, y: f32, color: Color) {
         let at = Point::new(self.bounds.x + x, self.bounds.y + y);
+        let color = color.scale_alpha(self.alpha);
         self.renderer.fill_text(words(content.to_owned()), at, color, self.bounds);
     }
 
@@ -376,40 +427,64 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance, gutter) = (self.grays, brush.advance, gutter(brush.advance));
-        let (_, pane_is_active) = self.pane();
-        let cursor_color = if pane_is_active { grays.quiet } else { grays.text };
         for (index, row) in self.screen.rows.iter().enumerate() {
             let y = float(index) * LINE;
             if y + LINE > end {
                 break;
             }
-            if row.is_current {
-                brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
-            }
-            for range in &row.selected {
-                let x = gutter + float(range.start) * advance;
-                brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
-            }
-            let number = format!("{:>GUTTER_CELLS$}", row.line);
-            brush.write(&number, EDGE - advance, y, grays.quiet);
-            for part in &row.parts {
-                let x = gutter + float(part.cell) * advance;
-                brush.write(&part.text, x, y, grays.code(part.kind));
-            }
-            for mark in &row.faults {
-                let color = if mark.is_error { grays.error } else { grays.warning };
-                let x = gutter + float(mark.cells.start) * advance;
-                brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
-            }
-            for cursor in &row.cursors {
-                brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
-            }
+            self.draw_row(brush, row, y);
         }
     }
 
-    /// Draws the names that can go on at the cursor, over the text.
-    fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
+    /// Draws the rows at some distance from their place, as far as they are above the end.
+    fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, distance: f32, end: f32)
+    where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let Screen { rows, above, below, .. } = self.screen;
+        let first = -(float(above.len()) + distance) * LINE;
+        brush.renderer.start_layer(Rectangle { height: end, ..brush.bounds });
+        for (index, row) in above.iter().chain(rows).chain(below).enumerate() {
+            let y = first + float(index) * LINE;
+            if y > -LINE && y < end {
+                self.draw_row(brush, row, y);
+            }
+        }
+        brush.renderer.end_layer();
+    }
+
+    fn draw_row<Renderer>(&self, brush: &mut Brush<'_, Renderer>, row: &Row, y: f32)
+    where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let (grays, advance, gutter) = (self.grays, brush.advance, gutter(brush.advance));
+        let (_, pane_is_active) = self.pane();
+        let cursor_color = if pane_is_active { grays.quiet } else { grays.text };
+        if row.is_current {
+            brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
+        }
+        for range in &row.selected {
+            let x = gutter + float(range.start) * advance;
+            brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
+        }
+        let number = format!("{:>GUTTER_CELLS$}", row.line);
+        brush.write(&number, EDGE - advance, y, grays.quiet);
+        for part in &row.parts {
+            let x = gutter + float(part.cell) * advance;
+            brush.write(&part.text, x, y, grays.code(part.kind));
+        }
+        for mark in &row.faults {
+            let color = if mark.is_error { grays.error } else { grays.warning };
+            let x = gutter + float(mark.cells.start) * advance;
+            brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
+        }
+        for cursor in &row.cursors {
+            brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
+        }
+    }
+
+    /// Draws the names that can go on at the cursor, over the text and as far as its end.
+    fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>, motion: &Motion, end: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
@@ -418,12 +493,23 @@ impl Page<'_> {
         };
         let (grays, advance) = (self.grays, brush.advance);
         let text = gutter(advance) + float(*cell) * advance;
-        let (x, y) = (text - PAD, float(*row) * LINE);
+        let (x, y) = (text - PAD, (float(*row) - motion.text()) * LINE);
         let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
-        let area = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
+        let bounds = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
+        let text_area = Rectangle { height: end, ..brush.bounds };
+        let Some(area) = bounds.intersection(&text_area) else { return };
         brush.renderer.start_layer(area);
-        brush.fill(x, y, width, height, grays.quiet);
-        brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.line);
+        brush.alpha = motion.list();
+        if brush.alpha < 1.0 {
+            // One rectangle with its border, because the edge shines through a second one.
+            let color = grays.quiet.scale_alpha(brush.alpha);
+            let border = Border { color, ..iced::border::width(1) };
+            let frame = Quad { bounds, border, ..Quad::default() };
+            brush.renderer.fill_quad(frame, grays.line.scale_alpha(brush.alpha));
+        } else {
+            brush.fill(x, y, width, height, grays.quiet);
+            brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.line);
+        }
         for (index, (label, detail)) in entries.iter().enumerate() {
             let y = y + float(index) * LINE;
             let is_chosen = index == *chosen;
@@ -435,6 +521,7 @@ impl Page<'_> {
             let color = if is_chosen { grays.text } else { grays.quiet };
             brush.write(detail, x + width - PAD - detail_width, y, color);
         }
+        brush.alpha = 1.0;
         brush.renderer.end_layer();
     }
 
@@ -455,14 +542,18 @@ impl Page<'_> {
         brush.write_right(&(errors + &screen.place), y + INSET, grays.text);
     }
 
-    /// Draws the terminal or the documentation, and its bar.
-    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, top: f32)
+    /// Draws the terminal or the documentation, and its bar. The end of a pane that slides is
+    /// hidden below the window.
+    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, top: f32, hidden: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
         let (grays, advance) = (self.grays, brush.advance);
-        let bar = brush.bounds.height - 2.0 * BAR;
-        if let Some(DocumentationPane { lines, is_active, .. }) = &self.screen.documentation {
+        if hidden > 0.0 && hidden >= self.open_height() {
+            return;
+        }
+        let bar = brush.bounds.height - 2.0 * BAR + hidden;
+        if let Some(DocumentationPane { lines, is_active, .. }) = self.documentation() {
             for (row, line) in lines.iter().enumerate() {
                 brush.write(line, EDGE, top + float(row) * LINE, grays.text);
             }
@@ -471,7 +562,7 @@ impl Page<'_> {
             if *is_active {
                 brush.write_right("q closes it", bar + INSET, grays.text);
             }
-        } else if let Some(TerminalPane { grid, height, is_active }) = &self.screen.terminal {
+        } else if let Some(TerminalPane { grid, height, is_active }) = self.terminal() {
             for (row, runs) in grid.rows.iter().take(*height).enumerate() {
                 let y = top + float(row) * LINE;
                 for run in runs {
@@ -493,7 +584,8 @@ impl Page<'_> {
         }
     }
 
-    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
+    /// Draws the line at the bottom and the choices below it, which can be on the way.
+    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, choices_alpha: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
@@ -503,13 +595,19 @@ impl Page<'_> {
         let (width, top) = (brush.bounds.width, brush.bounds.height - height);
         // The commands cover the text and the bars above, so they need a layer of their own.
         brush.renderer.start_layer(Rectangle { y: brush.bounds.y + top, height, ..brush.bounds });
+        brush.alpha = choices_alpha;
         brush.fill(0.0, top, width, height, grays.page);
+        brush.alpha = 1.0;
+        if choices_alpha < 1.0 {
+            brush.fill(0.0, top, width, BAR, grays.page);
+        }
         brush.write(&screen.bottom, EDGE, top + INSET, grays.text);
         if let Some(cursor) = screen.bottom_cursor {
             brush.fill(EDGE + float(cursor) * advance, top + INSET, 2.0, LINE, grays.text);
         }
         let longest = choices.iter().map(|(name, _)| name.chars().count()).max();
         let second = EDGE + float(longest.unwrap_or(0).max(22) + 2) * advance;
+        brush.alpha = choices_alpha;
         for (index, (name, detail)) in choices.iter().enumerate() {
             let y = top + BAR + float(index) * LINE;
             if index == 0 {
@@ -518,6 +616,7 @@ impl Page<'_> {
             brush.write(name, EDGE, y, grays.text);
             brush.write(detail, second, y, grays.quiet);
         }
+        brush.alpha = 1.0;
         brush.renderer.end_layer();
     }
 }
@@ -533,13 +632,18 @@ where
 
 #[cfg(test)]
 pub mod tests {
+    use std::time::{Duration, Instant};
+
     use iced::Settings;
+    use iced::advanced::renderer::Headless as _;
     use iced::keyboard::key::Named;
     use iced::theme::Palette;
     use iced_test::Simulator;
-    use text_editor_window::{Grid, Mark, Part, Row, Run};
+    use iced_test::runtime::user_interface::{self, Cache, UserInterface};
+    use text_editor_window::{Grid, Mark, Moves, Part, Run};
 
     use super::*;
+    use crate::motion::tests::between;
 
     fn screen() -> Screen {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
@@ -578,12 +682,10 @@ pub mod tests {
             is_modified: true,
             place: "10:9".into(),
             faults: 1,
-            terminal: None,
-            documentation: None,
-            list: None,
             bottom: "Command: sa".into(),
             bottom_cursor: Some(11),
             choices: vec![("save".into(), "C-x C-s".into())],
+            ..Screen::default()
         }
     }
 
@@ -594,12 +696,16 @@ pub mod tests {
     }
 
     pub fn simulator(screen: &Screen, grays: Grays, size: Size) -> Simulator<'_, Input> {
+        simulator_of(Page::new(screen, grays), size)
+    }
+
+    fn simulator_of(page: Page<'_>, size: Size) -> Simulator<'_, Input> {
         let settings = Settings {
             fonts: crate::FONTS.map(Into::into).to_vec(),
             default_font: FONT,
             ..Settings::default()
         };
-        Simulator::with_size(settings, size, Page::new(screen, grays))
+        Simulator::with_size(settings, size, page)
     }
 
     fn with_terminal() -> Screen {
@@ -664,6 +770,70 @@ pub mod tests {
         screen
     }
 
+    /// A file that has just gone down by a page.
+    fn after_a_scroll() -> [Screen; 2] {
+        let row = |line: usize| Row {
+            line,
+            parts: vec![Part { cell: 0, text: format!("line {line}"), kind: None }],
+            cursors: if line == 12 { vec![0] } else { Vec::new() },
+            selected: Vec::new(),
+            faults: Vec::new(),
+            is_current: line == 12,
+        };
+        let rows = |first: usize| (first..first + 7).map(row).collect::<Vec<_>>();
+        let old = Screen {
+            rows: rows(1),
+            bottom: String::new(),
+            bottom_cursor: None,
+            choices: Vec::new(),
+            ..screen()
+        };
+        let moves = Moves { text: Some(1), ..Moves::default() };
+        let new = Screen { rows: rows(8), above: rows(1), below: rows(15), moves, ..old.clone() };
+        [old, new]
+    }
+
+    /// A file before and after a terminal opens and pushes the text.
+    fn after_an_opening() -> [Screen; 2] {
+        let [old, _] = after_a_scroll();
+        let moves = Moves { pane: Some(1), text: Some(1), ..Moves::default() };
+        let rows = |lines: std::ops::Range<usize>| old.rows[lines].to_vec();
+        let (above, below) = (rows(0..4), Vec::new());
+        let new = Screen { rows: rows(4..7), above, below, moves, ..with_terminal() };
+        [old, new]
+    }
+
+    /// A file with an open terminal at rest, and just after the terminal closes.
+    fn after_a_closing() -> [Screen; 2] {
+        let [closed, open] = after_an_opening();
+        let rows = closed.rows[..3].to_vec();
+        let old = Screen { rows, above: Vec::new(), moves: Moves::default(), ..open };
+        let leaving = old.terminal.clone().map(Pane::Terminal);
+        let moves = Moves { pane: Some(2), text: Some(2), ..Moves::default() };
+        [old, Screen { leaving, moves, ..closed }]
+    }
+
+    fn fading(new: Screen) -> [Screen; 2] {
+        let moves = Moves { list: Some(1), ..Moves::default() };
+        let old = Screen { list: None, choices: Vec::new(), ..new.clone() };
+        [old, Screen { moves, ..new }]
+    }
+
+    /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
+    /// them with those of the tests.
+    fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
+        for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
+            let page = Page { moment, ..Page::new(screen, grays) };
+            let mut window = simulator_of(page, Size::from(size));
+            let picture = window.snapshot(&theme(grays)).unwrap();
+            let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
+            if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {
+                picture.matches_image(format!("{folder}/{name}-{tone}.png")).unwrap();
+            }
+            assert!(picture.matches_image(file).unwrap(), "{name} {tone}");
+        }
+    }
+
     #[test]
     fn the_window_looks_as_it_did() {
         for (name, screen, width, height) in [
@@ -673,17 +843,75 @@ pub mod tests {
             ("list", with_list(), 600.0, 200.0),
             ("place", with_place(), 600.0, 200.0),
         ] {
-            for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
-                let mut window = simulator(&screen, grays, Size::new(width, height));
-                let picture = window.snapshot(&theme(grays)).unwrap();
-                let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
-                if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {
-                    picture.matches_image(format!("{folder}/{name}-{tone}.png")).unwrap();
-                }
-                assert!(picture.matches_image(file).unwrap(), "{name} {tone}");
+            assert_picture(name, &screen, (width, height), None);
+        }
+    }
+
+    #[test]
+    fn a_movement_looks_as_it_did() {
+        for (name, [old, new], time, width, height) in [
+            ("glide", after_a_scroll(), 30, 480.0, 200.0),
+            ("opening", after_an_opening(), 25, 480.0, 220.0),
+            ("closing", after_a_closing(), 25, 480.0, 220.0),
+            ("fading-list", fading(with_list()), 17, 600.0, 200.0),
+            ("fading-choices", fading(screen()), 17, 480.0, 200.0),
+        ] {
+            assert_picture(name, &new, (width, height), Some(between(&old, &new, time)));
+        }
+    }
+
+    /// A window that keeps its state from screen to screen.
+    struct Window {
+        cache: Option<Cache>,
+        renderer: iced::Renderer,
+        start: Instant,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let renderer = iced::Renderer::new(FONT, Pixels(SIZE), Some("tiny-skia"));
+            let renderer = iced::futures::executor::block_on(renderer).unwrap();
+            Self { cache: Some(Cache::default()), renderer, start: Instant::now() }
+        }
+
+        /// Shows a screen some milliseconds after the start, and says when the next frame comes.
+        fn frame(&mut self, screen: &Screen, time: u64) -> Option<Duration> {
+            let now = self.start + Duration::from_millis(time);
+            let cache = self.cache.take().unwrap();
+            let page = Element::from(Page::new(screen, DARK));
+            let size = Size::new(480.0, 200.0);
+            let mut window = UserInterface::build(page, size, cache, &mut self.renderer);
+            let (state, _) = window.update(
+                &[Event::Window(window::Event::RedrawRequested(now))],
+                mouse::Cursor::Unavailable,
+                &mut self.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Vec::new(),
+            );
+            self.cache = Some(window.into_cache());
+            let user_interface::State::Updated { redraw_request, .. } = state else { panic!() };
+            match redraw_request {
+                window::RedrawRequest::At(next) => Some(next - now),
+                window::RedrawRequest::NextFrame => Some(Duration::ZERO),
+                window::RedrawRequest::Wait => None,
             }
         }
     }
+
+    #[test]
+    fn frames_follow_only_while_something_moves() {
+        let mut window = Window::new();
+        let [old, new] = after_a_scroll();
+        assert_eq!(window.frame(&old, 0), None);
+        assert_eq!(window.frame(&new, 500), Some(FRAME));
+        assert_eq!(window.frame(&new, 600), Some(FRAME));
+        assert_eq!(window.frame(&new, 612), None);
+        assert_eq!(window.frame(&new, 900), None);
+        let again = Moves { text: Some(2), ..Moves::default() };
+        assert_eq!(window.frame(&Screen { moves: again, ..old.clone() }, 950), Some(FRAME));
+        assert_eq!(window.frame(&Screen { moves: Moves::default(), ..old }, 960), None);
+    }
+
     #[test]
     fn keys_are_reported() {
         let screen = screen();
