@@ -341,3 +341,18 @@ fn an_import_stays_with_its_entry_when_later_letters_are_undone() {
     session.press("C-z");
     assert_eq!(session.text(), "p");
 }
+
+#[test]
+fn shift_and_tab_leave_a_list_for_the_place_before() {
+    let (mut session, _) = with_places();
+    session.press("TAB x");
+    answer(&mut session, Ok(entries(&["xor"], &(12..13))));
+    assert!(list(&mut session).is_some());
+    session.press("S-TAB");
+    assert_eq!((session.text().as_str(), selected(&session)), ("push(value, x)", 5..10));
+    assert_eq!(list(&mut session), None);
+
+    let mut session = listing(&["push"]);
+    session.press("S-TAB");
+    assert_eq!((session.text().as_str(), list(&mut session)), ("p", None));
+}

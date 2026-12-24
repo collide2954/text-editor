@@ -103,9 +103,16 @@ impl Editor {
     /// Runs a command that means something else while a list is open or places wait. Without a
     /// value, it means what it always does.
     pub(super) fn run_in_list(&mut self, command: Command, extend: bool) -> Option<Vec<Effect>> {
+        let goes_back = command == Command::Indent && extend;
+        if goes_back && self.list.is_some() {
+            self.close_list();
+            if self.places.is_none() {
+                return Some(Vec::new());
+            }
+        }
         if let Some(list) = &mut self.list {
             match command {
-                Command::Indent if !extend => return Some(self.accept()),
+                Command::Indent => return Some(self.accept()),
                 Command::Up | Command::Down if !extend => list.choose(command == Command::Down),
                 Command::Cancel => self.close_list(),
                 _ => return None,
