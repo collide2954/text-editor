@@ -95,7 +95,7 @@ pub const DARK: Grays = Grays {
     quiet: color!(0x99_99_9b),
     line: color!(0x26_26_29),
     selection: color!(0x24_3c_5b),
-    bar: color!(0x2e_2e_32),
+    bar: color!(0x2e_2e32),
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
     keyword: color!(0xff_a3_48),
