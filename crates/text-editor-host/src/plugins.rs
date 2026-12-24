@@ -140,6 +140,7 @@ impl Plugins {
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
             if is_old && is_new && keeps_server {
                 self.color(file);
+                self.ask_first(file);
             } else if is_old || is_new {
                 self.leave(file);
                 self.join(file);
@@ -202,20 +203,32 @@ impl Plugins {
     fn join(&mut self, id: FileId) {
         let Some(path) = self.files.get(&id).map(|file| file.path.clone()) else { return };
         let Some(plugin) = self.owner(&path) else { return };
-        let Plugin { name, server, .. } = &self.all[&plugin];
-        let (name, server) = (name.clone(), server.clone());
-        let roots = server.as_ref().map_or(&[][..], |server| &server.roots);
+        let roots = self.all[&plugin].server.as_ref().map_or(&[][..], |server| &server.roots);
         let root = self.home(&plugin, &path, root(&path, roots));
         if let Some(file) = self.files.get_mut(&id) {
-            file.key = Some((plugin.clone(), root));
+            file.key = Some((plugin, root));
         }
         self.color(id);
-        let Some(server) = server else { return };
-        if self.allowed.has(&plugin, &server.program) {
+        if !self.ask_first(id) {
             self.serve(id);
-        } else {
-            (self.tell)(Event::Asks { plugin, name, program: server.program });
         }
+    }
+
+    /// Asks the user about the program for a file, unless it is allowed already. The window drops
+    /// a question of an old version, so a new version asks again.
+    fn ask_first(&self, id: FileId) -> bool {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        let Some(Plugin { id: plugin, name, server: Some(server), .. }) =
+            key.map(|(plugin, _)| &self.all[plugin])
+        else {
+            return false;
+        };
+        let must_ask = !self.allowed.has(plugin, &server.program);
+        if must_ask {
+            let (plugin, name) = (plugin.clone(), name.clone());
+            (self.tell)(Event::Asks { plugin, name, program: server.program.clone() });
+        }
+        must_ask
     }
 
     /// Takes a file away from its plugin, with all that the window shows of it.

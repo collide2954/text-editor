@@ -117,6 +117,15 @@ fn a_new_version_with_another_program_asks_again() {
 }
 
 #[test]
+fn a_new_version_repeats_a_question_without_an_answer() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();
+    calls.push(open(data.path(), "1;"));
+    calls.extend(bring(&variant("1.0.1", PROGRAM, NUMBERS)));
+    assert_eq!(questions(&talk(data.path(), calls)), [PROGRAM; 2]);
+}
+
+#[test]
 fn a_package_that_nobody_wants_is_not_used() {
     let data = tempfile::tempdir().unwrap();
     let [_, package] = bring(&rust());
