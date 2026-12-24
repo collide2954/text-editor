@@ -14,12 +14,11 @@ workspace = true
 alacritty_terminal.workspace = true
 dunce.workspace = true
 portable-pty.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+text-editor-plugin.workspace = true
 text-editor-protocol.workspace = true
 text-editor-text.workspace = true
-toml.workspace = true
 tree-sitter.workspace = true
 
 [dev-dependencies]

@@ -1,0 +1,146 @@
+use semver::{Version, VersionReq};
+use serde::Deserialize;
+
+/// The version of what plugins and the editor expect from each other. A new field of a manifest or
+/// a new ability raises the second number, and a change that breaks a plugin raises the first one.
+pub const INTERFACE: Version = Version::new(1, 0, 0);
+
+const LONGEST_NAME: usize = 64;
+
+/// The part of a manifest that every version of the editor can read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Head {
+    pub id: String,
+    pub version: Version,
+    /// The versions of the interface that the plugin works with.
+    pub interface: VersionReq,
+}
+
+impl Head {
+    pub fn read(text: &str) -> Result<Self, String> {
+        let head: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        if !is_id(&head.id) {
+            return Err("its id is not made of small letters, digits and single dashes".into());
+        }
+        if head.version.to_string().len() > LONGEST_NAME {
+            return Err("its version is too long".into());
+        }
+        Ok(head)
+    }
+
+    pub fn fits(&self) -> bool {
+        self.interface.matches(&INTERFACE)
+    }
+}
+
+/// What a plugin says about itself in its `plugin.toml`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: Version,
+    pub interface: VersionReq,
+    pub extensions: Vec<String>,
+    pub grammar: Option<GrammarFiles>,
+    pub server: Option<ServerProgram>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrammarFiles {
+    pub name: String,
+    pub wasm: String,
+    pub highlights: String,
+}
+
+/// A language server. The user has to allow its program first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerProgram {
+    pub program: String,
+    pub language: String,
+    /// The names that mark the folder of a project, with the most important one first.
+    pub roots: Vec<String>,
+}
+
+impl Manifest {
+    /// Reads a manifest for this version of the interface.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let head = Head::read(text)?;
+        if !head.fits() {
+            let Head { id, version, interface } = head;
+            return Err(format!(
+                "{id} {version} needs a plugin interface that fits {interface}, and this editor has {INTERFACE}"
+            ));
+        }
+        let manifest: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
+            return Err("its name is empty, too long or has special characters".into());
+        }
+        // The user reads the program in a question, and the approvals are lines of a file.
+        if manifest.server.as_ref().is_some_and(|server| !is_plain(&server.program)) {
+            return Err("its program is empty or has special characters".into());
+        }
+        Ok(manifest)
+    }
+}
+
+/// Whether a text can name a plugin in files and tags.
+fn is_id(text: &str) -> bool {
+    let is_part = |part: &str| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    text.len() <= LONGEST_NAME
+        && text.starts_with(|first: char| first.is_ascii_lowercase())
+        && text.split('-').all(is_part)
+}
+
+fn is_plain(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUST: &str = include_str!("../../../plugins/rust/plugin.toml");
+
+    #[test]
+    fn a_manifest_is_read() {
+        let manifest = Manifest::read(RUST).unwrap();
+        assert_eq!(
+            (manifest.id.as_str(), manifest.extensions.as_slice()),
+            ("rust", &["rs".into()][..])
+        );
+        assert_eq!(manifest.server.unwrap().program, "rust-analyzer");
+    }
+
+    #[test]
+    fn a_plugin_for_another_interface_says_which_one() {
+        // A newer interface can have fields that this one does not know.
+        let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
+        let expected =
+            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
+        assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
+        assert!(!Head::read(&newer).unwrap().fits());
+        assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
+    }
+
+    #[test]
+    fn an_id_is_safe_in_a_file_name_and_a_tag() {
+        for id in ["", "../a", "a/b", "A", "a b", "-a", "a-", "a--b", "1", "é"] {
+            let text = RUST.replace("id = \"rust\"", &format!("id = \"{id}\""));
+            assert!(Head::read(&text).is_err(), "{id}");
+        }
+        assert!(Head::read(&RUST.replace("id = \"rust\"", "id = \"c-sharp2\"")).is_ok());
+    }
+
+    #[test]
+    fn a_program_cannot_add_lines_to_the_approvals() {
+        for program in ["", "a\\nrust: sh", "a\\u202Eb"] {
+            let text = RUST.replace("\"rust-analyzer\"", &format!("\"{program}\""));
+            assert!(Manifest::read(&text).is_err(), "{program}");
+        }
+    }
+}

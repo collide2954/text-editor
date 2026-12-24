@@ -1,0 +1,142 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use proptest::prelude::*;
+use tar::{Builder, EntryType, Header};
+use text_editor_plugin::{Package, hex, pack, pack_folder, sha256};
+
+const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
+    [grammar]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = 'g/a.scm'\n";
+
+fn files() -> BTreeMap<String, Vec<u8>> {
+    [("plugin.toml", MANIFEST), ("g/a.wasm", "\0asm"), ("g/a.scm", "(a) @type")]
+        .map(|(name, text)| (name.to_owned(), text.into()))
+        .into()
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut writer = GzEncoder::new(Vec::new(), Compression::fast());
+    writer.write_all(bytes).unwrap();
+    writer.finish().unwrap()
+}
+
+/// A package that nobody checked, with one more entry.
+fn with_entry(name: &str, kind: EntryType, content: &[u8]) -> Vec<u8> {
+    let mut archive = Builder::new(Vec::new());
+    let mut add = |name: &str, kind, content: &[u8]| {
+        let mut header = Header::new_ustar();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_size(content.len() as u64);
+        header.set_entry_type(kind);
+        header.set_cksum();
+        archive.append(&header, content).unwrap();
+    };
+    for (name, content) in files() {
+        add(&name, EntryType::Regular, &content);
+    }
+    add(name, kind, content);
+    gzip(&archive.into_inner().unwrap())
+}
+
+fn refusal(package: &[u8]) -> String {
+    Package::read(package).unwrap_err()
+}
+
+#[test]
+fn a_package_gives_its_files_back() {
+    let (package, bytes) = pack(&files()).unwrap();
+    assert_eq!(Package::read(&bytes).unwrap(), package);
+    assert_eq!(package.manifest.version.to_string(), "1.2.3");
+    assert_eq!(package.file("g/a.wasm").unwrap(), b"\0asm");
+    assert_eq!(package.text("g/a.scm").unwrap(), "(a) @type");
+    assert_eq!(package.file("b").unwrap_err(), "the package has no b");
+}
+
+#[test]
+fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
+    for folder in Path::new("../../plugins").read_dir().unwrap() {
+        let folder = folder.unwrap().path();
+        let (package, bytes) = pack_folder(&folder).unwrap();
+        assert_eq!(*package.manifest.id, *folder.file_name().unwrap());
+        assert_eq!(pack_folder(&folder).unwrap().1, bytes);
+        assert_eq!(bytes[4..8], [0; 4], "a time is in the package");
+    }
+}
+
+#[test]
+fn a_name_that_leaves_the_folder_is_refused() {
+    let file = EntryType::Regular;
+    for name in ["../a", "/a", "a/../../b", "C:/a", "a\\b", "./a", "a//b", "a/", "", "a\nb"] {
+        assert!(refusal(&with_entry(name, file, b"")).contains("with the name"), "{name:?}");
+    }
+}
+
+#[test]
+fn only_plain_files_are_taken() {
+    use EntryType::{Directory, GNULongName, Link, Symlink, XHeader};
+    for kind in [Symlink, Link, Directory, GNULongName, XHeader, EntryType::Fifo] {
+        assert!(refusal(&with_entry("b", kind, b"")).contains("not a plain file"), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_package_has_limits() {
+    let large = vec![0; 65 * 1024 * 1024];
+    let packed = with_entry("large", EntryType::Regular, &large);
+    assert!(packed.len() < 1024 * 1024);
+    assert_eq!(refusal(&packed), "the content of the package is too large");
+    let many = (0..200).map(|n| (format!("f{n}"), Vec::new())).chain(files()).collect();
+    assert_eq!(pack(&many).unwrap_err(), "the package has too many files");
+}
+
+#[test]
+fn a_package_that_is_not_whole_is_refused() {
+    assert!(refusal(&with_entry("plugin.toml", EntryType::Regular, b"")).contains("twice"));
+    let (_, mut bytes) = pack(&files()).unwrap();
+    bytes.push(0);
+    assert_eq!(refusal(&bytes), "the package has something after its end");
+    for missing in files().keys() {
+        let mut files = files();
+        files.remove(missing);
+        assert_eq!(pack(&files).unwrap_err(), format!("the package has no {missing}"));
+    }
+}
+
+#[test]
+fn a_hash_is_written_in_small_letters() {
+    let expected = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert_eq!(hex(&sha256(b"")), expected);
+}
+
+proptest! {
+    #[test]
+    fn bad_bytes_are_refused_without_a_panic(
+        noise in prop::collection::vec(any::<u8>(), 0..2000),
+        changes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..6),
+    ) {
+        prop_assert!(Package::read(&noise).is_err());
+        prop_assert!(Package::read(&gzip(&noise)).is_err());
+        // The gzip checksum hides the archive from single changes, so they also go inside.
+        let mut archive = Builder::new(Vec::new());
+        for (name, content) in files() {
+            let mut header = Header::new_ustar();
+            header.set_size(content.len() as u64);
+            archive.append_data(&mut header, name, content.as_slice()).unwrap();
+        }
+        let mut inside = archive.into_inner().unwrap();
+        let (_, mut outside) = pack(&files()).unwrap();
+        for (at, byte) in changes {
+            let place = at.index(inside.len());
+            inside[place] = byte;
+            let place = at.index(outside.len());
+            outside[place] ^= byte;
+        }
+        let _ = Package::read(&gzip(&inside));
+        let _ = Package::read(&outside);
+    }
+}

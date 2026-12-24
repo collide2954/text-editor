@@ -1,4 +1,7 @@
+id = "rust"
 name = "Rust"
+version = "1.0.0"
+interface = "^1.0"
 extensions = ["rs"]
 
 [grammar]

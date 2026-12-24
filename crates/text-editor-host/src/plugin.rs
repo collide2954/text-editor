@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde::Deserialize;
+use text_editor_plugin::{Manifest, ServerProgram};
 
 /// The files of a plugin that comes with the host.
 struct Bundle {
@@ -18,33 +18,6 @@ const BUNDLES: [Bundle; 1] = [Bundle {
         ("grammar/highlights.scm", include_bytes!("../../../plugins/rust/grammar/highlights.scm")),
     ],
 }];
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    name: String,
-    extensions: Vec<String>,
-    grammar: Option<GrammarFiles>,
-    server: Option<ServerProgram>,
-}
-
-/// A language server. The user has to allow its program first.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServerProgram {
-    pub program: String,
-    pub language: String,
-    /// The names that mark the folder of a project, with the most important one first.
-    pub roots: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GrammarFiles {
-    name: String,
-    wasm: String,
-    highlights: String,
-}
 
 /// A parser in WebAssembly with the rules that name the parts of its tree.
 #[derive(Clone, Debug)]
@@ -64,8 +37,7 @@ pub struct Plugin {
 
 impl Plugin {
     fn load(bundle: &Bundle) -> Result<Self, String> {
-        let manifest: Manifest =
-            toml::from_str(bundle.manifest).map_err(|error| error.to_string())?;
+        let manifest = Manifest::read(bundle.manifest)?;
         let file = |name: &str| {
             let found = bundle.files.iter().find(|(known, _)| *known == name);
             found.map(|(_, bytes)| *bytes).ok_or_else(|| format!("{name} is missing"))
