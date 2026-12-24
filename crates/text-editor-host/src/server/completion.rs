@@ -12,11 +12,16 @@ const MOST: usize = 200;
 const SNIPPET: u64 = 2;
 const AS_IT_IS: u64 = 1;
 
+/// Servers write a list, or an object with a list in it.
+pub fn items(result: &Value) -> Vec<&Value> {
+    let items = result["items"].as_array().or(result.as_array());
+    items.into_iter().flatten().collect()
+}
+
 /// The entries for the name before a position, with the items of the server that they come from.
 /// The best one is first.
 pub fn entries(result: &Value, text: &Text, position: usize, unit: Unit) -> Vec<(Entry, Value)> {
-    let items = result["items"].as_array().or(result.as_array());
-    let mut items: Vec<_> = items.into_iter().flatten().collect();
+    let mut items = items(result);
     let order =
         |item: &Value| item["sortText"].as_str().or(item["label"].as_str()).map(str::to_owned);
     items.sort_by_cached_key(|item| (item["preselect"] != true, order(item)));
@@ -26,6 +31,11 @@ pub fn entries(result: &Value, text: &Text, position: usize, unit: Unit) -> Vec<
         has_letters(&entry.filter, &typed).then(|| (entry, item.clone()))
     });
     entries.take(MOST).collect()
+}
+
+/// Whether two items of different lists mean the same entry.
+pub fn same(one: &Value, other: &Value) -> bool {
+    ["label", "labelDetails", "kind", "filterText"].iter().all(|part| one[part] == other[part])
 }
 
 fn entry(item: &Value, text: &Text, position: usize, unit: Unit) -> Option<Entry> {

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
-use text_editor_text::{Change, Text};
+use text_editor_text::{Change, Side, Text};
 
 use crate::files::{self, system};
 use crate::later::Later;
@@ -25,6 +25,8 @@ use place::Unit;
 
 /// How many older texts stay, for faults that belong to one of them.
 const OLD_TEXTS: usize = 100;
+/// How many lists of each file stay. The window can mean the list before one that it has not seen.
+const LISTS: usize = 2;
 const NOT_KNOWN: i32 = -32601;
 /// The codes of a server that dropped a question, since the text changed or it had other work.
 const DROPPED: [i32; 3] = [-32800, -32801, -32802];
@@ -46,6 +48,12 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Question {
     Complete(usize),
+    /// What else an entry changes. The edits after this question wait for its answer, because the
+    /// server forgets its lists with each edit.
+    Import {
+        list: u64,
+        entry: usize,
+    },
     Define(usize),
     Describe(usize),
     Rename(usize, String),
@@ -55,7 +63,11 @@ pub enum Question {
 impl Question {
     /// How long the server can think about it. A file that is saved waits for its form.
     const fn limit(&self) -> Duration {
-        Duration::from_secs(if matches!(self, Self::Format) { 2 } else { 30 })
+        Duration::from_secs(match self {
+            Self::Import { .. } => 1,
+            Self::Format => 2,
+            _ => 30,
+        })
     }
 
     /// Whether the answer has positions in other files too.
@@ -183,10 +195,20 @@ impl Open {
     }
 }
 
+/// The items of the server behind the entries that the window got.
+struct List {
+    number: u64,
+    edits: u64,
+    position: usize,
+    items: Vec<Value>,
+}
+
 /// A question that the server has.
 struct Waiting {
     file: FileId,
     question: Question,
+    /// The item of an older list that the server looks for in the text of now.
+    sought: Option<Value>,
     later: Later,
     until: Instant,
 }
@@ -204,10 +226,13 @@ struct Client<'a, Input, Tell> {
     files: BTreeMap<FileId, Open>,
     unit: Unit,
     waiting: BTreeMap<u64, Waiting>,
+    lists: BTreeMap<FileId, Vec<List>>,
     /// The number of the last request. The greeting has the first one.
     last: u64,
     /// The server has answered the greeting. It takes nothing before.
     is_ready: bool,
+    /// The server can say more about an entry than the list has.
+    has_more: bool,
     /// The server still reads the project, so it finds little.
     is_busy: bool,
 }
@@ -221,8 +246,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             files: BTreeMap::new(),
             unit: Unit::Utf16,
             waiting: BTreeMap::new(),
+            lists: BTreeMap::new(),
             last: 0,
             is_ready: false,
+            has_more: false,
             is_busy: false,
         }
     }
@@ -249,6 +276,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                         "insertReplaceSupport": true,
                         "labelDetailsSupport": true,
                         "preselectSupport": true,
+                        "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
                     } },
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -264,7 +292,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let mut held = VecDeque::new();
         loop {
             self.give_up()?;
-            while self.is_ready
+            while self.takes_jobs()
                 && let Some(job) = held.pop_front()
             {
                 self.pass(job)?;
@@ -283,6 +311,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Ok(job) => held.push_back(job),
             }
         }
+    }
+
+    fn takes_jobs(&self) -> bool {
+        let mut questions = self.waiting.values().map(|waiting| &waiting.question);
+        self.is_ready && !questions.any(|question| matches!(question, Question::Import { .. }))
     }
 
     fn pass(&mut self, job: Job) -> io::Result<()> {
@@ -313,6 +346,9 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 if file.texts.len() > OLD_TEXTS {
                     file.texts.remove(0);
                 }
+                for list in self.lists.get_mut(&id).into_iter().flatten() {
+                    list.position = change.map(list.position, Side::After);
+                }
                 let document = json!({ "uri": file.uri, "version": edits + 1 });
                 let parameters = json!({ "textDocument": document, "contentChanges": changes });
                 self.notify("textDocument/didChange", parameters)?;
@@ -322,6 +358,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
                 self.files.remove(&id);
+                self.lists.remove(&id);
                 self.drop_questions(|waiting| waiting.needs(id))
             }
             Job::Ask(id, question, later) => self.ask(id, question, later),
@@ -335,6 +372,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let document = json!({ "uri": file.uri });
         let at = |position: &usize| json!({ "textDocument": document, "position": self.unit.write(&text, *position) });
         let (method, parameters) = match &question {
+            Question::Import { list, entry } => return self.import(id, *list, *entry, later),
             Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
@@ -348,11 +386,47 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 ("formatting", json!({ "textDocument": document, "options": options }))
             }
         };
-        self.last += 1;
         let until = later.asked + question.limit();
-        self.waiting.insert(self.last, Waiting { file: id, question, later, until });
-        let method = format!("textDocument/{method}");
+        let waiting = Waiting { file: id, question, sought: None, later, until };
+        self.request(&format!("textDocument/{method}"), &parameters, waiting)
+    }
+
+    fn request(&mut self, method: &str, parameters: &Value, waiting: Waiting) -> io::Result<()> {
+        self.last += 1;
+        self.waiting.insert(self.last, waiting);
         self.write(json!({ "id": self.last, "method": method, "params": parameters }))
+    }
+
+    /// Asks for the other changes of an entry. When the user typed on after the list, the server
+    /// first makes the list again.
+    fn import(&mut self, id: FileId, number: u64, entry: usize, later: Later) -> io::Result<()> {
+        let Some(file) = self.files.get(&id) else { return Ok(()) };
+        let (edits, text) = file.newest();
+        let list = self.lists.get(&id).into_iter().flatten().find(|list| list.number == number);
+        let found = list.and_then(|list| Some((list, list.items.get(entry)?.clone())));
+        let Some((list, item)) = found else {
+            later.answer(Err(Problem::Outdated));
+            return Ok(());
+        };
+        let question = Question::Import { list: number, entry };
+        let until = later.asked + question.limit();
+        let mut waiting = Waiting { file: id, question, sought: None, later, until };
+        if list.edits == edits {
+            return self.resolve(&item, waiting);
+        }
+        let position = self.unit.write(&text, place::name(&text, list.position).end);
+        let parameters = json!({ "textDocument": { "uri": file.uri }, "position": position });
+        waiting.sought = Some(item);
+        self.request("textDocument/completion", &parameters, waiting)
+    }
+
+    fn resolve(&mut self, item: &Value, waiting: Waiting) -> io::Result<()> {
+        if self.has_more {
+            return self.request("completionItem/resolve", item, waiting);
+        }
+        let result = self.read(0, &waiting, item);
+        waiting.later.answer(result);
+        Ok(())
     }
 
     /// Drops the questions that have waited too long.
@@ -375,15 +449,24 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     fn take_answer(&mut self, message: &Value) -> io::Result<()> {
         let id = message["id"].as_u64();
         if id == Some(0) && !self.is_ready {
-            let encoding = &message["result"]["capabilities"]["positionEncoding"];
-            if encoding == "utf-32" {
+            let capabilities = &message["result"]["capabilities"];
+            if capabilities["positionEncoding"] == "utf-32" {
                 self.unit = Unit::Character;
             }
+            self.has_more = capabilities["completionProvider"]["resolveProvider"] == true;
             self.is_ready = true;
             return self.notify("initialized", json!({}));
         }
         let waiting = id.and_then(|id| Some((id, self.waiting.remove(&id)?)));
-        let Some((id, waiting)) = waiting else { return Ok(()) };
+        let Some((id, mut waiting)) = waiting else { return Ok(()) };
+        if let Some(sought) = waiting.sought.take() {
+            let items = completion::items(&message["result"]);
+            if let Some(item) = items.into_iter().find(|item| completion::same(item, &sought)) {
+                return self.resolve(item, waiting);
+            }
+            waiting.later.answer(Err(Problem::Outdated));
+            return Ok(());
+        }
         let result = match &message["error"] {
             Value::Null => self.read(id, &waiting, &message["result"]),
             error => Err(problem(error)),
@@ -395,13 +478,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     /// Turns what the server found into the answer for the window.
-    fn read(&self, id: u64, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
-        let (_, text) = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?.newest();
+    fn read(&mut self, id: u64, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
+        let file = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?;
+        let (edits, text) = file.newest();
         match &waiting.question {
             Question::Complete(position) => {
                 let entries = completion::entries(result, &text, *position, self.unit);
-                let entries = entries.into_iter().map(|(entry, _)| entry).collect();
+                let (entries, items) = entries.into_iter().unzip();
+                let lists = self.lists.entry(waiting.file).or_default();
+                lists.push(List { number: id, edits, position: *position, items });
+                lists.sort_by_key(|list| list.number);
+                lists.drain(..lists.len().saturating_sub(LISTS));
                 Ok(Answer::Entries { list: id, entries })
+            }
+            Question::Import { .. } => {
+                self.unit.change(&text, &result["additionalTextEdits"]).map(Answer::Change)
             }
             Question::Define(_) => self.spots(result),
             Question::Describe(position) => {
@@ -632,7 +723,8 @@ mod tests {
     }
 
     fn ready() -> Job {
-        let capabilities = json!({ "positionEncoding": "utf-16" });
+        let capabilities = json!({ "positionEncoding": "utf-16",
+            "completionProvider": { "resolveProvider": true } });
         Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
     }
 
@@ -731,6 +823,89 @@ mod tests {
         assert_eq!(messages[0]["params"]["position"], json!({ "line": 0, "character": 3 }));
         let (title, text) = ("let ab: u8".into(), "Text".into());
         assert_eq!(results, [Ok(Answer::Description { title, text })]);
+    }
+
+    fn adds(text: &str) -> Value {
+        let start = json!({ "line": 0, "character": 0 });
+        json!({ "range": { "start": start, "end": start }, "newText": text })
+    }
+
+    fn import(list: u64) -> Question {
+        Question::Import { list, entry: 0 }
+    }
+
+    fn methods(messages: &[Value]) -> Vec<&str> {
+        messages.iter().filter_map(|message| message["method"].as_str()).collect()
+    }
+
+    #[test]
+    fn an_edit_waits_until_the_server_has_told_the_import() {
+        let item = json!({ "label": "ab", "data": 5 });
+        let (messages, results) = consult("a", |ask| {
+            let resolved = json!({ "label": "ab", "additionalTextEdits": [adds("use ab;\n")] });
+            let list = answer(1, json!({ "items": [{ "label": "b" }, item] }));
+            vec![
+                ask(Question::Complete(1)),
+                list,
+                ask(import(1)),
+                edit(1, "b"),
+                answer(2, resolved),
+            ]
+        });
+        let expected =
+            ["textDocument/completion", "completionItem/resolve", "textDocument/didChange"];
+        assert_eq!(methods(&messages), expected);
+        assert_eq!(messages[1]["params"], item);
+        let change = Change::new(vec![Edit::new(0..0, "use ab;\n")]).unwrap();
+        assert_eq!(results[1..], [Ok(Answer::Change(change))]);
+    }
+
+    #[test]
+    fn an_entry_is_found_again_after_more_letters() {
+        let item = |data| json!([{ "label": "xy" }, { "label": "abc", "data": data }]);
+        let (messages, results) = consult("🦀a", |ask| {
+            vec![
+                ask(Question::Complete(2)),
+                answer(1, item(5)),
+                edit(2, "b"),
+                edit(0, "\n"),
+                ask(import(1)),
+                answer(2, item(6)),
+                answer(3, json!({ "additionalTextEdits": [] })),
+                edit(4, "c"),
+                ask(import(1)),
+                answer(4, Value::Null),
+            ]
+        });
+        assert_eq!(messages[3]["params"]["position"], json!({ "line": 1, "character": 4 }));
+        assert_eq!(messages[4]["params"]["data"], 6);
+        assert_eq!(results[1..], [Ok(Answer::Change(Change::default())), Err(Problem::Outdated)]);
+    }
+
+    #[test]
+    fn an_entry_of_an_old_or_unknown_list_is_outdated() {
+        let (_, results) = consult("a", |ask| {
+            let mut jobs = Vec::new();
+            for id in 1..=3 {
+                jobs.extend([ask(Question::Complete(1)), answer(id, json!([{ "label": "a" }]))]);
+            }
+            jobs.extend([ask(import(1)), ask(import(9))]);
+            jobs.push(ask(Question::Import { list: 3, entry: 1 }));
+            jobs
+        });
+        assert_eq!(results[3..], [const { Err(Problem::Outdated) }; 3]);
+    }
+
+    #[test]
+    fn a_server_without_more_to_say_has_the_import_in_its_list() {
+        let (sender, replies) = channel();
+        let ask = |question| Job::Ask(ID, question, Later::new(7, sender.clone()));
+        let list = json!([{ "label": "a", "additionalTextEdits": [adds("b")] }]);
+        let ready = Job::Heard(Ok(json!({ "id": 0, "result": {} })));
+        talk(vec![ready, open("a"), ask(Question::Complete(1)), answer(1, list), ask(import(1))]);
+        let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+        let result = Ok(Answer::Change(change));
+        assert_eq!(replies.try_iter().last(), Some(FromHost::Reply(Reply { id: 7, result })));
     }
 
     #[test]

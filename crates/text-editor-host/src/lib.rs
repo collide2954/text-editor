@@ -132,6 +132,9 @@ impl Host {
             Call::Complete { file, position } => {
                 return self.ask(id, *file, Question::Complete(*position));
             }
+            Call::Import { file, list, entry } => {
+                return self.ask(id, *file, Question::Import { list: *list, entry: *entry });
+            }
             Call::Define { file, position } => {
                 return self.ask(id, *file, Question::Define(*position));
             }
@@ -142,9 +145,6 @@ impl Host {
                 return self.ask(id, *file, Question::Rename(*position, name.clone()));
             }
             Call::Format { file } => return self.ask(id, *file, Question::Format),
-            Call::Import { .. } => {
-                return Err(Problem::NoServer);
-            }
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

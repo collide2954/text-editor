@@ -251,3 +251,30 @@ fn a_method_is_completed_with_its_places() {
     assert_eq!(entry.stops, [7..12, 14..21, 23..23]);
     assert!(entry.detail.contains("fn(&mut self, usize, T)"), "{answer:?}");
 }
+
+#[test]
+fn an_entry_brings_its_import_while_the_user_types_on() {
+    let text = "fn main() {\n    let a = HashM\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let position = after(text, "HashM");
+    let detail = "std::collections::HashMap";
+    let complete = Call::Complete { file: MAIN, position };
+    let answer = session.ask_until(&complete, |answer| entry(answer, "HashMap", detail).is_some());
+    let (list, index, _) = entry(&answer, "HashMap", detail).unwrap();
+    let import = Call::Import { file: MAIN, list, entry: index };
+    let type_in = |position: usize, text: &str| {
+        let change = Change::new(vec![Edit::new(position..position, text)]).unwrap();
+        Call::Edit { file: MAIN, change }
+    };
+    let expected =
+        Change::new(vec![Edit::new(0..0, "use std::collections::HashMap;\n\n")]).unwrap();
+    let first = session.send(import.clone());
+    session.send(type_in(position, "a"));
+    let second = session.send(import);
+    session.send(type_in(position + 1, "p::new();"));
+    assert_eq!(session.wait_for(first), Ok(Answer::Change(expected.clone())));
+    assert_eq!(session.wait_for(second), Ok(Answer::Change(expected)));
+    let old = Call::Import { file: MAIN, list: list + 100, entry: 0 };
+    assert_eq!(session.ask(old), Err(Problem::Outdated));
+}
