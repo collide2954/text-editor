@@ -7,6 +7,7 @@ use crate::colors::Colors;
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::key::{Key, Name};
 use crate::screen::{Screen, View, length};
+use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 
 /// What the window has to do for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum Effect {
 enum Purpose {
     OpenFile,
     RunCommand,
+    Commit,
     Overwrite,
     QuitAnyway,
     Allow { plugin: String },
@@ -43,9 +45,14 @@ pub struct Prompt {
 #[derive(Clone, Copy, Debug)]
 enum Waiting {
     Open,
-    Save { revision: u64 },
-    Edit,
-    Allow,
+    Save {
+        revision: u64,
+    },
+    Stage,
+    Commit,
+    Terminal,
+    /// Only a failure of the call is of interest.
+    Nothing,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +81,10 @@ pub struct Editor {
     /// The last changes, for faults that belong to an older text.
     changes: VecDeque<Change>,
     questions: VecDeque<Prompt>,
+    terminal: Option<Terminal>,
+    in_terminal: bool,
+    /// The rows and cells of the window for the file and the terminal.
+    size: (usize, usize),
 }
 
 impl Default for Editor {
@@ -100,6 +111,9 @@ impl Default for Editor {
             faults: Vec::new(),
             changes: VecDeque::new(),
             questions: VecDeque::new(),
+            terminal: None,
+            in_terminal: false,
+            size: (24, 80),
         }
     }
 }
@@ -132,8 +146,34 @@ impl Editor {
         shown(&self.pending)
     }
 
+    /// Takes the size of the window. A terminal is as wide as the window.
+    pub fn set_size(&mut self, rows: usize, cells: usize) -> Vec<Effect> {
+        self.size = (rows, cells);
+        let (rows, cells) = self.terminal_size();
+        let Some(terminal) = &mut self.terminal else { return Vec::new() };
+        let old = (terminal.rows, terminal.cells);
+        (terminal.rows, terminal.cells) = (rows, cells);
+        match terminal.id {
+            Some(terminal) if old != (rows, cells) => {
+                vec![self.send(Call::Resize { terminal, rows, cells }, Waiting::Nothing)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn terminal_size(&self) -> (u16, u16) {
+        let number = |count| u16::try_from(count).unwrap_or(u16::MAX);
+        (number(height(self.size.0)), number(self.size.1))
+    }
+
     /// What a window with this many rows and cells of text shows.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
+        let terminal = self.terminal.as_ref().map(|terminal| TerminalPane {
+            grid: terminal.grid.clone(),
+            height: height(rows),
+            is_active: self.in_terminal,
+        });
+        let rows = if terminal.is_some() { rest(rows) } else { rows };
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
         if std::mem::take(&mut self.follows) {
@@ -159,6 +199,7 @@ impl Editor {
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
             choices: choices.collect(),
+            terminal,
         }
     }
 
@@ -171,7 +212,12 @@ impl Editor {
         let head = self.view.position(self.document.text(), row, cell);
         let anchor = if extend { self.document.selections().primary().anchor } else { head };
         self.marking = false;
+        self.in_terminal = false;
         self.document.select(&Selections::new(vec![Selection { anchor, head }]));
+    }
+
+    pub const fn enter_terminal(&mut self) {
+        self.in_terminal = self.terminal.is_some();
     }
 
     /// The commands that match the text in the prompt.
@@ -199,6 +245,11 @@ impl Editor {
             let effects = self.press_in_prompt(key);
             self.ask_next();
             return effects;
+        }
+        if self.in_terminal && self.pending.is_empty() && !KEPT.contains(&key) {
+            let arrows = self.terminal.as_ref().map(|terminal| &terminal.grid);
+            let code = key.code(arrows.is_some_and(|grid| grid.has_application_arrows));
+            return self.type_in(code);
         }
         self.pending.push(key);
         if let Some(&command) = self.keys.get(&self.pending) {
@@ -236,6 +287,11 @@ impl Editor {
             prompt.input.extend(text.lines().next());
             return Vec::new();
         }
+        if self.in_terminal {
+            let grid = self.terminal.as_ref().map(|terminal| &terminal.grid);
+            let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
+            return self.type_in(pasted(&text, has_marks));
+        }
         self.document.end_step();
         let change = self.document.insert(&text);
         self.document.end_step();
@@ -263,6 +319,23 @@ impl Editor {
             (Some(Waiting::Save { .. }), Err(Problem::ChangedOnDisk)) => {
                 let label = format!("{} changed on disk. Overwrite it? (y/n) ", self.name());
                 self.ask(label, Purpose::Overwrite);
+            }
+            (Some(Waiting::Stage), Ok(_)) => self.message = format!("Staged {}", self.name()),
+            (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
+                self.message = format!("Committed {summary}");
+            }
+            (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal: id })) => {
+                let Some(terminal) = &mut self.terminal else { return Vec::new() };
+                terminal.id = Some(id);
+                let early = std::mem::take(&mut terminal.early);
+                if !early.is_empty() {
+                    let call = Call::Type { terminal: id, bytes: early };
+                    return vec![self.send(call, Waiting::Nothing)];
+                }
+            }
+            (Some(Waiting::Terminal), Err(problem)) => {
+                self.close_terminal();
+                self.message = explain(&problem);
             }
             (_, Err(problem)) => self.message = explain(&problem),
             (_, Ok(_)) => {}
@@ -292,9 +365,67 @@ impl Editor {
                 self.questions.push_back(Prompt { label, input: String::new(), purpose });
                 self.ask_next();
             }
+            Event::Terminal { terminal: id, grid } => {
+                // The first pictures can arrive before the answer with the number.
+                if let Some(terminal) = &mut self.terminal
+                    && terminal.id.is_none_or(|own| own == id)
+                {
+                    terminal.grid = grid;
+                }
+            }
+            Event::Ended { terminal: id } => {
+                if self.terminal.as_ref().is_some_and(|terminal| terminal.id == Some(id)) {
+                    self.close_terminal();
+                }
+            }
             Event::Notice(notice) => self.message = notice,
-            Event::Colors { .. } | Event::Faults { .. } => {}
+            _ => {}
         }
+    }
+
+    fn close_terminal(&mut self) {
+        self.terminal = None;
+        self.in_terminal = false;
+        self.follows = true;
+    }
+
+    fn open_terminal(&mut self) -> Vec<Effect> {
+        self.in_terminal = true;
+        if self.terminal.is_some() {
+            return Vec::new();
+        }
+        let (rows, cells) = self.terminal_size();
+        self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
+        let file = self.host.as_ref().map(|host| host.file);
+        vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
+    }
+
+    fn type_in(&mut self, code: String) -> Vec<Effect> {
+        let Some(terminal) = &mut self.terminal else { return Vec::new() };
+        let Some(id) = terminal.id else {
+            terminal.early.extend(code.into_bytes());
+            return Vec::new();
+        };
+        let call = Call::Type { terminal: id, bytes: code.into_bytes() };
+        vec![self.send(call, Waiting::Nothing)]
+    }
+
+    fn stage(&mut self) -> Vec<Effect> {
+        match self.host.as_ref().map(|host| host.file) {
+            _ if self.is_modified() => self.message = format!("Save {} first", self.name()),
+            None => self.message = "No file is open".into(),
+            Some(file) => return vec![self.send(Call::Stage { file }, Waiting::Stage)],
+        }
+        Vec::new()
+    }
+
+    fn commit(&mut self, message: &str) -> Vec<Effect> {
+        let Some(file) = self.host.as_ref().map(|host| host.file) else {
+            self.message = "No file is open".into();
+            return Vec::new();
+        };
+        let call = Call::Commit { file, message: message.to_owned() };
+        vec![self.send(call, Waiting::Commit)]
     }
 
     fn ask_next(&mut self) {
@@ -362,6 +493,10 @@ impl Editor {
             Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
             Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
             Command::Save => return self.save(false),
+            Command::StageFile => return self.stage(),
+            Command::Commit => self.ask("Commit message: ".into(), Purpose::Commit),
+            Command::OpenTerminal => return self.open_terminal(),
+            Command::OtherPane => self.in_terminal = !self.in_terminal && self.terminal.is_some(),
             Command::Quit if self.is_modified() => {
                 let label = format!("{} is not saved. Quit anyway? (y/n) ", self.name());
                 self.ask(label, Purpose::QuitAnyway);
@@ -447,7 +582,7 @@ impl Editor {
                 self.changes.pop_front();
             }
             if let Some(file) = self.host.as_ref().map(|host| host.file) {
-                effects.push(self.send(Call::Edit { file, change }, Waiting::Edit));
+                effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));
             }
         }
         effects
@@ -483,7 +618,7 @@ impl Editor {
             return match (key.typed(), prompt.purpose.clone()) {
                 (Some('y'), Purpose::Overwrite) => self.save(true),
                 (Some('y'), Purpose::Allow { plugin }) => {
-                    vec![self.send(Call::Allow { plugin }, Waiting::Allow)]
+                    vec![self.send(Call::Allow { plugin }, Waiting::Nothing)]
                 }
                 (Some('y'), _) => vec![Effect::Quit],
                 (Some('n'), _) => Vec::new(),
@@ -517,6 +652,7 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (prompt.purpose, choice) {
             (Purpose::OpenFile, _) if !prompt.input.is_empty() => self.open(&prompt.input),
+            (Purpose::Commit, _) if !prompt.input.is_empty() => self.commit(&prompt.input),
             (Purpose::RunCommand, Some(command)) => self.run(command),
             (Purpose::RunCommand, None) => {
                 self.message = format!("No command matches {}", prompt.input);
@@ -537,6 +673,13 @@ fn move_faults(faults: &mut [Fault], change: &Change) {
     }
 }
 
+/// The keys that the editor keeps while the user types in a terminal.
+const KEPT: [Key; 3] = [
+    Key { control: true, ..Key::character('x') },
+    Key { alt: true, ..Key::character('x') },
+    Key { control: true, shift: true, ..Key::character('v') },
+];
+
 const CANCEL: Key = Key { control: true, alt: false, shift: false, name: Name::Character('g') };
 
 fn shown(keys: &[Key]) -> String {
@@ -548,6 +691,7 @@ fn explain(problem: &Problem) -> String {
         Problem::Version { host } => format!("The host speaks version {host} of the protocol"),
         Problem::NoHello => "The host expects a greeting first".into(),
         Problem::UnknownFile => "The host does not know this file".into(),
+        Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),
         Problem::BadChange => "The host refused a change. Save under a new name".into(),

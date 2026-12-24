@@ -76,6 +76,10 @@ impl Files {
         self.open.remove(&file).map(|_| Answer::Done).ok_or(Problem::UnknownFile)
     }
 
+    pub fn path(&self, file: FileId) -> std::result::Result<PathBuf, Problem> {
+        self.open.get(&file).map(|file| file.path.clone()).ok_or(Problem::UnknownFile)
+    }
+
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
     }

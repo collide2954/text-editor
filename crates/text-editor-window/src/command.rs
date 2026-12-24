@@ -42,6 +42,10 @@ commands! {
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
     NextFault "next-error" "Moves to the next error or warning."
+    StageFile "stage-file" "Adds the saved file to the next commit."
+    Commit "commit" "Makes a commit of all that is staged."
+    OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
+    OtherPane "other-pane" "Goes from the file to the terminal and back."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -92,6 +96,10 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
     ("M-g n", Command::NextFault),
+    ("C-x v a", Command::StageFile),
+    ("C-x v c", Command::Commit),
+    ("C-x t", Command::OpenTerminal),
+    ("C-x o", Command::OtherPane),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-S-up", Command::CursorAbove),
@@ -99,6 +107,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-w", Command::Cut),
     ("M-w", Command::Copy),
     ("C-y", Command::Paste),
+    ("C-S-v", Command::Paste),
     ("C-k", Command::CutToEndOfLine),
     ("DEL", Command::DeleteLeft),
     ("C-d", Command::DeleteRight),

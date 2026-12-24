@@ -1,0 +1,36 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::path::Path;
+use std::sync::Arc;
+
+use text_editor_protocol::{Answer, Event, Problem, TerminalId};
+
+use crate::terminal::{Size, Terminal};
+
+/// The terminals of one window.
+pub struct Terminals {
+    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    running: BTreeMap<TerminalId, Terminal>,
+    next: u32,
+}
+
+impl Terminals {
+    pub fn new(tell: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self { tell: Arc::new(tell), running: BTreeMap::new(), next: 0 }
+    }
+
+    pub fn start(&mut self, folder: Option<&Path>, size: Size) -> Result<Answer, Problem> {
+        let home = env::home_dir().unwrap_or_default();
+        let tell = Arc::clone(&self.tell);
+        let terminal = TerminalId(self.next);
+        let folder = folder.filter(|folder| folder.is_dir()).unwrap_or(&home);
+        let started = Terminal::start(terminal, folder, size, move |event| tell(event));
+        self.running.insert(terminal, started.map_err(|error| Problem::System(error.to_string()))?);
+        self.next += 1;
+        Ok(Answer::Terminal { terminal })
+    }
+
+    pub fn get(&self, terminal: TerminalId) -> Result<&Terminal, Problem> {
+        self.running.get(&terminal).ok_or(Problem::UnknownTerminal)
+    }
+}

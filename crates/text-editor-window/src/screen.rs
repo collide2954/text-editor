@@ -5,6 +5,7 @@ use text_editor_text::{Document, Place, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
+use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
 
@@ -52,6 +53,7 @@ pub struct Screen {
     pub faults: usize,
     pub bottom: String,
     pub bottom_cursor: Option<usize>,
+    pub terminal: Option<TerminalPane>,
     /// The names and keys of the commands that match, with the best one first.
     pub choices: Vec<(String, String)>,
 }

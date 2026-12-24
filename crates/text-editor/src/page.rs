@@ -7,7 +7,7 @@ use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, color,
     keyboard, window,
 };
-use text_editor_window::{Key, Kind, Screen};
+use text_editor_window::{Hue, Key, Kind, Screen, TerminalPane};
 
 use crate::keyboard::keys;
 
@@ -39,7 +39,41 @@ pub struct Grays {
     comment: Color,
 }
 
+/// The first colors of a terminal, for a dark and for a light page.
+const HUES: [[Color; 2]; 8] = [
+    [color!(0x5f_5d_66), color!(0x24_1f_31)],
+    [color!(0xff_6b_5e), color!(0xc0_1c_28)],
+    [color!(0x8f_f0_a4), color!(0x1c_70_33)],
+    [color!(0xe5_a5_0a), color!(0x9c_6e_03)],
+    [color!(0x99_c1_f1), color!(0x1a_5f_b4)],
+    [color!(0xdc_8a_dd), color!(0x81_3d_9c)],
+    [color!(0x7f_d1_cf), color!(0x0b_6e_75)],
+    [color!(0xde_de_de), color!(0x5f_5d_66)],
+];
+
 impl Grays {
+    fn hue(&self, hue: Hue) -> Color {
+        // The 6 steps of each part of the colors from 16 on.
+        let step = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
+        match hue {
+            Hue::Text => self.text,
+            Hue::Page => self.page,
+            Hue::Rgb(red, green, blue) => Color::from_rgb8(red, green, blue),
+            Hue::Index(index @ 0..16) => {
+                let is_light = self.page.r > 0.5;
+                HUES[usize::from(index % 8)][usize::from(is_light)]
+            }
+            Hue::Index(index @ 16..232) => {
+                let index = index - 16;
+                Color::from_rgb8(step(index / 36), step(index / 6 % 6), step(index % 6))
+            }
+            Hue::Index(index) => {
+                let gray = 8 + 10 * (index - 232);
+                Color::from_rgb8(gray, gray, gray)
+            }
+        }
+    }
+
     const fn code(&self, kind: Option<Kind>) -> Color {
         match kind {
             None => self.text,
@@ -91,9 +125,20 @@ pub const LIGHT: Grays = Grays {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Key(Key),
-    Click { row: usize, cell: usize, extend: bool },
+    Click {
+        row: usize,
+        cell: usize,
+        extend: bool,
+    },
     Wheel(isize),
-    Size { rows: usize, cells: usize },
+    /// A click into the terminal.
+    EnterTerminal,
+    /// The rows of the window, the cells of the file, and those of the full width.
+    Size {
+        rows: usize,
+        cells: usize,
+        width: usize,
+    },
 }
 
 /// The one widget of the window. It draws a screen and reports what the user does.
@@ -194,7 +239,8 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
                 let cells = whole((bounds.width - state.gutter() - EDGE) / state.advance).max(1);
                 if state.size != (rows, cells) {
                     state.size = (rows, cells);
-                    shell.publish(Input::Size { rows, cells });
+                    let width = whole((bounds.width - 2.0 * EDGE) / state.advance).max(1);
+                    shell.publish(Input::Size { rows, cells, width });
                 }
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -217,7 +263,16 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let (row, cell) = state.cell_at(at);
-                if row < state.size.0 {
+                let terminal = self
+                    .screen
+                    .terminal
+                    .as_ref()
+                    .map_or(0.0, |terminal| float(terminal.height) * LINE + BAR);
+                if at.y > bounds.height - 2.0 * BAR - terminal {
+                    if terminal > 0.0 && at.y < bounds.height - BAR {
+                        shell.publish(Input::EnterTerminal);
+                    }
+                } else {
                     state.is_down = true;
                     shell.publish(Input::Click { row, cell, extend: state.shift });
                 }
@@ -261,9 +316,11 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
         let state = tree.state.downcast_ref::<State>();
         let (bounds, advance, gutter) = (layout.bounds(), state.advance, state.gutter());
         let (screen, grays) = (self.screen, self.grays);
-        let choices = screen.choices.len().min(CHOICES);
-        let bottom = bounds.height - BAR - float(choices) * LINE;
-        let bar = bottom - BAR;
+        let terminal = screen.terminal.as_ref();
+        let is_active = terminal.is_none_or(|terminal| !terminal.is_active);
+        let below = terminal.map_or(0.0, |terminal| float(terminal.height) * LINE + BAR);
+        let last = bounds.height - BAR;
+        let bar = last - BAR - below;
 
         let fill = |renderer: &mut Renderer, x, y, width, height, color| {
             let bounds = Rectangle { x: bounds.x + x, y: bounds.y + y, width, height };
@@ -274,6 +331,7 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
             renderer.fill_text(words(content.to_owned()), at, color, bounds);
         };
 
+        let cursor_color = if is_active { grays.text } else { grays.quiet };
         fill(renderer, 0.0, 0.0, bounds.width, bounds.height, grays.page);
         for (index, row) in screen.rows.iter().enumerate() {
             let y = float(index) * LINE;
@@ -299,7 +357,7 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
                 fill(renderer, x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
             }
             for cursor in &row.cursors {
-                fill(renderer, gutter + float(*cursor) * advance, y, 2.0, LINE, grays.text);
+                fill(renderer, gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
             }
         }
 
@@ -317,22 +375,51 @@ impl Widget<Input, Theme, Renderer> for Page<'_> {
         let place = bounds.width - EDGE - float(right.len()) * advance;
         write(renderer, &right, place, bar + inset, grays.text);
 
-        write(renderer, &screen.bottom, EDGE, bottom + inset, grays.text);
-        if let Some(cursor) = screen.bottom_cursor {
-            let x = EDGE + float(cursor) * advance;
-            fill(renderer, x, bottom + inset, 2.0, LINE, grays.text);
-        }
-        for (index, (name, keys)) in screen.choices.iter().take(choices).enumerate() {
-            let y = bottom + BAR + float(index) * LINE;
-            if index == 0 {
-                fill(renderer, 0.0, y, bounds.width, LINE, grays.line);
+        if let Some(TerminalPane { grid, height, is_active }) = terminal {
+            let top = bar + BAR;
+            for (row, runs) in grid.rows.iter().take(*height).enumerate() {
+                let y = top + float(row) * LINE;
+                for run in runs {
+                    let x = EDGE + f32::from(run.cell) * advance;
+                    if run.back != Hue::Page {
+                        let width = f32::from(run.width) * advance;
+                        fill(renderer, x, y, width, LINE, grays.hue(run.back));
+                    }
+                    write(renderer, &run.text, x, y, grays.hue(run.fore));
+                }
             }
-            write(renderer, name, EDGE, y, grays.text);
-            write(renderer, keys, EDGE + 24.0 * advance, y, grays.quiet);
+            if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
+                let (x, y) = (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE);
+                let color = if *is_active { grays.text } else { grays.quiet };
+                fill(renderer, x, y, 2.0, LINE, color);
+            }
+            fill(renderer, 0.0, last - BAR, bounds.width, BAR, grays.bar);
+            write(renderer, "Terminal", EDGE, last - BAR + inset, grays.text);
         }
+
+        let choices = screen.choices.len().min(CHOICES);
+        let height = BAR + float(choices) * LINE;
+        let bottom = bounds.height - height;
+        let area = Rectangle { y: bounds.y + bottom, height, ..bounds };
+        // The commands cover the text and the bars above, so they need a layer of their own.
+        renderer.with_layer(area, |renderer| {
+            fill(renderer, 0.0, bottom, bounds.width, height, grays.page);
+            write(renderer, &screen.bottom, EDGE, bottom + inset, grays.text);
+            if let Some(cursor) = screen.bottom_cursor {
+                let x = EDGE + float(cursor) * advance;
+                fill(renderer, x, bottom + inset, 2.0, LINE, grays.text);
+            }
+            for (index, (name, keys)) in screen.choices.iter().take(choices).enumerate() {
+                let y = bottom + BAR + float(index) * LINE;
+                if index == 0 {
+                    fill(renderer, 0.0, y, bounds.width, LINE, grays.line);
+                }
+                write(renderer, name, EDGE, y, grays.text);
+                write(renderer, keys, EDGE + 24.0 * advance, y, grays.quiet);
+            }
+        });
     }
 }
-
 impl<'a> From<Page<'a>> for Element<'a, Input> {
     fn from(page: Page<'a>) -> Self {
         Self::new(page)
@@ -340,11 +427,11 @@ impl<'a> From<Page<'a>> for Element<'a, Input> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use iced::Settings;
     use iced::keyboard::key::Named;
     use iced_test::Simulator;
-    use text_editor_window::{Mark, Part, Row};
+    use text_editor_window::{Grid, Mark, Part, Row, Run};
 
     use super::*;
 
@@ -385,35 +472,66 @@ mod tests {
             is_modified: true,
             place: "10:9".into(),
             faults: 1,
+            terminal: None,
             bottom: "Command: sa".into(),
             bottom_cursor: Some(11),
             choices: vec![("save".into(), "C-x C-s".into())],
         }
     }
 
-    fn simulator(screen: &Screen, grays: Grays) -> Simulator<'_, Input> {
+    pub fn simulator(screen: &Screen, grays: Grays, size: Size) -> Simulator<'_, Input> {
         let settings = Settings {
             fonts: crate::FONTS.map(Into::into).to_vec(),
             default_font: FONT,
             ..Settings::default()
         };
-        Simulator::with_size(settings, Size::new(480.0, 200.0), Page::new(screen, grays))
+        Simulator::with_size(settings, size, Page::new(screen, grays))
     }
 
-    #[test]
-    fn the_window_looks_as_it_did() {
-        let screen = screen();
-        for (name, grays) in [("dark", DARK), ("light", LIGHT)] {
-            let picture = simulator(&screen, grays).snapshot(&Theme::Dark).unwrap();
-            let file = format!("{}/tests/{name}.png", env!("CARGO_MANIFEST_DIR"));
-            assert!(picture.matches_image(file).unwrap(), "{name}");
+    fn with_terminal() -> Screen {
+        let run = |cell, text: &str, fore, back| {
+            let width = u16::try_from(text.len()).unwrap();
+            Run { cell, text: text.into(), width, fore, back, is_bold: false }
+        };
+        let grid = Grid {
+            rows: vec![
+                vec![run(0, "$ cargo check", Hue::Text, Hue::Page)],
+                vec![
+                    run(0, "error", Hue::Index(9), Hue::Page),
+                    run(5, ": expected", Hue::Text, Hue::Page),
+                    run(16, "`u8`", Hue::Page, Hue::Text),
+                ],
+            ],
+            cursor: Some((2, 0)),
+            ..Grid::default()
+        };
+        let terminal = TerminalPane { grid, height: 3, is_active: true };
+        Screen {
+            terminal: Some(terminal),
+            bottom: String::new(),
+            bottom_cursor: None,
+            choices: Vec::new(),
+            ..screen()
         }
     }
 
     #[test]
+    fn the_window_looks_as_it_did() {
+        for (name, screen, height) in
+            [("commands", screen(), 200.0), ("terminal", with_terminal(), 220.0)]
+        {
+            for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
+                let mut window = simulator(&screen, grays, Size::new(480.0, height));
+                let picture = window.snapshot(&Theme::Dark).unwrap();
+                let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
+                assert!(picture.matches_image(file).unwrap(), "{name} {tone}");
+            }
+        }
+    }
+    #[test]
     fn keys_are_reported() {
         let screen = screen();
-        let mut window = simulator(&screen, DARK);
+        let mut window = simulator(&screen, DARK, Size::new(480.0, 200.0));
         window.tap_key(Named::Enter);
         window.typewrite("a");
         let inputs: Vec<_> = window.into_messages().collect();

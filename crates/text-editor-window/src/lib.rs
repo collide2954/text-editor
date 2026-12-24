@@ -6,10 +6,12 @@ mod connection;
 mod editor;
 mod key;
 mod screen;
+mod terminal;
 
 pub use command::{Command, DEFAULT_KEYS};
 pub use connection::{Connection, News, install, start_command};
 pub use editor::{Editor, Effect, Prompt};
 pub use key::{Key, Name, UnknownKey};
 pub use screen::{Mark, Part, Row, Screen};
-pub use text_editor_protocol::Kind;
+pub use terminal::TerminalPane;
+pub use text_editor_protocol::{Grid, Hue, Kind, Run};

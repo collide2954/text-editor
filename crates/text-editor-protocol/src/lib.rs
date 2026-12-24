@@ -8,11 +8,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TerminalId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -43,6 +46,30 @@ pub enum Call {
     /// Lets a plugin run its program.
     Allow {
         plugin: String,
+    },
+    /// Adds the saved file to the next commit.
+    Stage {
+        file: FileId,
+    },
+    /// Makes a commit in the repository of a file.
+    Commit {
+        file: FileId,
+        message: String,
+    },
+    /// Starts a shell in the folder of a file.
+    StartTerminal {
+        file: Option<FileId>,
+        rows: u16,
+        cells: u16,
+    },
+    Type {
+        terminal: TerminalId,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        terminal: TerminalId,
+        rows: u16,
+        cells: u16,
     },
 }
 
@@ -76,7 +103,49 @@ pub enum Event {
         plugin: String,
         program: String,
     },
+    Terminal {
+        terminal: TerminalId,
+        grid: Grid,
+    },
+    /// The shell of a terminal has ended.
+    Ended {
+        terminal: TerminalId,
+    },
     Notice(String),
+}
+
+/// What a terminal shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grid {
+    pub rows: Vec<Vec<Run>>,
+    /// The row and the cell of the cursor.
+    pub cursor: Option<(u16, u16)>,
+    /// The program wants the other codes for the arrow keys.
+    pub has_application_arrows: bool,
+    /// The program wants marks around a pasted text.
+    pub has_bracketed_paste: bool,
+}
+
+/// Letters next to each other that look the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub cell: u16,
+    pub text: String,
+    pub width: u16,
+    pub fore: Hue,
+    pub back: Hue,
+    pub is_bold: bool,
+}
+
+/// A color of a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hue {
+    /// The color of plain text.
+    Text,
+    /// The color behind plain text.
+    Page,
+    Index(u8),
+    Rgb(u8, u8, u8),
 }
 
 /// An error or a warning, from one position to before another.
@@ -118,6 +187,8 @@ pub struct Reply {
 pub enum Answer {
     Hello { version: u32 },
     Opened { file: FileId, path: String, text: String },
+    Committed { summary: String },
+    Terminal { terminal: TerminalId },
     Done,
 }
 
@@ -127,6 +198,7 @@ pub enum Problem {
     NoHello,
     UnknownFile,
     UnknownPlugin,
+    UnknownTerminal,
     NotText,
     BadChange,
     ChangedOnDisk,

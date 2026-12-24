@@ -50,6 +50,45 @@ impl Key {
         Self { control: false, alt: false, shift: false, name: Name::Character(character) }
     }
 
+    /// What a terminal sends to its program for this key.
+    pub fn code(self, application_arrows: bool) -> String {
+        let held = 1 + u8::from(self.shift) + 2 * u8::from(self.alt) + 4 * u8::from(self.control);
+        let letter = |letter| match (held, application_arrows) {
+            (1, true) => format!("\u{1b}O{letter}"),
+            (1, false) => format!("\u{1b}[{letter}"),
+            _ => format!("\u{1b}[1;{held}{letter}"),
+        };
+        let number = |number| match held {
+            1 => format!("\u{1b}[{number}~"),
+            _ => format!("\u{1b}[{number};{held}~"),
+        };
+        let code = match self.name {
+            Name::Up => return letter('A'),
+            Name::Down => return letter('B'),
+            Name::Right => return letter('C'),
+            Name::Left => return letter('D'),
+            Name::Home => return letter('H'),
+            Name::End => return letter('F'),
+            Name::Delete => return number(3),
+            Name::PageUp => return number(5),
+            Name::PageDown => return number(6),
+            Name::Tab if self.shift => return "\u{1b}[Z".into(),
+            Name::Enter => '\r',
+            Name::Tab => '\t',
+            Name::Escape => '\u{1b}',
+            Name::Backspace => '\u{7f}',
+            Name::Character(character) if self.control => match character {
+                ' ' | '@' => '\0',
+                '/' => '\u{1f}',
+                '?' => '\u{7f}',
+                'a'..='z' | '['..='_' => char::from(character as u8 & 0x1f),
+                _ => character,
+            },
+            Name::Character(character) => character,
+        };
+        if self.alt { format!("\u{1b}{code}") } else { code.into() }
+    }
+
     /// The character that the key types, if it types one.
     pub const fn typed(self) -> Option<char> {
         match self.name {

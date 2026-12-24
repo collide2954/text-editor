@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+alacritty_terminal.workspace = true
+portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

@@ -4,6 +4,8 @@
 mod keyboard;
 mod options;
 mod page;
+#[cfg(test)]
+mod slice;
 
 use std::env;
 use std::process::ExitCode;
@@ -113,7 +115,11 @@ impl App {
                 self.editor.click(row, cell, extend);
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
-            Message::Input(Input::Size { rows, cells }) => self.size = (rows, cells),
+            Message::Input(Input::EnterTerminal) => self.editor.enter_terminal(),
+            Message::Input(Input::Size { rows, cells, width }) => {
+                self.size = (rows, cells);
+                effects = self.editor.set_size(rows, width);
+            }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
             Message::News(News::Event(event)) => self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),

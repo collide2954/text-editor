@@ -2,10 +2,13 @@
 
 mod allowed;
 mod files;
+mod git;
 mod painter;
 mod plugin;
 mod plugins;
 mod server;
+mod terminal;
+mod terminals;
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -15,7 +18,10 @@ use std::thread;
 use text_editor_protocol::{Answer, Call, FromHost, Problem, Reply, Request, VERSION, read, write};
 
 pub use files::Files;
+use git::{Action, Git};
 use plugins::Plugins;
+use terminal::Size;
+use terminals::Terminals;
 
 /// Answers the calls of one window until its connection ends. The folder is for the data of the
 /// host.
@@ -29,45 +35,93 @@ pub fn serve(
         let writing = scope.spawn(move || {
             messages.into_iter().try_for_each(|message: FromHost| write(writer, &message))
         });
-        let tell = sender.clone();
-        let mut plugins = Plugins::new(data, move |event| {
-            let _ = tell.send(FromHost::Event(event));
-        });
-        let read = answer(reader, &mut plugins, |reply| {
+        let tell = || {
+            let sender = sender.clone();
+            move |event| {
+                let _ = sender.send(FromHost::Event(event));
+            }
+        };
+        let later = sender.clone();
+        let mut host = Host {
+            files: Files::default(),
+            plugins: Plugins::new(data, tell()),
+            terminals: Terminals::new(tell()),
+            git: Git::new(move |reply| {
+                let _ = later.send(FromHost::Reply(reply));
+            }),
+            greeted: false,
+        };
+        let read = host.answer(reader, |reply| {
             sender.send(FromHost::Reply(reply)).map_err(|_| io::ErrorKind::BrokenPipe.into())
         });
-        drop((plugins, sender));
+        drop((host, sender));
         let written = writing.join().unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()));
         written.and(read)
     })
 }
 
-fn answer(
-    reader: &mut impl Read,
-    plugins: &mut Plugins,
-    send: impl Fn(Reply) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut files = Files::default();
-    let mut greeted = false;
-    while let Some(Request { id, call }) = read(reader)? {
-        let result = match &call {
-            Call::Hello { version: VERSION } => {
-                greeted = true;
-                Ok(Answer::Hello { version: VERSION })
+struct Host {
+    files: Files,
+    plugins: Plugins,
+    terminals: Terminals,
+    git: Git,
+    greeted: bool,
+}
+
+impl Host {
+    fn answer(
+        &mut self,
+        reader: &mut impl Read,
+        send: impl Fn(Reply) -> io::Result<()>,
+    ) -> io::Result<()> {
+        while let Some(Request { id, call }) = read(reader)? {
+            let Some(result) = self.run(id, &call).transpose() else { continue };
+            let done = result.as_ref().ok().cloned();
+            send(Reply { id, result })?;
+            if let Some(answer) = done {
+                self.plugins.follow(call, answer);
             }
-            Call::Hello { .. } => Err(Problem::Version { host: VERSION }),
-            _ if !greeted => Err(Problem::NoHello),
-            Call::Open { path } => files.open(path),
-            Call::Edit { file, change } => files.edit(*file, change),
-            Call::Save { file, overwrite } => files.save(*file, *overwrite),
-            Call::Close { file } => files.close(*file),
-            Call::Allow { plugin } => plugins.allow(plugin),
-        };
-        let done = result.as_ref().ok().cloned();
-        send(Reply { id, result })?;
-        if let Some(answer) = done {
-            plugins.follow(call, answer);
         }
+        Ok(())
     }
-    Ok(())
+
+    /// Does what a call asks. Without an answer, the answer comes later from another thread.
+    fn run(&mut self, id: u64, call: &Call) -> Result<Option<Answer>, Problem> {
+        let answer = match call {
+            Call::Hello { version: VERSION } => {
+                self.greeted = true;
+                Answer::Hello { version: VERSION }
+            }
+            Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
+            _ if !self.greeted => return Err(Problem::NoHello),
+            Call::Open { path } => self.files.open(path)?,
+            Call::Edit { file, change } => self.files.edit(*file, change)?,
+            Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
+            Call::Close { file } => self.files.close(*file)?,
+            Call::Allow { plugin } => self.plugins.allow(plugin)?,
+            Call::Stage { file } => {
+                self.git.start(id, self.files.path(*file)?, Action::Stage);
+                return Ok(None);
+            }
+            Call::Commit { file, message } => {
+                let action = Action::Commit { message: message.clone() };
+                self.git.start(id, self.files.path(*file)?, action);
+                return Ok(None);
+            }
+            Call::StartTerminal { file, rows, cells } => {
+                let path = file.map(|file| self.files.path(file)).transpose()?;
+                let size = Size { rows: *rows, cells: *cells };
+                self.terminals.start(path.as_deref().and_then(Path::parent), size)?
+            }
+            Call::Type { terminal, bytes } => {
+                self.terminals.get(*terminal)?.type_in(bytes.clone());
+                Answer::Done
+            }
+            Call::Resize { terminal, rows, cells } => {
+                self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
+                Answer::Done
+            }
+        };
+        Ok(Some(answer))
+    }
 }
