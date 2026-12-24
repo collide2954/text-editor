@@ -50,6 +50,22 @@ impl Document {
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
 
+    /// Makes a change that comes from elsewhere. The selections stay on their text. A change that
+    /// joins the last step is undone with it.
+    pub fn change(&mut self, change: &Change, joins: bool) -> Change {
+        let selections = self.selections.map(|selection| selection.after(change));
+        let was_open = if joins { self.history.resume_step() } else { false };
+        self.columns.clear();
+        if !joins {
+            self.history.end_step();
+        }
+        let change = self.apply_with(change.clone(), selections);
+        if !was_open {
+            self.history.end_step();
+        }
+        change
+    }
+
     pub fn delete_backward(&mut self) -> Change {
         self.delete(Text::previous_character)
     }
@@ -165,11 +181,15 @@ impl Document {
 
     fn apply(&mut self, edits: Vec<Edit>) -> Change {
         let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.after(&change);
+        self.apply_with(change, after)
+    }
+
+    fn apply_with(&mut self, change: Change, after: Selections) -> Change {
         if change.is_empty() {
             return Change::default();
         }
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
-        let after = self.selections.after(&change);
         let before = std::mem::replace(&mut self.selections, after);
         self.history.record(change.clone(), inverse, before, self.selections.clone());
         change

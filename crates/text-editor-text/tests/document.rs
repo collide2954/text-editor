@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use text_editor_text::{Document, Motion, Selection, Selections, Text};
+use text_editor_text::{Change, Document, Edit, Motion, Selection, Selections, Text};
 
 fn document(text: &str, selections: &[(usize, usize)]) -> Document {
     let mut document = Document::new(Text::from(text));
@@ -151,4 +151,38 @@ proptest! {
         for _ in 0..steps { document.redo(); }
         prop_assert_eq!(document.text().to_string(), last);
     }
+}
+
+#[test]
+fn a_change_from_elsewhere_keeps_the_selections() {
+    let mut document = document("one two", &[(4, 7)]);
+    let change = Change::new(vec![Edit::new(0..3, "1"), Edit::new(7..7, "!")]).unwrap();
+    assert_eq!(document.change(&change, false), change);
+    assert_eq!(document.text().to_string(), "1 two!");
+    assert_eq!(document.selections().primary(), Selection { anchor: 2, head: 5 });
+    document.undo();
+    assert_eq!(document.selections().primary(), Selection { anchor: 4, head: 7 });
+}
+
+#[test]
+fn a_change_from_elsewhere_can_join_the_last_step() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    document.move_to(Motion::Start, false);
+    let change = Change::new(vec![Edit::new(1..1, "b")]).unwrap();
+    document.change(&change, true);
+    document.insert("c");
+    assert_eq!(document.text().to_string(), "cab");
+    document.undo();
+    assert_eq!(document.text().to_string(), "ab");
+    document.undo();
+    assert_eq!(document.text().to_string(), "");
+}
+
+#[test]
+fn a_change_outside_the_text_does_nothing() {
+    let mut document = document("a", &[(0, 0)]);
+    let change = Change::new(vec![Edit::new(1..3, "b")]).unwrap();
+    assert!(document.change(&change, false).is_empty());
+    assert_eq!(document.text().to_string(), "a");
 }

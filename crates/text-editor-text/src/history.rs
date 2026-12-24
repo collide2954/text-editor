@@ -50,6 +50,13 @@ impl History {
         self.open = false;
     }
 
+    /// Lets the next change join the last step, and says whether it would have joined anyway.
+    pub const fn resume_step(&mut self) -> bool {
+        let was_open = self.open;
+        self.open = self.current != 0;
+        was_open
+    }
+
     pub fn undo(&mut self) -> Option<(Vec<Change>, Selections)> {
         self.open = false;
         if self.current == 0 {

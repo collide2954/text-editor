@@ -20,6 +20,19 @@ impl Selection {
     pub const fn is_empty(self) -> bool {
         self.anchor == self.head
     }
+
+    /// The same part of the text after a change.
+    pub(crate) fn after(self, change: &Change) -> Self {
+        let Range { start, end } = self.range();
+        let end_after = change.map(end, Side::Before);
+        let start_after =
+            if start == end { end_after } else { change.map(start, Side::After).min(end_after) };
+        if self.head < self.anchor {
+            Self { anchor: end_after, head: start_after }
+        } else {
+            Self { anchor: start_after, head: end_after }
+        }
+    }
 }
 
 /// One or more selections in the order of the text. The primary one is the last that was added.
