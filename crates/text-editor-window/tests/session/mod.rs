@@ -1,0 +1,72 @@
+#![allow(dead_code, reason = "each test program uses a part of it")]
+
+use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
+use text_editor_window::{Editor, Effect, Key};
+
+/// An editor with a list of its calls in place of a host.
+pub struct Session {
+    pub editor: Editor,
+    pub calls: Vec<Request>,
+    pub effects: Vec<Effect>,
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self { editor: Editor::default(), calls: Vec::new(), effects: Vec::new() }
+    }
+
+    pub fn with(text: &str) -> Self {
+        let mut session = Self::new();
+        session.open(FileId(0), "/a.rs", text);
+        session
+    }
+
+    pub fn open(&mut self, file: FileId, path: &str, text: &str) {
+        self.calls.clear();
+        let effects = self.editor.open(&format!("somewhere{path}"));
+        self.take(effects);
+        self.answer(Ok(Answer::Opened { file, path: path.into(), text: text.into() }));
+        self.calls.remove(0);
+    }
+
+    pub fn take(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send(request) => self.calls.push(request),
+                other => self.effects.push(other),
+            }
+        }
+    }
+
+    pub fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let effects = self.editor.press(key.parse().unwrap());
+            self.take(effects);
+        }
+    }
+
+    pub fn write(&mut self, text: &str) {
+        for character in text.chars() {
+            let effects = self.editor.press(Key::character(character));
+            self.take(effects);
+        }
+    }
+
+    /// The number of the last call of a kind.
+    pub fn last(&self, is_wanted: impl Fn(&Call) -> bool) -> u64 {
+        self.calls.iter().rfind(|request| is_wanted(&request.call)).unwrap().id
+    }
+
+    pub fn reply(&mut self, id: u64, result: Result<Answer, Problem>) {
+        let effects = self.editor.receive(Reply { id, result });
+        self.take(effects);
+    }
+
+    pub fn answer(&mut self, result: Result<Answer, Problem>) {
+        self.reply(self.calls.last().unwrap().id, result);
+    }
+
+    pub fn text(&self) -> String {
+        self.editor.document().text().to_string()
+    }
+}

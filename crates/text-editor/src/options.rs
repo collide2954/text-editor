@@ -4,7 +4,7 @@ use std::{env, fs, io};
 
 use text_editor_window::{install, start_command};
 
-pub const USAGE: &str = "text-editor [--wsl DISTRIBUTION] [--host FILE] [PATH]";
+pub const USAGE: &str = "text-editor [--wsl DISTRIBUTION] [--host FILE] [--no-format] [PATH]";
 
 /// What the user wrote after the name of the program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub struct Options {
     pub wsl: Option<String>,
     /// The host program. Without one, it is the program beside this one.
     pub host: Option<PathBuf>,
+    /// Saves files without the usual form of their language.
+    pub no_format: bool,
     pub path: Option<String>,
 }
 
@@ -25,6 +27,7 @@ impl Options {
             match word.as_str() {
                 "--wsl" => options.wsl = Some(value()?),
                 "--host" => options.host = Some(value()?.into()),
+                "--no-format" => options.no_format = true,
                 _ if word.starts_with("--") => return Err(format!("{word} is not an option")),
                 _ if options.path.is_some() => return Err("give one path".into()),
                 _ => options.path = Some(word),
@@ -65,8 +68,9 @@ mod tests {
 
     #[test]
     fn a_distribution_and_a_path_are_read() {
-        let options = read("--wsl Fedora src/main.rs").unwrap();
+        let options = read("--wsl Fedora --no-format src/main.rs").unwrap();
         assert_eq!(options.wsl.as_deref(), Some("Fedora"));
+        assert!(options.no_format);
         assert_eq!(options.path.as_deref(), Some("src/main.rs"));
     }
 

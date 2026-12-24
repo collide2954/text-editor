@@ -1,0 +1,248 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_protocol::{Answer, Call, FileId, Problem};
+use text_editor_text::{Change, Edit};
+use text_editor_window::Effect;
+
+const FILE: FileId = FileId(0);
+const SAVE: Call = Call::Save { file: FILE, overwrite: false };
+
+type Lines = fn(usize) -> String;
+
+fn whole(old: &str, new: &str) -> Answer {
+    Answer::Change(Change::new(vec![Edit::new(0..old.chars().count(), new)]).unwrap())
+}
+
+fn saves(session: &Session) -> usize {
+    session.calls.iter().filter(|request| request.call == SAVE).count()
+}
+
+/// Presses the keys to save and returns the number of the call for the usual form.
+fn save(session: &mut Session) -> u64 {
+    session.press("C-x C-s");
+    session.last(|call| *call == Call::Format { file: FILE })
+}
+
+#[test]
+fn a_file_gets_its_usual_form_before_it_is_saved() {
+    let mut session = Session::with("a=1;\nb=2;\n");
+    session.press("down end left");
+    let format = save(&mut session);
+    assert_eq!((saves(&session), session.effects.last()), (0, Some(&Effect::Limit(format))));
+    session.reply(format, Ok(whole("a=1;\nb=2;\n", "a = 1;\nb = 2;\n")));
+    assert_eq!(session.text(), "a = 1;\nb = 2;\n");
+    assert_eq!(session.calls.last().unwrap().call, SAVE);
+    assert_eq!(session.editor.document().selections().primary().head, 12);
+    session.answer(Ok(Answer::Done));
+    assert!(!session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!(session.text(), "a=1;\nb=2;\n");
+}
+
+#[test]
+fn a_file_without_a_usual_form_is_saved_as_it_is() {
+    for problem in [Problem::NoServer, Problem::Outdated, Problem::System("no".into())] {
+        let mut session = Session::with("a=1;");
+        let format = save(&mut session);
+        session.reply(format, Err(problem));
+        assert_eq!((session.text().as_str(), saves(&session)), ("a=1;", 1));
+        session.answer(Ok(Answer::Done));
+        assert_eq!(session.editor.message(), "Saved /a.rs");
+    }
+}
+
+#[test]
+fn a_save_does_not_wait_for_a_slow_answer() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    assert_eq!(saves(&session), 1);
+    session.reply(format, Ok(whole("a=1;", "a = 1;")));
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    assert_eq!((session.text().as_str(), saves(&session)), ("a=1;", 1));
+}
+
+#[test]
+fn typing_elsewhere_moves_the_usual_form() {
+    let mut session = Session::with("a=1;\nb=2;\n");
+    let format = save(&mut session);
+    session.press("M-> x");
+    session.reply(format, Ok(whole("a=1;\nb=2;\n", "a = 1;\nb = 2;\n")));
+    assert_eq!(session.text(), "a = 1;\nb = 2;\nx");
+    assert_eq!(saves(&session), 1);
+}
+
+#[test]
+fn typing_at_the_same_place_drops_the_usual_form() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    session.press("right x");
+    session.reply(format, Ok(whole("a=1;", "a = 1;")));
+    assert_eq!((session.text().as_str(), saves(&session)), ("ax=1;", 1));
+}
+
+#[test]
+fn two_saves_do_not_race() {
+    let mut session = Session::with("a");
+    let format = save(&mut session);
+    session.press("x C-x C-s");
+    session.reply(format, Err(Problem::NoServer));
+    session.press("y C-x C-s C-x C-s");
+    let formats = |session: &Session| {
+        let format = Call::Format { file: FILE };
+        session.calls.iter().filter(|request| request.call == format).count()
+    };
+    assert_eq!((saves(&session), formats(&session)), (1, 1));
+    let first = session.last(|call| *call == SAVE);
+    session.reply(first, Ok(Answer::Done));
+    let format = session.last(|call| *call == Call::Format { file: FILE });
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(saves(&session), 2);
+    assert!(!session.editor.is_modified());
+}
+
+#[test]
+fn an_answer_that_does_not_fit_the_text_is_dropped() {
+    let mut session = Session::with("a");
+    let format = save(&mut session);
+    session.reply(format, Ok(whole("a much longer text", "b")));
+    assert_eq!((session.text().as_str(), saves(&session)), ("a", 1));
+}
+
+#[test]
+fn a_file_that_closes_too_early_is_still_saved() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    let format = save(&mut session);
+    session.press("C-x k y");
+    let calls: Vec<_> = session.calls.iter().rev().take(2).map(|request| &request.call).collect();
+    assert_eq!(calls, [&Call::Close { file: FILE }, &SAVE]);
+    session.reply(format, Err(Problem::NoServer));
+    assert_eq!(saves(&session), 1);
+    let save = session.last(|call| *call == SAVE);
+    session.reply(save, Err(Problem::System("the disk is full".into())));
+    assert_eq!(session.editor.message(), "the disk is full");
+}
+
+#[test]
+fn the_last_save_of_a_closed_file_is_not_lost() {
+    let mut session = Session::with("");
+    session.editor.set_formats(false);
+    session.press("x C-x C-s y C-x C-s C-x k y");
+    assert_eq!(saves(&session), 2);
+}
+
+#[test]
+fn quitting_waits_for_a_save_that_has_not_begun() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y");
+    assert_eq!((saves(&session), session.effects.len()), (1, 0));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn quitting_stops_when_the_last_save_fails_or_the_user_goes_on() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y");
+    session.answer(Err(Problem::System("the disk is full".into())));
+    assert_eq!(session.effects, []);
+    assert_eq!(session.editor.message(), "the disk is full");
+
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y z");
+    let save = session.last(|call| *call == SAVE);
+    session.reply(save, Ok(Answer::Done));
+    assert_eq!(session.effects, []);
+    session.press("C-x C-c y");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn a_file_that_changed_on_disk_takes_no_letter_from_the_text() {
+    let mut session = Session::with("");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Err(Problem::ChangedOnDisk));
+    assert!(session.editor.message().starts_with("a.rs changed on disk"));
+    session.press("y");
+    assert_eq!((session.text().as_str(), saves(&session)), ("xy", 1));
+    session.press("C-x C-s");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "a.rs changed on disk. Overwrite it? (y/n) ");
+    session.press("y");
+    let overwrite = Call::Save { file: FILE, overwrite: true };
+    assert_eq!(session.calls.last().unwrap().call, overwrite);
+}
+
+#[test]
+fn a_late_problem_with_the_usual_form_is_not_told() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    session.answer(Ok(Answer::Done));
+    session.reply(format, Err(Problem::System("content modified".into())));
+    assert_eq!(session.editor.message(), "Saved /a.rs");
+}
+
+#[test]
+fn a_usual_form_above_the_view_does_not_move_the_view() {
+    let text = "a\n".repeat(60);
+    let mut session = Session::with(&text);
+    session.editor.screen(10, 40);
+    session.editor.scroll(30);
+    let format = save(&mut session);
+    session.editor.screen(10, 40);
+    session.editor.scroll(30);
+    let top = session.editor.screen(10, 40).rows[0].line;
+    let change = Change::new(vec![Edit::new(2..2, "b\nb\n")]).unwrap();
+    session.reply(format, Ok(Answer::Change(change)));
+    assert_eq!(session.editor.screen(10, 40).rows[0].line, top + 2);
+}
+
+#[test]
+fn the_cursor_keeps_its_place_in_a_long_file() {
+    let lines = |change: Lines| (0..2500).map(change).collect::<String>();
+    let cases: [[Lines; 2]; 3] = [
+        [
+            |line| if line % 2499 == 0 { "a=1;\n".into() } else { "same\n".into() },
+            |line| if line % 2499 == 0 { "\na = 1;\n".into() } else { "same\n".into() },
+        ],
+        [|line| format!("a{line}=1;\n"), |line| format!("    a{line} = 1;\n")],
+        [|line| format!("a{line}='b'\n"), |line| format!("a{line}=\"b\"\n")],
+    ];
+    for case in cases {
+        let [old, new] = case.map(lines);
+        let mut session = Session::with(&old);
+        for _ in 0..900 {
+            session.press("down");
+        }
+        let line = |session: &mut Session| session.editor.screen(20, 40).place;
+        assert_eq!(line(&mut session), "901:1");
+        let here = session.editor.document().text().line(900);
+        let format = save(&mut session);
+        session.reply(format, Ok(whole(&old, &new)));
+        assert_eq!(session.text(), new);
+        let place = line(&mut session);
+        let number = place.split(':').next().unwrap().parse::<usize>().unwrap() - 1;
+        let letters = |line: Option<String>| line.unwrap().replace([' ', '\'', '"'], "");
+        let now = session.editor.document().text().line(number);
+        assert_eq!(letters(now), letters(here), "{place}");
+        assert!((900..=901).contains(&number), "{place}");
+    }
+}

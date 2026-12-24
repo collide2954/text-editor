@@ -25,10 +25,13 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
-    Save "save" "Writes the file to the disk."
+    SwitchFile "switch-file" "Goes to another open file by a part of its name."
+    CloseFile "close-file" "Closes the file. It asks first when a change is not saved."
+    Save "save" "Writes the file to the disk, in its usual form if its language has one."
+    SaveAll "save-all" "Writes each changed file to the disk."
     Quit "quit" "Closes the editor. It asks first when a change is not saved."
     RunCommand "run-command" "Runs a command by its name."
-    Cancel "cancel" "Drops the prompt, the chord, the selection and the added cursors."
+    Cancel "cancel" "Drops the prompt, the chord, the list, the selection and the added cursors."
     Left "left" "Moves one character to the left."
     Right "right" "Moves one character to the right."
     Up "up" "Moves one line up."
@@ -41,11 +44,15 @@ commands! {
     PageDown "page-down" "Moves down by one screen."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
+    Define "go-to-definition" "Goes to the definition of the name at the cursor."
+    GoBack "go-back" "Goes back to the place before the last jump to a definition."
+    Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
+    Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
     NextFault "next-error" "Moves to the next error or warning."
     StageFile "stage-file" "Adds the saved file to the next commit."
     Commit "commit" "Makes a commit of all that is staged."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
-    OtherPane "other-pane" "Goes from the file to the terminal and back."
+    OtherPane "other-pane" "Goes from the file to the pane below it and back."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -59,14 +66,45 @@ commands! {
     DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
     NewLine "new-line" "Starts a new line."
-    Indent "indent" "Types four spaces."
+    Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
 }
 
+impl Command {
+    pub const fn is_deletion(self) -> bool {
+        matches!(
+            self,
+            Self::DeleteLeft | Self::DeleteRight | Self::DeleteWordLeft | Self::DeleteWordRight
+        )
+    }
+
+    /// Whether the command moves in the text of a file or changes it.
+    pub const fn works_on_text(self) -> bool {
+        !matches!(
+            self,
+            Self::OpenFile
+                | Self::SwitchFile
+                | Self::CloseFile
+                | Self::Save
+                | Self::SaveAll
+                | Self::Quit
+                | Self::RunCommand
+                | Self::Cancel
+                | Self::StageFile
+                | Self::Commit
+                | Self::OpenTerminal
+                | Self::OtherPane
+        )
+    }
+}
+
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),
+    ("C-x b", Command::SwitchFile),
+    ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
+    ("C-x s", Command::SaveAll),
     ("C-x C-c", Command::Quit),
     ("M-x", Command::RunCommand),
     ("C-g", Command::Cancel),
@@ -95,6 +133,10 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-home", Command::StartOfFile),
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
+    ("M-.", Command::Define),
+    ("M-,", Command::GoBack),
+    ("C-h .", Command::Describe),
+    ("C-c r", Command::Rename),
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),

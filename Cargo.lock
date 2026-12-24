@@ -3708,6 +3708,7 @@ dependencies = [
 name = "text-editor-window"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "sha2",
  "text-editor-protocol",
  "text-editor-text",

@@ -60,6 +60,23 @@ impl Text {
         self.rope.insert(start, text);
     }
 
+    /// Replaces parts that are in their order, all at once.
+    pub(crate) fn replace_all<'a>(
+        &mut self,
+        parts: impl Iterator<Item = (&'a Range<usize>, &'a str)>,
+    ) {
+        let old = self.to_string();
+        let mut new = String::with_capacity(old.len());
+        let mut kept = 0;
+        for (range, text) in parts {
+            new.push_str(&old[kept..self.byte(range.start)]);
+            new.push_str(text);
+            kept = self.byte(range.end);
+        }
+        new.push_str(&old[kept..]);
+        *self = Self::from(new.as_str());
+    }
+
     /// The number of UTF-8 bytes before a position.
     pub fn byte(&self, position: usize) -> usize {
         self.rope.char_to_byte(position.min(self.len()))

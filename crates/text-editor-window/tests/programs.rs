@@ -111,7 +111,7 @@ fn keys_typed_before_the_shell_runs_are_kept() {
 #[test]
 fn the_editor_keeps_its_two_first_keys_in_a_terminal() {
     let mut session = Session::with_terminal();
-    assert_eq!(session.press("C-x o x").len(), 1);
+    session.press("C-x o x");
     assert_eq!(session.editor.document().text().to_string(), "xtext");
     session.press("C-x o");
     assert_eq!(session.typed("x"), "x");

@@ -1,0 +1,55 @@
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Tells values after a while, from one thread for all of them.
+pub struct Alarms<T> {
+    sender: Sender<(Instant, T)>,
+}
+
+impl<T: Send + 'static> Alarms<T> {
+    pub fn start(tell: impl Fn(T) + Send + 'static) -> Self {
+        let (sender, receiver) = channel();
+        thread::spawn(move || {
+            let mut waiting: Vec<(Instant, T)> = Vec::new();
+            loop {
+                let next = waiting.iter().map(|(time, _)| *time).min();
+                let new = match next {
+                    Some(time) => {
+                        receiver.recv_timeout(time.saturating_duration_since(Instant::now()))
+                    }
+                    None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match new {
+                    Ok(alarm) => waiting.push(alarm),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                let now = Instant::now();
+                for (_, value) in waiting.extract_if(.., |(time, _)| *time <= now) {
+                    tell(value);
+                }
+            }
+        });
+        Self { sender }
+    }
+
+    pub fn set(&self, after: Duration, value: T) {
+        let _ = self.sender.send((Instant::now() + after, value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_alarm_comes_first() {
+        let (sender, told) = channel();
+        let alarms = Alarms::start(move |value| sender.send(value).unwrap());
+        alarms.set(Duration::from_millis(200), "late");
+        alarms.set(Duration::from_millis(1), "early");
+        let long = Duration::from_secs(20);
+        assert_eq!([told.recv_timeout(long), told.recv_timeout(long)], [Ok("early"), Ok("late")]);
+    }
+}

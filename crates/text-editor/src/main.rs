@@ -1,6 +1,7 @@
 //! The program that the user starts. It draws the window and connects it to a host.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alarm;
 mod keyboard;
 mod options;
 mod page;
@@ -11,15 +12,22 @@ mod speed;
 
 use std::env;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
 use iced::theme::Mode;
 use iced::{Element, Font, Subscription, Task, Theme, clipboard, system, theme, window};
-use text_editor_window::{Command, Connection, Editor, Effect, News, Screen};
+use text_editor_window::{Command, Connection, Editor, Effect, Here, News, Screen};
 
+use alarm::Alarms;
 use options::{Options, USAGE};
 use page::{DARK, FONT, Grays, Input, LIGHT, Page};
+
+/// How long a save waits for the usual form of a file.
+const LIMIT: Duration = Duration::from_millis(2500);
+/// How long the cursor rests on a name before its type shows.
+const REST: Duration = Duration::from_millis(300);
 
 const FONTS: [&[u8]; 2] = [
     include_bytes!("../fonts/AdwaitaMono-Regular.ttf"),
@@ -64,6 +72,8 @@ fn start(options: Options) -> ExitCode {
 enum Message {
     Input(Input),
     News(News),
+    Limit(u64),
+    Rested(Here),
     Pasted(Option<String>),
     Mode(Mode),
     CloseRequested,
@@ -72,6 +82,8 @@ enum Message {
 struct App {
     editor: Editor,
     connection: Connection,
+    alarms: Alarms<Message>,
+    resting: Option<Here>,
     screen: Screen,
     size: (usize, usize),
     grays: Grays,
@@ -87,17 +99,23 @@ impl App {
                 let _ = sender.unbounded_send(news);
             },
         );
+        let (sender, alarms) = unbounded();
         let mut app = Self {
             editor: Editor::default(),
             connection,
+            alarms: Alarms::start(move |message| {
+                let _ = sender.unbounded_send(message);
+            }),
+            resting: None,
             screen: Screen::default(),
             size: (1, 1),
             grays: DARK,
         };
+        app.editor.set_formats(!options.no_format);
         let effects = options.path.as_deref().map(|path| app.editor.open(path));
         let first = app.perform(effects.unwrap_or_default());
         let news = Task::run(news, Message::News);
-        (app, Task::batch([first, news, system::theme().map(Message::Mode)]))
+        (app, Task::batch([first, news, Task::stream(alarms), system::theme().map(Message::Mode)]))
     }
 
     fn title(&self) -> String {
@@ -127,7 +145,8 @@ impl App {
                 self.editor.click(row, cell, extend);
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
-            Message::Input(Input::EnterTerminal) => self.editor.enter_terminal(),
+            Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
+            Message::Input(Input::EnterPane) => self.editor.enter_pane(),
             Message::Input(Input::Size { rows, cells, width }) => {
                 self.size = (rows, cells);
                 effects = self.editor.set_size(rows, width);
@@ -135,6 +154,8 @@ impl App {
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
             Message::News(News::Event(event)) => self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
+            Message::Limit(call) => effects = self.editor.give_up(call),
+            Message::Rested(here) => effects = self.editor.describe(here),
             Message::Pasted(text) => effects = self.editor.paste(&text.unwrap_or_default()),
             Message::Mode(mode) => {
                 self.grays = if mode == Mode::Light { LIGHT } else { DARK };
@@ -142,6 +163,13 @@ impl App {
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
         }
         let task = self.perform(effects);
+        let resting = self.editor.resting();
+        if resting != self.resting {
+            self.resting = resting;
+            if let Some(here) = resting {
+                self.alarms.set(REST, Message::Rested(here));
+            }
+        }
         self.screen = self.editor.screen(self.size.0, self.size.1);
         task
     }
@@ -155,6 +183,10 @@ impl App {
             Effect::Copy(text) => clipboard::write(text),
             Effect::Paste => clipboard::read().map(Message::Pasted),
             Effect::Quit => iced::exit(),
+            Effect::Limit(call) => {
+                self.alarms.set(LIMIT, Message::Limit(call));
+                Task::none()
+            }
         }))
     }
 

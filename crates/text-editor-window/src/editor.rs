@@ -1,13 +1,28 @@
+mod completion;
+mod definition;
+mod description;
+mod files;
+mod rename;
+mod save;
+
 use std::collections::{HashMap, VecDeque};
 
-use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Problem, Reply, Request};
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
-use crate::colors::Colors;
 use crate::command::{Command, DEFAULT_KEYS};
+use crate::completion::{List, Places};
+use crate::documentation::{Documentation, DocumentationPane};
+use crate::file::File;
 use crate::key::{Key, Name};
-use crate::screen::{Screen, View, length};
+use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
+use completion::Asked;
+pub use definition::Here;
+use definition::Revisions;
+use description::LEAVE;
+use rename::Renaming;
+use save::Together;
 
 /// What the window has to do for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,21 +31,32 @@ pub enum Effect {
     Copy(String),
     Paste,
     Quit,
+    /// Calls [`Editor::give_up`] with the number of a call after a while.
+    Limit(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
     OpenFile,
+    SwitchFile,
     RunCommand,
-    Commit,
-    Overwrite,
+    Commit { file: Option<FileId> },
+    Rename { here: Here, old: String },
+    Overwrite { file: FileId },
+    CloseAnyway { file: Option<FileId> },
     QuitAnyway,
     Allow { plugin: String },
 }
 
 impl Purpose {
     const fn is_question(&self) -> bool {
-        matches!(self, Self::Overwrite | Self::QuitAnyway | Self::Allow { .. })
+        matches!(
+            self,
+            Self::Overwrite { .. }
+                | Self::CloseAnyway { .. }
+                | Self::QuitAnyway
+                | Self::Allow { .. }
+        )
     }
 }
 
@@ -42,31 +68,64 @@ pub struct Prompt {
     purpose: Purpose,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// What happens with a file after the host has opened it.
+#[derive(Clone, Debug)]
+enum Opening {
+    Show,
+    Definition { here: Here, position: usize },
+    Rename { path: String, change: Change, old: String },
+}
+
+#[derive(Clone, Debug)]
 enum Waiting {
-    Open,
-    Save {
+    Open(Opening),
+    Spots {
+        here: Here,
+        revisions: Revisions,
+    },
+    Entries {
         revision: u64,
     },
-    Stage,
+    Import {
+        file: FileId,
+        revision: u64,
+        /// The step of the history that put the entry into the text.
+        step: usize,
+    },
+    /// The line with the type of a name.
+    Title(Here),
+    Documentation(Here),
+    Changes {
+        old: String,
+        revisions: Revisions,
+    },
+    Save {
+        file: FileId,
+        revision: u64,
+    },
+    Format {
+        file: FileId,
+        revision: u64,
+        text: Text,
+    },
+    Stage {
+        name: String,
+    },
     Commit,
     Terminal,
     /// Only a failure of the call is of interest.
     Nothing,
-}
-
-#[derive(Clone, Debug)]
-struct Host {
-    file: FileId,
-    path: String,
+    /// The answer comes too late, whatever it is.
+    GivenUp,
 }
 
 #[derive(Debug)]
 pub struct Editor {
-    document: Document,
-    host: Option<Host>,
-    revision: u64,
-    saved: u64,
+    /// There is always one.
+    files: Vec<File>,
+    current: usize,
+    /// How often a file was shown.
+    turn: u64,
     marking: bool,
     prompt: Option<Prompt>,
     message: String,
@@ -74,15 +133,25 @@ pub struct Editor {
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
-    view: View,
-    follows: bool,
-    colors: Colors,
-    faults: Vec<Fault>,
-    /// The last changes, for faults that belong to an older text.
-    changes: VecDeque<Change>,
+    formats: bool,
+    together: Together,
+    /// The saves that the editor waits for before it quits.
+    last_saves: Vec<u64>,
+    renaming: Renaming,
+    /// Where the user was before each jump, with the last one at the end.
+    back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
+    /// A file that was opened during a prompt. It shows when the prompt is gone.
+    late: Option<FileId>,
+    list: Option<List>,
+    asked: Option<Asked>,
+    places: Option<Places>,
+    title: Option<(Here, String)>,
     terminal: Option<Terminal>,
-    in_terminal: bool,
+    /// It covers the terminal.
+    documentation: Option<Documentation>,
+    /// The keys go to the pane below the file.
+    in_pane: bool,
     /// The rows and cells of the window for the file and the terminal.
     size: (usize, usize),
 }
@@ -94,10 +163,9 @@ impl Default for Editor {
             Some((keys, *command))
         });
         Self {
-            document: Document::default(),
-            host: None,
-            revision: 0,
-            saved: 0,
+            files: vec![File::default()],
+            current: 0,
+            turn: 0,
             marking: false,
             prompt: None,
             message: String::new(),
@@ -105,22 +173,36 @@ impl Default for Editor {
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
-            view: View::default(),
-            follows: true,
-            colors: Colors::default(),
-            faults: Vec::new(),
-            changes: VecDeque::new(),
+            formats: true,
+            together: Together::default(),
+            last_saves: Vec::new(),
+            renaming: Renaming::default(),
+            back: Vec::new(),
             questions: VecDeque::new(),
+            late: None,
+            list: None,
+            asked: None,
+            places: None,
+            title: None,
             terminal: None,
-            in_terminal: false,
+            documentation: None,
+            in_pane: false,
             size: (24, 80),
         }
     }
 }
 
 impl Editor {
-    pub const fn document(&self) -> &Document {
-        &self.document
+    fn file(&self) -> &File {
+        &self.files[self.current]
+    }
+
+    fn file_mut(&mut self) -> &mut File {
+        &mut self.files[self.current]
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.file().document
     }
 
     pub const fn prompt(&self) -> Option<&Prompt> {
@@ -131,14 +213,13 @@ impl Editor {
         &self.message
     }
 
-    pub const fn is_modified(&self) -> bool {
-        self.revision != self.saved
+    pub fn is_modified(&self) -> bool {
+        self.file().is_modified()
     }
 
     /// The last part of the path of the open file.
     pub fn name(&self) -> &str {
-        let path = self.host.as_ref().map_or("", |host| &host.path);
-        path.rsplit(['/', '\\']).next().unwrap_or(path)
+        self.file().name()
     }
 
     /// The keys of a chord that is not complete yet.
@@ -166,58 +247,95 @@ impl Editor {
         (number(height(self.size.0)), number(self.size.1))
     }
 
+    fn pane_height(&self) -> usize {
+        height(self.size.0)
+    }
+
     /// What a window with this many rows and cells of text shows.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
-        let terminal = self.terminal.as_ref().map(|terminal| TerminalPane {
-            grid: terminal.grid.clone(),
-            height: height(rows),
-            is_active: self.in_terminal,
+        let (height, is_active) = (height(rows), self.in_pane);
+        let documentation = self.documentation.as_mut().map(|documentation| {
+            documentation.fit(self.size.1, height);
+            DocumentationPane { lines: documentation.shown(height), height, is_active }
         });
-        let rows = if terminal.is_some() { rest(rows) } else { rows };
-        self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
-        (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
-        if std::mem::take(&mut self.follows) {
-            self.view.follow(&self.document);
+        let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
+        let terminal = terminal.map(|terminal| TerminalPane {
+            grid: terminal.grid.clone(),
+            height,
+            is_active,
+        });
+        let has_pane = terminal.is_some() || documentation.is_some();
+        let rows = if has_pane { rest(rows) } else { rows };
+        let file = &mut self.files[self.current];
+        file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
+        (file.view.rows, file.view.cells) = (rows.max(1), cells.max(1));
+        if std::mem::take(&mut file.follows) {
+            file.view.follow(&file.document);
         }
-        let place = self.document.text().place(self.document.selections().primary().head);
+        let list = self.list_pane();
+        let file = self.file();
+        let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
-            None if self.message.is_empty() => self.fault_here().unwrap_or_default(),
+            None if self.message.is_empty() => {
+                let title = || self.title_here().unwrap_or_default().to_owned();
+                file.fault_here().unwrap_or_else(title)
+            }
             None => self.message.clone(),
         };
-        let choices = self.choices().into_iter().map(|command| {
-            let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
-            (command.name().to_owned(), keys.map_or("", |(keys, _)| keys).to_owned())
-        });
         Screen {
-            rows: self.view.rows(&self.document, &self.colors, &self.faults),
-            faults: self.faults.iter().filter(|fault| fault.is_error).count(),
+            rows: file.view.rows(&file.document, &file.colors, &file.faults),
+            faults: file.faults.iter().filter(|fault| fault.is_error).count(),
             name: self.name().to_owned(),
             is_modified: self.is_modified(),
             place: format!("{}:{}", place.line + 1, place.column + 1),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
-            choices: choices.collect(),
+            choices: self.shown_choices(),
             terminal,
+            documentation,
+            list,
         }
     }
 
+    fn shown_choices(&self) -> Vec<(String, String)> {
+        if let Some(Prompt { input, purpose: Purpose::SwitchFile, .. }) = &self.prompt {
+            let files = self.others(input).into_iter().map(|index| &self.files[index]);
+            return files.map(|file| (file.label().to_owned(), file.path().to_owned())).collect();
+        }
+        let choices = self.choices().into_iter().map(|command| {
+            let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
+            (command.name().to_owned(), keys.map_or("", |(keys, _)| keys).to_owned())
+        });
+        choices.collect()
+    }
+
     pub fn scroll(&mut self, lines: isize) {
-        self.view.scroll(lines, self.document.text());
+        let file = self.file_mut();
+        file.view.scroll(lines, file.document.text());
     }
 
     /// Puts the cursor at a row and a cell of the screen.
     pub fn click(&mut self, row: usize, cell: usize, extend: bool) {
-        let head = self.view.position(self.document.text(), row, cell);
-        let anchor = if extend { self.document.selections().primary().anchor } else { head };
+        let file = self.file();
+        let head = file.view.position(file.document.text(), row, cell);
+        let anchor = if extend { file.document.selections().primary().anchor } else { head };
+        self.message.clear();
         self.marking = false;
-        self.in_terminal = false;
-        self.document.select(&Selections::new(vec![Selection { anchor, head }]));
+        self.in_pane = false;
+        self.close_list();
+        self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
+        self.leave_places();
     }
 
-    pub const fn enter_terminal(&mut self) {
-        self.in_terminal = self.terminal.is_some();
+    pub fn enter_pane(&mut self) {
+        self.close_list();
+        self.in_pane = self.has_pane();
+    }
+
+    const fn has_pane(&self) -> bool {
+        self.terminal.is_some() || self.documentation.is_some()
     }
 
     /// The commands that match the text in the prompt.
@@ -234,19 +352,28 @@ impl Editor {
         found
     }
 
-    pub fn open(&mut self, path: &str) -> Vec<Effect> {
-        vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open)]
+    pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        let effects = self.press_one(key);
+        self.leave_places();
+        effects
     }
 
-    pub fn press(&mut self, key: Key) -> Vec<Effect> {
+    fn press_one(&mut self, key: Key) -> Vec<Effect> {
         self.message.clear();
-        self.follows = true;
+        self.last_saves.clear();
+        self.file_mut().follows = true;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
+            self.show_late();
             self.ask_next();
             return effects;
         }
-        if self.in_terminal && self.pending.is_empty() && !KEPT.contains(&key) {
+        let reads = self.in_documentation() && self.pending.is_empty();
+        if reads && key == Key::character('q') {
+            self.close_documentation();
+            return Vec::new();
+        }
+        if self.in_pane && !reads && self.pending.is_empty() && !KEPT.contains(&key) {
             let arrows = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let code = key.code(arrows.is_some_and(|grid| grid.has_application_arrows));
             return self.type_in(code);
@@ -267,10 +394,16 @@ impl Editor {
         }
         let chord = std::mem::take(&mut self.pending);
         match (chord.as_slice(), key.typed()) {
+            ([_], Some(_)) if self.in_documentation() => {
+                self.message = LEAVE.into();
+                Vec::new()
+            }
             ([_], Some(character)) => {
                 self.marking = false;
-                let change = self.document.insert(character.encode_utf8(&mut [0; 4]));
-                self.changed([change])
+                let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
+                let mut effects = self.changed([change]);
+                effects.extend(self.complete_typed(character));
+                effects
             }
             _ if chord.last() == Some(&CANCEL) => Vec::new(),
             _ => {
@@ -281,46 +414,72 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
-        self.follows = true;
+        self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if let Some(prompt) = &mut self.prompt {
             prompt.input.extend(text.lines().next());
             return Vec::new();
         }
-        if self.in_terminal {
+        if self.in_documentation() {
+            self.message = LEAVE.into();
+            return Vec::new();
+        }
+        if self.in_pane {
             let grid = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
             return self.type_in(pasted(&text, has_marks));
         }
-        self.document.end_step();
-        let change = self.document.insert(&text);
-        self.document.end_step();
+        self.close_list();
+        let document = &mut self.file_mut().document;
+        document.end_step();
+        let change = document.insert(&text);
+        document.end_step();
         self.marking = false;
         self.changed([change])
     }
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
-            (Some(Waiting::Open), Ok(Answer::Opened { file, path, text })) => {
-                self.document = Document::new(Text::from(text.as_str()));
-                self.colors = Colors::new(self.document.text().clone());
-                self.faults.clear();
-                self.changes.clear();
-                self.host = Some(Host { file, path });
-                self.view = View { top: 0, left: 0, ..self.view };
-                self.revision = 0;
-                self.saved = 0;
+            (Some(Waiting::Entries { revision }), result) => {
+                return self.receive_entries(reply.id, revision, result);
             }
-            (Some(Waiting::Save { revision }), Ok(_)) => {
-                self.saved = revision;
-                let path = self.host.as_ref().map_or("", |host| &host.path);
-                self.message = format!("Saved {path}");
+            (Some(Waiting::Import { file, revision, step }), result) => {
+                return self.receive_import(file, revision, step, result);
             }
-            (Some(Waiting::Save { .. }), Err(Problem::ChangedOnDisk)) => {
-                let label = format!("{} changed on disk. Overwrite it? (y/n) ", self.name());
-                self.ask(label, Purpose::Overwrite);
+            (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
+                let (index, mut effects) = self.add(file, path, &text);
+                match opening {
+                    Opening::Show if self.prompt.is_some() => self.late = self.files[index].id(),
+                    Opening::Show => self.show(index),
+                    Opening::Definition { here, position } => self.jump(here, index, position, 0),
+                    Opening::Rename { change, old, .. } => {
+                        effects.extend(self.name_opened(index, &change, &old));
+                    }
+                }
+                return effects;
             }
-            (Some(Waiting::Stage), Ok(_)) => self.message = format!("Staged {}", self.name()),
+            (Some(Waiting::Open(Opening::Rename { path, .. })), _) => self.name_missed(&path),
+            (Some(Waiting::Changes { old, revisions }), result) => {
+                return self.receive_changes(&old, &revisions, result);
+            }
+            (Some(Waiting::Spots { here, revisions }), result) => {
+                return self.receive_spots(here, &revisions, result);
+            }
+            (Some(Waiting::Title(here)), result) => self.receive_title(here, result),
+            (Some(Waiting::Documentation(here)), result) => {
+                self.receive_documentation(here, result);
+            }
+            (Some(Waiting::Save { file, revision }), result) => {
+                let is_saved = result.is_ok();
+                let mut effects = self.receive_save(file, revision, result);
+                effects.extend(self.quit_after(reply.id, is_saved));
+                return effects;
+            }
+            (Some(Waiting::Format { file, revision, text }), result) => {
+                return self.receive_format(file, revision, &text, result);
+            }
+            (Some(Waiting::GivenUp), _) => {}
+            (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
                 self.message = format!("Committed {summary}");
             }
@@ -345,19 +504,16 @@ impl Editor {
 
     /// Takes what the host tells by itself.
     pub fn hear(&mut self, event: Event) {
-        let open = self.host.as_ref().map(|host| host.file);
         match event {
-            Event::Colors { file, edits, first, removed, lines } if Some(file) == open => {
-                self.colors.receive(edits, first, removed, lines);
-            }
-            Event::Faults { file, edits, faults } if Some(file) == open => {
-                let newer = usize::try_from(self.revision - edits.min(self.revision));
-                let newer = newer.unwrap_or(usize::MAX).min(self.changes.len());
-                self.faults = faults;
-                for change in self.changes.range(self.changes.len() - newer..) {
-                    move_faults(&mut self.faults, change);
+            Event::Colors { file, edits, first, removed, lines } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].colors.receive(edits, first, removed, lines);
                 }
-                self.faults.sort_by_key(|fault| (fault.start, !fault.is_error));
+            }
+            Event::Faults { file, edits, faults } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].receive_faults(edits, faults);
+                }
             }
             Event::Asks { plugin, program } => {
                 let label = format!("May the {plugin} plugin run {program} on the host? (y/n) ");
@@ -379,24 +535,24 @@ impl Editor {
                 }
             }
             Event::Notice(notice) => self.message = notice,
-            _ => {}
         }
     }
 
     fn close_terminal(&mut self) {
         self.terminal = None;
-        self.in_terminal = false;
-        self.follows = true;
+        self.in_pane &= self.documentation.is_some();
+        self.file_mut().follows = true;
     }
 
     fn open_terminal(&mut self) -> Vec<Effect> {
-        self.in_terminal = true;
+        self.documentation = None;
+        self.in_pane = true;
         if self.terminal.is_some() {
             return Vec::new();
         }
         let (rows, cells) = self.terminal_size();
         self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
-        let file = self.host.as_ref().map(|host| host.file);
+        let file = self.file().id();
         vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
     }
 
@@ -411,16 +567,19 @@ impl Editor {
     }
 
     fn stage(&mut self) -> Vec<Effect> {
-        match self.host.as_ref().map(|host| host.file) {
+        match self.file().id() {
             _ if self.is_modified() => self.message = format!("Save {} first", self.name()),
             None => self.message = "No file is open".into(),
-            Some(file) => return vec![self.send(Call::Stage { file }, Waiting::Stage)],
+            Some(file) => {
+                let waiting = Waiting::Stage { name: self.name().to_owned() };
+                return vec![self.send(Call::Stage { file }, waiting)];
+            }
         }
         Vec::new()
     }
 
-    fn commit(&mut self, message: &str) -> Vec<Effect> {
-        let Some(file) = self.host.as_ref().map(|host| host.file) else {
+    fn commit(&mut self, file: Option<FileId>, message: &str) -> Vec<Effect> {
+        let Some(file) = file else {
             self.message = "No file is open".into();
             return Vec::new();
         };
@@ -434,26 +593,15 @@ impl Editor {
         }
     }
 
-    /// What is wrong on the line of the cursor.
-    fn fault_here(&self) -> Option<String> {
-        let text = self.document.text();
-        let line = |position| text.place(position).line;
-        let here = line(self.document.selections().primary().head);
-        let mut faults = self.faults.iter();
-        let fault = faults.find(|fault| (line(fault.start)..=line(fault.end)).contains(&here));
-        fault.map(|fault| fault.message.lines().collect::<Vec<_>>().join(" "))
-    }
-
     fn next_fault(&mut self) {
-        let head = self.document.selections().primary().head;
-        let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
-        match next.map(|fault| fault.start) {
-            Some(start) => self.document.select(&Selections::new(vec![Selection::cursor(start)])),
+        match self.file().next_fault() {
+            Some(cursor) => self.file_mut().document.select(&Selections::new(vec![cursor])),
             None => self.message = "Nothing is wrong".into(),
         }
     }
 
     pub fn disconnect(&mut self, reason: &str) {
+        self.last_saves.clear();
         reason.clone_into(&mut self.message);
     }
 
@@ -462,6 +610,17 @@ impl Editor {
     }
 
     fn run_with(&mut self, command: Command, extend: bool) -> Vec<Effect> {
+        if self.in_documentation()
+            && let Some(effects) = self.read(command)
+        {
+            return effects;
+        }
+        if let Some(effects) = self.run_in_list(command, extend) {
+            return effects;
+        }
+        if !command.is_deletion() {
+            self.close_list();
+        }
         let motion = match command {
             Command::Left => Motion::Left,
             Command::Right => Motion::Right,
@@ -477,52 +636,73 @@ impl Editor {
             Command::EndOfFile => Motion::End,
             _ => return self.run_other(command),
         };
-        self.document.move_to(motion, extend || self.marking);
+        let extend = extend || self.marking;
+        self.file_mut().document.move_to(motion, extend);
         Vec::new()
     }
 
     fn page(&self) -> usize {
-        self.view.rows.saturating_sub(2).max(1)
+        self.file().view.rows.saturating_sub(2).max(1)
     }
 
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
         match command {
-            Command::OpenFile if self.is_modified() => {
-                self.message = format!("Save {} first", self.name());
-            }
             Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
-            Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
-            Command::Save => return self.save(false),
-            Command::StageFile => return self.stage(),
-            Command::Commit => self.ask("Commit message: ".into(), Purpose::Commit),
-            Command::OpenTerminal => return self.open_terminal(),
-            Command::OtherPane => self.in_terminal = !self.in_terminal && self.terminal.is_some(),
-            Command::Quit if self.is_modified() => {
-                let label = format!("{} is not saved. Quit anyway? (y/n) ", self.name());
-                self.ask(label, Purpose::QuitAnyway);
+            Command::SwitchFile => self.ask_for_file(),
+            Command::CloseFile if self.is_modified() => {
+                let unsaved = self.file().not_saved();
+                let label = format!("{unsaved}. Close it anyway? (y/n) ");
+                self.ask(label, Purpose::CloseAnyway { file: self.file().id() });
             }
-            Command::Quit => return vec![Effect::Quit],
+            Command::CloseFile => return self.close(self.file().id()),
+            Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
+            Command::Save => match self.file().id() {
+                Some(file) => return self.save(file),
+                None => self.message = "No file is open".into(),
+            },
+            Command::SaveAll => return self.save_all(),
+            Command::StageFile => return self.stage(),
+            Command::Commit => {
+                let file = self.file().id();
+                self.ask("Commit message: ".into(), Purpose::Commit { file });
+            }
+            Command::OpenTerminal => return self.open_terminal(),
+            Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
+            Command::Quit => match self.unsaved() {
+                Some(unsaved) => {
+                    self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
+                }
+                None => return vec![Effect::Quit],
+            },
             Command::Cancel => {
                 self.marking = false;
-                let head = self.document.selections().primary().head;
-                self.document.select(&Selections::new(vec![Selection::cursor(head)]));
+                self.places = None;
+                let file = self.file_mut();
+                let cursor = Selection::cursor(file.cursor());
+                file.document.select(&Selections::new(vec![cursor]));
             }
             Command::SetMark => {
                 self.marking = true;
-                let cursors = self.document.selections().iter();
+                let document = &mut self.file_mut().document;
+                let cursors = document.selections().iter();
                 let cursors = cursors.map(|selection| Selection::cursor(selection.head)).collect();
-                self.document.select(&Selections::new(cursors));
+                document.select(&Selections::new(cursors));
             }
             Command::SelectAll => {
-                let all = Selection { anchor: 0, head: self.document.text().len() };
-                self.document.select(&Selections::new(vec![all]));
+                let document = &mut self.file_mut().document;
+                let all = Selection { anchor: 0, head: document.text().len() };
+                document.select(&Selections::new(vec![all]));
             }
+            Command::Define => return self.define(),
+            Command::Describe => return self.ask_for_documentation(),
+            Command::Rename => self.ask_for_name(),
+            Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
                 self.marking = false;
-                return vec![Effect::Copy(self.document.copy())];
+                return vec![Effect::Copy(self.document().copy())];
             }
             Command::Paste => return vec![Effect::Paste],
             _ => return self.edit(command),
@@ -532,7 +712,7 @@ impl Editor {
 
     fn edit(&mut self, command: Command) -> Vec<Effect> {
         self.marking = false;
-        let document = &mut self.document;
+        let document = &mut self.file_mut().document;
         let change = match command {
             Command::Cut | Command::CutToEndOfLine => {
                 let (text, change) =
@@ -545,10 +725,12 @@ impl Editor {
             }
             Command::Undo => {
                 let changes = document.undo();
+                self.places = None;
                 return self.changed(changes);
             }
             Command::Redo => {
                 let changes = document.redo();
+                self.places = None;
                 return self.changed(changes);
             }
             Command::DeleteLeft => document.delete_backward(),
@@ -558,44 +740,68 @@ impl Editor {
             Command::Indent => document.insert("    "),
             _ => document.insert("\n"),
         };
-        self.changed([change])
+        let mut effects = self.changed([change]);
+        if command.is_deletion() {
+            effects.extend(self.complete(false));
+        }
+        effects
     }
 
     fn add_cursor(&mut self, above: bool) {
-        let mut moved = self.document.clone();
+        let document = &mut self.file_mut().document;
+        let mut moved = document.clone();
         moved.move_to(if above { Motion::Up } else { Motion::Down }, false);
-        let all = self.document.selections().iter().chain(moved.selections().iter()).collect();
-        self.document.select(&Selections::new(all));
+        let all = document.selections().iter().chain(moved.selections().iter()).collect();
+        document.select(&Selections::new(all));
     }
 
     fn changed(&mut self, changes: impl IntoIterator<Item = Change>) -> Vec<Effect> {
+        self.changed_in(self.current, changes)
+    }
+
+    fn changed_in(
+        &mut self,
+        index: usize,
+        changes: impl IntoIterator<Item = Change>,
+    ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        for change in changes {
-            if change.is_empty() {
-                continue;
+        for change in changes.into_iter().filter(|change| !change.is_empty()) {
+            self.files[index].follow(&change);
+            if index == self.current {
+                self.follow(&change);
             }
-            self.revision += 1;
-            self.colors.change(&change);
-            move_faults(&mut self.faults, &change);
-            self.changes.push_back(change.clone());
-            if self.changes.len() > OLD_CHANGES {
-                self.changes.pop_front();
-            }
-            if let Some(file) = self.host.as_ref().map(|host| host.file) {
+            if let Some(file) = self.files[index].id() {
+                for (_, position) in self.back.iter_mut().filter(|(place, _)| *place == file) {
+                    *position = change.map(*position, Side::After);
+                }
                 effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));
             }
         }
         effects
     }
 
-    fn save(&mut self, overwrite: bool) -> Vec<Effect> {
-        let Some(file) = self.host.as_ref().map(|host| host.file) else {
-            self.message = "No file is open".into();
-            return Vec::new();
-        };
-        self.document.end_step();
-        let waiting = Waiting::Save { revision: self.revision };
-        vec![self.send(Call::Save { file, overwrite }, waiting)]
+    /// Moves what belongs to the text at the cursor with a change.
+    fn follow(&mut self, change: &Change) {
+        if let Some(list) = &mut self.list {
+            list.follow(change);
+        }
+        if let Some(asked) = &mut self.asked {
+            asked.start = change.map(asked.start, Side::Before);
+        }
+        if let Some(places) = &mut self.places {
+            places.follow(change);
+        }
+    }
+
+    /// Makes a change that comes from the host, and not from the keys.
+    fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
+        let file = &mut self.files[index];
+        let old = file.view.still_line(&file.document);
+        let old_line = file.document.text().place(old).line;
+        let change = file.document.change(change, joins);
+        let new_line = file.document.text().place(change.map(old, Side::After)).line;
+        file.view.top = (file.view.top + new_line).saturating_sub(old_line);
+        self.changed_in(index, [change])
     }
 
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {
@@ -618,11 +824,12 @@ impl Editor {
         }
         if prompt.purpose.is_question() {
             return match (key.typed(), prompt.purpose.clone()) {
-                (Some('y'), Purpose::Overwrite) => self.save(true),
+                (Some('y'), Purpose::Overwrite { file }) => self.write(file, true),
+                (Some('y'), Purpose::CloseAnyway { file }) => self.close(file),
                 (Some('y'), Purpose::Allow { plugin }) => {
                     vec![self.send(Call::Allow { plugin }, Waiting::Nothing)]
                 }
-                (Some('y'), _) => vec![Effect::Quit],
+                (Some('y'), _) => self.quit(),
                 (Some('n'), _) => Vec::new(),
                 _ => {
                     self.prompt = Some(prompt);
@@ -653,8 +860,26 @@ impl Editor {
         let choice = self.choices().first().copied();
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (prompt.purpose, choice) {
-            (Purpose::OpenFile, _) if !prompt.input.is_empty() => self.open(&prompt.input),
-            (Purpose::Commit, _) if !prompt.input.is_empty() => self.commit(&prompt.input),
+            (Purpose::OpenFile, _) if !prompt.input.is_empty() => {
+                self.in_pane = false;
+                self.open(&prompt.input)
+            }
+            (Purpose::SwitchFile, _) => {
+                match self.others(&prompt.input).first() {
+                    Some(&index) => {
+                        self.in_pane = false;
+                        self.show(index);
+                    }
+                    None => self.message = format!("No open file matches {}", prompt.input),
+                }
+                Vec::new()
+            }
+            (Purpose::Commit { file }, _) if !prompt.input.is_empty() => {
+                self.commit(file, &prompt.input)
+            }
+            (Purpose::Rename { here, old }, _) if !prompt.input.is_empty() => {
+                self.rename(here, old, prompt.input)
+            }
             (Purpose::RunCommand, Some(command)) => self.run(command),
             (Purpose::RunCommand, None) => {
                 self.message = format!("No command matches {}", prompt.input);
@@ -662,16 +887,6 @@ impl Editor {
             }
             _ => Vec::new(),
         }
-    }
-}
-
-/// How many changes stay for faults that arrive late.
-const OLD_CHANGES: usize = 1000;
-
-fn move_faults(faults: &mut [Fault], change: &Change) {
-    for fault in faults {
-        fault.start = change.map(fault.start, Side::After);
-        fault.end = change.map(fault.end, Side::Before).max(fault.start);
     }
 }
 

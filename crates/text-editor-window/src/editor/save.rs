@@ -1,0 +1,196 @@
+use text_editor_protocol::{Answer, Call, FileId, Problem};
+use text_editor_text::Text;
+
+use super::{Editor, Effect, Prompt, Purpose, Waiting, explain};
+use crate::diff::smallest;
+use crate::file::{File, Meeting, Saving};
+
+/// The files that one command saves.
+#[derive(Debug, Default)]
+pub struct Together {
+    waiting: Vec<FileId>,
+    all: usize,
+    saved: usize,
+    problem: String,
+}
+
+impl Editor {
+    /// Sets whether a file goes through its language server before each save.
+    pub const fn set_formats(&mut self, formats: bool) {
+        self.formats = formats;
+    }
+
+    pub(super) fn save_all(&mut self) -> Vec<Effect> {
+        let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
+        let without_file = files.iter().find(|file| file.id().is_none());
+        let problem = without_file.map_or_default(|file| file.not_saved());
+        // The user is asked about the others one by one.
+        let waiting = files.iter().filter(|file| !file.changed_on_disk);
+        let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
+        let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
+        let all = waiting.len() + usize::from(!problem.is_empty());
+        if files.is_empty() {
+            let message = if problem.is_empty() { "Every file is saved" } else { &problem };
+            message.clone_into(&mut self.message);
+        }
+        self.together = Together { all, waiting, saved: 0, problem };
+        files.into_iter().flat_map(|file| self.save(file)).collect()
+    }
+
+    /// Saves a file, or asks first if that would undo the work of another program. A second save
+    /// waits for the first one.
+    pub(super) fn save(&mut self, id: FileId) -> Vec<Effect> {
+        let Some(index) = self.index(id) else { return Vec::new() };
+        let formats = self.formats;
+        let file = &mut self.files[index];
+        if std::mem::take(&mut file.changed_on_disk) {
+            let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
+            let purpose = Purpose::Overwrite { file: id };
+            self.questions.push_back(Prompt { label, input: String::new(), purpose });
+            self.ask_next();
+            return Vec::new();
+        }
+        match &mut file.saving {
+            Some(Saving::Formatting) => return Vec::new(),
+            Some(Saving::Writing { again }) => {
+                *again = true;
+                return Vec::new();
+            }
+            None if !formats => return self.write(id, false),
+            None => file.saving = Some(Saving::Formatting),
+        }
+        let (revision, text) = (file.revision, file.document.text().clone());
+        let limit = Effect::Limit(self.next_call);
+        vec![
+            self.send(Call::Format { file: id }, Waiting::Format { file: id, revision, text }),
+            limit,
+        ]
+    }
+
+    /// Gives up a call that takes too long, and goes on without its answer.
+    pub fn give_up(&mut self, call: u64) -> Vec<Effect> {
+        match self.waiting.remove(&call) {
+            Some(Waiting::Format { file, .. }) => {
+                self.waiting.insert(call, Waiting::GivenUp);
+                self.write(file, false)
+            }
+            Some(other) => {
+                self.waiting.insert(call, other);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Puts the file into its usual form, if the answer still fits, and saves it in any case.
+    pub(super) fn receive_format(
+        &mut self,
+        id: FileId,
+        revision: u64,
+        text: &Text,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        let Some(index) = self.index(id) else { return Vec::new() };
+        let mut effects = Vec::new();
+        if let Ok(Answer::Change(change)) = result
+            && let Some(change) = smallest(&change, text, self.files[index].cursor())
+            && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
+        {
+            effects = self.change(index, &change, None);
+        }
+        effects.extend(self.write(id, false));
+        effects
+    }
+
+    pub(super) fn write(&mut self, id: FileId, overwrite: bool) -> Vec<Effect> {
+        let Some(index) = self.index(id) else { return Vec::new() };
+        let file = &mut self.files[index];
+        file.document.end_step();
+        file.saving = Some(Saving::Writing { again: false });
+        let waiting = Waiting::Save { file: id, revision: file.revision };
+        vec![self.send(Call::Save { file: id, overwrite }, waiting)]
+    }
+
+    pub(super) fn receive_save(
+        &mut self,
+        id: FileId,
+        revision: u64,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        let is_saved = result.is_ok();
+        let Some(index) = self.index(id) else {
+            if let Err(problem) = result {
+                self.message = explain(&problem);
+            }
+            self.count(id, is_saved);
+            return Vec::new();
+        };
+        let file = &mut self.files[index];
+        let again = matches!(file.saving.take(), Some(Saving::Writing { again: true }));
+        match result {
+            Ok(_) => {
+                file.saved = revision;
+                if again && file.is_modified() {
+                    return self.save(id);
+                }
+                self.message = format!("Saved {}", file.path());
+            }
+            Err(Problem::ChangedOnDisk) => {
+                // A question would take the letters that the user types now.
+                file.changed_on_disk = true;
+                self.message =
+                    format!("{} changed on disk. Save it again to overwrite it", file.name());
+                self.together.problem.clone_from(&self.message);
+            }
+            Err(problem) => {
+                self.message = explain(&problem);
+                self.together.problem.clone_from(&self.message);
+            }
+        }
+        self.count(id, is_saved);
+        Vec::new()
+    }
+
+    /// Quits, but first writes the files that the user has saved already.
+    pub(super) fn quit(&mut self) -> Vec<Effect> {
+        let files = self.files.iter().filter(|file| file.waits_to_be_written());
+        let files: Vec<_> = files.filter_map(File::id).collect();
+        if files.is_empty() {
+            return vec![Effect::Quit];
+        }
+        self.message = "Saving before the end".into();
+        let mut effects = Vec::new();
+        for file in files {
+            self.last_saves.push(self.next_call);
+            effects.extend(self.write(file, false));
+        }
+        effects
+    }
+
+    /// Quits after the last of the saves that it waits for. One that fails keeps the editor open.
+    pub(super) fn quit_after(&mut self, call: u64, is_saved: bool) -> Option<Effect> {
+        let place = self.last_saves.iter().position(|save| *save == call)?;
+        self.last_saves.swap_remove(place);
+        if !is_saved {
+            self.last_saves.clear();
+        }
+        (is_saved && self.last_saves.is_empty()).then_some(Effect::Quit)
+    }
+
+    /// Tells the number of files after the last one of several is saved.
+    fn count(&mut self, id: FileId, is_saved: bool) {
+        let together = &mut self.together;
+        let Some(place) = together.waiting.iter().position(|file| *file == id) else { return };
+        together.waiting.swap_remove(place);
+        together.saved += usize::from(is_saved);
+        let Together { all, saved, .. } = *together;
+        if !together.waiting.is_empty() || all < 2 {
+            return;
+        }
+        self.message = if saved == all {
+            format!("Saved {all} files")
+        } else {
+            format!("Saved {saved} of {all} files. {}", together.problem).trim_end().to_owned()
+        };
+    }
+}
