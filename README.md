@@ -4,7 +4,8 @@ An editor in Rust that keeps the keys, the minibuffer and the self-explaining he
 extension language. Languages and other extras are plugins in WebAssembly, and each one stands alone.
 
 It is at an early stage. It opens files on this computer or in WSL. It has several cursors, an undo
-tree, Rust colors, the errors of `rust-analyzer`, staging and commits, and a terminal. Search, panes,
+tree, Rust colors, staging and commits, and a terminal. A language server gives the errors, the names
+that can go on, definitions, documentation, new names and the usual form of a file. Search, panes,
 settings and SSH are still missing.
 
 | Crate | Work |
