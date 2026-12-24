@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 
 pub fn uri(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
-    let path = path.strip_prefix("//?/").unwrap_or(&path);
+    // Windows writes a folder on the network as `//server/share` or `//?/UNC/server/share`.
+    let network = path.strip_prefix("//?/UNC/");
+    let network = network.or_else(|| path.strip_prefix("//").filter(|path| !path.starts_with('?')));
+    let path = network.or_else(|| path.strip_prefix("//?/")).unwrap_or(&path);
     let mut uri = String::from("file://");
-    if !path.starts_with('/') {
+    if network.is_none() && !path.starts_with('/') {
         uri.push('/');
     }
     for byte in path.bytes() {
@@ -25,8 +28,13 @@ pub fn uri(path: &Path) -> String {
 
 /// The file with an address, unless the address means something else.
 pub fn file(uri: &str) -> Option<PathBuf> {
-    let path = decode(uri.strip_prefix("file://")?)?;
-    Some(if cfg!(windows) { windows(&path).into() } else { path.into() })
+    let address = uri.strip_prefix("file://")?;
+    let here = address.strip_prefix("localhost").filter(|path| path.starts_with('/'));
+    let path = decode(here.unwrap_or(address))?;
+    if cfg!(windows) {
+        return Some(windows(&path).into());
+    }
+    path.starts_with('/').then(|| path.into())
 }
 
 fn decode(text: &str) -> Option<String> {
@@ -44,12 +52,13 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The path that Windows knows for the path of an address, such as `/c:/work`.
+/// The path that Windows knows for the path of an address, such as `/c:/work` or `server/share`.
 fn windows(path: &str) -> String {
     let has_drive =
         matches!(path.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
+    let network = if path.starts_with('/') { "" } else { "//" };
     let path = if has_drive { &path[1..] } else { path };
-    path.replace('/', "\\")
+    format!("{network}{path}").replace('/', "\\")
 }
 
 /// Whether two paths mean one file. Servers on Windows write the drive in small letters.
@@ -74,6 +83,18 @@ mod tests {
         let path = decode("/c%3A/work/a%20b.rs").unwrap();
         assert_eq!(windows(&path), r"c:\work\a b.rs");
         assert_eq!(windows("/work/c:"), r"\work\c:");
+    }
+
+    #[test]
+    fn a_file_on_the_network_has_a_computer_in_its_address() {
+        let address = "file://server/share/a%20b.rs";
+        assert_eq!(uri(Path::new(r"\\?\UNC\server\share\a b.rs")), address);
+        assert_eq!(uri(Path::new(r"\\server\share\a b.rs")), address);
+        assert_eq!(windows("server/share/a b.rs"), r"\\server\share\a b.rs");
+        assert_eq!(file("file://localhost/work/a.rs"), file("file:///work/a.rs"));
+        if !cfg!(windows) {
+            assert_eq!(file(address), None);
+        }
     }
 
     #[test]
