@@ -77,7 +77,9 @@ impl Plugins {
             (Call::Close { file }, _) => {
                 self.paint(file, Job::Close(file));
                 self.tell_servers(|| server::Job::Close(file));
-                self.files.remove(&file);
+                if let Some(file) = self.files.remove(&file) {
+                    self.end_unused(&file.key());
+                }
             }
             _ => {}
         }
@@ -103,7 +105,7 @@ impl Plugins {
             let _ = painter.send(Job::Open(id, text.clone()));
         }
         let roots = plugin.server.as_ref().map_or(&[][..], |server| &server.roots);
-        let root = root(&path, roots);
+        let root = self.home(index, &path, root(&path, roots));
         self.files.insert(id, File { plugin: index, path, text, root });
         let Some(server) = plugin.server else { return };
         if self.allowed.has(&plugin.name, &server.program) {
@@ -111,6 +113,25 @@ impl Plugins {
         } else {
             (self.tell)(Event::Asks { plugin: plugin.name, program: server.program });
         }
+    }
+
+    /// The folder of the server for a file. Without a server for its own folder, it is one that led
+    /// to the file, since a library needs no server of its own.
+    fn home(&mut self, plugin: usize, path: &Path, own: PathBuf) -> PathBuf {
+        if self.servers.contains_key(&(plugin, own.clone())) {
+            return own;
+        }
+        let mut servers = self.servers.iter_mut().filter(|((index, _), _)| *index == plugin);
+        let found = servers.find_map(|((_, root), server)| server.has_found(path).then_some(root));
+        found.cloned().unwrap_or(own)
+    }
+
+    /// Ends the servers without files, except one. The user can come back to the last project, and
+    /// a server needs long to start.
+    fn end_unused(&mut self, except: &(usize, PathBuf)) {
+        let files = &self.files;
+        let is_used = |key: &_| files.values().any(|file| file.key() == *key);
+        self.servers.retain(|key, _| key == except || is_used(key));
     }
 
     fn edit(&mut self, id: FileId, change: Change) {
@@ -138,6 +159,7 @@ impl Plugins {
             let job = if *other == key { server::Job::Open } else { server::Job::OpenElsewhere };
             server.send(job(id, file.path.clone(), file.text.clone()));
         }
+        self.end_unused(&key);
     }
 
     fn paint(&self, id: FileId, job: Job) {
@@ -285,5 +307,35 @@ done
         projects.open(2, "b/lib.rs");
         projects.plugins.edit(FileId(2), change("\n"));
         assert_eq!(projects.define(0), Ok(projects.spot("b/lib.rs", 4)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_a_server_found_stays_with_it() {
+        let mut projects = Projects::new("b/lib.rs");
+        projects.open(0, "a/lib.rs");
+        assert_eq!(projects.find(0), Ok(projects.spot("b/lib.rs", 3)));
+        projects.open(1, "b/lib.rs");
+        assert_eq!(projects.define(1), Ok(projects.spot("b/lib.rs", 3)));
+        assert_eq!(projects.plugins.servers.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_server_without_files_waits_for_the_next_one() {
+        let mut projects = Projects::new("c/lib.rs");
+        for (file, name) in ["a/lib.rs", "b/lib.rs", "c/lib.rs"].into_iter().enumerate() {
+            projects.open(file.try_into().unwrap(), name);
+        }
+        projects.find(2).unwrap();
+        for (file, left) in [(0, 3), (1, 2), (2, 1)] {
+            projects.close(file);
+            assert_eq!(projects.plugins.servers.len(), left);
+        }
+        projects.open(3, "c/lib.rs");
+        assert_eq!(projects.define(3), Ok(projects.spot("c/lib.rs", 3)));
+        projects.close(3);
+        projects.open(4, "a/lib.rs");
+        assert_eq!(projects.plugins.servers.len(), 1);
     }
 }

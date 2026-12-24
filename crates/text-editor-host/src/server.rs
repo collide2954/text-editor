@@ -6,11 +6,11 @@ mod description;
 mod place;
 mod snippet;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,9 @@ impl Question {
 #[derive(Debug)]
 pub struct Server {
     jobs: Sender<Job>,
+    /// The files that its answers lead to, as they come.
+    finds: Receiver<PathBuf>,
+    found: BTreeSet<PathBuf>,
 }
 
 impl Server {
@@ -94,12 +97,25 @@ impl Server {
     ) -> Self {
         let (jobs, waiting) = channel();
         let heard = jobs.clone();
+        let (found, finds) = channel();
         thread::spawn(move || {
-            if let Err(error) = run(&program, language, &root, heard, waiting, &tell) {
+            if let Err(error) = run(&program, language, &root, heard, waiting, found, &tell) {
                 tell(Event::Notice(format!("{program} does not run: {error}")));
             }
         });
-        Self { jobs }
+        Self { jobs, finds, found: BTreeSet::new() }
+    }
+
+    /// Whether an answer led to this file, so that the server knows it. One that has ended knows
+    /// nothing.
+    pub fn has_found(&mut self, path: &Path) -> bool {
+        loop {
+            match self.finds.try_recv() {
+                Ok(path) => self.found.insert(path),
+                Err(TryRecvError::Empty) => return self.found.contains(path),
+                Err(TryRecvError::Disconnected) => return false,
+            };
+        }
     }
 
     pub fn send(&self, job: Job) {
@@ -119,6 +135,7 @@ fn run(
     root: &Path,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
+    found: Sender<PathBuf>,
     tell: &impl Fn(Event),
 ) -> io::Result<()> {
     let mut command = Command::new(program);
@@ -135,7 +152,7 @@ fn run(
         lines.filter(|line| !line.trim().is_empty()).last()
     });
     listen(output, heard);
-    let mut client = Client::new(feed(input), language, tell);
+    let mut client = Client::new(feed(input), language, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
     drop(client);
     let _ = child.kill();
@@ -224,6 +241,7 @@ impl Waiting {
 struct Client<'a, Input, Tell> {
     input: Input,
     language: String,
+    found: Sender<PathBuf>,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
     /// The files that are open with other servers, with their text of now.
@@ -242,10 +260,11 @@ struct Client<'a, Input, Tell> {
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
-    const fn new(input: Input, language: String, tell: &'a Tell) -> Self {
+    const fn new(input: Input, language: String, found: Sender<PathBuf>, tell: &'a Tell) -> Self {
         Self {
             input,
             language,
+            found,
             tell,
             files: BTreeMap::new(),
             others: BTreeMap::new(),
@@ -595,6 +614,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             return Ok(found);
         }
         let text = files::read(&path)?;
+        let _ = self.found.send(path.clone());
         let other = self.others.values().find(|(other, _)| address::same(other, &path));
         let unsaved = other.map(|(_, newest)| place::difference(&text, newest));
         Ok((path.to_string_lossy().into_owned(), text, unsaved.unwrap_or_default()))
@@ -748,7 +768,7 @@ mod tests {
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
         let mut written = Vec::new();
-        let mut client = Client::new(&mut written, "rust".into(), &tell);
+        let mut client = Client::new(&mut written, "rust".into(), channel().0, &tell);
         client.greet(Path::new("/work")).unwrap();
         client.work(waiting).unwrap();
         drop(client);

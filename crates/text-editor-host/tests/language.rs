@@ -164,6 +164,12 @@ fn a_definition_can_be_in_an_open_file_on_the_disk_or_in_the_standard_library() 
     let library = fs::read_to_string(&spots[0].path).unwrap();
     let there: String = library.chars().skip(spots[0].position).take(5).collect();
     assert_eq!(there, "push(");
+    let Ok(Answer::Opened { file, .. }) = session.ask(Call::Open { path: spots[0].path.clone() })
+    else {
+        panic!("not opened")
+    };
+    let describe = Call::Describe { file, position: spots[0].position };
+    session.ask_until(&describe, |answer| is_titled(answer, "pub fn push(&mut self, value: T)"));
 
     let path = session.path("src/other.rs");
     let position = after(&other.replace("\r\n", "\n"), "pub fn ");
