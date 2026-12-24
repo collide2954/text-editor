@@ -115,6 +115,8 @@ enum Waiting {
     Terminal,
     /// Only a failure of the call is of interest.
     Nothing,
+    /// The answer comes too late, whatever it is.
+    GivenUp,
 }
 
 #[derive(Debug)]
@@ -475,6 +477,7 @@ impl Editor {
             (Some(Waiting::Format { file, revision, text }), result) => {
                 return self.receive_format(file, revision, &text, result);
             }
+            (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
                 self.message = format!("Committed {summary}");

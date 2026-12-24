@@ -186,3 +186,14 @@ fn a_file_that_changed_on_disk_takes_no_letter_from_the_text() {
     let overwrite = Call::Save { file: FILE, overwrite: true };
     assert_eq!(session.calls.last().unwrap().call, overwrite);
 }
+
+#[test]
+fn a_late_problem_with_the_usual_form_is_not_told() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    session.answer(Ok(Answer::Done));
+    session.reply(format, Err(Problem::System("content modified".into())));
+    assert_eq!(session.editor.message(), "Saved /a.rs");
+}

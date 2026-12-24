@@ -356,3 +356,11 @@ fn shift_and_tab_leave_a_list_for_the_place_before() {
     session.press("S-TAB");
     assert_eq!((session.text().as_str(), list(&mut session)), ("p", None));
 }
+
+#[test]
+fn a_problem_with_an_import_that_nobody_needs_is_not_told() {
+    let (mut session, call) = with_places();
+    session.press("C-z");
+    session.reply(call, Err(Problem::System("content modified".into())));
+    assert_eq!(session.editor.message(), "");
+}

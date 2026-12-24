@@ -66,7 +66,10 @@ impl Editor {
     /// Gives up a call that takes too long, and goes on without its answer.
     pub fn give_up(&mut self, call: u64) -> Vec<Effect> {
         match self.waiting.remove(&call) {
-            Some(Waiting::Format { file, .. }) => self.write(file, false),
+            Some(Waiting::Format { file, .. }) => {
+                self.waiting.insert(call, Waiting::GivenUp);
+                self.write(file, false)
+            }
             Some(other) => {
                 self.waiting.insert(call, other);
                 Vec::new()
