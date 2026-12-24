@@ -7,10 +7,10 @@ use crate::page::float;
 
 const GLIDE: Duration = Duration::from_millis(120);
 const FADE: Duration = Duration::from_millis(80);
-/// The time between two frames while something moves. It leaves the time between them to the keys.
-pub const FRAME: Duration = Duration::from_millis(4);
-/// How far the first frame is already on the way, so that a scroll shows at once.
-const LEAD: Duration = Duration::from_millis(8);
+/// The time between two frames while something moves. Most of it is free for the keys.
+///
+/// The first frame is already this far on the way, so that a scroll shows at once.
+pub const FRAME: Duration = Duration::from_millis(8);
 
 /// The part of the way after a part of the time. It slows down at the end.
 fn ease(part: f32) -> f32 {
@@ -73,7 +73,7 @@ impl Motion {
     /// Goes on to the time of a frame, and says whether another one has to follow. A glide of the
     /// text is never longer than these rows.
     pub fn follow(&mut self, screen: &Screen, rows: usize, now: Instant) -> bool {
-        let early = now.checked_sub(LEAD).unwrap_or(now);
+        let early = now.checked_sub(FRAME).unwrap_or(now);
         let start = self.last.replace(now).map_or(early, |last| last.max(early));
         let glide = |from, to, time| Glide { from, to, start, time };
 
