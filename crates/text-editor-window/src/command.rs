@@ -1,0 +1,112 @@
+macro_rules! commands {
+    ($($command:ident $name:literal $help:literal)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Command {
+            $($command,)*
+        }
+
+        impl Command {
+            pub const ALL: &[Self] = &[$(Self::$command,)*];
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$command => $name,)*
+                }
+            }
+
+            pub const fn help(self) -> &'static str {
+                match self {
+                    $(Self::$command => $help,)*
+                }
+            }
+        }
+    };
+}
+
+commands! {
+    OpenFile "open-file" "Opens a file by its path."
+    Save "save" "Writes the file to the disk."
+    Quit "quit" "Closes the editor. It asks first when a change is not saved."
+    RunCommand "run-command" "Runs a command by its name."
+    Cancel "cancel" "Drops the prompt, the chord, the selection and the added cursors."
+    Left "left" "Moves one character to the left."
+    Right "right" "Moves one character to the right."
+    Up "up" "Moves one line up."
+    Down "down" "Moves one line down."
+    WordLeft "word-left" "Moves to the start of the word."
+    WordRight "word-right" "Moves to the end of the word."
+    StartOfLine "start-of-line" "Moves to the first letter of the line, and then to its edge."
+    EndOfLine "end-of-line" "Moves to the end of the line."
+    PageUp "page-up" "Moves up by one screen."
+    PageDown "page-down" "Moves down by one screen."
+    StartOfFile "start-of-file" "Moves to the start of the file."
+    EndOfFile "end-of-file" "Moves to the end of the file."
+    SetMark "set-mark" "Starts a selection that each movement extends."
+    SelectAll "select-all" "Selects the full text."
+    CursorAbove "cursor-above" "Adds a cursor on the line above."
+    CursorBelow "cursor-below" "Adds a cursor on the line below."
+    Cut "cut" "Moves the selection, or else the line, to the clipboard."
+    Copy "copy" "Copies the selection, or else the line, to the clipboard."
+    Paste "paste" "Puts the clipboard into the text."
+    CutToEndOfLine "cut-to-end-of-line" "Moves the rest of the line to the clipboard."
+    DeleteLeft "delete-left" "Deletes the selection or the character before the cursor."
+    DeleteRight "delete-right" "Deletes the selection or the character after the cursor."
+    DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
+    DeleteWordRight "delete-word-right" "Deletes to the end of the word."
+    NewLine "new-line" "Starts a new line."
+    Indent "indent" "Types four spaces."
+    Undo "undo" "Takes the last step back."
+    Redo "redo" "Does the step again that was taken back."
+}
+
+pub const DEFAULT_KEYS: &[(&str, Command)] = &[
+    ("C-x C-f", Command::OpenFile),
+    ("C-x C-s", Command::Save),
+    ("C-x C-c", Command::Quit),
+    ("M-x", Command::RunCommand),
+    ("C-g", Command::Cancel),
+    ("ESC", Command::Cancel),
+    ("C-b", Command::Left),
+    ("left", Command::Left),
+    ("C-f", Command::Right),
+    ("right", Command::Right),
+    ("C-p", Command::Up),
+    ("up", Command::Up),
+    ("C-n", Command::Down),
+    ("down", Command::Down),
+    ("M-b", Command::WordLeft),
+    ("C-left", Command::WordLeft),
+    ("M-f", Command::WordRight),
+    ("C-right", Command::WordRight),
+    ("C-a", Command::StartOfLine),
+    ("home", Command::StartOfLine),
+    ("C-e", Command::EndOfLine),
+    ("end", Command::EndOfLine),
+    ("M-v", Command::PageUp),
+    ("prior", Command::PageUp),
+    ("C-v", Command::PageDown),
+    ("next", Command::PageDown),
+    ("M-<", Command::StartOfFile),
+    ("C-home", Command::StartOfFile),
+    ("M->", Command::EndOfFile),
+    ("C-end", Command::EndOfFile),
+    ("C-SPC", Command::SetMark),
+    ("C-x h", Command::SelectAll),
+    ("C-S-up", Command::CursorAbove),
+    ("C-S-down", Command::CursorBelow),
+    ("C-w", Command::Cut),
+    ("M-w", Command::Copy),
+    ("C-y", Command::Paste),
+    ("C-k", Command::CutToEndOfLine),
+    ("DEL", Command::DeleteLeft),
+    ("C-d", Command::DeleteRight),
+    ("delete", Command::DeleteRight),
+    ("M-DEL", Command::DeleteWordLeft),
+    ("C-DEL", Command::DeleteWordLeft),
+    ("M-d", Command::DeleteWordRight),
+    ("RET", Command::NewLine),
+    ("TAB", Command::Indent),
+    ("C-z", Command::Undo),
+    ("C-/", Command::Undo),
+    ("C-S-z", Command::Redo),
+];
