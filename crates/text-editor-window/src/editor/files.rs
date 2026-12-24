@@ -63,7 +63,6 @@ impl Editor {
             })
             .collect();
         found.sort_by_key(|&index| std::cmp::Reverse(self.files[index].shown));
-        // Every name matches an empty input in the same way.
         found.sort_by_key(|&index| {
             let name = name(index);
             (name != input, !name.starts_with(&input), !name.contains(&input))

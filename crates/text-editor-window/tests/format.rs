@@ -197,3 +197,18 @@ fn a_late_problem_with_the_usual_form_is_not_told() {
     session.reply(format, Err(Problem::System("content modified".into())));
     assert_eq!(session.editor.message(), "Saved /a.rs");
 }
+
+#[test]
+fn a_usual_form_above_the_view_does_not_move_the_view() {
+    let text = "a\n".repeat(60);
+    let mut session = Session::with(&text);
+    session.editor.screen(10, 40);
+    session.editor.scroll(30);
+    let format = save(&mut session);
+    session.editor.screen(10, 40);
+    session.editor.scroll(30);
+    let top = session.editor.screen(10, 40).rows[0].line;
+    let change = Change::new(vec![Edit::new(2..2, "b\nb\n")]).unwrap();
+    session.reply(format, Ok(Answer::Change(change)));
+    assert_eq!(session.editor.screen(10, 40).rows[0].line, top + 2);
+}

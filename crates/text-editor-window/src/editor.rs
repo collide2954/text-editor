@@ -795,7 +795,12 @@ impl Editor {
 
     /// Makes a change that comes from the host, and not from the keys.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
-        let change = self.files[index].document.change(change, joins);
+        let file = &mut self.files[index];
+        let old = file.view.still_line(&file.document);
+        let old_line = file.document.text().place(old).line;
+        let change = file.document.change(change, joins);
+        let new_line = file.document.text().place(change.map(old, Side::After)).line;
+        file.view.top = (file.view.top + new_line).saturating_sub(old_line);
         self.changed_in(index, [change])
     }
 

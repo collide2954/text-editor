@@ -95,6 +95,15 @@ impl View {
         }
     }
 
+    /// Where the line starts that stays on its row when the text changes: the line of the cursor,
+    /// or the first one if the cursor is off the screen.
+    pub fn still_line(&self, document: &Document) -> usize {
+        let text = document.text();
+        let line = text.place(document.selections().primary().head).line;
+        let is_shown = (self.top..self.top + self.rows).contains(&line);
+        text.line_start(if is_shown { line } else { self.top })
+    }
+
     pub fn scroll(&mut self, lines: isize, text: &Text) {
         self.top = self.top.saturating_add_signed(lines).min(text.line_count() - 1);
     }

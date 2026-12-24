@@ -364,3 +364,26 @@ fn a_problem_with_an_import_that_nobody_needs_is_not_told() {
     session.reply(call, Err(Problem::System("content modified".into())));
     assert_eq!(session.editor.message(), "");
 }
+
+#[test]
+fn the_cursor_stays_on_its_row_when_an_import_comes() {
+    for ups in [0, 9] {
+        let mut session = Session::with(&"\n".repeat(60));
+        session.editor.screen(20, 60);
+        for _ in 0..19 - ups {
+            session.press("down");
+        }
+        session.press("p");
+        let start = 19 - ups;
+        answer(&mut session, Ok(entries(&["push"], &(start..start + 1))));
+        session.press("TAB");
+        let row = |session: &mut Session| {
+            let rows = session.editor.screen(20, 60).rows;
+            rows.iter().position(|row| !row.cursors.is_empty())
+        };
+        assert_eq!(row(&mut session), Some(start));
+        let call = session.last(|call| matches!(call, Call::Import { .. }));
+        session.reply(call, Ok(import()));
+        assert_eq!(row(&mut session), Some(start));
+    }
+}
