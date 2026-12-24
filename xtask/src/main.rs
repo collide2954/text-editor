@@ -1,23 +1,30 @@
-//! Tasks of the repository: `cargo xtask grammars check` and `cargo xtask grammars fetch`.
+//! Tasks of the repository, as in `USAGE`.
 
 mod grammar;
+mod plugin;
 
 use std::env;
 use std::path::Path;
 use std::process::ExitCode;
 
+const USAGE: &str = "cargo xtask grammars check
+cargo xtask grammars fetch
+cargo xtask plugin pack ID FOLDER";
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+    let matching = |files| format!("{files} files match their lock");
     let result = match arguments[..] {
-        ["grammars", "check"] => grammar::check_all(&plugins),
-        ["grammars", "fetch"] => grammar::fetch_all(&plugins),
-        _ => Err("use `cargo xtask grammars check` or `cargo xtask grammars fetch`".into()),
+        ["grammars", "check"] => grammar::check_all(&plugins).map(matching),
+        ["grammars", "fetch"] => grammar::fetch_all(&plugins).map(matching),
+        ["plugin", "pack", id, folder] => plugin::pack(&plugins, id, Path::new(folder)),
+        _ => Err(USAGE.into()),
     };
     match result {
-        Ok(files) => {
-            println!("{files} files match their lock");
+        Ok(done) => {
+            println!("{done}");
             ExitCode::SUCCESS
         }
         Err(error) => {
