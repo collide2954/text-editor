@@ -55,7 +55,9 @@ impl Session {
     }
 
     fn next_news(&mut self) -> News {
-        let news = self.news.recv_timeout(LONG).unwrap();
+        let Ok(news) = self.news.recv_timeout(LONG) else {
+            panic!("no news, and the terminal shows:\n{}", shown(&self.shown));
+        };
         if let News::Event(Event::Terminal { grid, .. }) = &news {
             self.shown = grid.clone();
         }
