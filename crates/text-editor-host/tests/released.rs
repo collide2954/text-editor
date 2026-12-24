@@ -11,6 +11,9 @@ use shared::{bring, talk};
 use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
+/// A text with something to color for each extension that a plugin takes.
+const SAMPLES: [(&str, &str); 1] = [("rs", "// a\nfn a() {}\n")];
+
 #[test]
 #[ignore = "it needs downloaded packages"]
 fn each_released_plugin_works_with_this_host() {
@@ -33,13 +36,18 @@ fn check(package: &[u8], extension: &str, has_colors: bool) {
     let said = talk(data.path(), with_file(data.path(), package, extension));
     let is_notice = |message: &&FromHost| matches!(message, FromHost::Event(Event::Notice(_)));
     assert_eq!(said.iter().find(is_notice), None);
-    let is_color = |message: &FromHost| matches!(message, FromHost::Event(Event::Colors { .. }));
-    assert_eq!(said.iter().any(is_color), has_colors);
+    let is_colored = |message: &FromHost| match message {
+        FromHost::Event(Event::Colors { lines, .. }) => lines.iter().any(|line| !line.is_empty()),
+        _ => false,
+    };
+    assert_eq!(said.iter().any(is_colored), has_colors);
 }
 
 fn with_file(folder: &Path, package: &[u8], extension: &str) -> Vec<Call> {
     let path = folder.join(format!("a.{extension}"));
-    fs::write(&path, "a\n").unwrap();
+    let sample = SAMPLES.iter().find(|(own, _)| *own == extension);
+    let (_, text) = sample.unwrap_or_else(|| panic!("SAMPLES has no text for .{extension}"));
+    fs::write(&path, text).unwrap();
     let mut calls = bring(package).to_vec();
     calls.push(Call::Open { path: path.to_str().unwrap().into() });
     calls
