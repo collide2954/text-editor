@@ -1,6 +1,7 @@
 mod definition;
 mod description;
 mod files;
+mod rename;
 mod save;
 
 use std::collections::{HashMap, VecDeque};
@@ -17,6 +18,7 @@ use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 pub use definition::Here;
 use definition::Revisions;
 use description::LEAVE;
+use rename::Renaming;
 use save::Together;
 
 /// What the window has to do for the editor.
@@ -36,6 +38,7 @@ enum Purpose {
     SwitchFile,
     RunCommand,
     Commit,
+    Rename { here: Here, old: String },
     Overwrite { file: FileId },
     CloseAnyway,
     QuitAnyway,
@@ -64,6 +67,7 @@ pub struct Prompt {
 enum Opening {
     Show,
     Definition { here: Here, position: usize },
+    Rename { path: String, change: Change, old: String },
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +80,10 @@ enum Waiting {
     /// The line with the type of a name.
     Title(Here),
     Documentation(Here),
+    Changes {
+        old: String,
+        revisions: Revisions,
+    },
     Save {
         file: FileId,
         revision: u64,
@@ -108,6 +116,7 @@ pub struct Editor {
     next_call: u64,
     formats: bool,
     together: Together,
+    renaming: Renaming,
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
@@ -140,6 +149,7 @@ impl Default for Editor {
             next_call: 1,
             formats: true,
             together: Together::default(),
+            renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
             title: None,
@@ -383,12 +393,19 @@ impl Editor {
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
-                let (index, effects) = self.add(file, path, &text);
+                let (index, mut effects) = self.add(file, path, &text);
                 match opening {
                     Opening::Show => self.show(index),
                     Opening::Definition { here, position } => self.jump(here, index, position, 0),
+                    Opening::Rename { change, old, .. } => {
+                        effects.extend(self.name_opened(index, &change, &old));
+                    }
                 }
                 return effects;
+            }
+            (Some(Waiting::Open(Opening::Rename { path, .. })), _) => self.name_missed(&path),
+            (Some(Waiting::Changes { old, revisions }), result) => {
+                return self.receive_changes(&old, &revisions, result);
             }
             (Some(Waiting::Spots { here, revisions }), result) => {
                 return self.receive_spots(here, &revisions, result);
@@ -604,6 +621,7 @@ impl Editor {
             }
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),
+            Command::Rename => self.ask_for_name(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
@@ -756,6 +774,9 @@ impl Editor {
                 Vec::new()
             }
             (Purpose::Commit, _) if !prompt.input.is_empty() => self.commit(&prompt.input),
+            (Purpose::Rename { here, old }, _) if !prompt.input.is_empty() => {
+                self.rename(here, old, prompt.input)
+            }
             (Purpose::RunCommand, Some(command)) => self.run(command),
             (Purpose::RunCommand, None) => {
                 self.message = format!("No command matches {}", prompt.input);

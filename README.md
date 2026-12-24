@@ -45,6 +45,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition of a name, or back |
 | `C-h .` | Show the documentation of a name, until `q` |
+| `C-c r` | Rename in every file |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
 

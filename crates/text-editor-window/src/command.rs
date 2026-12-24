@@ -47,6 +47,7 @@ commands! {
     Define "go-to-definition" "Goes to the definition of the name at the cursor."
     GoBack "go-back" "Goes back to the place before the last jump to a definition."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
+    Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
     NextFault "next-error" "Moves to the next error or warning."
     StageFile "stage-file" "Adds the saved file to the next commit."
     Commit "commit" "Makes a commit of all that is staged."
@@ -128,6 +129,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
     ("C-h .", Command::Describe),
+    ("C-c r", Command::Rename),
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
