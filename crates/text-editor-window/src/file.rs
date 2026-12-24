@@ -58,6 +58,8 @@ pub struct File {
     pub revision: u64,
     pub saved: u64,
     pub saving: Option<Saving>,
+    /// The last save failed, because another program had written the file.
+    pub changed_on_disk: bool,
     /// The turn in which the file was shown last.
     pub shown: u64,
     changes: VecDeque<Change>,

@@ -125,6 +125,8 @@ fn a_file_that_changed_on_disk_needs_a_yes() {
     session.write("a");
     session.press("C-x C-s");
     session.answer(Err(Problem::ChangedOnDisk));
+    assert!(session.editor.message().contains("changed on disk"));
+    session.press("C-x C-s");
     assert!(session.editor.prompt().unwrap().label.contains("changed on disk"));
     session.write("y");
     assert_eq!(session.calls.last().unwrap().call, Call::Save { file: FileId(0), overwrite: true });

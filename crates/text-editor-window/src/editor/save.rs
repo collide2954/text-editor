@@ -21,21 +21,31 @@ impl Editor {
     }
 
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
-        let files = self.files.iter().filter(|file| file.is_modified());
-        let waiting: Vec<_> = files.filter_map(File::id).collect();
-        if waiting.is_empty() {
+        let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
+        if files.is_empty() {
             self.message = "Every file is saved".into();
         }
-        self.together =
-            Together { all: waiting.len(), waiting: waiting.clone(), ..Together::default() };
-        waiting.into_iter().flat_map(|file| self.save(file)).collect()
+        // The user is asked about the others one by one.
+        let waiting = files.iter().filter(|file| !file.changed_on_disk);
+        let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
+        let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
+        self.together = Together { all: waiting.len(), waiting, ..Together::default() };
+        files.into_iter().flat_map(|file| self.save(file)).collect()
     }
 
-    /// Saves a file. A second save waits for the first one.
+    /// Saves a file, or asks first if that would undo the work of another program. A second save
+    /// waits for the first one.
     pub(super) fn save(&mut self, id: FileId) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
         let formats = self.formats;
         let file = &mut self.files[index];
+        if std::mem::take(&mut file.changed_on_disk) {
+            let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
+            let purpose = Purpose::Overwrite { file: id };
+            self.questions.push_back(Prompt { label, input: String::new(), purpose });
+            self.ask_next();
+            return Vec::new();
+        }
         match &mut file.saving {
             Some(Saving::Formatting) => return Vec::new(),
             Some(Saving::Writing { again }) => {
@@ -119,10 +129,11 @@ impl Editor {
                 self.message = format!("Saved {}", file.path());
             }
             Err(Problem::ChangedOnDisk) => {
-                let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
-                let purpose = Purpose::Overwrite { file: id };
-                self.questions.push_back(Prompt { label, input: String::new(), purpose });
-                self.ask_next();
+                // A question would take the letters that the user types now.
+                file.changed_on_disk = true;
+                self.message =
+                    format!("{} changed on disk. Save it again to overwrite it", file.name());
+                self.together.problem.clone_from(&self.message);
             }
             Err(problem) => {
                 self.message = explain(&problem);

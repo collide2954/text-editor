@@ -168,3 +168,21 @@ fn quitting_stops_when_the_last_save_fails_or_the_user_goes_on() {
     session.press("C-x C-c y");
     assert_eq!(session.effects, [Effect::Quit]);
 }
+
+#[test]
+fn a_file_that_changed_on_disk_takes_no_letter_from_the_text() {
+    let mut session = Session::with("");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Err(Problem::ChangedOnDisk));
+    assert!(session.editor.message().starts_with("a.rs changed on disk"));
+    session.press("y");
+    assert_eq!((session.text().as_str(), saves(&session)), ("xy", 1));
+    session.press("C-x C-s");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "a.rs changed on disk. Overwrite it? (y/n) ");
+    session.press("y");
+    let overwrite = Call::Save { file: FILE, overwrite: true };
+    assert_eq!(session.calls.last().unwrap().call, overwrite);
+}

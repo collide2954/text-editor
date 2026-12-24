@@ -107,9 +107,11 @@ fn a_save_belongs_to_its_file_when_another_one_shows() {
 fn an_overwrite_belongs_to_its_file_when_another_one_shows() {
     let mut session = two_files();
     session.press("x C-x C-s");
-    let save = session.last(|call| matches!(call, Call::Save { .. }));
-    session.press("C-x b RET");
-    session.reply(save, Err(Problem::ChangedOnDisk));
+    session.answer(Err(Problem::ChangedOnDisk));
+    session.press("C-x C-f c RET C-x C-s");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
+    session.reply(open, Ok(opened));
     session.press("y");
     assert_eq!(session.calls.last().unwrap().call, Call::Save { file: B, overwrite: true });
 }
@@ -216,4 +218,20 @@ fn a_commit_belongs_to_the_file_of_its_question() {
     session.press("RET");
     let commit = Call::Commit { file: B, message: "ok".into() };
     assert_eq!(session.calls.last().unwrap().call, commit);
+}
+
+#[test]
+fn saving_all_asks_for_each_file_that_changed_on_disk() {
+    let mut session = two_files();
+    session.press("x C-x b RET y C-x s");
+    let [a, b] =
+        [A, B].map(|file| session.last(|call| *call == Call::Save { file, overwrite: false }));
+    session.reply(a, Err(Problem::ChangedOnDisk));
+    session.reply(b, Ok(Answer::Done));
+    let message = "Saved 1 of 2 files. a.rs changed on disk. Save it again to overwrite it";
+    assert_eq!(session.editor.message(), message);
+    session.press("C-x s y");
+    assert_eq!(session.calls.last().unwrap().call, Call::Save { file: A, overwrite: true });
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Saved /a.rs");
 }
