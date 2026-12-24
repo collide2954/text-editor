@@ -235,3 +235,11 @@ fn saving_all_asks_for_each_file_that_changed_on_disk() {
     session.answer(Ok(Answer::Done));
     assert_eq!(session.editor.message(), "Saved /a.rs");
 }
+
+#[test]
+fn a_staged_file_is_named_when_another_one_shows() {
+    let mut session = two_files();
+    session.press("C-x v a C-x b RET");
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Staged b.rs");
+}

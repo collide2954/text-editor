@@ -108,7 +108,9 @@ enum Waiting {
         revision: u64,
         text: Text,
     },
-    Stage,
+    Stage {
+        name: String,
+    },
     Commit,
     Terminal,
     /// Only a failure of the call is of interest.
@@ -473,7 +475,7 @@ impl Editor {
             (Some(Waiting::Format { file, revision, text }), result) => {
                 return self.receive_format(file, revision, &text, result);
             }
-            (Some(Waiting::Stage), Ok(_)) => self.message = format!("Staged {}", self.name()),
+            (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
                 self.message = format!("Committed {summary}");
             }
@@ -564,7 +566,10 @@ impl Editor {
         match self.file().id() {
             _ if self.is_modified() => self.message = format!("Save {} first", self.name()),
             None => self.message = "No file is open".into(),
-            Some(file) => return vec![self.send(Call::Stage { file }, Waiting::Stage)],
+            Some(file) => {
+                let waiting = Waiting::Stage { name: self.name().to_owned() };
+                return vec![self.send(Call::Stage { file }, waiting)];
+            }
         }
         Vec::new()
     }
