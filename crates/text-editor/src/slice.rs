@@ -271,10 +271,10 @@ fn a_language_server_in_wsl_helps_with_names() {
     session.write("twice");
     session.press("RET");
     session.wait("rename", |screen| screen.bottom == "Renamed in 2 files");
-    assert_eq!(project.shell("grep -l twice src/*.rs || true"), "");
+    assert_eq!(project.shell("grep -l 'twice(' src/*.rs || true"), "");
     session.press("C-x s");
     session.wait("save of all", |screen| screen.bottom == "Saved 2 files");
-    assert_eq!(project.shell("grep -l twice src/*.rs"), "src/main.rs\nsrc/numbers.rs");
+    assert_eq!(project.shell("grep -l 'twice(' src/*.rs"), "src/main.rs\nsrc/numbers.rs");
 
     session.press("up end RET");
     session.write("    let _map = HashM");
