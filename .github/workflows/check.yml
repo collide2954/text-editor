@@ -23,3 +23,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo test --workspace --locked
+
+  plugins:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          mkdir packages
+          gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' > tags
+          for folder in plugins/*/; do
+            id="$(basename "$folder")"
+            tag="$(grep --extended-regexp "^$id-v[0-9]" tags | sort --version-sort | tail --lines 1)"
+            if [ -n "$tag" ]; then
+              gh release download "$tag" --pattern '*.tar.gz' --dir packages
+            else
+              echo "$id has no release yet"
+            fi
+          done
+          if [ -n "$(ls packages)" ]; then
+            TEXT_EDITOR_PLUGINS="$PWD/packages" cargo test --locked --package text-editor-host --test released -- --ignored
+          fi
