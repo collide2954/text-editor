@@ -83,8 +83,8 @@ impl Project {
         let effects = session.editor.open(&format!("{folder}/{file}"));
         session.perform(effects);
         session.wait("open", |screen| !screen.name.is_empty());
-        session.wait("question", |screen| screen.bottom_cursor.is_some());
-        session.press("y");
+        session.wait("question", |screen| screen.bottom.contains("wants to run"));
+        session.press("C-c y");
         session
     }
 }

@@ -53,6 +53,8 @@ commands! {
     Commit "commit" "Makes a commit of all that is staged."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
+    Allow "allow-program" "Lets the plugin that asks run its program from now on."
+    Refuse "refuse-program" "Lets the plugin that asks go on without its program."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -95,6 +97,8 @@ impl Command {
                 | Self::Commit
                 | Self::OpenTerminal
                 | Self::OtherPane
+                | Self::Allow
+                | Self::Refuse
         )
     }
 }
@@ -137,6 +141,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-,", Command::GoBack),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
+    ("C-c y", Command::Allow),
+    ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),

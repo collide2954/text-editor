@@ -95,26 +95,34 @@ fn the_next_fault_can_be_visited() {
     assert_eq!(editor.screen(9, 40).bottom, "4");
 }
 
-#[test]
-fn a_plugin_runs_a_program_only_after_a_yes() {
-    let mut editor = editor("");
-    let asks = || Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() };
-    editor.hear(asks());
-    let prompt = editor.prompt().unwrap();
-    assert_eq!(prompt.label, "May the Rust plugin run rust-analyzer on the host? (y/n) ");
-    let effects = press(&mut editor, "y");
-    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
-    assert_eq!(request.call, Call::Allow { plugin: "Rust".into() });
-    editor.hear(asks());
-    assert_eq!(press(&mut editor, "n"), []);
+fn asks() -> Event {
+    Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() }
 }
 
 #[test]
-fn a_question_waits_until_the_prompt_is_free() {
+fn a_plugin_runs_a_program_only_after_a_yes() {
     let mut editor = editor("");
-    press(&mut editor, "M-x s");
-    editor.hear(Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() });
-    assert_eq!(editor.prompt().unwrap().input, "s");
-    press(&mut editor, "ESC");
-    assert!(editor.prompt().unwrap().label.starts_with("May the Rust plugin"));
+    editor.hear(asks());
+    editor.hear(asks());
+    let question = "The Rust plugin wants to run rust-analyzer. C-c y allows it, C-c n does not.";
+    assert_eq!(editor.screen(9, 80).bottom, question);
+    let effects = press(&mut editor, "C-c y");
+    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
+    assert_eq!(request.call, Call::Allow { plugin: "Rust".into() });
+    assert_eq!(press(&mut editor, "C-c y"), []);
+    editor.hear(asks());
+    assert_eq!(press(&mut editor, "C-c n"), []);
+    assert_eq!(editor.message(), "The Rust plugin does not run rust-analyzer");
+}
+
+#[test]
+fn a_typed_letter_never_answers_a_plugin() {
+    let mut editor = editor("");
+    editor.hear(asks());
+    for request in press(&mut editor, "y n RET y") {
+        let Effect::Send(request) = request else { continue };
+        assert!(!matches!(request.call, Call::Allow { .. }));
+    }
+    assert_eq!(editor.document().text().to_string(), "yn\ny");
+    assert!(editor.screen(9, 80).bottom.starts_with("The Rust plugin wants"));
 }
