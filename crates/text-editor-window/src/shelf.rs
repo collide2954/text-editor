@@ -37,7 +37,7 @@ impl Shelf {
         entries.collect()
     }
 
-    /// The package of an active version.
+    /// The package of a version, which is active in this window or was.
     pub fn read(&self, plugin: &PluginVersion) -> Result<Vec<u8>> {
         let name = format!("{}-{}.tar.gz", plugin.id, plugin.version);
         let bytes =
@@ -53,16 +53,21 @@ impl Shelf {
         self.activate(&manifest.id, &manifest.version, bytes)
     }
 
-    /// Goes back to the newest version before the active one, and says which one it is.
-    pub fn go_back(&self, id: &str) -> Result<Version> {
-        let active = self.entries()?.remove(id).ok_or("it is not installed")?.version;
+    /// Goes back to the newest version before this one, and says which one it is. Another window
+    /// can have made a different one active.
+    pub fn go_back(&self, from: &PluginVersion) -> Result<Version> {
+        let id = &from.id;
+        if !self.entries()?.contains_key(id) {
+            return Err("it is not installed".into());
+        }
+        let from: Version = from.version.parse().map_err(|_| "its version makes no sense")?;
         let mut versions = self.versions(id).map_err(|error| error.to_string())?;
-        versions.retain(|version| *version < active);
+        versions.retain(|version| *version < from);
         versions.sort();
         for version in versions.into_iter().rev() {
             let Ok(bytes) = fs::read(self.folder.join(file_name(id, &version))) else { continue };
             let Ok(package) = Package::read(&bytes) else { continue };
-            if package.manifest.id == id && package.manifest.version == version {
+            if package.manifest.id == *id && package.manifest.version == version {
                 self.activate(id, &version, &bytes)?;
                 return Ok(version);
             }
@@ -156,17 +161,21 @@ pub mod tests {
     fn the_version_before_comes_back() {
         let data = tempfile::tempdir().unwrap();
         let shelf = Shelf::new(data.path());
-        assert_eq!(shelf.go_back("a").unwrap_err(), "it is not installed");
+        let go_back = |from: &str| {
+            let (id, version) = ("a".into(), from.into());
+            shelf.go_back(&PluginVersion { id, version, sha256: [0; 32] })
+        };
+        assert_eq!(go_back("1.0.0").unwrap_err(), "it is not installed");
         for version in ["1.10.0", "1.9.0", "1.11.0", "1.12.0"] {
             let (package, bytes) = plugin("a", version);
             shelf.add(&package, &bytes).unwrap();
         }
         fs::write(data.path().join("plugins/a-1.11.0.tar.gz"), "damaged").unwrap();
-        assert_eq!(shelf.go_back("a").unwrap(), Version::new(1, 10, 0));
+        assert_eq!(go_back("1.12.0").unwrap(), Version::new(1, 10, 0));
         assert_eq!(versions(&shelf), ["a 1.10.0"]);
         assert!(shelf.read(&shelf.active().unwrap()[0]).is_ok());
-        assert_eq!(shelf.go_back("a").unwrap(), Version::new(1, 9, 0));
-        assert_eq!(shelf.go_back("a").unwrap_err(), "this computer has no older version");
+        assert_eq!(go_back("1.10.0").unwrap(), Version::new(1, 9, 0));
+        assert_eq!(go_back("1.9.0").unwrap_err(), "this computer has no older version");
     }
 
     #[test]

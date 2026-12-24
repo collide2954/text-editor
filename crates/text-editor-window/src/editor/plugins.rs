@@ -3,7 +3,7 @@ use text_editor_protocol::{Answer, Call, PluginVersion, Problem};
 
 use super::{Editor, Effect, Purpose, Waiting, explain};
 use crate::catalog::{self, Known};
-use crate::plugins::{PluginJob, PluginNews};
+use crate::plugins::{Download, PluginJob, PluginNews};
 use crate::question::Question;
 
 impl Editor {
@@ -21,8 +21,11 @@ impl Editor {
     /// Hands over the packages that the host lacks.
     pub(super) fn receive_lacking(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
         match result {
+            // What this window no longer has is of no use to the host either.
             Ok(Answer::Lacking(hashes)) => {
-                hashes.into_iter().map(|hash| Effect::Plugins(PluginJob::Read(hash))).collect()
+                let active = self.plugins.iter().flatten();
+                let lacking = active.filter(|plugin| hashes.contains(&plugin.sha256));
+                lacking.map(|plugin| Effect::Plugins(PluginJob::Read(plugin.clone()))).collect()
             }
             Ok(_) => Vec::new(),
             Err(problem) => {
@@ -43,13 +46,16 @@ impl Editor {
             PluginNews::Package(bytes) => {
                 return vec![self.send(Call::Package { bytes }, Waiting::Nothing)];
             }
-            PluginNews::Newer { releases, message } => {
+            PluginNews::Newer { plugins, releases, message } => {
                 self.message = message;
+                let is_other = self.plugins.as_ref() != Some(&plugins);
+                let effects = if is_other { self.set_plugins(plugins) } else { Vec::new() };
                 self.asking.retain(|question| !matches!(question, Question::Update { .. }));
                 for (release, old) in releases {
                     let name = catalog::name(&release.id).to_owned();
                     self.raise(Question::Update { release, name, old });
                 }
+                return effects;
             }
             PluginNews::Failed(message) => {
                 self.downloading.clear();
@@ -73,12 +79,12 @@ impl Editor {
         self.asking.retain(is_other);
         self.message = format!("Downloading the {} plugin", catalog::name(&id));
         self.downloading.push(id.clone());
-        vec![Effect::Plugins(PluginJob::Install { id })]
+        vec![Effect::Plugins(PluginJob::Download(Download::Install { id }))]
     }
 
     pub(super) fn look_for_updates(&mut self) -> Vec<Effect> {
         self.message = "Looking for new versions of the plugins".into();
-        vec![Effect::Plugins(PluginJob::Look)]
+        vec![Effect::Plugins(PluginJob::Download(Download::Look))]
     }
 
     pub(super) fn ask_for_active_plugin(&mut self) {
@@ -120,7 +126,9 @@ impl Editor {
         let first = self.plugin_choices(purpose, input).into_iter().next().map(|(id, _)| id);
         match (purpose, first) {
             (Purpose::RestorePlugin, Some(id)) => {
-                vec![Effect::Plugins(PluginJob::Restore { id })]
+                let plugin = self.plugins.iter().flatten().find(|plugin| plugin.id == id);
+                let job = |plugin: &PluginVersion| PluginJob::Restore(plugin.clone());
+                plugin.map(|plugin| Effect::Plugins(job(plugin))).into_iter().collect()
             }
             (_, Some(id)) => self.install(id),
             // A plugin can be newer than this editor.

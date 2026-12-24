@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion};
-use text_editor_window::{Effect, PluginJob, PluginNews};
+use text_editor_window::{Download, Effect, PluginJob, PluginNews};
 
 const OFFER: &str = "There is a plugin for Rust. C-c y downloads it from GitHub, C-c n does not.";
 
@@ -41,7 +41,7 @@ fn hear(session: &mut Session, news: PluginNews) {
 }
 
 fn install() -> PluginJob {
-    PluginJob::Install { id: "rust".into() }
+    PluginJob::Download(Download::Install { id: "rust".into() })
 }
 
 #[test]
@@ -96,9 +96,35 @@ fn the_host_gets_the_packages_that_it_lacks() {
     session.take(effects);
     assert_eq!(session.calls[0].call, Call::Plugins { active: vec![rust("1.0.0")] });
     session.answer(Ok(Answer::Lacking(vec![[7; 32]])));
-    assert_eq!(jobs(&mut session), [PluginJob::Read([7; 32])]);
+    assert_eq!(jobs(&mut session), [PluginJob::Read(rust("1.0.0"))]);
     hear(&mut session, PluginNews::Package(vec![1]));
     assert_eq!(session.calls[1].call, Call::Package { bytes: vec![1] });
+}
+
+#[test]
+fn a_package_that_this_window_no_longer_has_is_not_sent() {
+    let mut session = with(vec![rust("1.0.0")]);
+    let new = PluginVersion { sha256: [8; 32], ..rust("1.1.0") };
+    let effects = session.editor.set_plugins(vec![new]);
+    session.take(effects);
+    session.answer(Ok(Answer::Lacking(vec![[7; 32]])));
+    assert_eq!(jobs(&mut session), []);
+}
+
+#[test]
+fn what_another_window_has_installed_reaches_the_host() {
+    let mut session = with(vec![rust("1.0.0")]);
+    let newer = |version| PluginNews::Newer {
+        plugins: vec![rust(version)],
+        releases: Vec::new(),
+        message: "same".into(),
+    };
+    session.calls.clear();
+    hear(&mut session, newer("1.0.0"));
+    assert_eq!(session.calls, []);
+    hear(&mut session, newer("1.1.0"));
+    assert_eq!(session.calls[0].call, Call::Plugins { active: vec![rust("1.1.0")] });
+    assert_eq!(bottom(&mut session), "same");
 }
 
 #[test]
@@ -149,5 +175,5 @@ fn a_plugin_goes_back_by_its_name() {
     session.press("M-x");
     session.write("restore-plugin");
     session.press("RET r RET");
-    assert_eq!(jobs(&mut session), [PluginJob::Restore { id: "rust".into() }]);
+    assert_eq!(jobs(&mut session), [PluginJob::Restore(rust("1.1.0"))]);
 }

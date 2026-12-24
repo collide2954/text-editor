@@ -1,7 +1,7 @@
 use text_editor_protocol::Call;
 
 use super::{Editor, Effect, Waiting};
-use crate::plugins::PluginJob;
+use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
 
 impl Editor {
@@ -20,7 +20,7 @@ impl Editor {
             Some(Question::Install { id, .. }) => self.install(id),
             Some(Question::Update { release, name, .. }) => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
-                vec![Effect::Plugins(PluginJob::Update(release))]
+                vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))]
             }
             None => self.has_no_question(),
         }

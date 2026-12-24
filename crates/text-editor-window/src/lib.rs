@@ -23,7 +23,7 @@ pub use connection::{Connection, News, install, start_command};
 pub use documentation::DocumentationPane;
 pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
-pub use plugins::{PluginJob, PluginNews, Plugins};
+pub use plugins::{Download, PluginJob, PluginNews, Plugins};
 pub use releases::Release;
 pub use screen::length as cells;
 pub use screen::{Mark, Part, Row, Screen};
