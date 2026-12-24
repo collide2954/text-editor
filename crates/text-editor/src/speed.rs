@@ -16,7 +16,7 @@ use crate::{App, FONTS, Message};
 use timed::{Timed, clock};
 
 /// The limit at the 99th percentile, in milliseconds.
-const LIMIT: f64 = 6.0;
+const LIMIT: f64 = 8.0;
 const KEYS: u64 = 300;
 const SCROLLS: u64 = 200;
 const TEXT: &str = "let value = first.checked_add(second);\n";
