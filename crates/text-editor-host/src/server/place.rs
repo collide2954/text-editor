@@ -50,6 +50,16 @@ impl Unit {
     }
 }
 
+/// The change from one text to another, as one edit around all that differs.
+pub fn difference(old: &Text, new: &Text) -> Change {
+    let [old, new] = [old, new].map(|text| text.to_string().chars().collect::<Vec<_>>());
+    let start = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let ends = old[start..].iter().rev().zip(new[start..].iter().rev());
+    let same = ends.take_while(|(old, new)| old == new).count();
+    let text = new[start..new.len() - same].iter().collect::<String>();
+    Change::new(vec![Edit::new(start..old.len() - same, text)]).unwrap_or_default()
+}
+
 /// The name around a position.
 pub fn name(text: &Text, position: usize) -> Range<usize> {
     let position = position.min(text.len());
@@ -83,6 +93,17 @@ mod tests {
         let twice = json!([edit(place(0, 0), place(0, 3), ""), edit(place(0, 2), place(0, 4), "")]);
         assert_eq!(Unit::Utf16.change(&text, &twice), Err(Problem::BadChange));
         assert_eq!(Unit::Utf16.change(&text, &json!([{}])), Err(Problem::BadChange));
+    }
+
+    #[test]
+    fn a_difference_leads_from_one_text_to_the_other() {
+        let texts = ["", "a", "aa", "aba", "é🦀b", "éb", "xéby"];
+        for (old, new) in texts.iter().flat_map(|old| texts.map(|new| (*old, new))) {
+            let mut text = Text::from(old);
+            let change = difference(&text, &Text::from(new));
+            change.apply(&mut text).unwrap();
+            assert_eq!((text.to_string().as_str(), change.is_empty()), (new, old == new));
+        }
     }
 
     #[test]

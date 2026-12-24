@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
-use text_editor_text::{Change, Side, Text};
+use text_editor_text::{Change, Edit, Side, Text};
 
 use crate::files::{self, system};
 use crate::later::Later;
@@ -35,6 +35,8 @@ const DROPPED: [i32; 3] = [-32800, -32801, -32802];
 #[derive(Debug)]
 pub enum Job {
     Open(FileId, PathBuf, Text),
+    /// A file that is open with another server. This one knows only its text on the disk.
+    OpenElsewhere(FileId, PathBuf, Text),
     Edit(FileId, Change),
     Save(FileId),
     Close(FileId),
@@ -224,6 +226,8 @@ struct Client<'a, Input, Tell> {
     language: String,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
+    /// The files that are open with other servers, with their text of now.
+    others: BTreeMap<FileId, (PathBuf, Text)>,
     unit: Unit,
     waiting: BTreeMap<u64, Waiting>,
     lists: BTreeMap<FileId, Vec<List>>,
@@ -244,6 +248,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             language,
             tell,
             files: BTreeMap::new(),
+            others: BTreeMap::new(),
             unit: Unit::Utf16,
             waiting: BTreeMap::new(),
             lists: BTreeMap::new(),
@@ -331,7 +336,15 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 self.files.insert(id, Open { uri, path, texts: vec![(0, text)] });
                 self.notify("textDocument/didOpen", json!({ "textDocument": document }))
             }
+            Job::OpenElsewhere(id, path, text) => {
+                self.others.insert(id, (path, text));
+                Ok(())
+            }
             Job::Edit(id, change) => {
+                if let Some((_, text)) = self.others.get_mut(&id) {
+                    change.apply(text).map_err(io::Error::other)?;
+                    return self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id));
+                }
                 let Some(file) = self.files.get_mut(&id) else { return Ok(()) };
                 let (edits, mut text) = file.newest();
                 let place = |position| self.unit.write(&text, position);
@@ -358,6 +371,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
                 self.files.remove(&id);
+                self.others.remove(&id);
                 self.lists.remove(&id);
                 self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
             }
@@ -521,8 +535,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 uri => (uri, &place["targetSelectionRange"]),
             };
             let Some(path) = uri.as_str().and_then(address::file) else { continue };
-            let (path, text) = self.text_of(&path)?;
+            let (path, text, unsaved) = self.text_of(&path)?;
             let Some(position) = self.unit.read(&text, &range["start"]) else { continue };
+            let is_new = |edit: &Edit| edit.range.start < position && position < edit.range.end;
+            if unsaved.edits().iter().any(is_new) {
+                return Err(not_saved(&path));
+            }
+            let position = unsaved.map(position, Side::After);
             let spot = Spot { path, position };
             if !spots.contains(&spot) {
                 spots.push(spot);
@@ -548,7 +567,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let mut all = BTreeMap::<_, Vec<_>>::new();
         for (uri, edits) in files {
             let path = uri.and_then(address::file).ok_or(Problem::BadChange)?;
-            let (path, text) = self.text_of(&path)?;
+            let (path, text, unsaved) = self.text_of(&path)?;
+            if !unsaved.is_empty() {
+                return Err(not_saved(&path));
+            }
             all.entry(path).or_default().extend(self.unit.edits(&text, edits)?);
         }
         let changes = all.into_iter().map(|(path, edits)| {
@@ -558,11 +580,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         changes.collect::<Result<_, _>>().map(Answer::Changes)
     }
 
-    /// The path of a file as the window knows it, and its text there or on the disk.
-    fn text_of(&self, path: &Path) -> Result<(String, Text), Problem> {
+    /// The path of a file as the window knows it, its text as the server knows it, and what the
+    /// window has changed in that text without telling this server.
+    fn text_of(&self, path: &Path) -> Result<(String, Text, Change), Problem> {
         let open = |path: &Path| {
             let file = self.files.values().find(|file| address::same(&file.path, path))?;
-            Some((file.path.to_string_lossy().into_owned(), file.newest().1))
+            Some((file.path.to_string_lossy().into_owned(), file.newest().1, Change::default()))
         };
         if let Some(found) = open(path) {
             return Ok(found);
@@ -571,7 +594,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         if let Some(found) = open(&path) {
             return Ok(found);
         }
-        Ok((path.to_string_lossy().into_owned(), files::read(&path)?))
+        let text = files::read(&path)?;
+        let other = self.others.values().find(|(other, _)| address::same(other, &path));
+        let unsaved = other.map(|(_, newest)| place::difference(&text, newest));
+        Ok((path.to_string_lossy().into_owned(), text, unsaved.unwrap_or_default()))
     }
 
     fn hear(&mut self, message: &Value) -> io::Result<()> {
@@ -657,6 +683,10 @@ fn problem(error: &Value) -> Problem {
     Problem::System(error["message"].as_str().unwrap_or("The language server failed").to_owned())
 }
 
+fn not_saved(path: &str) -> Problem {
+    Problem::System(format!("Save {path} first, because another project uses it too"))
+}
+
 fn has_nothing(result: &Result<Answer, Problem>) -> bool {
     match result {
         Ok(Answer::Entries { entries, .. }) => entries.is_empty(),
@@ -703,7 +733,6 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 #[cfg(test)]
 mod tests {
     use text_editor_protocol::{FromHost, Reply};
-    use text_editor_text::Edit;
 
     use super::*;
 
@@ -990,6 +1019,51 @@ mod tests {
         changes.sort_by(|one, other| one.path.cmp(&other.path));
         let changes = Ok(Answer::Changes(changes));
         assert_eq!(results, [changes.clone(), changes, Ok(Answer::Changes(Vec::new()))]);
+    }
+
+    #[test]
+    fn a_file_with_another_server_can_differ_from_the_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(folder.path()).unwrap().join("b.rs");
+        std::fs::write(&path, "ab\nab\n").unwrap();
+        let range = json!({ "start": { "line": 1, "character": 0 },
+            "end": { "line": 1, "character": 2 } });
+        let place = json!({ "uri": uri(&path), "range": range });
+        let mut map = json!({ "changes": {} });
+        map["changes"][uri(&path)] = json!([{ "range": range, "newText": "x" }]);
+        let other = FileId(4);
+        let rename = || Question::Rename(0, "x".into());
+        let (_, results) = consult("ab", |ask| {
+            let edit =
+                |range, text| Job::Edit(other, Change::new(vec![Edit::new(range, text)]).unwrap());
+            vec![
+                Job::OpenElsewhere(other, path.clone(), Text::from("//\nab\nab\n")),
+                ask(Question::Define(0)),
+                answer(1, place.clone()),
+                ask(rename()),
+                answer(2, map.clone()),
+                ask(Question::Define(0)),
+                edit(0..3, ""),
+                ask(rename()),
+                answer(4, map.clone()),
+                edit(1..5, ""),
+                ask(Question::Define(0)),
+                answer(5, place),
+                Job::Close(other),
+                ask(rename()),
+                answer(6, map),
+            ]
+        });
+        let path = path.to_str().unwrap().to_owned();
+        let spot = Spot { path: path.clone(), position: 6 };
+        assert_eq!(results[0], Ok(Answer::Spots(vec![spot])));
+        assert_eq!(results[1], Err(not_saved(&path)));
+        assert_eq!(results[2], Err(Problem::Outdated));
+        let change = Change::new(vec![Edit::new(3..5, "x")]).unwrap();
+        let renamed = Ok(Answer::Changes(vec![FileChange { path: path.clone(), change }]));
+        assert_eq!(results[3], renamed);
+        assert_eq!(results[4], Err(not_saved(&path)));
+        assert_eq!(results[5], renamed);
     }
 
     #[test]
