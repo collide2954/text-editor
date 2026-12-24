@@ -1,5 +1,8 @@
 //! A client of a language server.
 
+mod address;
+mod place;
+
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +12,10 @@ use std::thread;
 
 use serde_json::{Value, json};
 use text_editor_protocol::{Event, Fault, FileId};
-use text_editor_text::{Change, Place, Text};
+use text_editor_text::{Change, Text};
+
+use address::uri;
+use place::Unit;
 
 /// How many older texts stay, for faults that belong to one of them.
 const OLD_TEXTS: usize = 100;
@@ -126,12 +132,12 @@ struct Client<'a, Input, Tell> {
     language: String,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
-    counts_utf16: bool,
+    unit: Unit,
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     const fn new(input: Input, language: String, tell: &'a Tell) -> Self {
-        Self { input, language, tell, files: BTreeMap::new(), counts_utf16: true }
+        Self { input, language, tell, files: BTreeMap::new(), unit: Unit::Utf16 }
     }
 
     fn greet(&mut self, root: &Path) -> io::Result<()> {
@@ -162,7 +168,9 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     let message = message.map_err(io::Error::other)?;
                     if message["id"] == 0 && message["method"].is_null() {
                         let encoding = &message["result"]["capabilities"]["positionEncoding"];
-                        self.counts_utf16 = encoding != "utf-32";
+                        if encoding == "utf-32" {
+                            self.unit = Unit::Character;
+                        }
                         self.notify("initialized", json!({}))?;
                         for job in early.take().unwrap_or_default() {
                             self.pass(job)?;
@@ -194,7 +202,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Job::Edit(id, change) => {
                 let Some(file) = self.files.get_mut(&id) else { return Ok(()) };
                 let (edits, mut text) = file.newest();
-                let place = |position| place(&text, position, self.counts_utf16);
+                let place = |position| self.unit.write(&text, position);
                 // From the end to the start, so that no edit moves the places of the next one.
                 let changes = change.edits().iter().rev().map(|edit| {
                     let (start, end) = (place(edit.range.start), place(edit.range.end));
@@ -245,24 +253,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn faults(&self, parameters: &Value) {
-        let Some(path) = parameters["uri"].as_str().and_then(path) else { return };
-        let Some((id, file)) = self.files.iter().find(|(_, file)| same(&file.path, &path)) else {
+        let Some(path) = parameters["uri"].as_str().and_then(address::file) else { return };
+        let Some((id, file)) = self.files.iter().find(|(_, file)| address::same(&file.path, &path))
+        else {
             return;
         };
         let version = parameters["version"].as_u64();
         let known = file.texts.iter().find(|(edits, _)| Some(*edits) == version).cloned();
         let (edits, text) = known.unwrap_or_else(|| file.newest());
-        let position = |value: &Value| {
-            let number = |name| value[name].as_u64().and_then(|value| usize::try_from(value).ok());
-            let place = Place { line: number("line")?, column: number("character")? };
-            Some(if self.counts_utf16 { text.position_utf16(place) } else { text.position(place) })
-        };
         let faults = parameters["diagnostics"].as_array().into_iter().flatten();
         let faults = faults.filter(|fault| fault["severity"].as_u64().unwrap_or(1) <= 2);
         let faults = faults.filter_map(|fault| {
+            let range = self.unit.range(&text, &fault["range"])?;
             Some(Fault {
-                start: position(&fault["range"]["start"])?,
-                end: position(&fault["range"]["end"])?,
+                start: range.start,
+                end: range.end,
                 is_error: fault["severity"] != 2,
                 message: fault["message"].as_str()?.to_owned(),
             })
@@ -308,54 +313,6 @@ fn receive(output: &mut impl BufRead) -> io::Result<Value> {
     let mut body = Vec::new();
     output.take(length).read_to_end(&mut body)?;
     serde_json::from_slice(&body).map_err(io::Error::other)
-}
-
-fn place(text: &Text, position: usize, utf16: bool) -> Value {
-    let place = if utf16 { text.place_utf16(position) } else { text.place(position) };
-    json!({ "line": place.line, "character": place.column })
-}
-
-/// The address of a file as language servers write it.
-fn uri(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
-    let path = path.strip_prefix("//?/").unwrap_or(&path);
-    let mut uri = String::from("file://");
-    if !path.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-_.~:".contains(&byte) {
-            uri.push(byte.into());
-        } else {
-            uri.push('%');
-            uri.extend(
-                [byte >> 4, byte & 15]
-                    .map(|digit| char::from(b"0123456789ABCDEF"[usize::from(digit)])),
-            );
-        }
-    }
-    uri
-}
-
-fn path(uri: &str) -> Option<String> {
-    let mut rest = uri.strip_prefix("file://")?.bytes();
-    let mut bytes = Vec::new();
-    while let Some(byte) = rest.next() {
-        bytes.push(if byte == b'%' {
-            let digits = [rest.next()?, rest.next()?];
-            u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 16).ok()?
-        } else {
-            byte
-        });
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// Whether an address means a file. Servers on Windows write the drive in small letters.
-fn same(file: &Path, other: &str) -> bool {
-    path(&uri(file)).is_some_and(|file| {
-        if cfg!(windows) { file.eq_ignore_ascii_case(other) } else { file == other }
-    })
 }
 
 /// Keeps Windows from opening a console for the program.
