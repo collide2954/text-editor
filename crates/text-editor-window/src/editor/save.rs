@@ -100,10 +100,16 @@ impl Editor {
         revision: u64,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
-        let Some(index) = self.index(id) else { return Vec::new() };
+        let is_saved = result.is_ok();
+        let Some(index) = self.index(id) else {
+            if let Err(problem) = result {
+                self.message = explain(&problem);
+            }
+            self.count(id, is_saved);
+            return Vec::new();
+        };
         let file = &mut self.files[index];
         let again = matches!(file.saving.take(), Some(Saving::Writing { again: true }));
-        let is_saved = result.is_ok();
         match result {
             Ok(_) => {
                 file.saved = revision;
@@ -125,6 +131,32 @@ impl Editor {
         }
         self.count(id, is_saved);
         Vec::new()
+    }
+
+    /// Quits, but first writes the files that the user has saved already.
+    pub(super) fn quit(&mut self) -> Vec<Effect> {
+        let files = self.files.iter().filter(|file| file.waits_to_be_written());
+        let files: Vec<_> = files.filter_map(File::id).collect();
+        if files.is_empty() {
+            return vec![Effect::Quit];
+        }
+        self.message = "Saving before the end".into();
+        let mut effects = Vec::new();
+        for file in files {
+            self.last_saves.push(self.next_call);
+            effects.extend(self.write(file, false));
+        }
+        effects
+    }
+
+    /// Quits after the last of the saves that it waits for. One that fails keeps the editor open.
+    pub(super) fn quit_after(&mut self, call: u64, is_saved: bool) -> Option<Effect> {
+        let place = self.last_saves.iter().position(|save| *save == call)?;
+        self.last_saves.swap_remove(place);
+        if !is_saved {
+            self.last_saves.clear();
+        }
+        (is_saved && self.last_saves.is_empty()).then_some(Effect::Quit)
     }
 
     /// Tells the number of files after the last one of several is saved.

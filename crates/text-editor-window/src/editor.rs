@@ -131,6 +131,8 @@ pub struct Editor {
     next_call: u64,
     formats: bool,
     together: Together,
+    /// The saves that the editor waits for before it quits.
+    last_saves: Vec<u64>,
     renaming: Renaming,
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
@@ -169,6 +171,7 @@ impl Default for Editor {
             next_call: 1,
             formats: true,
             together: Together::default(),
+            last_saves: Vec::new(),
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
@@ -352,6 +355,7 @@ impl Editor {
 
     fn press_one(&mut self, key: Key) -> Vec<Effect> {
         self.message.clear();
+        self.last_saves.clear();
         self.file_mut().follows = true;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
@@ -461,7 +465,10 @@ impl Editor {
                 self.receive_documentation(here, result);
             }
             (Some(Waiting::Save { file, revision }), result) => {
-                return self.receive_save(file, revision, result);
+                let is_saved = result.is_ok();
+                let mut effects = self.receive_save(file, revision, result);
+                effects.extend(self.quit_after(reply.id, is_saved));
+                return effects;
             }
             (Some(Waiting::Format { file, revision, text }), result) => {
                 return self.receive_format(file, revision, &text, result);
@@ -585,6 +592,7 @@ impl Editor {
     }
 
     pub fn disconnect(&mut self, reason: &str) {
+        self.last_saves.clear();
         reason.clone_into(&mut self.message);
     }
 
@@ -806,7 +814,7 @@ impl Editor {
                 (Some('y'), Purpose::Allow { plugin }) => {
                     vec![self.send(Call::Allow { plugin }, Waiting::Nothing)]
                 }
-                (Some('y'), _) => vec![Effect::Quit],
+                (Some('y'), _) => self.quit(),
                 (Some('n'), _) => Vec::new(),
                 _ => {
                     self.prompt = Some(prompt);

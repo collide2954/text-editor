@@ -91,6 +91,8 @@ impl Editor {
             self.message = "No file is open".into();
             return Vec::new();
         };
+        let is_waiting = self.files[old].waits_to_be_written();
+        let mut effects = if is_waiting { self.write(id, false) } else { Vec::new() };
         if self.files.len() == 1 {
             self.files.push(File::default());
         }
@@ -100,7 +102,8 @@ impl Editor {
         }
         self.files.remove(old);
         self.current -= usize::from(self.current > old);
-        vec![self.send(Call::Close { file: id }, Waiting::Nothing)]
+        effects.push(self.send(Call::Close { file: id }, Waiting::Nothing));
+        effects
     }
 
     /// What is asked before unsaved changes are lost.

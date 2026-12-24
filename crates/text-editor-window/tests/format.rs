@@ -112,3 +112,59 @@ fn an_answer_that_does_not_fit_the_text_is_dropped() {
     session.reply(format, Ok(whole("a much longer text", "b")));
     assert_eq!((session.text().as_str(), saves(&session)), ("a", 1));
 }
+
+#[test]
+fn a_file_that_closes_too_early_is_still_saved() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    let format = save(&mut session);
+    session.press("C-x k y");
+    let calls: Vec<_> = session.calls.iter().rev().take(2).map(|request| &request.call).collect();
+    assert_eq!(calls, [&Call::Close { file: FILE }, &SAVE]);
+    session.reply(format, Err(Problem::NoServer));
+    assert_eq!(saves(&session), 1);
+    let save = session.last(|call| *call == SAVE);
+    session.reply(save, Err(Problem::System("the disk is full".into())));
+    assert_eq!(session.editor.message(), "the disk is full");
+}
+
+#[test]
+fn the_last_save_of_a_closed_file_is_not_lost() {
+    let mut session = Session::with("");
+    session.editor.set_formats(false);
+    session.press("x C-x C-s y C-x C-s C-x k y");
+    assert_eq!(saves(&session), 2);
+}
+
+#[test]
+fn quitting_waits_for_a_save_that_has_not_begun() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y");
+    assert_eq!((saves(&session), session.effects.len()), (1, 0));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn quitting_stops_when_the_last_save_fails_or_the_user_goes_on() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y");
+    session.answer(Err(Problem::System("the disk is full".into())));
+    assert_eq!(session.effects, []);
+    assert_eq!(session.editor.message(), "the disk is full");
+
+    save(&mut session);
+    session.effects.clear();
+    session.press("C-x C-c y z");
+    let save = session.last(|call| *call == SAVE);
+    session.reply(save, Ok(Answer::Done));
+    assert_eq!(session.effects, []);
+    session.press("C-x C-c y");
+    assert_eq!(session.effects, [Effect::Quit]);
+}

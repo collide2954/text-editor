@@ -91,6 +91,11 @@ impl File {
         self.revision != self.saved
     }
 
+    /// Whether the user saved the file and the host does not know it yet.
+    pub const fn waits_to_be_written(&self) -> bool {
+        matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true }))
+    }
+
     pub fn cursor(&self) -> usize {
         self.document.selections().primary().head
     }
