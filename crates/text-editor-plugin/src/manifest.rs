@@ -80,9 +80,8 @@ impl Manifest {
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
         }
-        // The user reads the program in a question, and the approvals are lines of a file.
-        if manifest.server.as_ref().is_some_and(|server| !is_plain(&server.program)) {
-            return Err("its program is empty or has special characters".into());
+        if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
+            return Err("its program is not a short name without a folder".into());
         }
         Ok(manifest)
     }
@@ -96,6 +95,13 @@ pub fn is_id(text: &str) -> bool {
     text.len() <= LONGEST_NAME
         && text.starts_with(|first: char| first.is_ascii_lowercase())
         && text.split('-').all(is_part)
+}
+
+/// Whether a text names a program that the system finds by itself. A path could lead into the
+/// project of the user, whose files nobody has allowed. The user reads the name in a question, and
+/// the approvals are lines of a file.
+fn is_program(text: &str) -> bool {
+    is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
 fn is_plain(text: &str) -> bool {
@@ -139,10 +145,13 @@ mod tests {
     }
 
     #[test]
-    fn a_program_cannot_add_lines_to_the_approvals() {
-        for program in ["", "a\\nrust: sh", "a\\u202Eb"] {
+    fn a_program_is_a_name_and_not_a_path() {
+        let long = "a".repeat(65);
+        let paths = ["./a", "a/b", "/bin/sh", "a\\\\b", "C:a"];
+        for program in ["", "a\\nrust: sh", "a\\u202Eb", &long].into_iter().chain(paths) {
             let text = RUST.replace("\"rust-analyzer\"", &format!("\"{program}\""));
-            assert!(Manifest::read(&text).is_err(), "{program}");
+            let error = Manifest::read(&text).unwrap_err();
+            assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
     }
 }
