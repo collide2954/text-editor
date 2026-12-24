@@ -3,23 +3,52 @@
 An editor in Rust that keeps the keys, the minibuffer and the self-explaining help of Emacs. It has no
 extension language. Languages and other extras are plugins in WebAssembly, and each one stands alone.
 
-It is not usable yet. The parts so far are the text, the messages between the window and the host, and
-a host that opens and saves files.
+It is at an early stage. It opens one file at a time on this computer or in WSL. It has several cursors,
+an undo tree, Rust colors, the errors of `rust-analyzer`, staging and commits, and a terminal. Search,
+panes, settings and SSH are still missing.
 
 | Crate | Work |
 |:--|:--|
+| `text-editor` | The window, drawn with iced |
+| `text-editor-window` | The keys, the commands and the open file, without the drawing |
 | `text-editor-text` | The text, its cursors and an undo tree |
 | `text-editor-protocol` | The messages between the window and the host |
-| `text-editor-host` | The program beside the files, on this computer, in WSL or over SSH |
+| `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
 
 ## Build
 
+`rustup` installs the right version of Rust and `rust-analyzer` from `rust-toolchain.toml`. The host
+also needs a C compiler and `cmake`.
+
 ```sh
 cargo test --workspace
+cargo build --release
 ```
 
-`rustup` installs the right version of Rust from `rust-toolchain.toml`.
+To edit files in WSL, build `text-editor-host` in the distribution and give its file to the window:
 
+```sh
+text-editor --wsl Fedora --host text-editor-host-linux project/src/main.rs
+```
+
+## Keys
+
+The keys are those of Emacs, and `M-x` lists every command. These are new:
+
+| Key | Work |
+|:--|:--|
+| `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
+| `C-x v a`, `C-x v c` | Stage the file, or commit |
+| `M-g n` | Go to the next error |
+| `C-S-up`, `C-S-down` | Add a cursor |
+
+## Plugins
+
+A plugin is a folder in `plugins` with a `plugin.toml`. The Rust plugin has a tree-sitter grammar in
+WebAssembly and names its language server. The host asks before it runs a program for a plugin.
+
+Files from other projects have a lock with their version, address and SHA-256. The tests compare the
+files with it, and `cargo xtask grammars fetch` downloads them again.
 ## License
 
 Apache License 2.0
