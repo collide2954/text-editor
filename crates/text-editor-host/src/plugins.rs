@@ -126,7 +126,13 @@ impl Plugins {
             }
         }
         if !keeps_server {
-            self.servers.retain(|(plugin, _), _| plugin != id);
+            self.servers.retain(|(plugin, _), server| {
+                let stays = plugin != id;
+                if !stays {
+                    server.silence();
+                }
+                stays
+            });
         }
         let files: Vec<_> = self.files.keys().copied().collect();
         for file in files {
@@ -267,11 +273,9 @@ impl Plugins {
         let Some(file) = self.files.get(&id) else { return };
         let Some(key) = file.key.clone() else { return };
         let Some(server) = self.all[&key.0].server.clone() else { return };
-        let tell = Arc::clone(&self.tell);
         if !self.servers.contains_key(&key) {
-            let new = Server::start(server.program, server.language, key.1.clone(), move |event| {
-                tell(event);
-            });
+            let tell = Arc::clone(&self.tell);
+            let new = Server::start(server.program, server.language, key.1.clone(), tell);
             let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| *other != key);
             for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
                 new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
@@ -454,6 +458,47 @@ done
         projects.open(2, "b/lib.rs");
         projects.plugins.edit(FileId(2), change("\n"));
         assert_eq!(projects.define(0), Ok(projects.spot("b/lib.rs", 4)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_was_replaced_tells_nothing_more() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let file = path(&folder, ".").join("a.rs");
+        let place = r#"{"line":0,"character":0}"#;
+        let faults = format!(
+            r#"{{"method":"textDocument/publishDiagnostics","params":{{"uri":"file://{}","diagnostics":[{{"range":{{"start":{place},"end":{place}}},"severity":1,"message":"a"}}]}}}}"#,
+            file.display()
+        );
+        let said = |text: &str| format!("Content-Length: {}\r\n\r\n{text}", text.len());
+        let greeting = said(r#"{"id":0,"result":{"capabilities":{}}}"#);
+        let output = folder.path().join("output");
+        fs::write(&output, greeting + &said(&faults).repeat(20000)).unwrap();
+        let script = format!("#!/bin/sh\ncat '{}'\nexec sleep 60\n", output.display());
+        let program = folder.path().join("server");
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut plugins = Plugins::new(&folder.path().join("data"), move |event| {
+            let _ = sender.send(event);
+        });
+        let mut old = rust();
+        old.grammar = None;
+        let mut new = old.clone();
+        old.server.as_mut().unwrap().program = program.to_str().unwrap().into();
+        new.server.as_mut().unwrap().program = "other".into();
+        plugins.replace("rust", Some(old));
+        plugins.allow("rust", program.to_str().unwrap()).unwrap();
+        plugins.open(FileId(0), file, "a");
+        let has_faults =
+            |event: &Event| matches!(event, Event::Faults { faults, .. } if !faults.is_empty());
+        while !has_faults(&told.recv().unwrap()) {}
+        plugins.replace("rust", Some(new));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let rest: Vec<_> = told.try_iter().collect();
+        let last = rest.iter().rfind(|event| matches!(event, Event::Faults { .. }));
+        assert!(!has_faults(last.unwrap()));
     }
 
     #[cfg(unix)]

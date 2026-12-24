@@ -20,6 +20,7 @@ use text_editor_text::{Change, Edit, Side, Text};
 
 use crate::files::{self, system};
 use crate::later::Later;
+use crate::outlet::{Outlet, Tell};
 use address::uri;
 use place::Unit;
 
@@ -80,9 +81,9 @@ impl Question {
 }
 
 /// A running language server. It ends when this value goes away.
-#[derive(Debug)]
 pub struct Server {
     jobs: Sender<Job>,
+    outlet: Outlet,
     /// The files that its answers lead to, as they come.
     finds: Receiver<PathBuf>,
     found: BTreeSet<PathBuf>,
@@ -90,12 +91,10 @@ pub struct Server {
 
 impl Server {
     /// Starts the program in the folder of the project, on a thread of its own.
-    pub fn start(
-        program: String,
-        language: String,
-        root: PathBuf,
-        tell: impl Fn(Event) + Send + 'static,
-    ) -> Self {
+    pub fn start(program: String, language: String, root: PathBuf, tell: Tell) -> Self {
+        let outlet = Outlet::new(tell);
+        let own = outlet.clone();
+        let tell = move |event| own.tell(event);
         let (jobs, waiting) = channel();
         let heard = jobs.clone();
         let (found, finds) = channel();
@@ -104,7 +103,7 @@ impl Server {
                 tell(Event::Notice(format!("{program} does not run: {error}")));
             }
         });
-        Self { jobs, finds, found: BTreeSet::new() }
+        Self { jobs, outlet, finds, found: BTreeSet::new() }
     }
 
     /// Whether an answer led to this file, so that the server knows it. One that has ended knows
@@ -121,6 +120,11 @@ impl Server {
 
     pub fn send(&self, job: Job) {
         let _ = self.jobs.send(job);
+    }
+
+    /// Lets no more faults come. The thread can still have some from before its end.
+    pub fn silence(&self) {
+        self.outlet.close();
     }
 }
 
@@ -753,6 +757,8 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use text_editor_protocol::{FromHost, Reply};
 
     use super::*;
@@ -1181,7 +1187,8 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (sender, replies) = channel();
         let program = program.to_str().unwrap().to_owned();
-        let server = Server::start(program, "rust".into(), folder.path().into(), |_| {});
+        let tell: Tell = Arc::new(|_| {});
+        let server = Server::start(program, "rust".into(), folder.path().into(), tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1262,9 +1269,8 @@ mod tests {
     fn a_server_that_is_missing_is_reported() {
         let (events, told) = channel();
         let missing = "text-editor-server-that-is-not-there".to_owned();
-        let _server = Server::start(missing, "rust".into(), std::env::temp_dir(), move |event| {
-            events.send(event).unwrap();
-        });
+        let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
+        let _server = Server::start(missing, "rust".into(), std::env::temp_dir(), tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("does not run"), "{notice}");
     }
