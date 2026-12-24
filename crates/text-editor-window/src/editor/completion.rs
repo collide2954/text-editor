@@ -132,15 +132,18 @@ impl Editor {
             return Vec::new();
         };
         let (Some(file), Some(list)) = (self.file().id(), &list) else { return Vec::new() };
-        let waiting = Waiting::Import { file, revision: self.file().revision };
-        let import = self.send(Call::Import { file, list: list.id, entry }, waiting);
+        let revision = self.file().revision;
 
         let start = chosen.range.start;
         let end = chosen.range.end.max(self.file().cursor());
         let edit = Edit::new(start..end, chosen.text.as_str());
         let Ok(change) = Change::new(vec![edit]) else { return Vec::new() };
-        let mut effects = vec![import];
-        effects.extend(self.change(self.current, &change, false));
+        let edits = self.change(self.current, &change, None);
+        let step = self.document().step();
+        // The host gets this call before the edit, because its answer belongs to the text before.
+        let import = Call::Import { file, list: list.id, entry };
+        let mut effects = vec![self.send(import, Waiting::Import { file, revision, step })];
+        effects.extend(edits);
 
         let after = start + chosen.text.chars().count();
         let places = chosen.stops.iter();
@@ -160,25 +163,20 @@ impl Editor {
         &mut self,
         id: FileId,
         revision: u64,
+        step: usize,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let (Some(index), Ok(Answer::Change(change))) = (self.index(id), result) else {
             return Vec::new();
         };
+        if !self.files[index].document.has_step(step) {
+            return Vec::new();
+        }
         if let Some(change) = self.files[index].today(&change, revision, Meeting::Next) {
-            return self.change(index, &change, true);
+            return self.change(index, &change, Some(step));
         }
         self.message = "The import does not fit the text any more".into();
         Vec::new()
-    }
-
-    /// Drops the places and the imports of an entry that is maybe not in the text any more.
-    pub(super) fn forget_entry(&mut self) {
-        self.places = None;
-        let current = self.file().id();
-        self.waiting.retain(
-            |_, waiting| !matches!(waiting, Waiting::Import { file, .. } if Some(*file) == current),
-        );
     }
 
     fn select_place(&mut self) {

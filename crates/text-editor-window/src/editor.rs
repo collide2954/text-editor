@@ -89,6 +89,8 @@ enum Waiting {
     Import {
         file: FileId,
         revision: u64,
+        /// The step of the history that put the entry into the text.
+        step: usize,
     },
     /// The line with the type of a name.
     Title(Here),
@@ -432,8 +434,8 @@ impl Editor {
             (Some(Waiting::Entries { revision }), result) => {
                 return self.receive_entries(reply.id, revision, result);
             }
-            (Some(Waiting::Import { file, revision }), result) => {
-                return self.receive_import(file, revision, result);
+            (Some(Waiting::Import { file, revision, step }), result) => {
+                return self.receive_import(file, revision, step, result);
             }
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, mut effects) = self.add(file, path, &text);
@@ -705,12 +707,12 @@ impl Editor {
             }
             Command::Undo => {
                 let changes = document.undo();
-                self.forget_entry();
+                self.places = None;
                 return self.changed(changes);
             }
             Command::Redo => {
                 let changes = document.redo();
-                self.forget_entry();
+                self.places = None;
                 return self.changed(changes);
             }
             Command::DeleteLeft => document.delete_backward(),
@@ -774,7 +776,7 @@ impl Editor {
     }
 
     /// Makes a change that comes from the host, and not from the keys.
-    fn change(&mut self, index: usize, change: &Change, joins: bool) -> Vec<Effect> {
+    fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let change = self.files[index].document.change(change, joins);
         self.changed_in(index, [change])
     }

@@ -50,11 +50,24 @@ impl History {
         self.open = false;
     }
 
-    /// Lets the next change join the last step, and says whether it would have joined anyway.
-    pub const fn resume_step(&mut self) -> bool {
-        let was_open = self.open;
-        self.open = self.current != 0;
-        was_open
+    /// Lets the next change join a step if nothing came after it.
+    pub fn resume_step(&mut self, step: usize) {
+        self.open = step != 0 && step == self.current && self.branches() == 0;
+    }
+
+    /// The number of the last step. Undo goes back to the one before.
+    pub const fn step(&self) -> usize {
+        self.current
+    }
+
+    /// Whether the text holds the changes of a step.
+    pub fn has_step(&self, step: usize) -> bool {
+        let mut at = self.current;
+        // The steps before a step have smaller numbers.
+        while at > step {
+            at = self.steps[at].parent;
+        }
+        at == step
     }
 
     pub fn undo(&mut self) -> Option<(Vec<Change>, Selections)> {

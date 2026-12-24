@@ -50,20 +50,28 @@ impl Document {
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
 
-    /// Makes a change that comes from elsewhere. The selections stay on their text. A change that
-    /// joins the last step is undone with it.
-    pub fn change(&mut self, change: &Change, joins: bool) -> Change {
+    /// Makes a change that comes from elsewhere. The selections stay on their text. The change is
+    /// undone with the step that it joins, if that is still the last one, or else alone.
+    pub fn change(&mut self, change: &Change, joins: Option<usize>) -> Change {
         let selections = self.selections.map(|selection| selection.after(change));
-        let was_open = if joins { self.history.resume_step() } else { false };
         self.columns.clear();
-        if !joins {
-            self.history.end_step();
+        self.history.end_step();
+        if let Some(step) = joins {
+            self.history.resume_step(step);
         }
         let change = self.apply_with(change.clone(), selections);
-        if !was_open {
-            self.history.end_step();
-        }
+        self.history.end_step();
         change
+    }
+
+    /// The number of the last step of the history.
+    pub const fn step(&self) -> usize {
+        self.history.step()
+    }
+
+    /// Whether the text holds the changes of a step, because it was not undone.
+    pub fn has_step(&self, step: usize) -> bool {
+        self.history.has_step(step)
     }
 
     pub fn delete_backward(&mut self) -> Change {

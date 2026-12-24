@@ -157,7 +157,7 @@ proptest! {
 fn a_change_from_elsewhere_keeps_the_selections() {
     let mut document = document("one two", &[(4, 7)]);
     let change = Change::new(vec![Edit::new(0..3, "1"), Edit::new(7..7, "!")]).unwrap();
-    assert_eq!(document.change(&change, false), change);
+    assert_eq!(document.change(&change, None), change);
     assert_eq!(document.text().to_string(), "1 two!");
     assert_eq!(document.selections().primary(), Selection { anchor: 2, head: 5 });
     document.undo();
@@ -168,9 +168,10 @@ fn a_change_from_elsewhere_keeps_the_selections() {
 fn a_change_from_elsewhere_can_join_the_last_step() {
     let mut document = document("", &[(0, 0)]);
     document.insert("a");
+    let step = document.step();
     document.move_to(Motion::Start, false);
     let change = Change::new(vec![Edit::new(1..1, "b")]).unwrap();
-    document.change(&change, true);
+    document.change(&change, Some(step));
     document.insert("c");
     assert_eq!(document.text().to_string(), "cab");
     document.undo();
@@ -180,9 +181,30 @@ fn a_change_from_elsewhere_can_join_the_last_step() {
 }
 
 #[test]
+fn a_change_does_not_join_a_step_that_another_one_followed() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    let step = document.step();
+    document.end_step();
+    document.insert("b");
+    document.undo();
+    assert!(document.has_step(step));
+    let change = Change::new(vec![Edit::new(0..0, "c")]).unwrap();
+    document.change(&change, Some(step));
+    assert_eq!(document.text().to_string(), "ca");
+    document.undo();
+    assert_eq!(document.text().to_string(), "a");
+    document.redo_branch(0);
+    assert_eq!(document.text().to_string(), "ab");
+    document.undo();
+    document.undo();
+    assert!(!document.has_step(step));
+}
+
+#[test]
 fn a_change_outside_the_text_does_nothing() {
     let mut document = document("a", &[(0, 0)]);
     let change = Change::new(vec![Edit::new(1..3, "b")]).unwrap();
-    assert!(document.change(&change, false).is_empty());
+    assert!(document.change(&change, None).is_empty());
     assert_eq!(document.text().to_string(), "a");
 }

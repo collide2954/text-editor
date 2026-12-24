@@ -93,7 +93,7 @@ impl Editor {
         };
         self.renaming.files += 1;
         self.renaming.unsaved += usize::from(file.is_modified());
-        self.change(index, &change, false)
+        self.change(index, &change, None)
     }
 
     /// Tells what a new name has done, as soon as each file is there.

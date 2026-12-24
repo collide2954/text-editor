@@ -325,3 +325,19 @@ fn a_long_entry_is_cut() {
     assert_eq!(pane.entries[0].1.chars().count(), 8);
     assert!(pane.entries[0].1.ends_with('\u{2026}'));
 }
+
+#[test]
+fn an_import_stays_with_its_entry_when_later_letters_are_undone() {
+    let (mut session, call) = with_places();
+    session.press("1 C-z");
+    session.reply(call, Ok(import()));
+    assert_eq!(session.text(), "use a;\npush(value, more)");
+
+    let (mut session, call) = with_places();
+    session.press("C-e ;");
+    session.reply(call, Ok(import()));
+    session.press("C-z C-z");
+    assert_eq!(session.text(), "push(value, more)");
+    session.press("C-z");
+    assert_eq!(session.text(), "p");
+}

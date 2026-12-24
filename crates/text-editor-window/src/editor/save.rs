@@ -79,7 +79,7 @@ impl Editor {
             && let Some(change) = smallest(&change, text)
             && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
         {
-            effects = self.change(index, &change, false);
+            effects = self.change(index, &change, None);
         }
         effects.extend(self.write(id, false));
         effects
