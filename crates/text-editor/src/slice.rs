@@ -4,12 +4,18 @@
 //! `TEXT_EDITOR_WSL=<distribution> TEXT_EDITOR_HOST=<file> cargo test -p text-editor -- --ignored`
 
 use std::env;
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use iced::Size;
-use text_editor_window::{Connection, Editor, Effect, Key, Kind, News, Screen};
+use tempfile::TempDir;
+use text_editor_plugin::pack_folder;
+use text_editor_window::{
+    Connection, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Screen,
+};
 
 use crate::options::Options;
 use crate::page::{
@@ -32,7 +38,14 @@ fn shell(distribution: &str, line: &str) -> String {
 struct Session {
     editor: Editor,
     connection: Connection,
-    news: Receiver<News>,
+    plugins: Plugins,
+    news: Receiver<Heard>,
+    _data: TempDir,
+}
+
+enum Heard {
+    Host(News),
+    Plugins(PluginNews),
 }
 
 /// A project with Git in WSL, in a folder of its own.
@@ -66,8 +79,15 @@ impl Project {
         let line = format!("rm -rf {folder}-data && echo ~/{folder}-data");
         let data = shell(&self.distribution, &line);
         let wsl = Some(self.distribution.clone());
+        let local = tempfile::tempdir().unwrap();
+        let package = local.path().join("rust.tar.gz");
+        fs::write(&package, pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap();
         let options = Options { wsl, host: Some(host.into()), ..Options::default() };
         let (sender, news) = channel();
+        let own_sender = sender.clone();
+        let (plugins, active) = Plugins::start(local.path(), Some(&package), move |news| {
+            let _ = own_sender.send(Heard::Plugins(news));
+        });
         let connection = Connection::start(
             move || {
                 let mut command = options.host_command()?;
@@ -75,10 +95,13 @@ impl Project {
                 Ok(command)
             },
             move |news| {
-                let _ = sender.send(news);
+                let _ = sender.send(Heard::Host(news));
             },
         );
-        let mut session = Session { editor: Editor::default(), connection, news };
+        let editor = Editor::default();
+        let mut session = Session { editor, connection, plugins, news, _data: local };
+        let effects = session.editor.set_plugins(active);
+        session.perform(effects);
         session.editor.set_size(30, 96);
         let effects = session.editor.open(&format!("{folder}/{file}"));
         session.perform(effects);
@@ -101,8 +124,10 @@ fn draw(screen: &Screen, name: &str) {
 impl Session {
     fn perform(&self, effects: Vec<Effect>) {
         for effect in effects {
-            if let Effect::Send(request) = effect {
-                self.connection.send(request);
+            match effect {
+                Effect::Send(request) => self.connection.send(request),
+                Effect::Plugins(job) => self.plugins.send(job),
+                _ => {}
             }
         }
     }
@@ -168,12 +193,16 @@ impl Session {
     /// Handles the next news of the host, and says whether there was any in time.
     fn hear(&mut self, limit: Duration) -> bool {
         match self.news.recv_timeout(limit) {
-            Ok(News::Reply(reply)) => {
+            Ok(Heard::Host(News::Reply(reply))) => {
                 let effects = self.editor.receive(reply);
                 self.perform(effects);
             }
-            Ok(News::Event(event)) => self.editor.hear(event),
-            Ok(News::Closed(reason)) => panic!("{reason}"),
+            Ok(Heard::Host(News::Event(event))) => self.editor.hear(event),
+            Ok(Heard::Host(News::Closed(reason))) => panic!("{reason}"),
+            Ok(Heard::Plugins(news)) => {
+                let effects = self.editor.hear_plugins(news);
+                self.perform(effects);
+            }
             Err(_) => return false,
         }
         true
