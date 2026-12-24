@@ -46,7 +46,7 @@ impl Editor {
         revisions: &Revisions,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
-        if self.here() != Some(here) {
+        if self.here() != Some(here) || self.prompt.is_some() {
             return Vec::new();
         }
         let spots = match result {
@@ -71,7 +71,7 @@ impl Editor {
 
     /// Goes to a position of an older text and remembers where the user was.
     pub(super) fn jump(&mut self, here: Here, index: usize, position: usize, revision: u64) {
-        if self.here() != Some(here) {
+        if self.here() != Some(here) || self.prompt.is_some() {
             return;
         }
         match self.files[index].moved(position, revision, Side::After) {

@@ -3,7 +3,7 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Problem, Span};
+use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Problem, Span, Spot};
 use text_editor_window::Effect;
 
 const A: FileId = FileId(0);
@@ -179,4 +179,41 @@ fn a_file_that_could_not_be_saved_is_told_with_the_others() {
     assert_eq!(session.editor.message(), "Saved 1 of 2 files. the disk is full");
     session.press("C-x C-c");
     assert!(session.editor.prompt().unwrap().label.starts_with("a.rs is not saved"));
+}
+
+#[test]
+fn a_yes_closes_the_file_of_the_question() {
+    let mut session = two_files();
+    session.press("x M-. C-x k");
+    let define = session.last(|call| matches!(call, Call::Define { .. }));
+    let spot = Spot { path: "/a.rs".into(), position: 0 };
+    session.reply(define, Ok(Answer::Spots(vec![spot])));
+    assert_eq!(session.editor.name(), "b.rs");
+    session.press("y");
+    assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
+    assert_eq!(session.editor.name(), "a.rs");
+}
+
+#[test]
+fn an_opened_file_waits_for_the_end_of_a_question() {
+    let mut session = two_files();
+    session.press("x C-x C-f c RET C-x k");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
+    session.reply(open, Ok(opened));
+    assert_eq!(session.editor.name(), "b.rs");
+    session.press("n");
+    assert_eq!((session.editor.name(), session.editor.prompt()), ("c.rs", None));
+}
+
+#[test]
+fn a_commit_belongs_to_the_file_of_its_question() {
+    let mut session = two_files();
+    session.press("C-x C-f c RET C-x v c o k");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
+    session.reply(open, Ok(opened));
+    session.press("RET");
+    let commit = Call::Commit { file: B, message: "ok".into() };
+    assert_eq!(session.calls.last().unwrap().call, commit);
 }

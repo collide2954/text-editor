@@ -77,17 +77,27 @@ impl Editor {
         }
     }
 
-    pub(super) fn close(&mut self) -> Vec<Effect> {
-        let Some(id) = self.file().id() else {
+    /// Shows the file that was opened during a prompt.
+    pub(super) fn show_late(&mut self) {
+        if self.prompt.is_none()
+            && let Some(index) = self.late.take().and_then(|file| self.index(file))
+        {
+            self.show(index);
+        }
+    }
+
+    pub(super) fn close(&mut self, file: Option<FileId>) -> Vec<Effect> {
+        let Some((id, old)) = file.and_then(|id| Some((id, self.index(id)?))) else {
             self.message = "No file is open".into();
             return Vec::new();
         };
         if self.files.len() == 1 {
             self.files.push(File::default());
         }
-        let next = self.others("").first().copied().unwrap_or_default();
-        let old = self.current;
-        self.show(next);
+        if old == self.current {
+            let next = self.others("").first().copied().unwrap_or_default();
+            self.show(next);
+        }
         self.files.remove(old);
         self.current -= usize::from(self.current > old);
         vec![self.send(Call::Close { file: id }, Waiting::Nothing)]

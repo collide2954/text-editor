@@ -40,10 +40,10 @@ enum Purpose {
     OpenFile,
     SwitchFile,
     RunCommand,
-    Commit,
+    Commit { file: Option<FileId> },
     Rename { here: Here, old: String },
     Overwrite { file: FileId },
-    CloseAnyway,
+    CloseAnyway { file: Option<FileId> },
     QuitAnyway,
     Allow { plugin: String },
 }
@@ -52,7 +52,10 @@ impl Purpose {
     const fn is_question(&self) -> bool {
         matches!(
             self,
-            Self::Overwrite { .. } | Self::CloseAnyway | Self::QuitAnyway | Self::Allow { .. }
+            Self::Overwrite { .. }
+                | Self::CloseAnyway { .. }
+                | Self::QuitAnyway
+                | Self::Allow { .. }
         )
     }
 }
@@ -130,6 +133,8 @@ pub struct Editor {
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
+    /// A file that was opened during a prompt. It shows when the prompt is gone.
+    late: Option<FileId>,
     list: Option<List>,
     asked: Option<Asked>,
     places: Option<Places>,
@@ -165,6 +170,7 @@ impl Default for Editor {
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
+            late: None,
             list: None,
             asked: None,
             places: None,
@@ -347,6 +353,7 @@ impl Editor {
         self.file_mut().follows = true;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
+            self.show_late();
             self.ask_next();
             return effects;
         }
@@ -431,6 +438,7 @@ impl Editor {
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, mut effects) = self.add(file, path, &text);
                 match opening {
+                    Opening::Show if self.prompt.is_some() => self.late = self.files[index].id(),
                     Opening::Show => self.show(index),
                     Opening::Definition { here, position } => self.jump(here, index, position, 0),
                     Opening::Rename { change, old, .. } => {
@@ -552,8 +560,8 @@ impl Editor {
         Vec::new()
     }
 
-    fn commit(&mut self, message: &str) -> Vec<Effect> {
-        let Some(file) = self.file().id() else {
+    fn commit(&mut self, file: Option<FileId>, message: &str) -> Vec<Effect> {
+        let Some(file) = file else {
             self.message = "No file is open".into();
             return Vec::new();
         };
@@ -624,9 +632,9 @@ impl Editor {
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.is_modified() => {
                 let label = format!("{} is not saved. Close it anyway? (y/n) ", self.name());
-                self.ask(label, Purpose::CloseAnyway);
+                self.ask(label, Purpose::CloseAnyway { file: self.file().id() });
             }
-            Command::CloseFile => return self.close(),
+            Command::CloseFile => return self.close(self.file().id()),
             Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
             Command::Save => match self.file().id() {
                 Some(file) => return self.save(file),
@@ -634,7 +642,10 @@ impl Editor {
             },
             Command::SaveAll => return self.save_all(),
             Command::StageFile => return self.stage(),
-            Command::Commit => self.ask("Commit message: ".into(), Purpose::Commit),
+            Command::Commit => {
+                let file = self.file().id();
+                self.ask("Commit message: ".into(), Purpose::Commit { file });
+            }
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {
@@ -789,7 +800,7 @@ impl Editor {
         if prompt.purpose.is_question() {
             return match (key.typed(), prompt.purpose.clone()) {
                 (Some('y'), Purpose::Overwrite { file }) => self.write(file, true),
-                (Some('y'), Purpose::CloseAnyway) => self.close(),
+                (Some('y'), Purpose::CloseAnyway { file }) => self.close(file),
                 (Some('y'), Purpose::Allow { plugin }) => {
                     vec![self.send(Call::Allow { plugin }, Waiting::Nothing)]
                 }
@@ -838,7 +849,9 @@ impl Editor {
                 }
                 Vec::new()
             }
-            (Purpose::Commit, _) if !prompt.input.is_empty() => self.commit(&prompt.input),
+            (Purpose::Commit { file }, _) if !prompt.input.is_empty() => {
+                self.commit(file, &prompt.input)
+            }
             (Purpose::Rename { here, old }, _) if !prompt.input.is_empty() => {
                 self.rename(here, old, prompt.input)
             }
