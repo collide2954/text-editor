@@ -21,6 +21,7 @@ pub fn items(result: &Value) -> Vec<&Value> {
 /// The entries for the name before a position, with the items of the server that they come from.
 /// The best one is first.
 pub fn entries(result: &Value, text: &Text, position: usize, unit: Unit) -> Vec<(Entry, Value)> {
+    let position = position.min(text.len());
     let mut items = items(result);
     let order =
         |item: &Value| item["sortText"].as_str().or(item["label"].as_str()).map(str::to_owned);
@@ -177,6 +178,12 @@ mod tests {
         let entries = at_end("NA9", &json!(items));
         assert_eq!(entries.len(), MOST);
         assert_eq!(labels(&entries[..2]), ["Name0009", "Name0019"]);
+    }
+
+    #[test]
+    fn a_position_after_the_end_is_the_end() {
+        let found = entries(&json!([{ "label": "ab" }]), &Text::from("a"), 100, Unit::Utf16);
+        assert_eq!(found[0].0.range, 0..1);
     }
 
     #[test]
