@@ -75,7 +75,7 @@ fn without_links(line: &str) -> String {
     let is_code = |before: &str| before.matches('`').count() % 2 == 1;
     let (mut rest, mut kept) = (line, String::new());
     while let Some(middle) = rest.find("](") {
-        let end = rest[middle..].find(')').map_or(rest.len(), |end| middle + end + 1);
+        let end = closing(&rest[middle + 2..]).map_or(rest.len(), |end| middle + 2 + end + 1);
         match opening(&rest[..middle]).filter(|&start| !is_code(&rest[..start])) {
             Some(start) => kept.extend([&rest[..start], &rest[start + 1..middle]]),
             None => kept.push_str(&rest[..end]),
@@ -83,6 +83,21 @@ fn without_links(line: &str) -> String {
         rest = &rest[end..];
     }
     kept + rest
+}
+
+/// The bracket that ends an address. The address can have pairs of brackets in it.
+fn closing(text: &str) -> Option<usize> {
+    let mut open = 0;
+    let end = text.char_indices().find_map(|(index, c)| {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return Some(index),
+            ')' => open -= 1,
+            _ => {}
+        }
+        None
+    });
+    end.or_else(|| text.find(')'))
 }
 
 /// The bracket that is still open at the end.
@@ -117,6 +132,18 @@ mod tests {
         let (title, text) = describe_markdown(markdown, "push");
         assert_eq!(title, "pub fn push(&mut self, value: T)");
         assert_eq!(text, "Adds to a `[T]` at once `a[0](b)`.\n\n# Examples\n\nv.push(1);");
+    }
+
+    #[test]
+    fn the_address_of_a_link_can_have_brackets() {
+        let words = [
+            ("See [Trie](https://a.b/Trie_(tree)) for (more).", "See Trie for (more)."),
+            ("See [Trie](https://a.b/Trie_(tree) for more.", "See Trie for more."),
+            ("See [Trie](https://a.b/Trie", "See Trie"),
+        ];
+        for (line, expected) in words {
+            assert_eq!(without_links(line), expected);
+        }
     }
 
     #[test]
