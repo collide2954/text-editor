@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use text_editor_plugin::sha256;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
@@ -10,12 +9,12 @@ use text_editor_text::{Change, Text};
 use crate::allowed::Allowed;
 use crate::files::system;
 use crate::later::Later;
+use crate::outlet::Tell;
 use crate::packages::Packages;
 use crate::painter::{self, Painter};
 use crate::plugin::Plugin;
 use crate::server::{self, Question, Server};
 
-type Tell = Arc<dyn Fn(Event) + Send + Sync>;
 /// What a server is known by: the plugin and the folder of the project.
 type Key = (String, PathBuf);
 
@@ -43,8 +42,6 @@ pub struct Plugins {
     tell: Tell,
     allowed: Allowed,
     painters: BTreeMap<String, Painter>,
-    /// The threads of painters that a new version replaces.
-    ending: BTreeMap<String, JoinHandle<()>>,
     servers: BTreeMap<Key, Server>,
     /// All open files, since a plugin for them can come later.
     files: BTreeMap<FileId, File>,
@@ -59,7 +56,6 @@ impl Plugins {
             tell: Arc::new(tell),
             allowed: Allowed::new(data),
             painters: BTreeMap::new(),
-            ending: BTreeMap::new(),
             servers: BTreeMap::new(),
             files: BTreeMap::new(),
         }
@@ -124,10 +120,10 @@ impl Plugins {
         };
         let keeps_server = old.is_some_and(|old| old.server == server);
         if let Some(painter) = self.painters.remove(id) {
-            for (file, _) in self.files.iter().filter(|(_, file)| file.is_of(id)) {
-                painter.send(painter::Job::Close(*file));
+            for (file, removed) in painter.end() {
+                let Some(edits) = self.files.get(&file).map(|file| file.edits) else { continue };
+                (self.tell)(Event::Colors { file, edits, first: 0, removed, lines: Vec::new() });
             }
-            self.ending.insert(id.to_owned(), painter.end());
         }
         if !keeps_server {
             self.servers.retain(|(plugin, _), _| plugin != id);
@@ -233,9 +229,7 @@ impl Plugins {
         let Some((plugin, _)) = &file.key else { return };
         let Some(grammar) = &self.all[plugin].grammar else { return };
         if !self.painters.contains_key(plugin) {
-            let tell = Arc::clone(&self.tell);
-            let old = self.ending.remove(plugin);
-            let new = Painter::start(Arc::clone(grammar), old, move |event| tell(event));
+            let new = Painter::start(Arc::clone(grammar), Arc::clone(&self.tell));
             self.painters.insert(plugin.clone(), new);
         }
         self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
@@ -325,6 +319,23 @@ mod tests {
     use text_editor_protocol::{FromHost, Spot};
 
     use super::*;
+    use crate::plugin::tests::{hanging, rust};
+
+    #[test]
+    fn a_plugin_that_hangs_can_be_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut plugins = Plugins::new(folder.path(), move |event| {
+            let _ = sender.send(event);
+        });
+        plugins.replace("rust", Some(hanging()));
+        plugins.open(FileId(0), folder.path().join("a.rs"), "// a");
+        plugins.replace("rust", Some(rust()));
+        let is_color =
+            |event: &Event| matches!(event, Event::Colors { lines, .. } if lines[0].len() == 1);
+        let long = std::time::Duration::from_secs(60);
+        while !is_color(&told.recv_timeout(long).unwrap()) {}
+    }
 
     #[test]
     fn the_root_is_the_workspace_and_not_the_crate() {
@@ -375,7 +386,7 @@ done
             fs::write(&program, script).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
             let mut plugins = Plugins::new(&folder.path().join("data"), |_| {});
-            let mut rust = crate::plugin::tests::rust();
+            let mut rust = rust();
             rust.grammar = None;
             let program = program.to_str().unwrap().to_owned();
             rust.server.as_mut().unwrap().program.clone_from(&program);

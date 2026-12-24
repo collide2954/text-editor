@@ -24,3 +24,4 @@ tree-sitter.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 text-editor-window.workspace = true
+wasmparser.workspace = true

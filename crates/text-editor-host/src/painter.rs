@@ -1,18 +1,26 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::{self, JoinHandle};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use text_editor_protocol::{Event, FileId, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 use tree_sitter::wasmtime::Engine;
 use tree_sitter::{
-    InputEdit, Language, Parser, Point, Query, QueryCursor, StreamingIterator, Tree, WasmStore,
+    InputEdit, Language, ParseOptions, ParseState, Parser, Point, Query, QueryCursor,
+    StreamingIterator, Tree, WasmStore,
 };
 
+use crate::outlet::{Outlet, Tell};
 use crate::plugin::Grammar;
+
+/// How long a grammar can read one file.
+const LONGEST_READ: Duration = Duration::from_secs(10);
+/// How long the last colors can take when the host ends.
+const LONGEST_END: Duration = Duration::from_secs(30);
 
 /// What happens to a file with colors.
 #[derive(Debug)]
@@ -25,37 +33,39 @@ pub enum Job {
 }
 
 /// A thread that colors the files of one grammar.
-#[derive(Debug)]
 pub struct Painter {
     jobs: Sender<Job>,
-    thread: JoinHandle<()>,
+    outlet: Outlet,
 }
 
 impl Painter {
-    /// Starts the thread. It waits for the end of an old one, so that no old colors come after the
-    /// new ones.
-    pub fn start(
-        grammar: Arc<Grammar>,
-        old: Option<JoinHandle<()>>,
-        tell: impl Fn(Event) + Send + 'static,
-    ) -> Self {
+    pub fn start(grammar: Arc<Grammar>, tell: Tell) -> Self {
         let (jobs, waiting) = channel();
-        let thread = thread::spawn(move || {
-            let _ = old.map(JoinHandle::join);
-            if let Err(error) = paint(&grammar, &waiting, &tell) {
-                tell(Event::Notice(format!("The {} grammar does not load: {error}", grammar.name)));
+        let outlet = Outlet::new(tell);
+        let own = outlet.clone();
+        thread::spawn(move || {
+            if let Err(error) = paint(&grammar, &waiting, &|event| own.tell(event)) {
+                let name = &grammar.name;
+                own.tell(Event::Notice(format!("The {name} grammar does not load: {error}")));
             }
         });
-        Self { jobs, thread }
+        Self { jobs, outlet }
     }
 
     pub fn send(&self, job: Job) {
         let _ = self.jobs.send(job);
     }
 
-    /// Lets the thread end after its last job.
-    pub fn end(self) -> JoinHandle<()> {
-        self.thread
+    /// Lets no more colors come, and returns how many lines of each file have some. The thread can
+    /// hang in its grammar, so nobody waits for it.
+    pub fn end(&self) -> BTreeMap<FileId, usize> {
+        self.outlet.close()
+    }
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        self.outlet.close_after(LONGEST_END);
     }
 }
 
@@ -76,6 +86,7 @@ struct Brush {
     parser: Parser,
     query: Query,
     kinds: Vec<Option<Kind>>,
+    limit: Duration,
 }
 
 impl Brush {
@@ -90,30 +101,44 @@ impl Brush {
         let query =
             Query::new(&language, &grammar.highlights).map_err(|error| error.to_string())?;
         let kinds = query.capture_names().iter().map(|name| kind(name)).collect();
-        Ok(Self { parser, query, kinds })
+        Ok(Self { parser, query, kinds, limit: LONGEST_READ })
+    }
+
+    /// Reads a text, unless the grammar fails or takes too long.
+    fn read(&mut self, text: &str, old: Option<&Tree>) -> Option<Tree> {
+        let start = Instant::now();
+        let limit = self.limit;
+        let mut watch = |_: &ParseState| {
+            if start.elapsed() > limit { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        };
+        let options = ParseOptions::new().progress_callback(&mut watch);
+        let mut rest = |byte: usize, _| text.as_bytes().get(byte..).unwrap_or_default();
+        let tree = self.parser.parse_with_options(&mut rest, old, Some(options));
+        if tree.is_none() {
+            self.parser.reset();
+        }
+        tree
     }
 
     /// Colors a file again. Only the lines that changed go through the rules of the grammar.
-    fn lines(&mut self, file: &mut Painted) -> Lines {
+    fn lines(&mut self, file: &mut Painted) -> Option<Lines> {
         let text = file.text.to_string();
         let count = text.split('\n').count();
         let old = file.tree.take();
-        let mut tree = self.parser.parse(&text, old.as_ref());
+        let mut tree = self.read(&text, old.as_ref())?;
         // Around an error, a tree that grew from an old one can differ from a new one.
-        if old.is_some() && tree.as_ref().is_some_and(|tree| tree.root_node().has_error()) {
-            tree = self.parser.parse(&text, None);
+        if old.is_some() && tree.root_node().has_error() {
+            tree = self.read(&text, None)?;
         }
         let (mut above, mut below) = (0, 0);
-        if let (Some(old), Some(tree), false) = (&old, &tree, file.is_new) {
+        if let (Some(old), false) = (&old, file.is_new) {
             (above, below) = (file.above, file.below);
-            for range in old.changed_ranges(tree) {
+            for range in old.changed_ranges(&tree) {
                 above = above.min(range.start_point.row);
                 below = below.min((count - 1).saturating_sub(range.end_point.row));
             }
         }
         (file.above, file.below) = (usize::MAX, usize::MAX);
-        file.tree = tree;
-        let Some(tree) = &file.tree else { return Lines::new() };
         if above.saturating_add(below) >= count.min(file.lines.len()) {
             (above, below) = (0, 0);
         }
@@ -122,9 +147,10 @@ impl Brush {
             0 => text.len(),
             _ => file.text.byte(file.text.line_start(count - below)) - 1,
         };
-        let middle = self.part(tree, &text, start..end);
+        let middle = self.part(&tree, &text, start..end);
+        file.tree = Some(tree);
         let old = &file.lines;
-        [&old[..above], &middle, &old[old.len() - below..]].concat()
+        Some([&old[..above], &middle, &old[old.len() - below..]].concat())
     }
 
     /// The colors of whole lines.
@@ -222,7 +248,15 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
         }
         for id in waiting {
             let Some(file) = files.get_mut(&id) else { continue };
-            let lines = brush.lines(file);
+            let Some(lines) = brush.lines(file) else {
+                tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
+                files.remove(&id);
+                let name = &grammar.name;
+                tell(Event::Notice(format!(
+                    "The {name} grammar failed or took too long, so this file has no more colors"
+                )));
+                continue;
+            };
             let event = difference(id, file.edits, &file.lines, &lines, file.is_new);
             file.lines = lines;
             file.is_new = false;
@@ -293,7 +327,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::tests::rust;
+    use crate::plugin::tests::{hanging, rust};
 
     const PARTS: [&str; 13] = [
         "",
@@ -319,6 +353,26 @@ mod tests {
     }
 
     #[test]
+    fn a_grammar_that_takes_too_long_is_stopped() {
+        let mut brush = Brush::new(&rust().grammar.unwrap()).unwrap();
+        let text = Text::from(START.repeat(300).as_str());
+        brush.limit = Duration::ZERO;
+        assert!(brush.lines(&mut painted(text.clone())).is_none());
+        brush.limit = LONGEST_READ;
+        assert!(brush.lines(&mut painted(text)).is_some());
+    }
+
+    #[test]
+    fn a_grammar_that_hangs_holds_nobody_up() {
+        let (sender, told) = channel();
+        let tell: Tell = Arc::new(move |event| sender.send(event).unwrap());
+        let painter = Painter::start(hanging().grammar.unwrap(), tell);
+        painter.send(Job::Open(FileId(0), Text::from(START), 0));
+        painter.outlet.close_after(Duration::from_secs(1));
+        assert!(told.recv().is_err());
+    }
+
+    #[test]
     fn colors_of_the_changed_lines_fit_those_of_the_rest() {
         let grammar = rust().grammar.unwrap();
         let brush = RefCell::new(Brush::new(&grammar).unwrap());
@@ -327,15 +381,15 @@ mod tests {
         proptest!(ProptestConfig::with_cases(150), |(edits in edits)| {
             let brush = &mut *brush.borrow_mut();
             let mut file = painted(Text::from(START.repeat(3).as_str()));
-            file.lines = brush.lines(&mut file);
+            file.lines = brush.lines(&mut file).unwrap();
             file.is_new = false;
             for ((at, length, part), paints) in edits {
                 let from = at.index(file.text.len() + 1);
                 let to = (from + length).min(file.text.len());
                 follow(&mut file, &Change::new(vec![Edit::new(from..to, part)]).unwrap());
                 if paints {
-                    file.lines = brush.lines(&mut file);
-                    let whole = brush.lines(&mut painted(file.text.clone()));
+                    file.lines = brush.lines(&mut file).unwrap();
+                    let whole = brush.lines(&mut painted(file.text.clone())).unwrap();
                     prop_assert_eq!(&file.lines, &whole);
                 }
             }

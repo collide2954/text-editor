@@ -52,13 +52,54 @@ impl Plugin {
 
 #[cfg(test)]
 pub mod tests {
+    use std::ops::Range;
+
     use text_editor_plugin::pack_folder;
+    use wasmparser::{KnownCustom, Name, Parser, Payload, TypeRef};
 
     use super::*;
 
     /// The Rust plugin of this repository.
     pub fn rust() -> Plugin {
         Plugin::read(&pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap()
+    }
+
+    /// The same plugin with a scanner that never returns.
+    pub fn hanging() -> Plugin {
+        let mut plugin = rust();
+        let grammar = Arc::get_mut(plugin.grammar.as_mut().unwrap()).unwrap();
+        let body = scanner(&grammar.wasm);
+        // No variables, a loop that starts again, nothing, and the end.
+        grammar.wasm[body.clone()].fill(1);
+        grammar.wasm[body.start..body.start + 7].copy_from_slice(&[0, 3, 0x40, 0x0c, 0, 0x0b, 0]);
+        grammar.wasm[body.end - 1] = 0x0b;
+        plugin
+    }
+
+    /// Where the code of the function is that finds the special names of the language.
+    fn scanner(wasm: &[u8]) -> Range<usize> {
+        let (mut imported, mut wanted, mut bodies) = (0, 0, Vec::new());
+        for part in Parser::new(0).parse_all(wasm) {
+            match part.unwrap() {
+                Payload::ImportSection(imports) => {
+                    let imports = imports.into_imports().map(Result::unwrap);
+                    let functions = imports.filter(|import| matches!(import.ty, TypeRef::Func(_)));
+                    imported = functions.count();
+                }
+                Payload::CustomSection(custom) => {
+                    let KnownCustom::Name(parts) = custom.as_known() else { continue };
+                    for part in parts {
+                        let Name::Function(names) = part.unwrap() else { continue };
+                        let mut names = names.into_iter().map(Result::unwrap);
+                        let scan = names.find(|naming| naming.name.ends_with("_scanner_scan"));
+                        wanted = scan.unwrap().index as usize;
+                    }
+                }
+                Payload::CodeSectionEntry(body) => bodies.push(body.range()),
+                _ => {}
+            }
+        }
+        bodies.swap_remove(wanted - imported)
     }
 
     #[test]

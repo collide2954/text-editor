@@ -4,6 +4,7 @@ mod allowed;
 mod files;
 mod git;
 mod later;
+mod outlet;
 mod packages;
 mod painter;
 mod plugin;
