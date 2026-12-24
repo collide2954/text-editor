@@ -6,14 +6,18 @@ use text_editor_text::{Change, Edit, Text};
 
 /// The most differences that one search finds. Its time grows with their square.
 const MOST_DIFFERENCES: usize = 50;
+/// How many changed parts before and after the cursor are compared word by word.
+const DETAILED: usize = 100;
+/// The most bytes of a part that is compared word by word.
+const LONGEST: usize = 20_000;
 
-/// The same change with small edits, so that a cursor keeps its place in the text. A change
-/// outside the text is nothing.
-pub fn smallest(change: &Change, text: &Text) -> Option<Change> {
+/// The same change with small edits, so that a cursor keeps its place in the text. Far from the
+/// cursor, an edit replaces full lines. A change outside the text is nothing.
+pub fn smallest(change: &Change, text: &Text, cursor: usize) -> Option<Change> {
     if change.edits().last().is_some_and(|edit| edit.range.end > text.len()) {
         return None;
     }
-    let mut edits = Vec::new();
+    let mut changed = Vec::new();
     for edit in change.edits() {
         let old = text.slice(edit.range.clone());
         let old: Vec<_> = old.split_inclusive('\n').collect();
@@ -22,9 +26,18 @@ pub fn smallest(change: &Change, text: &Text) -> Option<Change> {
         for (old_part, new_part) in line_parts(&old, &new) {
             let (old, new) = (&old[old_part], &new[new_part]);
             if old != new {
-                compare_words(start, &old.concat(), &new.concat(), &mut edits);
+                changed.push((start, old.concat(), new.concat()));
             }
             start += length(old);
+        }
+    }
+    let near = changed.partition_point(|(start, ..)| *start <= cursor);
+    let mut edits = Vec::new();
+    for (index, (start, old, new)) in changed.into_iter().enumerate() {
+        if index.abs_diff(near) <= DETAILED && old.len().max(new.len()) <= LONGEST {
+            compare_words(start, &old, &new, &mut edits);
+        } else {
+            edits.push(Edit::new(start..start + old.chars().count(), new));
         }
     }
     Change::new(edits).ok()
@@ -220,7 +233,7 @@ mod tests {
         let old = Text::from("fn a() {\nlet b=1;\n}\nlast\n");
         let new = "fn a() {\n    let b = 1;\n}\nlast\n";
         let whole = Change::new(vec![Edit::new(0..old.len(), new)]).unwrap();
-        let smallest = smallest(&whole, &old).unwrap();
+        let smallest = smallest(&whole, &old, 0).unwrap();
         let edits = [Edit::new(9..9, "    "), Edit::new(14..14, " "), Edit::new(15..15, " ")];
         assert_eq!(smallest.edits(), edits);
     }
@@ -231,7 +244,7 @@ mod tests {
         for new in ["", "a b\n", "c d\na b\n", "g(\n    h,\n    i,\n)\n", "x\ny\ng(h, i)\n\n\n"] {
             let mut text = Text::from(old);
             let whole = Change::new(vec![Edit::new(0..text.len(), new)]).unwrap();
-            smallest(&whole, &text).unwrap().apply(&mut text).unwrap();
+            smallest(&whole, &text, 0).unwrap().apply(&mut text).unwrap();
             assert_eq!(text.to_string(), new);
         }
     }
@@ -244,7 +257,7 @@ mod tests {
         ) {
             let mut text = Text::from(old.as_str());
             let whole = Change::new(vec![Edit::new(0..text.len(), new.as_str())]).unwrap();
-            smallest(&whole, &text).unwrap().apply(&mut text).unwrap();
+            smallest(&whole, &text, 0).unwrap().apply(&mut text).unwrap();
             prop_assert_eq!(text.to_string(), new);
         }
 
@@ -276,6 +289,6 @@ mod tests {
     #[test]
     fn a_change_outside_the_text_is_nothing() {
         let change = Change::new(vec![Edit::new(0..9, "")]).unwrap();
-        assert_eq!(smallest(&change, &Text::from("short")), None);
+        assert_eq!(smallest(&change, &Text::from("short"), 0), None);
     }
 }

@@ -93,7 +93,7 @@ impl Editor {
         let Some(index) = self.index(id) else { return Vec::new() };
         let mut effects = Vec::new();
         if let Ok(Answer::Change(change)) = result
-            && let Some(change) = smallest(&change, text)
+            && let Some(change) = smallest(&change, text, self.files[index].cursor())
             && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
         {
             effects = self.change(index, &change, None);
