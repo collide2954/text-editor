@@ -9,7 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
+use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request, Spot};
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
 /// Long enough for a server that reads the standard library for the first time.
@@ -137,4 +138,37 @@ fn a_description_has_the_type_and_the_documentation() {
     assert!(text.contains("a `Vec`.\n\nact(1);"), "{text}");
     let nothing = Answer::Description { title: String::new(), text: String::new() };
     assert_eq!(session.ask(describe("{\n ")), Ok(nothing));
+}
+
+#[test]
+fn a_definition_can_be_in_an_open_file_on_the_disk_or_in_the_standard_library() {
+    let text = "mod other;\n\nfn main() {\n    let é = other::act();\n    é.push(2);\n}\n";
+    let other = "// é 🦀\r\npub fn act() -> Vec<u8> {\r\n    Vec::new()\r\n}\r\n";
+    let files = [("src/main.rs", text), ("src/other.rs", other)];
+    let Some(mut session) = Session::open(&files) else { return };
+    session.allow();
+    let define = |part| Call::Define { file: MAIN, position: after(text, part) };
+    let has_spots = |answer: &Answer| matches!(answer, Answer::Spots(spots) if !spots.is_empty());
+    let Answer::Spots(spots) = session.ask_until(&define("é.pu"), has_spots) else {
+        panic!("no spots")
+    };
+    assert!(spots[0].path.ends_with("mod.rs"), "{spots:?}");
+    let library = fs::read_to_string(&spots[0].path).unwrap();
+    let there: String = library.chars().skip(spots[0].position).take(5).collect();
+    assert_eq!(there, "push(");
+
+    let path = session.path("src/other.rs");
+    let position = after(&other.replace("\r\n", "\n"), "pub fn ");
+    let there = Answer::Spots(vec![Spot { path: path.clone(), position }]);
+    assert_eq!(session.ask(define("other::a")), Ok(there));
+    let Ok(Answer::Opened { file, path: opened, .. }) = session.ask(Call::Open { path }) else {
+        panic!("not opened")
+    };
+    let change = Change::new(vec![Edit::new(0..0, "🦀\n")]).unwrap();
+    session.send(Call::Edit { file, change });
+    let there = Answer::Spots(vec![Spot { path: opened, position: position + 2 }]);
+    session.ask_until(&define("other::a"), |answer| *answer == there);
+
+    let here = Spot { path: session.path("src/main.rs"), position: after(text, "let ") };
+    assert_eq!(session.ask(define("\n    é")), Ok(Answer::Spots(vec![here])));
 }

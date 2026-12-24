@@ -54,7 +54,7 @@ fn windows(path: &str) -> String {
 
 /// Whether two paths mean one file. Servers on Windows write the drive in small letters.
 pub fn same(one: &Path, other: &Path) -> bool {
-    if cfg!(windows) { one.as_os_str().eq_ignore_ascii_case(other) } else { one == other }
+    if cfg!(windows) { uri(one).eq_ignore_ascii_case(&uri(other)) } else { one == other }
 }
 
 #[cfg(test)]

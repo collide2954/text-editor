@@ -129,12 +129,14 @@ impl Host {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
                 return Ok(None);
             }
+            Call::Define { file, position } => {
+                return self.ask(id, *file, Question::Define(*position));
+            }
             Call::Describe { file, position } => {
                 return self.ask(id, *file, Question::Describe(*position));
             }
             Call::Complete { .. }
             | Call::Import { .. }
-            | Call::Define { .. }
             | Call::Rename { .. }
             | Call::Format { .. } => return Err(Problem::NoServer),
             Call::Resize { terminal, rows, cells } => {

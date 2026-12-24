@@ -13,9 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use text_editor_protocol::{Answer, Event, Fault, FileId, Problem};
+use text_editor_protocol::{Answer, Event, Fault, FileId, Problem, Spot};
 use text_editor_text::{Change, Text};
 
+use crate::files::{self, system};
 use crate::later::Later;
 use address::uri;
 use place::Unit;
@@ -44,7 +45,15 @@ pub enum Job {
 /// What a user wants to know, at a position of a file.
 #[derive(Debug)]
 pub enum Question {
+    Define(usize),
     Describe(usize),
+}
+
+impl Question {
+    /// Whether the answer has positions in other files too.
+    const fn is_wide(&self) -> bool {
+        matches!(self, Self::Define(_))
+    }
 }
 
 /// A running language server. It ends when this value goes away.
@@ -174,6 +183,12 @@ struct Waiting {
     until: Instant,
 }
 
+impl Waiting {
+    fn needs(&self, file: FileId) -> bool {
+        self.file == file || self.question.is_wide()
+    }
+}
+
 struct Client<'a, Input, Tell> {
     input: Input,
     language: String,
@@ -216,6 +231,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 "textDocument": {
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": { "versionSupport": true },
+                    "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                 },
                 "experimental": { "serverStatusNotification": true },
@@ -281,13 +297,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let document = json!({ "uri": file.uri, "version": edits + 1 });
                 let parameters = json!({ "textDocument": document, "contentChanges": changes });
                 self.notify("textDocument/didChange", parameters)?;
-                self.drop_questions(|waiting| waiting.file == id)
+                self.drop_questions(|waiting| waiting.needs(id))
             }
             Job::Save(id) => self.name("textDocument/didSave", id),
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
                 self.files.remove(&id);
-                self.drop_questions(|waiting| waiting.file == id)
+                self.drop_questions(|waiting| waiting.needs(id))
             }
             Job::Ask(id, question, later) => self.ask(id, question, later),
             Job::Heard(_) | Job::Stop => Ok(()),
@@ -298,11 +314,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let Some(file) = self.files.get(&id) else { return Ok(()) };
         let (_, text) = file.newest();
         let document = json!({ "uri": file.uri });
+        let at = |position: &usize| json!({ "textDocument": document, "position": self.unit.write(&text, *position) });
         let (method, parameters) = match &question {
-            Question::Describe(position) => {
-                let position = self.unit.write(&text, *position);
-                ("hover", json!({ "textDocument": document, "position": position }))
-            }
+            Question::Define(position) => ("definition", at(position)),
+            Question::Describe(position) => ("hover", at(position)),
         };
         self.last += 1;
         let until = later.asked + LIMIT;
@@ -353,12 +368,49 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     fn read(&self, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
         let (_, text) = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?.newest();
         match &waiting.question {
+            Question::Define(_) => self.spots(result),
             Question::Describe(position) => {
                 let name = text.slice(place::name(&text, *position));
                 let (title, text) = description::describe(&result["contents"], &name);
                 Ok(Answer::Description { title, text })
             }
         }
+    }
+
+    /// Servers write one place, or a list of them. A link has the item and the name in it.
+    fn spots(&self, result: &Value) -> Result<Answer, Problem> {
+        let mut spots = Vec::new();
+        let places = result.as_array().map_or(std::slice::from_ref(result), Vec::as_slice);
+        for place in places {
+            let (uri, range) = match &place["targetUri"] {
+                Value::Null => (&place["uri"], &place["range"]),
+                uri => (uri, &place["targetSelectionRange"]),
+            };
+            let Some(path) = uri.as_str().and_then(address::file) else { continue };
+            let (path, text) = self.text_of(&path)?;
+            let Some(position) = self.unit.read(&text, &range["start"]) else { continue };
+            let spot = Spot { path, position };
+            if !spots.contains(&spot) {
+                spots.push(spot);
+            }
+        }
+        Ok(Answer::Spots(spots))
+    }
+
+    /// The path of a file as the window knows it, and its text there or on the disk.
+    fn text_of(&self, path: &Path) -> Result<(String, Text), Problem> {
+        let open = |path: &Path| {
+            let file = self.files.values().find(|file| address::same(&file.path, path))?;
+            Some((file.path.to_string_lossy().into_owned(), file.newest().1))
+        };
+        if let Some(found) = open(path) {
+            return Ok(found);
+        }
+        let path = dunce::canonicalize(path).map_err(system)?;
+        if let Some(found) = open(&path) {
+            return Ok(found);
+        }
+        Ok((path.to_string_lossy().into_owned(), files::read(&path)?))
     }
 
     fn hear(&mut self, message: &Value) -> io::Result<()> {
@@ -442,6 +494,7 @@ fn problem(error: &Value) -> Problem {
 fn has_nothing(result: &Result<Answer, Problem>) -> bool {
     match result {
         Ok(Answer::Description { title, .. }) => title.is_empty(),
+        Ok(Answer::Spots(spots)) => spots.is_empty(),
         Err(problem) => *problem == Problem::Outdated,
         Ok(_) => false,
     }
@@ -612,6 +665,36 @@ mod tests {
         assert_eq!(messages[0]["params"]["position"], json!({ "line": 0, "character": 3 }));
         let (title, text) = ("let ab: u8".into(), "Text".into());
         assert_eq!(results, [Ok(Answer::Description { title, text })]);
+    }
+
+    #[test]
+    fn a_definition_can_be_a_place_or_a_link_in_any_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(folder.path()).unwrap().join("ü 1.rs");
+        std::fs::write(&path, "//\r\n🦀ab\r\n").unwrap();
+        let range = |line, character| {
+            let place = json!({ "line": line, "character": character });
+            json!({ "start": place, "end": place })
+        };
+        let there = json!({ "uri": uri(&path), "range": range(1, 2) });
+        let here = json!({ "targetUri": "file:///work/a%20b.rs", "targetRange": range(0, 0),
+            "targetSelectionRange": range(0, 3) });
+        let other = json!({ "uri": "https://a.b/c", "range": range(0, 0) });
+        let (messages, results) = consult("🦀ab", |ask| {
+            vec![
+                ask(Question::Define(1)),
+                answer(1, there.clone()),
+                ask(Question::Define(1)),
+                answer(2, json!([here, there, here, other])),
+                ask(Question::Define(1)),
+                answer(3, Value::Null),
+            ]
+        });
+        assert_eq!(messages[0]["method"], "textDocument/definition");
+        let there = Spot { path: path.to_str().unwrap().into(), position: 4 };
+        let here = Spot { path: "/work/a b.rs".into(), position: 2 };
+        let expected = [vec![there.clone()], vec![here, there], Vec::new()];
+        assert_eq!(results, expected.map(|spots| Ok(Answer::Spots(spots))));
     }
 
     #[test]

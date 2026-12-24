@@ -44,9 +44,7 @@ impl Files {
             }
             Err(error) => return Err(system(error)),
         };
-        let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
-        let windows_line_ends = has_only_windows_line_ends(&text);
-        let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };
+        let (text, windows_line_ends) = decode(bytes)?;
         let file = FileId(self.next);
         self.next += 1;
         let shown = path.to_string_lossy().into_owned();
@@ -85,6 +83,20 @@ impl Files {
     }
 }
 
+/// The text of a file on the disk, as the window gets it when it opens the file.
+pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
+    let (text, _) = decode(fs::read(path).map_err(system)?)?;
+    Ok(Text::from(text.as_str()))
+}
+
+/// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.
+fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
+    let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
+    let windows_line_ends = has_only_windows_line_ends(&text);
+    let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };
+    Ok((text, windows_line_ends))
+}
+
 fn has_only_windows_line_ends(text: &str) -> bool {
     let pairs = text.matches("\r\n").count();
     pairs > 0 && pairs == text.matches('\n').count() && pairs == text.matches('\r').count()
@@ -118,6 +130,6 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "it is the function of a map_err")]
-fn system(error: io::Error) -> Problem {
+pub fn system(error: io::Error) -> Problem {
     Problem::System(error.to_string())
 }
