@@ -49,6 +49,11 @@ WebAssembly and names its language server. The host asks before it runs a progra
 
 Files from other projects have a lock with their version, address and SHA-256. The tests compare the
 files with it, and `cargo xtask grammars fetch` downloads them again.
+## Use
+
+This editor is made for one person. It takes no issues or pull requests. Fork it if you want to use or
+change it.
+
 ## License
 
 Apache License 2.0
