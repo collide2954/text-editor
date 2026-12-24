@@ -332,7 +332,6 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         };
 
         let cursor_color = if is_active { grays.text } else { grays.quiet };
-        fill(renderer, 0.0, 0.0, bounds.width, bounds.height, grays.page);
         for (index, row) in screen.rows.iter().enumerate() {
             let y = float(index) * LINE;
             if y + LINE > bar {
@@ -434,6 +433,7 @@ where
 pub mod tests {
     use iced::Settings;
     use iced::keyboard::key::Named;
+    use iced::theme::Palette;
     use iced_test::Simulator;
     use text_editor_window::{Grid, Mark, Part, Row, Run};
 
@@ -483,6 +483,12 @@ pub mod tests {
         }
     }
 
+    /// A theme with the page behind the text, which the real window takes from its style.
+    pub fn theme(grays: Grays) -> Theme {
+        let palette = Palette { background: grays.page, ..Palette::DARK };
+        Theme::custom("Page", palette)
+    }
+
     pub fn simulator(screen: &Screen, grays: Grays, size: Size) -> Simulator<'_, Input> {
         let settings = Settings {
             fonts: crate::FONTS.map(Into::into).to_vec(),
@@ -526,7 +532,7 @@ pub mod tests {
         {
             for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
                 let mut window = simulator(&screen, grays, Size::new(480.0, height));
-                let picture = window.snapshot(&Theme::Dark).unwrap();
+                let picture = window.snapshot(&theme(grays)).unwrap();
                 let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
                 assert!(picture.matches_image(file).unwrap(), "{name} {tone}");
             }

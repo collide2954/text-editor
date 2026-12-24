@@ -12,7 +12,10 @@ use iced::Size;
 use text_editor_window::{Connection, Editor, Effect, Key, Kind, News, Screen};
 
 use crate::options::Options;
-use crate::page::{DARK, tests::simulator};
+use crate::page::{
+    DARK,
+    tests::{simulator, theme},
+};
 
 const PROJECT: &str = ".cache/text-editor/slice";
 /// The project gets the tools of this repository, because the default ones can lack rust-analyzer.
@@ -135,7 +138,7 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
     let screen = session.wait("error of rust-analyzer", |screen| screen.faults > 0);
     println!("  {}", screen.bottom);
     let mut window = simulator(&screen, DARK, Size::new(830.0, 648.0));
-    let picture = window.snapshot(&iced::Theme::Dark).unwrap();
+    let picture = window.snapshot(&theme(DARK)).unwrap();
     if let Ok(folder) = env::var("TEXT_EDITOR_PICTURES") {
         picture.matches_image(format!("{folder}/slice-error.png")).unwrap();
     }
@@ -160,7 +163,7 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
     let screen =
         session.wait("cargo check", |screen| terminal_text(screen).contains("target(s) in"));
     let mut window = simulator(&screen, DARK, Size::new(830.0, 648.0));
-    let picture = window.snapshot(&iced::Theme::Dark).unwrap();
+    let picture = window.snapshot(&theme(DARK)).unwrap();
     if let Ok(folder) = env::var("TEXT_EDITOR_PICTURES") {
         picture.matches_image(format!("{folder}/slice-terminal.png")).unwrap();
     }
