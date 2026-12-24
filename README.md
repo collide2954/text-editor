@@ -1,7 +1,8 @@
 # text-editor
 
 An editor in Rust that keeps the keys, the minibuffer and the self-explaining help of Emacs. It has no
-extension language. Languages and other extras are plugins in WebAssembly, and each one stands alone.
+extension language. Languages are plugins in WebAssembly. Each one stands alone, with its own version
+and its own download.
 
 It is at an early stage. It opens files on this computer or in WSL. It has several cursors, an undo
 tree, Rust colors, staging and commits, and a terminal. A language server gives the errors, the names
@@ -14,6 +15,7 @@ settings and SSH are still missing.
 | `text-editor-window` | The keys, the commands and the open file, without the drawing |
 | `text-editor-text` | The text, its cursors and an undo tree |
 | `text-editor-protocol` | The messages between the window and the host |
+| `text-editor-plugin` | What a plugin says about itself, and the package that brings it |
 | `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
 
 ## Build
@@ -48,17 +50,46 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `M-.`, `M-,` | Go to the definition of a name, or back |
 | `C-h .` | Show the documentation of a name, until `q` |
 | `C-c r` | Rename in every file |
-| `C-c y`, `C-c n` | Let a plugin run its program, or not |
+| `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
 ## Plugins
 
-A plugin is a folder in `plugins` with a `plugin.toml`. The Rust plugin has a tree-sitter grammar in
-WebAssembly and names its language server. The host asks before it runs a program for a plugin.
+The editor comes without plugins. When you open a file and there is a plugin for it that is not
+installed, the bottom line offers it. The editor contacts GitHub only after a yes, or when you run one
+of the first two commands with `M-x`:
 
-Files from other projects have a lock with their version, address and SHA-256. The tests compare the
-files with it, and `cargo xtask grammars fetch` downloads them again.
+| Command | Work |
+|:--|:--|
+| `install-plugin` | Downloads a plugin by its name |
+| `update-plugins` | Looks for new versions and asks about each one |
+| `restore-plugin` | Goes back to the version before |
+
+The editor compares each download with its SHA-256. Plugins stay on the computer of the window, in
+`~/.local/share/text-editor/plugins`, with their old versions. The window sends them to the host, which
+downloads nothing. The host asks before it runs a program for a plugin, and again when a new version
+wants another program. A no holds until the editor ends.
+
+`--plugin` uses a package for one session in place of the installed plugin:
+
+```sh
+cargo xtask plugin pack rust out
+text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
+```
+
+A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
+its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
+editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
+`text-editor-window` names each plugin, so that the editor can offer it without the internet.
+
+The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. Files from other
+projects have a lock with their version, address and SHA-256. The tests compare the files with it, and
+`cargo xtask grammars fetch` downloads them again.
+
+A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
+with the newest release of each plugin.
+
 ## Use
 
 This editor is made for one person. It takes no issues or pull requests. Fork it if you want to use or
