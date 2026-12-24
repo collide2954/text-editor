@@ -50,7 +50,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `M-.`, `M-,` | Go to the definition of a name, or back |
 | `C-h .` | Show the documentation of a name, until `q` |
 | `C-c r` | Rename in every file |
-| `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard |
+| `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
@@ -69,7 +69,8 @@ of the first two commands with `M-x`:
 The editor compares each download with its SHA-256. Plugins stay on the computer of the window, in
 `~/.local/share/text-editor/plugins`, with their old versions. The window sends them to the host, which
 downloads nothing. The host asks before it runs a program for a plugin, and again when a new version
-wants another program. A no holds until the editor ends.
+wants another program. That program has a name and no path, so it never comes from the opened project. A
+no holds until the editor ends.
 
 `--plugin` uses a package for one session in place of the installed plugin:
 
@@ -88,7 +89,8 @@ projects have a lock with their version, address and SHA-256. The tests compare 
 `cargo xtask grammars fetch` downloads them again.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
-with the newest release of each plugin.
+with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for
+each file extension of a plugin.
 
 ## Use
 
