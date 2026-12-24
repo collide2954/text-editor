@@ -33,7 +33,7 @@ pub struct Files {
 
 impl Files {
     pub fn open(&mut self, path: &str) -> Result {
-        let (path, stamp, bytes) = match fs::canonicalize(path) {
+        let (path, stamp, bytes) = match dunce::canonicalize(path) {
             Ok(path) => {
                 let stamp = stamp(&path).map_err(system)?;
                 let bytes = fs::read(&path).map_err(system)?;
