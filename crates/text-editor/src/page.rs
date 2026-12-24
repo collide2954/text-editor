@@ -7,7 +7,9 @@ use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color, keyboard,
     window,
 };
-use text_editor_window::{DocumentationPane, Hue, Key, Kind, Screen, TerminalPane};
+use text_editor_window::{
+    DocumentationPane, Hue, Key, Kind, ListPane, Screen, TerminalPane, cells,
+};
 
 use crate::keyboard::keys;
 
@@ -331,6 +333,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         let (height, _) = self.pane();
         let bar = brush.bounds.height - 2.0 * BAR - height;
         self.draw_rows(&mut brush, bar);
+        self.draw_list(&mut brush);
         self.draw_bar(&mut brush, bar);
         self.draw_pane(&mut brush, bar + BAR);
         self.draw_bottom(&mut brush);
@@ -363,6 +366,8 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
 }
 
 const INSET: f32 = (BAR - LINE) / 2.0;
+/// The space around the text of the list.
+const PAD: f32 = 6.0;
 
 impl Page<'_> {
     fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, end: f32)
@@ -399,6 +404,36 @@ impl Page<'_> {
                 brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
             }
         }
+    }
+
+    /// Draws the names that can go on at the cursor, over the text.
+    fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
+    where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let Some(ListPane { row, cell, width, entries, chosen }) = &self.screen.list else {
+            return;
+        };
+        let (grays, advance) = (self.grays, brush.advance);
+        let text = gutter(advance) + float(*cell) * advance;
+        let (x, y) = (text - PAD, float(*row) * LINE);
+        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
+        let area = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
+        brush.renderer.start_layer(area);
+        brush.fill(x, y, width, height, grays.quiet);
+        brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.line);
+        for (index, (label, detail)) in entries.iter().enumerate() {
+            let y = y + float(index) * LINE;
+            let is_chosen = index == *chosen;
+            if is_chosen {
+                brush.fill(x + 1.0, y + 1.0, width - 2.0, LINE - 2.0, grays.selection);
+            }
+            brush.write(label, text, y, grays.text);
+            let detail_width = float(cells(detail)) * advance;
+            let color = if is_chosen { grays.text } else { grays.quiet };
+            brush.write(detail, x + width - PAD - detail_width, y, color);
+        }
+        brush.renderer.end_layer();
     }
 
     fn draw_bar<Renderer>(&self, brush: &mut Brush<'_, Renderer>, y: f32)
@@ -543,6 +578,7 @@ pub mod tests {
             faults: 1,
             terminal: None,
             documentation: None,
+            list: None,
             bottom: "Command: sa".into(),
             bottom_cursor: Some(11),
             choices: vec![("save".into(), "C-x C-s".into())],
@@ -597,15 +633,46 @@ pub mod tests {
         Screen { documentation: Some(documentation), terminal: None, ..with_terminal() }
     }
 
+    /// A line with a name, and the names that can go on below it.
+    fn with_list() -> Screen {
+        let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
+        let mut screen = with_documentation();
+        screen.documentation = None;
+        screen.rows[1].parts = vec![part(0, "    ", None), part(4, "values.pu", None)];
+        screen.rows[1].faults.clear();
+        screen.rows[1].cursors = vec![13];
+        let entries = [
+            ("push(\u{2026})", "fn(&mut Vec<T>, T)"),
+            ("push_str(\u{2026})", "fn(&mut String, &str)"),
+            ("push_within_capacity(\u{2026})", "fn(&mut Vec<T>, T)"),
+            ("pull", "module"),
+        ];
+        let entries = entries.map(|(label, detail)| (label.to_owned(), detail.to_owned()));
+        let list = ListPane { row: 2, cell: 11, width: 46, entries: entries.to_vec(), chosen: 1 };
+        Screen { list: Some(list), ..screen }
+    }
+
+    /// An accepted entry with its first argument selected.
+    fn with_place() -> Screen {
+        let mut screen = with_list();
+        screen.list = None;
+        screen.rows[1].parts[1].text = "values.push(value)".into();
+        screen.rows[1].selected.push(16..21);
+        screen.rows[1].cursors = vec![21];
+        screen
+    }
+
     #[test]
     fn the_window_looks_as_it_did() {
-        for (name, screen, height) in [
-            ("commands", screen(), 200.0),
-            ("terminal", with_terminal(), 220.0),
-            ("documentation", with_documentation(), 220.0),
+        for (name, screen, width, height) in [
+            ("commands", screen(), 480.0, 200.0),
+            ("terminal", with_terminal(), 480.0, 220.0),
+            ("documentation", with_documentation(), 480.0, 220.0),
+            ("list", with_list(), 600.0, 200.0),
+            ("place", with_place(), 600.0, 200.0),
         ] {
             for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
-                let mut window = simulator(&screen, grays, Size::new(480.0, height));
+                let mut window = simulator(&screen, grays, Size::new(width, height));
                 let picture = window.snapshot(&theme(grays)).unwrap();
                 let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
                 if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {

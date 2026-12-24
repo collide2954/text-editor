@@ -39,6 +39,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 
 | Key | Work |
 |:--|:--|
+| `TAB`, `C-n`, `C-p` | In the list of names, take one or move. `TAB` then goes to the next argument |
 | `C-x b`, `C-x k` | Go to another open file, or close the file |
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |

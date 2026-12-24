@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Fault, FileId};
+use text_editor_protocol::{Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
@@ -26,8 +26,22 @@ pub enum Saving {
     },
 }
 
-fn meet(edit: &Edit, later: &Edit) -> bool {
-    edit.range.start <= later.range.end && later.range.start <= edit.range.end
+/// How close a change may come to later ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meeting {
+    /// Next to them, but not over them.
+    Next,
+    Apart,
+}
+
+impl Meeting {
+    fn allows(self, edit: &Edit, later: &Edit) -> bool {
+        let (own, later) = (&edit.range, &later.range);
+        match self {
+            Self::Next => own.end <= later.start || later.end <= own.start,
+            Self::Apart => own.end < later.start || later.end < own.start,
+        }
+    }
 }
 
 /// An open file, or the empty text that the editor starts with.
@@ -86,12 +100,41 @@ impl File {
         let text = self.document.text();
         let place = text.place(position);
         let line: Vec<char> = text.line(place.line)?.chars().collect();
-        let is_part = |character: &&char| character.is_alphanumeric() || **character == '_';
         let (before, after) = line.split_at_checked(place.column)?;
-        let before = before.iter().rev().take_while(is_part).count();
-        let after = after.iter().take_while(is_part).count();
-        let first = line.get(place.column - before).filter(is_part)?;
+        let before = before.iter().rev().take_while(|character| is_part(**character)).count();
+        let after = after.iter().take_while(|character| is_part(**character)).count();
+        let first = line.get(place.column - before).filter(|character| is_part(**character))?;
         (!first.is_numeric()).then_some(position - before..position + after)
+    }
+
+    /// Where the letters begin that stand before a position. It is the position itself after a
+    /// number or a sign.
+    pub fn name_start(&self, position: usize) -> usize {
+        let text = self.document.text();
+        let line = text.slice(text.line_start(text.place(position).line)..position);
+        let letters = line.chars().rev().take_while(|character| is_part(*character));
+        let count = letters.clone().count();
+        if letters.last().is_some_and(char::is_numeric) { position } else { position - count }
+    }
+
+    /// Whether a position is inside a comment or a text in quotes, as far as the colors tell.
+    pub fn is_prose(&self, position: usize) -> bool {
+        let text = self.document.text();
+        let place = text.place(position);
+        let is_around = |span: &&Span| {
+            (span.start as usize) < place.column && place.column <= span.end as usize
+        };
+        let Some(span) = self.colors.line(place.line).iter().find(is_around) else { return false };
+        let start = position - (place.column - span.start as usize);
+        let before = text.slice(start..position);
+        let goes_on = place.column < span.end as usize;
+        match span.kind {
+            Kind::Comment => goes_on || !before.ends_with("*/"),
+            Kind::Text => {
+                goes_on || before.chars().count() == 1 || !before.ends_with(['"', '\'', '`', '#'])
+            }
+            _ => false,
+        }
     }
 
     /// Notes a change of the document, so that all that belongs to the text moves with it.
@@ -117,11 +160,11 @@ impl File {
     }
 
     /// Moves a change of an older text to the text of today, as a whole or not at all.
-    pub fn today(&self, change: &Change, revision: u64) -> Option<Change> {
+    pub fn today(&self, change: &Change, revision: u64, meeting: Meeting) -> Option<Change> {
         let mut edits = change.edits().to_vec();
         for later in self.since(revision)? {
             for edit in &mut edits {
-                if later.edits().iter().any(|later| meet(edit, later)) {
+                if !later.edits().iter().all(|later| meeting.allows(edit, later)) {
                     return None;
                 }
                 let side = if edit.range.is_empty() { Side::Before } else { Side::After };
@@ -161,6 +204,11 @@ impl File {
         let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
         next.map(|fault| Selection::cursor(fault.start))
     }
+}
+
+/// Whether a character can be part of a name.
+pub fn is_part(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
 }
 
 fn move_faults(faults: &mut [Fault], change: &Change) {

@@ -91,7 +91,11 @@ fn two_saves_do_not_race() {
     session.press("x C-x C-s");
     session.reply(format, Err(Problem::NoServer));
     session.press("y C-x C-s C-x C-s");
-    assert_eq!((saves(&session), session.calls.len()), (1, 4));
+    let formats = |session: &Session| {
+        let format = Call::Format { file: FILE };
+        session.calls.iter().filter(|request| request.call == format).count()
+    };
+    assert_eq!((saves(&session), formats(&session)), (1, 1));
     let first = session.last(|call| *call == SAVE);
     session.reply(first, Ok(Answer::Done));
     let format = session.last(|call| *call == Call::Format { file: FILE });

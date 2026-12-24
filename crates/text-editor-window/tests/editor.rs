@@ -82,11 +82,14 @@ fn each_change_goes_to_the_host() {
     session.write("a");
     session.press("C-z");
     let mut copy = text_editor_text::Text::from("b");
+    let mut edits = 0;
     for request in &session.calls {
-        let Call::Edit { file: FileId(0), change } = &request.call else { panic!("{request:?}") };
-        change.apply(&mut copy).unwrap();
+        if let Call::Edit { file: FileId(0), change } = &request.call {
+            change.apply(&mut copy).unwrap();
+            edits += 1;
+        }
     }
-    assert_eq!(session.calls.len(), 2);
+    assert_eq!(edits, 2);
     assert_eq!(copy.to_string(), "b");
 }
 
@@ -96,7 +99,10 @@ fn a_save_that_works_clears_the_mark_of_a_change() {
     session.write("a");
     assert!(session.editor.is_modified());
     session.press("C-x C-s");
-    assert_eq!(session.calls[1].call, Call::Save { file: FileId(0), overwrite: false });
+    assert_eq!(
+        session.calls.last().unwrap().call,
+        Call::Save { file: FileId(0), overwrite: false }
+    );
     session.answer(Ok(Answer::Done));
     assert!(!session.editor.is_modified());
     assert_eq!(session.editor.message(), "Saved /a.rs");

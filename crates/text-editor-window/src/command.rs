@@ -31,7 +31,7 @@ commands! {
     SaveAll "save-all" "Writes each changed file to the disk."
     Quit "quit" "Closes the editor. It asks first when a change is not saved."
     RunCommand "run-command" "Runs a command by its name."
-    Cancel "cancel" "Drops the prompt, the chord, the selection and the added cursors."
+    Cancel "cancel" "Drops the prompt, the chord, the list, the selection and the added cursors."
     Left "left" "Moves one character to the left."
     Right "right" "Moves one character to the right."
     Up "up" "Moves one line up."
@@ -66,12 +66,19 @@ commands! {
     DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
     NewLine "new-line" "Starts a new line."
-    Indent "indent" "Types four spaces."
+    Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
 }
 
 impl Command {
+    pub const fn is_deletion(self) -> bool {
+        matches!(
+            self,
+            Self::DeleteLeft | Self::DeleteRight | Self::DeleteWordLeft | Self::DeleteWordRight
+        )
+    }
+
     /// Whether the command moves in the text of a file or changes it.
     pub const fn works_on_text(self) -> bool {
         !matches!(

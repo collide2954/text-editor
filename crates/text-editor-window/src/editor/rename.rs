@@ -2,6 +2,7 @@ use text_editor_protocol::{Answer, Call, FileChange, Problem};
 use text_editor_text::{Change, Side};
 
 use super::{Editor, Effect, Here, Opening, Prompt, Purpose, Revisions, Waiting, explain};
+use crate::file::Meeting;
 
 /// What a new name has done so far.
 #[derive(Debug, Default)]
@@ -82,7 +83,7 @@ impl Editor {
     fn put_name(&mut self, index: usize, change: &Change, revision: u64, old: &str) -> Vec<Effect> {
         let file = &self.files[index];
         let text = file.document.text();
-        let change = file.today(change, revision).filter(|change| {
+        let change = file.today(change, revision, Meeting::Apart).filter(|change| {
             let mut ranges = change.edits().iter().map(|edit| edit.range.clone());
             ranges.all(|range| range.is_empty() || text.slice(range).contains(old))
         });

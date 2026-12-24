@@ -3,7 +3,7 @@ use text_editor_text::Text;
 
 use super::{Editor, Effect, Prompt, Purpose, Waiting, explain};
 use crate::diff::smallest;
-use crate::file::{File, Saving};
+use crate::file::{File, Meeting, Saving};
 
 /// The files that one command saves.
 #[derive(Debug, Default)]
@@ -77,7 +77,7 @@ impl Editor {
         let mut effects = Vec::new();
         if let Ok(Answer::Change(change)) = result
             && let Some(change) = smallest(&change, text)
-            && let Some(change) = self.files[index].today(&change, revision)
+            && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
         {
             effects = self.change(index, &change, false);
         }

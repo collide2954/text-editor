@@ -1,0 +1,217 @@
+//! Answers arrive at any time, and the text of the window stays the text of the host.
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use std::collections::BTreeMap;
+
+use proptest::prelude::*;
+use proptest::sample::Index;
+use session::Session;
+use text_editor_protocol::{Answer, Call, Entry, FileChange, FileId, Problem, Request, Spot};
+use text_editor_text::{Change, Edit, Text};
+
+const KEYS: [&str; 30] = [
+    "a",
+    "b",
+    "a",
+    ".",
+    ":",
+    "SPC",
+    "RET",
+    "TAB",
+    "S-TAB",
+    "DEL",
+    "C-d",
+    "M-DEL",
+    "C-k",
+    "left",
+    "right",
+    "up",
+    "down",
+    "C-S-down",
+    "C-z",
+    "C-S-z",
+    "C-g",
+    "S-right",
+    "C-x b RET",
+    "C-x C-s",
+    "M-.",
+    "M-,",
+    "C-c r c RET",
+    "C-h .",
+    "q",
+    "C-x s",
+];
+const PATHS: [&str; 3] = ["/a.rs", "/b.rs", "/c.rs"];
+const DISK: &str = "ab a.b\n\na: ab";
+
+type Files = BTreeMap<FileId, (&'static str, Text)>;
+
+/// The host has the files as they are after the calls so far.
+#[derive(Default)]
+struct Host {
+    files: Files,
+    /// The calls without an answer, each with the files at its time.
+    waiting: Vec<(Request, Files)>,
+}
+
+/// What the tests choose freely.
+#[derive(Clone, Debug)]
+struct Choice {
+    which: Index,
+    places: [Index; 4],
+    new: String,
+    fails: bool,
+}
+
+fn choice() -> impl Strategy<Value = Choice> {
+    (any::<Index>(), any::<[Index; 4]>(), "[ab\n]{0,4}", prop::bool::weighted(0.1))
+        .prop_map(|(which, places, new, fails)| Choice { which, places, new, fails })
+}
+
+impl Host {
+    fn read(&mut self, calls: &mut Vec<Request>) {
+        for request in calls.drain(..) {
+            match &request.call {
+                Call::Edit { file, change } => {
+                    change.apply(&mut self.files.get_mut(file).unwrap().1).unwrap();
+                }
+                Call::Close { file } => {
+                    self.files.remove(file);
+                }
+                _ => self.waiting.push((request, self.files.clone())),
+            }
+        }
+    }
+
+    fn answer(&mut self, session: &mut Session, choice: &Choice) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let (request, files) = self.waiting.remove(choice.which.index(self.waiting.len()));
+        let result = if choice.fails {
+            Err(Problem::Outdated)
+        } else {
+            Ok(self.result(&request.call, &files, choice))
+        };
+        session.reply(request.id, result);
+        self.read(&mut session.calls);
+    }
+
+    fn result(&mut self, call: &Call, files: &Files, choice: &Choice) -> Answer {
+        let two = |text: &Text| {
+            let mut places = choice.places[..2].iter().map(|place| place.index(text.len() + 1));
+            let (one, other) = (places.next().unwrap(), places.next().unwrap());
+            one.min(other)..one.max(other)
+        };
+        let change = |text: &Text| {
+            let range = two(text);
+            let last = Edit::new(text.len()..text.len(), "b");
+            Change::new(vec![Edit::new(range, choice.new.as_str()), last]).unwrap()
+        };
+        let path = PATHS[choice.places[2].index(PATHS.len())];
+        let text_of = |path: &str| {
+            let open = files.values().find(|(other, _)| *other == path);
+            open.map_or_else(|| Text::from(DISK), |(_, text)| text.clone())
+        };
+        match call {
+            Call::Open { path } => {
+                let path = PATHS.into_iter().find(|other| other == path).unwrap();
+                let file = FileId(self.files.keys().last().map_or(0, |file| file.0 + 1));
+                self.files.insert(file, (path, Text::from(DISK)));
+                Answer::Opened { file, path: path.into(), text: DISK.into() }
+            }
+            Call::Complete { position, .. } => {
+                let start = position - choice.places[0].index(position + 1).min(2);
+                let entry = |filter: &str, text: &str| Entry {
+                    label: filter.into(),
+                    detail: String::new(),
+                    filter: filter.into(),
+                    range: start..*position,
+                    text: text.into(),
+                    stops: vec![1..2, 3..3],
+                };
+                let entries = vec![entry("ab", "a(b)"), entry("ba", ""), entry("bb", "bb")];
+                Answer::Entries { list: 1, entries }
+            }
+            Call::Define { .. } => {
+                let position = choice.places[0].index(text_of(path).len() + 1);
+                Answer::Spots(vec![Spot { path: path.into(), position }])
+            }
+            Call::Describe { .. } => {
+                Answer::Description { title: "a".into(), text: choice.new.clone() }
+            }
+            Call::Rename { .. } => {
+                let change =
+                    |path: &str| FileChange { path: path.into(), change: change(&text_of(path)) };
+                Answer::Changes(vec![change(path), change("/a.rs")])
+            }
+            Call::Import { file, .. } | Call::Format { file } => {
+                Answer::Change(change(&files[file].1))
+            }
+            _ => Answer::Done,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Press(&'static str),
+    Answer(Choice),
+    GiveUp,
+    Rest,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        6 => prop::sample::select(&KEYS[..]).prop_map(Step::Press),
+        3 => choice().prop_map(Step::Answer),
+        1 => Just(Step::GiveUp),
+        1 => Just(Step::Rest),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 300,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn late_answers_keep_the_texts_equal(steps in prop::collection::vec(step(), 1..80)) {
+        let mut session = Session::with(DISK);
+        session.calls.clear();
+        let mut host = Host::default();
+        host.files.insert(FileId(0), ("/a.rs", Text::from(DISK)));
+        for step in steps {
+            match step {
+                Step::Press(keys) => session.press(keys),
+                Step::Answer(choice) => host.answer(&mut session, &choice),
+                Step::GiveUp => {
+                    for (request, _) in &host.waiting {
+                        let effects = session.editor.give_up(request.id);
+                        session.take(effects);
+                    }
+                }
+                Step::Rest => {
+                    if let Some(here) = session.editor.resting() {
+                        let effects = session.editor.describe(here);
+                        session.take(effects);
+                    }
+                }
+            }
+            host.read(&mut session.calls);
+            session.editor.screen(9, 30);
+        }
+        for _ in 0..PATHS.len() {
+            session.press("ESC C-x b RET");
+            host.read(&mut session.calls);
+            let name = session.editor.name();
+            let mut texts = host.files.values().filter(|(path, _)| path.ends_with(name));
+            let text = session.text();
+            prop_assert!(texts.any(|(_, copy)| copy.to_string() == text), "{} {:?}", name, text);
+        }
+    }
+}

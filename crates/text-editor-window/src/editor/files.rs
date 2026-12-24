@@ -41,6 +41,8 @@ impl Editor {
         }
         self.current = index;
         self.marking = false;
+        self.close_list();
+        self.places = None;
         self.turn += 1;
         let turn = self.turn;
         let file = self.file_mut();

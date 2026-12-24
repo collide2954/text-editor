@@ -14,6 +14,7 @@ impl Editor {
             && self.pending.is_empty()
             && self.message.is_empty()
             && !self.in_pane
+            && self.list.is_none()
             && selections.len() == 1
             && selections.primary().is_empty()
             && file.name_at(file.cursor()).is_some()

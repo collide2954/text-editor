@@ -5,6 +5,7 @@ use text_editor_text::{Document, Place, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
+use crate::completion::ListPane;
 use crate::documentation::DocumentationPane;
 use crate::terminal::TerminalPane;
 
@@ -57,6 +58,7 @@ pub struct Screen {
     pub terminal: Option<TerminalPane>,
     /// It takes the place of the terminal.
     pub documentation: Option<DocumentationPane>,
+    pub list: Option<ListPane>,
     /// The names and keys of the commands that match, with the best one first.
     pub choices: Vec<(String, String)>,
 }
@@ -109,6 +111,14 @@ impl View {
             before
         });
         text.position(Place { line, column: column.count() })
+    }
+
+    /// The row and the cell of a position that is on the screen.
+    pub fn cell(&self, text: &Text, position: usize) -> Option<(usize, usize)> {
+        let Place { line, column } = text.place(position);
+        let row = line.checked_sub(self.top).filter(|row| *row < self.rows)?;
+        let cell = cell(&text.line(line)?, column).saturating_sub(self.left);
+        Some((row, cell.min(self.cells - 1)))
     }
 
     pub fn rows(&self, document: &Document, colors: &Colors, faults: &[Fault]) -> Vec<Row> {
@@ -208,4 +218,21 @@ fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> Vec<Part> {
 /// The number of cells that a text without tabs takes.
 pub fn length(text: &str) -> usize {
     cell(text, usize::MAX)
+}
+
+/// The start of a text that is too long for its cells.
+pub fn cut(text: &str, cells: usize) -> String {
+    if length(text) <= cells {
+        return text.to_owned();
+    }
+    let mut used = 1;
+    let fitting = text.chars().take_while(|character| {
+        used += width(*character, used);
+        used <= cells
+    });
+    let mut start: String = fitting.collect();
+    if cells > 0 {
+        start.push('\u{2026}');
+    }
+    start
 }

@@ -1,3 +1,4 @@
+mod completion;
 mod definition;
 mod description;
 mod files;
@@ -10,11 +11,13 @@ use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request}
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
+use crate::completion::{List, Places};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
+use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
 use description::LEAVE;
@@ -77,6 +80,13 @@ enum Waiting {
         here: Here,
         revisions: Revisions,
     },
+    Entries {
+        revision: u64,
+    },
+    Import {
+        file: FileId,
+        revision: u64,
+    },
     /// The line with the type of a name.
     Title(Here),
     Documentation(Here),
@@ -120,6 +130,9 @@ pub struct Editor {
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
+    list: Option<List>,
+    asked: Option<Asked>,
+    places: Option<Places>,
     title: Option<(Here, String)>,
     terminal: Option<Terminal>,
     /// It covers the terminal.
@@ -152,6 +165,9 @@ impl Default for Editor {
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
+            list: None,
+            asked: None,
+            places: None,
             title: None,
             terminal: None,
             documentation: None,
@@ -241,6 +257,7 @@ impl Editor {
         if std::mem::take(&mut file.follows) {
             file.view.follow(&file.document);
         }
+        let list = self.list_pane();
         let file = self.file();
         let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
@@ -263,6 +280,7 @@ impl Editor {
             choices: self.shown_choices(),
             terminal,
             documentation,
+            list,
         }
     }
 
@@ -290,10 +308,13 @@ impl Editor {
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.marking = false;
         self.in_pane = false;
+        self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
+        self.leave_places();
     }
 
-    pub const fn enter_pane(&mut self) {
+    pub fn enter_pane(&mut self) {
+        self.close_list();
         self.in_pane = self.has_pane();
     }
 
@@ -316,6 +337,12 @@ impl Editor {
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        let effects = self.press_one(key);
+        self.leave_places();
+        effects
+    }
+
+    fn press_one(&mut self, key: Key) -> Vec<Effect> {
         self.message.clear();
         self.file_mut().follows = true;
         if self.prompt.is_some() {
@@ -356,7 +383,9 @@ impl Editor {
             ([_], Some(character)) => {
                 self.marking = false;
                 let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
-                self.changed([change])
+                let mut effects = self.changed([change]);
+                effects.extend(self.complete_typed(character));
+                effects
             }
             _ if chord.last() == Some(&CANCEL) => Vec::new(),
             _ => {
@@ -382,6 +411,7 @@ impl Editor {
             let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
             return self.type_in(pasted(&text, has_marks));
         }
+        self.close_list();
         let document = &mut self.file_mut().document;
         document.end_step();
         let change = document.insert(&text);
@@ -392,6 +422,12 @@ impl Editor {
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
+            (Some(Waiting::Entries { revision }), result) => {
+                return self.receive_entries(reply.id, revision, result);
+            }
+            (Some(Waiting::Import { file, revision }), result) => {
+                return self.receive_import(file, revision, result);
+            }
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, mut effects) = self.add(file, path, &text);
                 match opening {
@@ -552,6 +588,12 @@ impl Editor {
         {
             return effects;
         }
+        if let Some(effects) = self.run_in_list(command, extend) {
+            return effects;
+        }
+        if !command.is_deletion() {
+            self.close_list();
+        }
         let motion = match command {
             Command::Left => Motion::Left,
             Command::Right => Motion::Right,
@@ -603,6 +645,7 @@ impl Editor {
             },
             Command::Cancel => {
                 self.marking = false;
+                self.places = None;
                 let file = self.file_mut();
                 let cursor = Selection::cursor(file.cursor());
                 file.document.select(&Selections::new(vec![cursor]));
@@ -651,10 +694,12 @@ impl Editor {
             }
             Command::Undo => {
                 let changes = document.undo();
+                self.forget_entry();
                 return self.changed(changes);
             }
             Command::Redo => {
                 let changes = document.redo();
+                self.forget_entry();
                 return self.changed(changes);
             }
             Command::DeleteLeft => document.delete_backward(),
@@ -664,7 +709,11 @@ impl Editor {
             Command::Indent => document.insert("    "),
             _ => document.insert("\n"),
         };
-        self.changed([change])
+        let mut effects = self.changed([change]);
+        if command.is_deletion() {
+            effects.extend(self.complete(false));
+        }
+        effects
     }
 
     fn add_cursor(&mut self, above: bool) {
@@ -687,6 +736,9 @@ impl Editor {
         let mut effects = Vec::new();
         for change in changes.into_iter().filter(|change| !change.is_empty()) {
             self.files[index].follow(&change);
+            if index == self.current {
+                self.follow(&change);
+            }
             if let Some(file) = self.files[index].id() {
                 for (_, position) in self.back.iter_mut().filter(|(place, _)| *place == file) {
                     *position = change.map(*position, Side::After);
@@ -695,6 +747,19 @@ impl Editor {
             }
         }
         effects
+    }
+
+    /// Moves what belongs to the text at the cursor with a change.
+    fn follow(&mut self, change: &Change) {
+        if let Some(list) = &mut self.list {
+            list.follow(change);
+        }
+        if let Some(asked) = &mut self.asked {
+            asked.start = change.map(asked.start, Side::Before);
+        }
+        if let Some(places) = &mut self.places {
+            places.follow(change);
+        }
     }
 
     /// Makes a change that comes from the host, and not from the keys.
