@@ -44,6 +44,8 @@ commands! {
     PageDown "page-down" "Moves down by one screen."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
+    Define "go-to-definition" "Goes to the definition of the name at the cursor."
+    GoBack "go-back" "Goes back to the place before the last jump to a definition."
     NextFault "next-error" "Moves to the next error or warning."
     StageFile "stage-file" "Adds the saved file to the next commit."
     Commit "commit" "Makes a commit of all that is staged."
@@ -101,6 +103,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-home", Command::StartOfFile),
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
+    ("M-.", Command::Define),
+    ("M-,", Command::GoBack),
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),

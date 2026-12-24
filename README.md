@@ -43,6 +43,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
+| `M-.`, `M-,` | Go to the definition of a name, or back |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
 

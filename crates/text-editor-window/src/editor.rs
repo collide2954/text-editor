@@ -1,16 +1,18 @@
+mod definition;
 mod files;
 mod save;
 
 use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
-use text_editor_text::{Change, Document, Motion, Selection, Selections, Text};
+use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
+use definition::{Here, Revisions};
 use save::Together;
 
 /// What the window has to do for the editor.
@@ -53,9 +55,20 @@ pub struct Prompt {
     purpose: Purpose,
 }
 
+/// What happens with a file after the host has opened it.
+#[derive(Clone, Debug)]
+enum Opening {
+    Show,
+    Definition { here: Here, position: usize },
+}
+
 #[derive(Clone, Debug)]
 enum Waiting {
-    Open,
+    Open(Opening),
+    Spots {
+        here: Here,
+        revisions: Revisions,
+    },
     Save {
         file: FileId,
         revision: u64,
@@ -88,6 +101,8 @@ pub struct Editor {
     next_call: u64,
     formats: bool,
     together: Together,
+    /// Where the user was before each jump, with the last one at the end.
+    back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
     terminal: Option<Terminal>,
     in_terminal: bool,
@@ -114,6 +129,7 @@ impl Default for Editor {
             next_call: 1,
             formats: true,
             together: Together::default(),
+            back: Vec::new(),
             questions: VecDeque::new(),
             terminal: None,
             in_terminal: false,
@@ -321,10 +337,16 @@ impl Editor {
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
-            (Some(Waiting::Open), Ok(Answer::Opened { file, path, text })) => {
+            (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, effects) = self.add(file, path, &text);
-                self.show(index);
+                match opening {
+                    Opening::Show => self.show(index),
+                    Opening::Definition { here, position } => self.jump(here, index, position, 0),
+                }
                 return effects;
+            }
+            (Some(Waiting::Spots { here, revisions }), result) => {
+                return self.receive_spots(here, &revisions, result);
             }
             (Some(Waiting::Save { file, revision }), result) => {
                 return self.receive_save(file, revision, result);
@@ -525,6 +547,8 @@ impl Editor {
                 let all = Selection { anchor: 0, head: document.text().len() };
                 document.select(&Selections::new(vec![all]));
             }
+            Command::Define => return self.define(),
+            Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
@@ -590,6 +614,9 @@ impl Editor {
         for change in changes.into_iter().filter(|change| !change.is_empty()) {
             self.files[index].follow(&change);
             if let Some(file) = self.files[index].id() {
+                for (_, position) in self.back.iter_mut().filter(|(place, _)| *place == file) {
+                    *position = change.map(*position, Side::After);
+                }
                 effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));
             }
         }

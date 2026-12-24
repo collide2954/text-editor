@@ -82,6 +82,14 @@ impl View {
         }
     }
 
+    /// Shows a cursor that is off the screen with some lines above it.
+    pub fn approach(&mut self, document: &Document) {
+        let line = document.text().place(document.selections().primary().head).line;
+        if !(self.top..self.top + self.rows).contains(&line) {
+            self.top = line.saturating_sub(self.rows / 3);
+        }
+    }
+
     pub fn scroll(&mut self, lines: isize, text: &Text) {
         self.top = self.top.saturating_add_signed(lines).min(text.line_count() - 1);
     }

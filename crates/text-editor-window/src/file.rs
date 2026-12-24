@@ -97,6 +97,11 @@ impl File {
         Some(self.changes.range(self.changes.len().checked_sub(newer)?..))
     }
 
+    /// Where a position of an older text is today.
+    pub fn moved(&self, position: usize, revision: u64, side: Side) -> Option<usize> {
+        Some(self.since(revision)?.fold(position, |position, change| change.map(position, side)))
+    }
+
     /// Moves a change of an older text to the text of today, as a whole or not at all.
     pub fn today(&self, change: &Change, revision: u64) -> Option<Change> {
         let mut edits = change.edits().to_vec();

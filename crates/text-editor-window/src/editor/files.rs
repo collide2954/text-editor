@@ -1,6 +1,6 @@
 use text_editor_protocol::{Call, FileId};
 
-use super::{Editor, Effect, Purpose, Waiting};
+use super::{Editor, Effect, Opening, Purpose, Waiting};
 use crate::file::File;
 
 impl Editor {
@@ -17,7 +17,7 @@ impl Editor {
             self.show(index);
             return Vec::new();
         }
-        vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open)]
+        vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
     }
 
     /// Takes a file that the host has opened, and says where it is.
