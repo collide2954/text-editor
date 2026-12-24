@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -24,6 +24,7 @@ pub struct Request {
 }
 
 /// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
+/// `Edit`, `Type` and `Resize` get a reply only when they fail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {

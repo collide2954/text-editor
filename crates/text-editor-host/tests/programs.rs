@@ -35,10 +35,15 @@ impl Session {
         session
     }
 
-    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+    fn send(&mut self, call: Call) -> u64 {
         let id = self.next;
         self.next += 1;
         self.connection.send(Request { id, call });
+        id
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+        let id = self.send(call);
         loop {
             if let News::Reply(Reply { id: answered, result }) = self.next_news()
                 && answered == id
@@ -104,7 +109,7 @@ fn a_shell_runs_beside_the_file_and_ends() {
     let terminal = TerminalId(0);
     assert_eq!(session.ask(start), Ok(Answer::Terminal { terminal }));
     let mut type_in = |text: &str| {
-        session.ask(Call::Type { terminal, bytes: text.into() }).unwrap();
+        session.send(Call::Type { terminal, bytes: text.into() });
     };
     type_in("echo a$((40+2))b\r");
     type_in("ls\r");
@@ -114,8 +119,8 @@ fn a_shell_runs_beside_the_file_and_ends() {
     }
     assert_eq!(session.wait_for(command).rows.len(), 10);
     session.wait_for("seen.txt");
-    session.ask(Call::Resize { terminal, rows: 5, cells: 40 }).unwrap();
-    session.ask(Call::Type { terminal, bytes: "exit\r".into() }).unwrap();
+    session.send(Call::Resize { terminal, rows: 5, cells: 40 });
+    session.send(Call::Type { terminal, bytes: "exit\r".into() });
     while session.next_news() != News::Event(Event::Ended { terminal }) {}
 }
 

@@ -85,7 +85,8 @@ impl Host {
         Ok(())
     }
 
-    /// Does what a call asks. Without an answer, the answer comes later from another thread.
+    /// Does what a call asks. Without an answer, the call needs none, or it comes later from
+    /// another thread.
     fn run(&mut self, id: u64, call: &Call) -> Result<Option<Answer>, Problem> {
         let answer = match call {
             Call::Hello { version: VERSION } => {
@@ -95,7 +96,11 @@ impl Host {
             Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
             _ if !self.greeted => return Err(Problem::NoHello),
             Call::Open { path } => self.files.open(path)?,
-            Call::Edit { file, change } => self.files.edit(*file, change)?,
+            Call::Edit { file, change } => {
+                let answer = self.files.edit(*file, change)?;
+                self.plugins.follow(call.clone(), answer);
+                return Ok(None);
+            }
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
             Call::Close { file } => self.files.close(*file)?,
             Call::Allow { plugin } => self.plugins.allow(plugin)?,
@@ -115,11 +120,11 @@ impl Host {
             }
             Call::Type { terminal, bytes } => {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
-                Answer::Done
+                return Ok(None);
             }
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
-                Answer::Done
+                return Ok(None);
             }
         };
         Ok(Some(answer))

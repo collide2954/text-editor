@@ -601,7 +601,9 @@ impl Editor {
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {
         let id = self.next_call;
         self.next_call += 1;
-        self.waiting.insert(id, waiting);
+        if !matches!(waiting, Waiting::Nothing) {
+            self.waiting.insert(id, waiting);
+        }
         Effect::Send(Request { id, call })
     }
 

@@ -20,10 +20,11 @@ fn ask(calls: Vec<Call>) -> Vec<Result<Answer, Problem>> {
     let mut output = Vec::new();
     serve(Path::new("no data"), &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
-    let mut results = Vec::new();
+    let (mut results, mut last) = (Vec::new(), None);
     while let Some(message) = read(&mut reader).unwrap() {
         let FromHost::Reply(Reply { id, result }) = message else { continue };
-        assert_eq!(id, results.len() as u64);
+        assert!(last.is_none_or(|last| last < id));
+        last = Some(id);
         results.push(result);
     }
     results
@@ -48,7 +49,7 @@ fn a_file_opens_changes_and_saves() {
     let results = ask(vec![HELLO, open(&path), edit(3..7, "start"), SAVE]);
     assert_eq!(results[0], Ok(Answer::Hello { version: VERSION }));
     assert!(matches!(&results[1], Ok(Answer::Opened { text, .. }) if text == "fn main() {}\n"));
-    assert_eq!(results[2..], [Ok(Answer::Done), Ok(Answer::Done)]);
+    assert_eq!(results[2..], [Ok(Answer::Done)]);
     assert_eq!(fs::read_to_string(&path).unwrap(), "fn start() {}\n");
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
 }

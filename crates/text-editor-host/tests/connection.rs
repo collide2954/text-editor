@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use text_editor_protocol::Call;
 use text_editor_window::{Connection, Editor, Effect, Key, News};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -24,7 +25,11 @@ fn start() -> (Connection, Receiver<News>) {
 fn settle(editor: &mut Editor, connection: &Connection, news: &Receiver<News>, all: Vec<Effect>) {
     for effect in all {
         let Effect::Send(request) = effect else { continue };
+        let is_edit = matches!(request.call, Call::Edit { .. });
         connection.send(request);
+        if is_edit {
+            continue;
+        }
         let News::Reply(reply) = news.recv_timeout(LONG).unwrap() else { panic!("no reply") };
         editor.receive(reply);
     }
