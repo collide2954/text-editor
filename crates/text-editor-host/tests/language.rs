@@ -283,6 +283,8 @@ fn an_entry_brings_its_import_while_the_user_types_on() {
     };
     let expected =
         Change::new(vec![Edit::new(0..0, "use std::collections::HashMap;\n\n")]).unwrap();
+    // The first look for an import can take longer than its limit.
+    session.ask_until(&import, |answer| *answer == Answer::Change(expected.clone()));
     let first = session.send(import.clone());
     session.send(type_in(position, "a"));
     let second = session.send(import);
