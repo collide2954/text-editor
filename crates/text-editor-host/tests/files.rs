@@ -5,7 +5,9 @@ use std::path::Path;
 
 use tempfile::TempDir;
 use text_editor_host::serve;
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request, VERSION, read, write};
+use text_editor_protocol::{
+    Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
+};
 use text_editor_text::{Change, Edit};
 
 const HELLO: Call = Call::Hello { version: VERSION };
@@ -16,10 +18,11 @@ fn ask(calls: Vec<Call>) -> Vec<Result<Answer, Problem>> {
         write(&mut input, &Request { id, call }).unwrap();
     }
     let mut output = Vec::new();
-    serve(&mut input.as_slice(), &mut output).unwrap();
+    serve(Path::new("no data"), &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
     let mut results = Vec::new();
-    while let Some(Reply { id, result }) = read(&mut reader).unwrap() {
+    while let Some(message) = read(&mut reader).unwrap() {
+        let FromHost::Reply(Reply { id, result }) = message else { continue };
         assert_eq!(id, results.len() as u64);
         results.push(result);
     }

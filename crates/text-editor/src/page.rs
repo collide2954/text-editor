@@ -1,0 +1,422 @@
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{Quad, Style};
+use iced::advanced::text::{self, Paragraph as _, Renderer as _};
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Clipboard, Renderer as _, Shell, Text, Widget, mouse};
+use iced::{
+    Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, color,
+    keyboard, window,
+};
+use text_editor_window::{Key, Kind, Screen};
+
+use crate::keyboard::keys;
+
+pub const FONT: Font = Font::with_name("Adwaita Mono");
+
+const SIZE: f32 = 14.0;
+const LINE: f32 = 20.0;
+const BAR: f32 = 24.0;
+const EDGE: f32 = 8.0;
+const GUTTER_CELLS: usize = 6;
+const CHOICES: usize = 8;
+
+/// The grays of the window, and the colors that only code has.
+#[derive(Clone, Copy, Debug)]
+pub struct Grays {
+    pub page: Color,
+    pub text: Color,
+    quiet: Color,
+    line: Color,
+    selection: Color,
+    bar: Color,
+    error: Color,
+    warning: Color,
+    keyword: Color,
+    kind: Color,
+    function: Color,
+    string: Color,
+    constant: Color,
+    comment: Color,
+}
+
+impl Grays {
+    const fn code(&self, kind: Option<Kind>) -> Color {
+        match kind {
+            None => self.text,
+            Some(Kind::Keyword) => self.keyword,
+            Some(Kind::Type) => self.kind,
+            Some(Kind::Function) => self.function,
+            Some(Kind::Text) => self.string,
+            Some(Kind::Constant) => self.constant,
+            Some(Kind::Comment | Kind::Attribute) => self.comment,
+        }
+    }
+}
+
+pub const DARK: Grays = Grays {
+    page: color!(0x1e_1e_1e),
+    text: color!(0xde_de_de),
+    quiet: color!(0x7c_7c_7c),
+    line: color!(0x28_28_28),
+    selection: color!(0x4a_4a_4a),
+    bar: color!(0x33_33_33),
+    error: color!(0xff_6b_5e),
+    warning: color!(0xe5_a5_0a),
+    keyword: color!(0xff_a3_48),
+    kind: color!(0x99_c1_f1),
+    function: color!(0x7f_d1_cf),
+    string: color!(0x8f_f0_a4),
+    constant: color!(0xdc_8a_dd),
+    comment: color!(0x9a_99_96),
+};
+
+pub const LIGHT: Grays = Grays {
+    page: color!(0xff_ff_ff),
+    text: color!(0x1e_1e_1e),
+    quiet: color!(0x75_75_75),
+    line: color!(0xf3_f3_f3),
+    selection: color!(0xcc_cc_cc),
+    bar: color!(0xe4_e4_e4),
+    error: color!(0xc0_1c_28),
+    warning: color!(0x9c_6e_03),
+    keyword: color!(0xa8_3c_00),
+    kind: color!(0x1a_5f_b4),
+    function: color!(0x0b_6e_75),
+    string: color!(0x1c_70_33),
+    constant: color!(0x81_3d_9c),
+    comment: color!(0x6a_69_6e),
+};
+
+/// What the user does in the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Key(Key),
+    Click { row: usize, cell: usize, extend: bool },
+    Wheel(isize),
+    Size { rows: usize, cells: usize },
+}
+
+/// The one widget of the window. It draws a screen and reports what the user does.
+#[derive(Debug)]
+pub struct Page<'a> {
+    screen: &'a Screen,
+    grays: Grays,
+}
+
+impl<'a> Page<'a> {
+    pub const fn new(screen: &'a Screen, grays: Grays) -> Self {
+        Self { screen, grays }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    advance: f32,
+    size: (usize, usize),
+    is_down: bool,
+    shift: bool,
+    wheel: f32,
+}
+
+impl State {
+    fn gutter(&self) -> f32 {
+        EDGE + float(GUTTER_CELLS + 1) * self.advance
+    }
+
+    fn cell_at(&self, at: Point) -> (usize, usize) {
+        let cell = (at.x - self.gutter()) / self.advance;
+        (whole(at.y / LINE), whole(cell.round()))
+    }
+}
+
+fn float(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it saturates")]
+const fn whole(value: f32) -> usize {
+    value as usize
+}
+
+fn words(content: String) -> Text<String, Font> {
+    Text {
+        content,
+        bounds: Size::new(f32::INFINITY, LINE),
+        size: Pixels(SIZE),
+        line_height: text::LineHeight::Absolute(Pixels(LINE)),
+        font: FONT,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Auto,
+        wrapping: text::Wrapping::None,
+    }
+}
+
+impl Widget<Input, Theme, Renderer> for Page<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let state = tree.state.downcast_mut::<State>();
+        if state.advance == 0.0 {
+            let ruler = words("0".repeat(100));
+            let ruler = <Renderer as text::Renderer>::Paragraph::with_text(ruler.as_ref());
+            state.advance = ruler.min_width() / 100.0;
+        }
+        layout::Node::new(limits.max())
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Input>,
+        _: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                let rows = whole((bounds.height - 2.0 * BAR) / LINE).max(1);
+                let cells = whole((bounds.width - state.gutter() - EDGE) / state.advance).max(1);
+                if state.size != (rows, cells) {
+                    state.size = (rows, cells);
+                    shell.publish(Input::Size { rows, cells });
+                }
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.shift = modifiers.shift();
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                modifiers,
+                text,
+                ..
+            }) => {
+                let text = text.as_deref();
+                for key in keys(key, modified_key, *physical_key, *modifiers, text) {
+                    shell.publish(Input::Key(key));
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(at) = cursor.position_in(bounds) else { return };
+                let (row, cell) = state.cell_at(at);
+                if row < state.size.0 {
+                    state.is_down = true;
+                    shell.publish(Input::Click { row, cell, extend: state.shift });
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_down => {
+                let Some(at) = cursor.position_in(bounds) else { return };
+                let (row, cell) = state.cell_at(at);
+                let row = row.min(state.size.0.saturating_sub(1));
+                shell.publish(Input::Click { row, cell, extend: true });
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.is_down = false;
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                state.wheel -= match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / LINE,
+                };
+                let lines = whole(state.wheel.abs());
+                if lines > 0 {
+                    let is_up = state.wheel < 0.0;
+                    state.wheel = state.wheel.fract();
+                    let lines = isize::try_from(lines).unwrap_or(isize::MAX);
+                    shell.publish(Input::Wheel(if is_up { -lines } else { lines }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<State>();
+        let (bounds, advance, gutter) = (layout.bounds(), state.advance, state.gutter());
+        let (screen, grays) = (self.screen, self.grays);
+        let choices = screen.choices.len().min(CHOICES);
+        let bottom = bounds.height - BAR - float(choices) * LINE;
+        let bar = bottom - BAR;
+
+        let fill = |renderer: &mut Renderer, x, y, width, height, color| {
+            let bounds = Rectangle { x: bounds.x + x, y: bounds.y + y, width, height };
+            renderer.fill_quad(Quad { bounds, ..Quad::default() }, color);
+        };
+        let write = |renderer: &mut Renderer, content: &str, x, y, color| {
+            let at = Point::new(bounds.x + x, bounds.y + y);
+            renderer.fill_text(words(content.to_owned()), at, color, bounds);
+        };
+
+        fill(renderer, 0.0, 0.0, bounds.width, bounds.height, grays.page);
+        for (index, row) in screen.rows.iter().enumerate() {
+            let y = float(index) * LINE;
+            if y + LINE > bar {
+                break;
+            }
+            if row.is_current {
+                fill(renderer, 0.0, y, bounds.width, LINE, grays.line);
+            }
+            for range in &row.selected {
+                let x = gutter + float(range.start) * advance;
+                fill(renderer, x, y, float(range.len()) * advance, LINE, grays.selection);
+            }
+            let number = format!("{:>GUTTER_CELLS$}", row.line);
+            write(renderer, &number, EDGE - advance, y, grays.quiet);
+            for part in &row.parts {
+                let x = gutter + float(part.cell) * advance;
+                write(renderer, &part.text, x, y, grays.code(part.kind));
+            }
+            for mark in &row.faults {
+                let color = if mark.is_error { grays.error } else { grays.warning };
+                let x = gutter + float(mark.cells.start) * advance;
+                fill(renderer, x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
+            }
+            for cursor in &row.cursors {
+                fill(renderer, gutter + float(*cursor) * advance, y, 2.0, LINE, grays.text);
+            }
+        }
+
+        let inset = (BAR - LINE) / 2.0;
+        fill(renderer, 0.0, bar, bounds.width, BAR, grays.bar);
+        let name = if screen.name.is_empty() { "No file" } else { &screen.name };
+        let state_of_file = if screen.is_modified { "  not saved" } else { "" };
+        write(renderer, &format!("{name}{state_of_file}"), EDGE, bar + inset, grays.text);
+        let errors = match screen.faults {
+            0 => String::new(),
+            1 => "1 error   ".into(),
+            count => format!("{count} errors   "),
+        };
+        let right = errors + &screen.place;
+        let place = bounds.width - EDGE - float(right.len()) * advance;
+        write(renderer, &right, place, bar + inset, grays.text);
+
+        write(renderer, &screen.bottom, EDGE, bottom + inset, grays.text);
+        if let Some(cursor) = screen.bottom_cursor {
+            let x = EDGE + float(cursor) * advance;
+            fill(renderer, x, bottom + inset, 2.0, LINE, grays.text);
+        }
+        for (index, (name, keys)) in screen.choices.iter().take(choices).enumerate() {
+            let y = bottom + BAR + float(index) * LINE;
+            if index == 0 {
+                fill(renderer, 0.0, y, bounds.width, LINE, grays.line);
+            }
+            write(renderer, name, EDGE, y, grays.text);
+            write(renderer, keys, EDGE + 24.0 * advance, y, grays.quiet);
+        }
+    }
+}
+
+impl<'a> From<Page<'a>> for Element<'a, Input> {
+    fn from(page: Page<'a>) -> Self {
+        Self::new(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Settings;
+    use iced::keyboard::key::Named;
+    use iced_test::Simulator;
+    use text_editor_window::{Mark, Part, Row};
+
+    use super::*;
+
+    fn screen() -> Screen {
+        let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
+        let row = |line, parts: &[Part]| Row {
+            line,
+            parts: parts.to_vec(),
+            cursors: Vec::new(),
+            selected: Vec::new(),
+            faults: Vec::new(),
+            is_current: false,
+        };
+        let first = [
+            part(0, "fn", Some(Kind::Keyword)),
+            part(2, " ", None),
+            part(3, "main", Some(Kind::Function)),
+            part(7, "() {", None),
+        ];
+        let second = [
+            part(0, "    ", None),
+            part(4, "let", Some(Kind::Keyword)),
+            part(7, " a: ", None),
+            part(11, "u8", Some(Kind::Type)),
+            part(13, " = ", None),
+            part(16, "\"\u{e9}\"", Some(Kind::Text)),
+            part(19, "; ", None),
+            part(21, "// 1", Some(Kind::Comment)),
+        ];
+        let mut rows = vec![row(9, &first), row(10, &second), row(11, &[part(0, "}", None)])];
+        rows[1].faults.push(Mark { cells: 16..19, is_error: true });
+        rows[0].selected.push(3..7);
+        rows[1].is_current = true;
+        rows[1].cursors = vec![8];
+        Screen {
+            rows,
+            name: "main.rs".into(),
+            is_modified: true,
+            place: "10:9".into(),
+            faults: 1,
+            bottom: "Command: sa".into(),
+            bottom_cursor: Some(11),
+            choices: vec![("save".into(), "C-x C-s".into())],
+        }
+    }
+
+    fn simulator(screen: &Screen, grays: Grays) -> Simulator<'_, Input> {
+        let settings = Settings {
+            fonts: crate::FONTS.map(Into::into).to_vec(),
+            default_font: FONT,
+            ..Settings::default()
+        };
+        Simulator::with_size(settings, Size::new(480.0, 200.0), Page::new(screen, grays))
+    }
+
+    #[test]
+    fn the_window_looks_as_it_did() {
+        let screen = screen();
+        for (name, grays) in [("dark", DARK), ("light", LIGHT)] {
+            let picture = simulator(&screen, grays).snapshot(&Theme::Dark).unwrap();
+            let file = format!("{}/tests/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            assert!(picture.matches_image(file).unwrap(), "{name}");
+        }
+    }
+
+    #[test]
+    fn keys_are_reported() {
+        let screen = screen();
+        let mut window = simulator(&screen, DARK);
+        window.tap_key(Named::Enter);
+        window.typewrite("a");
+        let inputs: Vec<_> = window.into_messages().collect();
+        assert_eq!(inputs, [Input::Key("RET".parse().unwrap()), Input::Key(Key::character('a'))]);
+    }
+}

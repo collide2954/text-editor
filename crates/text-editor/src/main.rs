@@ -1,0 +1,146 @@
+//! The program that the user starts. It draws the window and connects it to a host.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod keyboard;
+mod options;
+mod page;
+
+use std::env;
+use std::process::ExitCode;
+
+use iced::futures::channel::mpsc::unbounded;
+use iced::theme::Mode;
+use iced::{Element, Subscription, Task, Theme, clipboard, system, theme, window};
+use text_editor_window::{Command, Connection, Editor, Effect, News, Screen};
+
+use options::{Options, USAGE};
+use page::{DARK, FONT, Grays, Input, LIGHT, Page};
+
+const FONTS: [&[u8]; 2] = [
+    include_bytes!("../fonts/AdwaitaMono-Regular.ttf"),
+    include_bytes!("../fonts/AdwaitaMono-Bold.ttf"),
+];
+
+fn main() -> ExitCode {
+    let options = match Options::read(env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
+    let window = window::Settings { exit_on_close_request: false, ..window::Settings::default() };
+    let application = iced::application(move || App::new(&options), App::update, App::view)
+        .settings(settings)
+        .window(window)
+        .title(App::title)
+        .subscription(App::subscription)
+        .style(App::style);
+    match FONTS.into_iter().fold(application, iced::Application::font).run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Message {
+    Input(Input),
+    News(News),
+    Pasted(Option<String>),
+    Mode(Mode),
+    CloseRequested,
+}
+
+struct App {
+    editor: Editor,
+    connection: Connection,
+    screen: Screen,
+    size: (usize, usize),
+    grays: Grays,
+}
+
+impl App {
+    fn new(options: &Options) -> (Self, Task<Message>) {
+        let (sender, news) = unbounded();
+        let host = options.clone();
+        let connection = Connection::start(
+            move || host.host_command(),
+            move |news| {
+                let _ = sender.unbounded_send(news);
+            },
+        );
+        let mut app = Self {
+            editor: Editor::default(),
+            connection,
+            screen: Screen::default(),
+            size: (1, 1),
+            grays: DARK,
+        };
+        let effects = options.path.as_deref().map(|path| app.editor.open(path));
+        let first = app.perform(effects.unwrap_or_default());
+        let news = Task::run(news, Message::News);
+        (app, Task::batch([first, news, system::theme().map(Message::Mode)]))
+    }
+
+    fn title(&self) -> String {
+        match self.editor.name() {
+            "" => "Text Editor".into(),
+            name => format!("{name} - Text Editor"),
+        }
+    }
+
+    #[expect(clippy::unused_self, reason = "the toolkit hands over the program")]
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            system::theme_changes().map(Message::Mode),
+            window::close_requests().map(|_| Message::CloseRequested),
+        ])
+    }
+
+    const fn style(&self, _: &Theme) -> theme::Style {
+        theme::Style { background_color: self.grays.page, text_color: self.grays.text }
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        let mut effects = Vec::new();
+        match message {
+            Message::Input(Input::Key(key)) => effects = self.editor.press(key),
+            Message::Input(Input::Click { row, cell, extend }) => {
+                self.editor.click(row, cell, extend);
+            }
+            Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
+            Message::Input(Input::Size { rows, cells }) => self.size = (rows, cells),
+            Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
+            Message::News(News::Event(event)) => self.editor.hear(event),
+            Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
+            Message::Pasted(text) => effects = self.editor.paste(&text.unwrap_or_default()),
+            Message::Mode(mode) => {
+                self.grays = if mode == Mode::Light { LIGHT } else { DARK };
+            }
+            Message::CloseRequested => effects = self.editor.run(Command::Quit),
+        }
+        let task = self.perform(effects);
+        self.screen = self.editor.screen(self.size.0, self.size.1);
+        task
+    }
+
+    fn perform(&self, effects: Vec<Effect>) -> Task<Message> {
+        Task::batch(effects.into_iter().map(|effect| match effect {
+            Effect::Send(request) => {
+                self.connection.send(request);
+                Task::none()
+            }
+            Effect::Copy(text) => clipboard::write(text),
+            Effect::Paste => clipboard::read().map(Message::Pasted),
+            Effect::Quit => iced::exit(),
+        }))
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        Element::from(Page::new(&self.screen, self.grays)).map(Message::Input)
+    }
+}

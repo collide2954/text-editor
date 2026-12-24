@@ -1,0 +1,120 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Reply, Span};
+use text_editor_window::{Editor, Effect, Part, Screen};
+
+const FILE: FileId = FileId(0);
+
+fn editor(text: &str) -> Editor {
+    let mut editor = Editor::default();
+    let effects = editor.open("/a.rs");
+    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
+    let answer = Answer::Opened { file: FILE, path: "/a.rs".into(), text: text.to_owned() };
+    editor.receive(Reply { id: request.id, result: Ok(answer) });
+    editor.screen(9, 40);
+    editor
+}
+
+fn press(editor: &mut Editor, keys: &str) -> Vec<Effect> {
+    keys.split(' ').flat_map(|key| editor.press(key.parse().unwrap())).collect()
+}
+
+fn span(start: u32, end: u32, kind: Kind) -> Span {
+    Span { start, end, kind }
+}
+
+fn colors(edits: u64, first: usize, removed: usize, lines: Vec<Vec<Span>>) -> Event {
+    Event::Colors { file: FILE, edits, first, removed, lines }
+}
+
+fn colored(screen: &Screen, row: usize) -> Vec<(&str, Kind)> {
+    let parts = screen.rows[row].parts.iter();
+    parts.filter_map(|Part { text, kind, .. }| Some((text.as_str(), (*kind)?))).collect()
+}
+
+#[test]
+fn colors_of_the_host_reach_their_cells() {
+    let mut editor = editor("\tfn a");
+    editor.hear(colors(0, 0, 0, vec![vec![span(1, 3, Kind::Keyword), span(4, 5, Kind::Function)]]));
+    let screen = editor.screen(9, 40);
+    assert_eq!(colored(&screen, 0), [("fn", Kind::Keyword), ("a", Kind::Function)]);
+    let cells: Vec<_> = screen.rows[0].parts.iter().map(|part| part.cell).collect();
+    assert_eq!(cells, [0, 4, 6, 7]);
+}
+
+#[test]
+fn colors_move_with_a_change_before_the_host_answers() {
+    let mut editor = editor("// a\nfn b");
+    let lines = vec![vec![span(0, 4, Kind::Comment)], vec![span(0, 2, Kind::Keyword)]];
+    editor.hear(colors(0, 0, 0, lines));
+    press(&mut editor, "right right right x");
+    assert_eq!(colored(&editor.screen(9, 40), 0), [("// xa", Kind::Comment)]);
+    press(&mut editor, "C-e RET");
+    let screen = editor.screen(9, 40);
+    assert_eq!(colored(&screen, 1), []);
+    assert_eq!(colored(&screen, 2), [("fn", Kind::Keyword)]);
+    press(&mut editor, "DEL");
+    assert_eq!(colored(&editor.screen(9, 40), 1), [("fn", Kind::Keyword)]);
+}
+
+#[test]
+fn old_colors_wait_for_the_newest_ones() {
+    let mut editor = editor("ab");
+    press(&mut editor, "RET RET");
+    editor.hear(colors(1, 0, 0, vec![vec![], vec![span(0, 2, Kind::Type)]]));
+    assert_eq!(colored(&editor.screen(9, 40), 1), []);
+    editor.hear(colors(2, 1, 0, vec![vec![]]));
+    assert_eq!(colored(&editor.screen(9, 40), 2), [("ab", Kind::Type)]);
+}
+
+#[test]
+fn a_fault_is_marked_and_explained_on_its_line() {
+    let mut editor = editor("one\nlet a: u8 = \"\";");
+    let fault = Fault { start: 16, end: 18, is_error: true, message: "expected u8".into() };
+    press(&mut editor, "x");
+    editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault] });
+    let screen = editor.screen(9, 40);
+    let [mark] = screen.rows[1].faults.as_slice() else { panic!("not one mark") };
+    assert_eq!((mark.cells.start, mark.cells.end, mark.is_error), (12, 14, true));
+    assert_eq!(screen.bottom, "");
+    assert_eq!(screen.faults, 1);
+    press(&mut editor, "down");
+    assert_eq!(editor.screen(9, 40).bottom, "expected u8");
+}
+
+#[test]
+fn the_next_fault_can_be_visited() {
+    let mut editor = editor("one\ntwo\nthree");
+    let fault = |start| Fault { start, end: start + 1, is_error: true, message: start.to_string() };
+    editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault(8), fault(4)] });
+    let places = [4, 8, 4].map(|_| {
+        press(&mut editor, "M-g n");
+        editor.document().selections().primary().head
+    });
+    assert_eq!(places, [4, 8, 4]);
+    assert_eq!(editor.screen(9, 40).bottom, "4");
+}
+
+#[test]
+fn a_plugin_runs_a_program_only_after_a_yes() {
+    let mut editor = editor("");
+    let asks = || Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() };
+    editor.hear(asks());
+    let prompt = editor.prompt().unwrap();
+    assert_eq!(prompt.label, "May the Rust plugin run rust-analyzer on the host? (y/n) ");
+    let effects = press(&mut editor, "y");
+    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
+    assert_eq!(request.call, Call::Allow { plugin: "Rust".into() });
+    editor.hear(asks());
+    assert_eq!(press(&mut editor, "n"), []);
+}
+
+#[test]
+fn a_question_waits_until_the_prompt_is_free() {
+    let mut editor = editor("");
+    press(&mut editor, "M-x s");
+    editor.hear(Event::Asks { plugin: "Rust".into(), program: "rust-analyzer".into() });
+    assert_eq!(editor.prompt().unwrap().input, "s");
+    press(&mut editor, "ESC");
+    assert!(editor.prompt().unwrap().label.starts_with("May the Rust plugin"));
+}

@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
-use text_editor_text::{Change, Document, Motion, Selection, Selections, Text};
+use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Problem, Reply, Request};
+use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
+use crate::colors::Colors;
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::key::{Key, Name};
 use crate::screen::{Screen, View, length};
@@ -16,17 +17,18 @@ pub enum Effect {
     Quit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
     OpenFile,
     RunCommand,
     Overwrite,
     QuitAnyway,
+    Allow { plugin: String },
 }
 
 impl Purpose {
-    const fn is_question(self) -> bool {
-        matches!(self, Self::Overwrite | Self::QuitAnyway)
+    const fn is_question(&self) -> bool {
+        matches!(self, Self::Overwrite | Self::QuitAnyway | Self::Allow { .. })
     }
 }
 
@@ -43,6 +45,7 @@ enum Waiting {
     Open,
     Save { revision: u64 },
     Edit,
+    Allow,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +69,11 @@ pub struct Editor {
     next_call: u64,
     view: View,
     follows: bool,
+    colors: Colors,
+    faults: Vec<Fault>,
+    /// The last changes, for faults that belong to an older text.
+    changes: VecDeque<Change>,
+    questions: VecDeque<Prompt>,
 }
 
 impl Default for Editor {
@@ -88,6 +96,10 @@ impl Default for Editor {
             next_call: 1,
             view: View::default(),
             follows: true,
+            colors: Colors::default(),
+            faults: Vec::new(),
+            changes: VecDeque::new(),
+            questions: VecDeque::new(),
         }
     }
 }
@@ -131,6 +143,7 @@ impl Editor {
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
+            None if self.message.is_empty() => self.fault_here().unwrap_or_default(),
             None => self.message.clone(),
         };
         let choices = self.choices().into_iter().map(|command| {
@@ -138,7 +151,8 @@ impl Editor {
             (command.name().to_owned(), keys.map_or("", |(keys, _)| keys).to_owned())
         });
         Screen {
-            rows: self.view.rows(&self.document),
+            rows: self.view.rows(&self.document, &self.colors, &self.faults),
+            faults: self.faults.iter().filter(|fault| fault.is_error).count(),
             name: self.name().to_owned(),
             is_modified: self.is_modified(),
             place: format!("{}:{}", place.line + 1, place.column + 1),
@@ -159,6 +173,7 @@ impl Editor {
         self.marking = false;
         self.document.select(&Selections::new(vec![Selection { anchor, head }]));
     }
+
     /// The commands that match the text in the prompt.
     pub fn choices(&self) -> Vec<Command> {
         let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
@@ -181,7 +196,9 @@ impl Editor {
         self.message.clear();
         self.follows = true;
         if self.prompt.is_some() {
-            return self.press_in_prompt(key);
+            let effects = self.press_in_prompt(key);
+            self.ask_next();
+            return effects;
         }
         self.pending.push(key);
         if let Some(&command) = self.keys.get(&self.pending) {
@@ -230,6 +247,9 @@ impl Editor {
         match (self.waiting.remove(&reply.id), reply.result) {
             (Some(Waiting::Open), Ok(Answer::Opened { file, path, text })) => {
                 self.document = Document::new(Text::from(text.as_str()));
+                self.colors = Colors::new(self.document.text().clone());
+                self.faults.clear();
+                self.changes.clear();
                 self.host = Some(Host { file, path });
                 self.view = View { top: 0, left: 0, ..self.view };
                 self.revision = 0;
@@ -248,6 +268,58 @@ impl Editor {
             (_, Ok(_)) => {}
         }
         Vec::new()
+    }
+
+    /// Takes what the host tells by itself.
+    pub fn hear(&mut self, event: Event) {
+        let open = self.host.as_ref().map(|host| host.file);
+        match event {
+            Event::Colors { file, edits, first, removed, lines } if Some(file) == open => {
+                self.colors.receive(edits, first, removed, lines);
+            }
+            Event::Faults { file, edits, faults } if Some(file) == open => {
+                let newer = usize::try_from(self.revision - edits.min(self.revision));
+                let newer = newer.unwrap_or(usize::MAX).min(self.changes.len());
+                self.faults = faults;
+                for change in self.changes.range(self.changes.len() - newer..) {
+                    move_faults(&mut self.faults, change);
+                }
+                self.faults.sort_by_key(|fault| (fault.start, !fault.is_error));
+            }
+            Event::Asks { plugin, program } => {
+                let label = format!("May the {plugin} plugin run {program} on the host? (y/n) ");
+                let purpose = Purpose::Allow { plugin };
+                self.questions.push_back(Prompt { label, input: String::new(), purpose });
+                self.ask_next();
+            }
+            Event::Notice(notice) => self.message = notice,
+            Event::Colors { .. } | Event::Faults { .. } => {}
+        }
+    }
+
+    fn ask_next(&mut self) {
+        if self.prompt.is_none() {
+            self.prompt = self.questions.pop_front();
+        }
+    }
+
+    /// What is wrong on the line of the cursor.
+    fn fault_here(&self) -> Option<String> {
+        let text = self.document.text();
+        let line = |position| text.place(position).line;
+        let here = line(self.document.selections().primary().head);
+        let mut faults = self.faults.iter();
+        let fault = faults.find(|fault| (line(fault.start)..=line(fault.end)).contains(&here));
+        fault.map(|fault| fault.message.lines().collect::<Vec<_>>().join(" "))
+    }
+
+    fn next_fault(&mut self) {
+        let head = self.document.selections().primary().head;
+        let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
+        match next.map(|fault| fault.start) {
+            Some(start) => self.document.select(&Selections::new(vec![Selection::cursor(start)])),
+            None => self.message = "Nothing is wrong".into(),
+        }
     }
 
     pub fn disconnect(&mut self, reason: &str) {
@@ -310,6 +382,7 @@ impl Editor {
                 let all = Selection { anchor: 0, head: self.document.text().len() };
                 self.document.select(&Selections::new(vec![all]));
             }
+            Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
@@ -367,6 +440,12 @@ impl Editor {
                 continue;
             }
             self.revision += 1;
+            self.colors.change(&change);
+            move_faults(&mut self.faults, &change);
+            self.changes.push_back(change.clone());
+            if self.changes.len() > OLD_CHANGES {
+                self.changes.pop_front();
+            }
             if let Some(file) = self.host.as_ref().map(|host| host.file) {
                 effects.push(self.send(Call::Edit { file, change }, Waiting::Edit));
             }
@@ -401,8 +480,11 @@ impl Editor {
             return Vec::new();
         }
         if prompt.purpose.is_question() {
-            return match (key.typed(), prompt.purpose) {
+            return match (key.typed(), prompt.purpose.clone()) {
                 (Some('y'), Purpose::Overwrite) => self.save(true),
+                (Some('y'), Purpose::Allow { plugin }) => {
+                    vec![self.send(Call::Allow { plugin }, Waiting::Allow)]
+                }
                 (Some('y'), _) => vec![Effect::Quit],
                 (Some('n'), _) => Vec::new(),
                 _ => {
@@ -445,6 +527,16 @@ impl Editor {
     }
 }
 
+/// How many changes stay for faults that arrive late.
+const OLD_CHANGES: usize = 1000;
+
+fn move_faults(faults: &mut [Fault], change: &Change) {
+    for fault in faults {
+        fault.start = change.map(fault.start, Side::After);
+        fault.end = change.map(fault.end, Side::Before).max(fault.start);
+    }
+}
+
 const CANCEL: Key = Key { control: true, alt: false, shift: false, name: Name::Character('g') };
 
 fn shown(keys: &[Key]) -> String {
@@ -456,6 +548,7 @@ fn explain(problem: &Problem) -> String {
         Problem::Version { host } => format!("The host speaks version {host} of the protocol"),
         Problem::NoHello => "The host expects a greeting first".into(),
         Problem::UnknownFile => "The host does not know this file".into(),
+        Problem::UnknownPlugin => "The host does not know this plugin".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),
         Problem::BadChange => "The host refused a change. Save under a new name".into(),
         Problem::ChangedOnDisk => "The file changed on disk".into(),

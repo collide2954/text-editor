@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.ttf binary
-*.wasm binaryplugins/*/grammar/* -text
+*.wasm binary
+*.png binary
+plugins/*/grammar/* -text

@@ -41,6 +41,7 @@ commands! {
     PageDown "page-down" "Moves down by one screen."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
+    NextFault "next-error" "Moves to the next error or warning."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -90,6 +91,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-home", Command::StartOfFile),
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
+    ("M-g n", Command::NextFault),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-S-up", Command::CursorAbove),

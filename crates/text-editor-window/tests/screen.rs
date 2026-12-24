@@ -34,7 +34,7 @@ fn a_row_shows_its_line_and_its_cursor() {
     press(&mut editor, "down right");
     let screen = editor.screen(5, 40);
     assert_eq!(lines(&screen), [1, 2]);
-    assert_eq!(screen.rows[1].text, "two");
+    assert_eq!(screen.rows[1].text(), "two");
     assert_eq!(screen.rows[1].cursors, [1]);
     assert!(screen.rows[1].is_current && !screen.rows[0].is_current);
 }
@@ -44,7 +44,7 @@ fn a_tab_and_a_wide_letter_take_their_cells() {
     let mut editor = editor("a\t漢b");
     press(&mut editor, "end");
     let row = &editor.screen(1, 40).rows[0];
-    assert_eq!(row.text, "a   漢b");
+    assert_eq!(row.text(), "a   漢b");
     assert_eq!(row.cursors, [7]);
 }
 
@@ -89,9 +89,9 @@ fn a_long_line_scrolls_sideways_with_the_cursor() {
     press(&mut editor, "end");
     let screen = editor.screen(2, 20);
     assert!(screen.rows[0].cursors[0] < 20);
-    assert!(screen.rows[0].text.ends_with('9'));
+    assert!(screen.rows[0].text().ends_with('9'));
     press(&mut editor, "home");
-    assert!(editor.screen(2, 20).rows[0].text.starts_with('0'));
+    assert!(editor.screen(2, 20).rows[0].text().starts_with('0'));
 }
 
 #[test]

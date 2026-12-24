@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -23,11 +23,89 @@ pub struct Request {
 /// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
-    Hello { version: u32 },
-    Open { path: String },
-    Edit { file: FileId, change: Change },
-    Save { file: FileId, overwrite: bool },
-    Close { file: FileId },
+    Hello {
+        version: u32,
+    },
+    Open {
+        path: String,
+    },
+    Edit {
+        file: FileId,
+        change: Change,
+    },
+    Save {
+        file: FileId,
+        overwrite: bool,
+    },
+    Close {
+        file: FileId,
+    },
+    /// Lets a plugin run its program.
+    Allow {
+        plugin: String,
+    },
+}
+
+/// All that the host sends. `Reply` stays the first entry, so that any two versions can compare.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FromHost {
+    Reply(Reply),
+    Event(Event),
+}
+
+/// What the host tells without a call for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// The colors of the lines from `first` on, in place of the `removed` lines that were there.
+    /// They belong to the text after this many edits.
+    Colors {
+        file: FileId,
+        edits: u64,
+        first: usize,
+        removed: usize,
+        lines: Vec<Vec<Span>>,
+    },
+    /// What is wrong in the text after this many edits.
+    Faults {
+        file: FileId,
+        edits: u64,
+        faults: Vec<Fault>,
+    },
+    /// A plugin wants to run a program on the host for the first time.
+    Asks {
+        plugin: String,
+        program: String,
+    },
+    Notice(String),
+}
+
+/// An error or a warning, from one position to before another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fault {
+    pub start: usize,
+    pub end: usize,
+    pub is_error: bool,
+    pub message: String,
+}
+
+/// A part of a line with one color, from one column to before another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub kind: Kind,
+}
+
+/// What a part of a program is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Keyword,
+    Type,
+    Function,
+    Text,
+    Constant,
+    Comment,
+    Attribute,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +126,7 @@ pub enum Problem {
     Version { host: u32 },
     NoHello,
     UnknownFile,
+    UnknownPlugin,
     NotText,
     BadChange,
     ChangedOnDisk,

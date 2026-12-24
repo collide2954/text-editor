@@ -60,6 +60,11 @@ impl Text {
         self.rope.insert(start, text);
     }
 
+    /// The number of UTF-8 bytes before a position.
+    pub fn byte(&self, position: usize) -> usize {
+        self.rope.char_to_byte(position.min(self.len()))
+    }
+
     pub fn line_start(&self, line: usize) -> usize {
         self.rope.line_to_char(line.min(self.line_count()))
     }

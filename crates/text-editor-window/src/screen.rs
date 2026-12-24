@@ -1,19 +1,44 @@
 use std::ops::Range;
 
+use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Document, Place, Text};
 use unicode_width::UnicodeWidthChar;
 
+use crate::colors::{self, Colors};
+
 const TAB: usize = 4;
+
+/// Letters next to each other with one color.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub cell: usize,
+    pub text: String,
+    pub kind: Option<Kind>,
+}
+
+/// The cells with an error or a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub cells: Range<usize>,
+    pub is_error: bool,
+}
 
 /// One line of the text as the screen shows it, measured in cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     /// The number of the line, counted from one.
     pub line: usize,
-    pub text: String,
+    pub parts: Vec<Part>,
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
+    pub faults: Vec<Mark>,
     pub is_current: bool,
+}
+
+impl Row {
+    pub fn text(&self) -> String {
+        self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
 }
 
 /// All that the window draws.
@@ -23,6 +48,8 @@ pub struct Screen {
     pub name: String,
     pub is_modified: bool,
     pub place: String,
+    /// The number of errors in the file.
+    pub faults: usize,
     pub bottom: String,
     pub bottom_cursor: Option<usize>,
     /// The names and keys of the commands that match, with the best one first.
@@ -71,24 +98,36 @@ impl View {
         text.position(Place { line, column: column.count() })
     }
 
-    pub fn rows(&self, document: &Document) -> Vec<Row> {
+    pub fn rows(&self, document: &Document, colors: &Colors, faults: &[Fault]) -> Vec<Row> {
         let text = document.text();
         let current = text.place(document.selections().primary().head).line;
         let lines = self.top..text.line_count().min(self.top + self.rows);
-        lines.map(|line| self.row(document, line, line == current)).collect()
+        let row = |line| {
+            let mut row = self.row(document, line, colors.line(line));
+            row.is_current = line == current;
+            for fault in faults {
+                let marked = fault.start..fault.end.max(fault.start + 1);
+                if let Some(cells) = self.covered(text, line, &marked) {
+                    row.faults.push(Mark { cells, is_error: fault.is_error });
+                }
+            }
+            row
+        };
+        lines.map(row).collect()
     }
 
-    fn row(&self, document: &Document, line: usize, is_current: bool) -> Row {
+    fn row(&self, document: &Document, line: usize, spans: &[Span]) -> Row {
         let text = document.text();
         let content = text.line(line).unwrap_or_default();
         let (start, end) = (text.line_start(line), text.line_end(line));
         let shown = self.left..self.left + self.cells;
         let mut row = Row {
             line: line + 1,
-            text: cells(&content, &shown),
+            parts: parts(&content, &shown, spans),
             cursors: Vec::new(),
             selected: Vec::new(),
-            is_current,
+            faults: Vec::new(),
+            is_current: false,
         };
         for selection in document.selections().iter() {
             if (start..=end).contains(&selection.head) {
@@ -97,24 +136,25 @@ impl View {
                     row.cursors.push(cell - self.left);
                 }
             }
-            let range = selection.range();
-            if range.is_empty() || range.start > end || range.end <= start && line > 0 {
-                continue;
-            }
-            let from = cell(&content, range.start.saturating_sub(start));
-            let goes_on = range.end > end;
-            let to = cell(&content, range.end.min(end).saturating_sub(start));
-            let to = to + usize::from(goes_on);
-            let from = from.max(shown.start) - self.left;
-            let to = to.clamp(shown.start, shown.end) - self.left;
-            if from < to {
-                row.selected.push(from..to);
-            }
+            row.selected.extend(self.covered(text, line, &selection.range()));
         }
         row
     }
-}
 
+    /// The cells of a line that a part of the text covers. A line end counts as one cell.
+    fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
+        let (start, end) = (text.line_start(line), text.line_end(line));
+        if range.is_empty() || range.start > end || range.end <= start {
+            return None;
+        }
+        let content = text.line(line).unwrap_or_default();
+        let from = cell(&content, range.start.saturating_sub(start));
+        let to = cell(&content, range.end.min(end) - start) + usize::from(range.end > end);
+        let from = from.max(self.left) - self.left;
+        let to = to.clamp(self.left, self.left + self.cells) - self.left;
+        (from < to).then_some(from..to)
+    }
+}
 fn width(character: char, at: usize) -> usize {
     if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }
 }
@@ -124,27 +164,34 @@ fn cell(line: &str, column: usize) -> usize {
     line.chars().take(column).fold(0, |at, character| at + width(character, at))
 }
 
-fn cells(line: &str, shown: &Range<usize>) -> String {
-    let mut result = String::new();
+fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
-    for character in line.chars() {
+    for (column, character) in line.chars().enumerate() {
         if at >= shown.end {
             break;
         }
-        let width = width(character, at);
-        if character == '\t' {
-            let visible = (at..at + width).filter(|cell| shown.contains(cell)).count();
-            result.extend(std::iter::repeat_n(' ', visible));
-        } else if at >= shown.start {
-            result.push(if character.is_control() { '\u{fffd}' } else { character });
-        } else if at + width > shown.start {
-            result.push(' ');
+        let next = at + width(character, at);
+        if next > shown.start {
+            let kind = colors::at(spans, column);
+            let is_cut = at < shown.start;
+            let cell = at.max(shown.start) - shown.start;
+            if parts.last().is_none_or(|part| part.kind != kind) {
+                parts.push(Part { cell, text: String::new(), kind });
+            }
+            if let Some(Part { text, .. }) = parts.last_mut() {
+                match character {
+                    '\t' => text.extend((at..next).filter(|at| shown.contains(at)).map(|_| ' ')),
+                    _ if is_cut => text.push(' '),
+                    _ if character.is_control() => text.push('\u{fffd}'),
+                    _ => text.push(character),
+                }
+            }
         }
-        at += width;
+        at = next;
     }
-    result
+    parts
 }
-
 /// The number of cells that a text without tabs takes.
 pub fn length(text: &str) -> usize {
     cell(text, usize::MAX)

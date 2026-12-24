@@ -4,12 +4,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use sha2::{Digest, Sha256};
-use text_editor_protocol::{Answer, Call, Problem, Reply, Request, VERSION, read, write};
+use text_editor_protocol::{
+    Answer, Call, Event, FromHost, Problem, Reply, Request, VERSION, read, write,
+};
 
 /// What the host says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Reply(Reply),
+    Event(Event),
     Closed(String),
 }
 
@@ -63,11 +66,12 @@ fn talk(
     let mut output = BufReader::new(output);
     let reason = loop {
         match read(&mut output) {
-            Ok(Some(Reply { id: 0, result: Ok(Answer::Hello { .. }) })) => {}
-            Ok(Some(Reply { id: 0, result: Err(Problem::Version { host }) })) => {
+            Ok(Some(FromHost::Reply(Reply { id: 0, result: Ok(Answer::Hello { .. }) }))) => {}
+            Ok(Some(FromHost::Reply(Reply { id: 0, result: Err(Problem::Version { host }) }))) => {
                 break format!("The host speaks version {host}, and the window {VERSION}");
             }
-            Ok(Some(reply)) => tell(News::Reply(reply)),
+            Ok(Some(FromHost::Reply(reply))) => tell(News::Reply(reply)),
+            Ok(Some(FromHost::Event(event))) => tell(News::Event(event)),
             Ok(None) => break "The host has ended".to_owned(),
             Err(error) => break format!("The connection to the host broke: {error}"),
         }
@@ -84,8 +88,12 @@ fn file(program: &[u8]) -> String {
     format!("{FOLDER}/host-{}", &name[..16])
 }
 /// The command that starts an installed host. The shell is a command that runs a line of `sh`.
+///
+/// The host gets the paths of a login. What the start files print goes to the errors, because the
+/// output belongs to the host.
 pub fn start_command(mut shell: Command, program: &[u8]) -> Command {
-    shell.arg(format!("exec {}", file(program)));
+    let line = format!("exec {} >&3 3>&-", file(program));
+    shell.arg(format!("exec 3>&1 >&2; exec \"${{SHELL:-sh}}\" -lc '{line}'"));
     shell
 }
 

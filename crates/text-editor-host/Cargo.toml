@@ -11,9 +11,13 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 text-editor-protocol.workspace = true
 text-editor-text.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
 
 [dev-dependencies]
 text-editor-window.workspace = true

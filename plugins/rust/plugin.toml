@@ -1,0 +1,12 @@
+name = "Rust"
+extensions = ["rs"]
+
+[grammar]
+name = "rust"
+wasm = "grammar/tree-sitter-rust.wasm"
+highlights = "grammar/highlights.scm"
+
+[server]
+program = "rust-analyzer"
+language = "rust"
+roots = ["Cargo.lock", "Cargo.toml"]

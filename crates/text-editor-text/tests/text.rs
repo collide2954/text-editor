@@ -46,3 +46,9 @@ fn a_word_holds_the_underscore() {
     assert_eq!(text.previous_word(4), 0);
     assert_eq!(text.next_word(15), 16);
 }
+
+#[test]
+fn a_position_has_its_bytes() {
+    let text = Text::from("a\u{e9}\nb");
+    assert_eq!([0, 1, 2, 3, 99].map(|position| text.byte(position)), [0, 1, 3, 4, 5]);
+}
