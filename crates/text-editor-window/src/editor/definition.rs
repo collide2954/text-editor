@@ -95,7 +95,7 @@ impl Editor {
 
     fn go_to(&mut self, index: usize, position: usize) {
         self.show(index);
-        self.in_terminal = false;
+        self.in_pane = false;
         let file = self.file_mut();
         file.document.select(&Selections::new(vec![Selection::cursor(position)]));
         file.view.approach(&file.document);

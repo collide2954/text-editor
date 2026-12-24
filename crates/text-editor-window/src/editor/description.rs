@@ -1,0 +1,102 @@
+use text_editor_protocol::{Answer, Call, Problem};
+
+use super::{Editor, Effect, Here, Waiting, explain};
+use crate::command::Command;
+use crate::documentation::Documentation;
+
+impl Editor {
+    /// The cursor, if it is on a name and nothing else uses the line at the bottom. When the same
+    /// value comes back after a while, the cursor rests, and [`Editor::describe`] can ask.
+    pub fn resting(&self) -> Option<Here> {
+        let file = self.file();
+        let selections = file.document.selections();
+        let is_quiet = self.prompt.is_none()
+            && self.pending.is_empty()
+            && self.message.is_empty()
+            && !self.in_pane
+            && selections.len() == 1
+            && selections.primary().is_empty()
+            && file.name_at(file.cursor()).is_some()
+            && file.fault_here().is_none();
+        self.here().filter(|_| is_quiet)
+    }
+
+    /// Asks for the type of the name on which the cursor rests.
+    pub fn describe(&mut self, here: Here) -> Vec<Effect> {
+        if self.resting() != Some(here) {
+            return Vec::new();
+        }
+        let call = Call::Describe { file: here.file, position: here.position };
+        vec![self.send(call, Waiting::Title(here))]
+    }
+
+    pub(super) fn receive_title(&mut self, here: Here, result: Result<Answer, Problem>) {
+        if let Ok(Answer::Description { title, .. }) = result {
+            self.title = Some((here, title.lines().next().unwrap_or_default().to_owned()));
+        }
+    }
+
+    /// The type of the name at the cursor, if it is known.
+    pub(super) fn title_here(&self) -> Option<&str> {
+        let (here, title) = self.title.as_ref()?;
+        (self.resting() == Some(*here)).then_some(title)
+    }
+
+    pub(super) fn ask_for_documentation(&mut self) -> Vec<Effect> {
+        let Some(here) = self.here() else {
+            self.message = "No file is open".into();
+            return Vec::new();
+        };
+        let call = Call::Describe { file: here.file, position: here.position };
+        vec![self.send(call, Waiting::Documentation(here))]
+    }
+
+    pub(super) fn receive_documentation(&mut self, here: Here, result: Result<Answer, Problem>) {
+        match result {
+            _ if self.here() != Some(here) => {}
+            Ok(Answer::Description { title, text }) if !(title.is_empty() && text.is_empty()) => {
+                self.documentation = Some(Documentation::new(&title, &text));
+                self.in_pane = true;
+                self.file_mut().follows = true;
+            }
+            Ok(_) => self.message = "Nothing is known about this name".into(),
+            Err(problem) => self.message = explain(&problem),
+        }
+    }
+
+    pub(super) fn close_documentation(&mut self) {
+        self.documentation = None;
+        self.in_pane = false;
+        self.file_mut().follows = true;
+    }
+
+    pub(super) const fn in_documentation(&self) -> bool {
+        self.in_pane && self.documentation.is_some()
+    }
+
+    pub fn scroll_pane(&mut self, lines: isize) {
+        let height = self.pane_height();
+        if let Some(documentation) = &mut self.documentation {
+            documentation.scroll(lines, height);
+        }
+    }
+
+    /// Runs a command while the user reads. Without a value, the command does not touch the text.
+    pub(super) fn read(&mut self, command: Command) -> Option<Vec<Effect>> {
+        let page = isize::try_from(self.pane_height().saturating_sub(1).max(1)).unwrap_or(1);
+        match command {
+            Command::Up => self.scroll_pane(-1),
+            Command::Down => self.scroll_pane(1),
+            Command::PageUp => self.scroll_pane(-page),
+            Command::PageDown => self.scroll_pane(page),
+            Command::StartOfFile => self.scroll_pane(isize::MIN),
+            Command::EndOfFile => self.scroll_pane(isize::MAX),
+            Command::Cancel => {}
+            _ if command.works_on_text() => self.message = LEAVE.into(),
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+}
+
+pub const LEAVE: &str = "Press q to close the documentation, or C-x o to go to the file";

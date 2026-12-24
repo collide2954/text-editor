@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use text_editor_protocol::{Fault, FileId};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
@@ -78,6 +79,19 @@ impl File {
 
     pub fn cursor(&self) -> usize {
         self.document.selections().primary().head
+    }
+
+    /// The part of the text with the name at a position, or right before it.
+    pub fn name_at(&self, position: usize) -> Option<Range<usize>> {
+        let text = self.document.text();
+        let place = text.place(position);
+        let line: Vec<char> = text.line(place.line)?.chars().collect();
+        let is_part = |character: &&char| character.is_alphanumeric() || **character == '_';
+        let (before, after) = line.split_at_checked(place.column)?;
+        let before = before.iter().rev().take_while(is_part).count();
+        let after = after.iter().take_while(is_part).count();
+        let first = line.get(place.column - before).filter(is_part)?;
+        (!first.is_numeric()).then_some(position - before..position + after)
     }
 
     /// Notes a change of the document, so that all that belongs to the text moves with it.

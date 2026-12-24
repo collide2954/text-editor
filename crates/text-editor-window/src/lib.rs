@@ -4,6 +4,7 @@ mod colors;
 mod command;
 mod connection;
 mod diff;
+mod documentation;
 mod editor;
 mod file;
 mod key;
@@ -12,7 +13,8 @@ mod terminal;
 
 pub use command::{Command, DEFAULT_KEYS};
 pub use connection::{Connection, News, install, start_command};
-pub use editor::{Editor, Effect, Prompt};
+pub use documentation::DocumentationPane;
+pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
 pub use screen::{Mark, Part, Row, Screen};
 pub use terminal::TerminalPane;

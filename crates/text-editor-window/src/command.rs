@@ -46,11 +46,12 @@ commands! {
     EndOfFile "end-of-file" "Moves to the end of the file."
     Define "go-to-definition" "Goes to the definition of the name at the cursor."
     GoBack "go-back" "Goes back to the place before the last jump to a definition."
+    Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     NextFault "next-error" "Moves to the next error or warning."
     StageFile "stage-file" "Adds the saved file to the next commit."
     Commit "commit" "Makes a commit of all that is staged."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
-    OtherPane "other-pane" "Goes from the file to the terminal and back."
+    OtherPane "other-pane" "Goes from the file to the pane below it and back."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -67,6 +68,27 @@ commands! {
     Indent "indent" "Types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
+}
+
+impl Command {
+    /// Whether the command moves in the text of a file or changes it.
+    pub const fn works_on_text(self) -> bool {
+        !matches!(
+            self,
+            Self::OpenFile
+                | Self::SwitchFile
+                | Self::CloseFile
+                | Self::Save
+                | Self::SaveAll
+                | Self::Quit
+                | Self::RunCommand
+                | Self::Cancel
+                | Self::StageFile
+                | Self::Commit
+                | Self::OpenTerminal
+                | Self::OtherPane
+        )
+    }
 }
 
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
@@ -105,6 +127,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-end", Command::EndOfFile),
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
+    ("C-h .", Command::Describe),
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),

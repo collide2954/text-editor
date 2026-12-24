@@ -1,4 +1,5 @@
 mod definition;
+mod description;
 mod files;
 mod save;
 
@@ -8,11 +9,14 @@ use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request}
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
+use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
-use definition::{Here, Revisions};
+pub use definition::Here;
+use definition::Revisions;
+use description::LEAVE;
 use save::Together;
 
 /// What the window has to do for the editor.
@@ -69,6 +73,9 @@ enum Waiting {
         here: Here,
         revisions: Revisions,
     },
+    /// The line with the type of a name.
+    Title(Here),
+    Documentation(Here),
     Save {
         file: FileId,
         revision: u64,
@@ -104,8 +111,12 @@ pub struct Editor {
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
+    title: Option<(Here, String)>,
     terminal: Option<Terminal>,
-    in_terminal: bool,
+    /// It covers the terminal.
+    documentation: Option<Documentation>,
+    /// The keys go to the pane below the file.
+    in_pane: bool,
     /// The rows and cells of the window for the file and the terminal.
     size: (usize, usize),
 }
@@ -131,8 +142,10 @@ impl Default for Editor {
             together: Together::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
+            title: None,
             terminal: None,
-            in_terminal: false,
+            documentation: None,
+            in_pane: false,
             size: (24, 80),
         }
     }
@@ -193,14 +206,25 @@ impl Editor {
         (number(height(self.size.0)), number(self.size.1))
     }
 
+    fn pane_height(&self) -> usize {
+        height(self.size.0)
+    }
+
     /// What a window with this many rows and cells of text shows.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
-        let terminal = self.terminal.as_ref().map(|terminal| TerminalPane {
-            grid: terminal.grid.clone(),
-            height: height(rows),
-            is_active: self.in_terminal,
+        let (height, is_active) = (height(rows), self.in_pane);
+        let documentation = self.documentation.as_mut().map(|documentation| {
+            documentation.fit(self.size.1, height);
+            DocumentationPane { lines: documentation.shown(height), height, is_active }
         });
-        let rows = if terminal.is_some() { rest(rows) } else { rows };
+        let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
+        let terminal = terminal.map(|terminal| TerminalPane {
+            grid: terminal.grid.clone(),
+            height,
+            is_active,
+        });
+        let has_pane = terminal.is_some() || documentation.is_some();
+        let rows = if has_pane { rest(rows) } else { rows };
         let file = &mut self.files[self.current];
         file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
         (file.view.rows, file.view.cells) = (rows.max(1), cells.max(1));
@@ -212,7 +236,10 @@ impl Editor {
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
-            None if self.message.is_empty() => file.fault_here().unwrap_or_default(),
+            None if self.message.is_empty() => {
+                let title = || self.title_here().unwrap_or_default().to_owned();
+                file.fault_here().unwrap_or_else(title)
+            }
             None => self.message.clone(),
         };
         Screen {
@@ -225,6 +252,7 @@ impl Editor {
             bottom,
             choices: self.shown_choices(),
             terminal,
+            documentation,
         }
     }
 
@@ -251,12 +279,16 @@ impl Editor {
         let head = file.view.position(file.document.text(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.marking = false;
-        self.in_terminal = false;
+        self.in_pane = false;
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
     }
 
-    pub const fn enter_terminal(&mut self) {
-        self.in_terminal = self.terminal.is_some();
+    pub const fn enter_pane(&mut self) {
+        self.in_pane = self.has_pane();
+    }
+
+    const fn has_pane(&self) -> bool {
+        self.terminal.is_some() || self.documentation.is_some()
     }
 
     /// The commands that match the text in the prompt.
@@ -281,7 +313,12 @@ impl Editor {
             self.ask_next();
             return effects;
         }
-        if self.in_terminal && self.pending.is_empty() && !KEPT.contains(&key) {
+        let reads = self.in_documentation() && self.pending.is_empty();
+        if reads && key == Key::character('q') {
+            self.close_documentation();
+            return Vec::new();
+        }
+        if self.in_pane && !reads && self.pending.is_empty() && !KEPT.contains(&key) {
             let arrows = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let code = key.code(arrows.is_some_and(|grid| grid.has_application_arrows));
             return self.type_in(code);
@@ -302,6 +339,10 @@ impl Editor {
         }
         let chord = std::mem::take(&mut self.pending);
         match (chord.as_slice(), key.typed()) {
+            ([_], Some(_)) if self.in_documentation() => {
+                self.message = LEAVE.into();
+                Vec::new()
+            }
             ([_], Some(character)) => {
                 self.marking = false;
                 let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
@@ -322,7 +363,11 @@ impl Editor {
             prompt.input.extend(text.lines().next());
             return Vec::new();
         }
-        if self.in_terminal {
+        if self.in_documentation() {
+            self.message = LEAVE.into();
+            return Vec::new();
+        }
+        if self.in_pane {
             let grid = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
             return self.type_in(pasted(&text, has_marks));
@@ -347,6 +392,10 @@ impl Editor {
             }
             (Some(Waiting::Spots { here, revisions }), result) => {
                 return self.receive_spots(here, &revisions, result);
+            }
+            (Some(Waiting::Title(here)), result) => self.receive_title(here, result),
+            (Some(Waiting::Documentation(here)), result) => {
+                self.receive_documentation(here, result);
             }
             (Some(Waiting::Save { file, revision }), result) => {
                 return self.receive_save(file, revision, result);
@@ -415,12 +464,13 @@ impl Editor {
 
     fn close_terminal(&mut self) {
         self.terminal = None;
-        self.in_terminal = false;
+        self.in_pane &= self.documentation.is_some();
         self.file_mut().follows = true;
     }
 
     fn open_terminal(&mut self) -> Vec<Effect> {
-        self.in_terminal = true;
+        self.documentation = None;
+        self.in_pane = true;
         if self.terminal.is_some() {
             return Vec::new();
         }
@@ -480,6 +530,11 @@ impl Editor {
     }
 
     fn run_with(&mut self, command: Command, extend: bool) -> Vec<Effect> {
+        if self.in_documentation()
+            && let Some(effects) = self.read(command)
+        {
+            return effects;
+        }
         let motion = match command {
             Command::Left => Motion::Left,
             Command::Right => Motion::Right,
@@ -522,7 +577,7 @@ impl Editor {
             Command::StageFile => return self.stage(),
             Command::Commit => self.ask("Commit message: ".into(), Purpose::Commit),
             Command::OpenTerminal => return self.open_terminal(),
-            Command::OtherPane => self.in_terminal = !self.in_terminal && self.terminal.is_some(),
+            Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {
                 Some(unsaved) => {
                     self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
@@ -548,6 +603,7 @@ impl Editor {
                 document.select(&Selections::new(vec![all]));
             }
             Command::Define => return self.define(),
+            Command::Describe => return self.ask_for_documentation(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
@@ -686,13 +742,13 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (prompt.purpose, choice) {
             (Purpose::OpenFile, _) if !prompt.input.is_empty() => {
-                self.in_terminal = false;
+                self.in_pane = false;
                 self.open(&prompt.input)
             }
             (Purpose::SwitchFile, _) => {
                 match self.others(&prompt.input).first() {
                     Some(&index) => {
-                        self.in_terminal = false;
+                        self.in_pane = false;
                         self.show(index);
                     }
                     None => self.message = format!("No open file matches {}", prompt.input),
