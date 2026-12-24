@@ -41,8 +41,8 @@ impl Editor {
         self.complete(matches!(character, '.' | ':') || is_part(character))
     }
 
-    /// Fits the list to the letters before the cursor. A list without a match gives way to a new
-    /// one.
+    /// Fits the list to the letters before the cursor, and asks for a new one. More letters can
+    /// bring names that the host left out before, such as those that need an import.
     pub(super) fn complete(&mut self, asks: bool) -> Vec<Effect> {
         let cursor = self.file().cursor();
         let had_list = self.list.is_some();
@@ -51,7 +51,9 @@ impl Editor {
             && list.filter(self.document().text(), cursor)
         {
             self.list = Some(list);
-            return Vec::new();
+            if !asks {
+                return Vec::new();
+            }
         }
         let start = self.file().name_start(cursor);
         let Some(id) = self.file().id().filter(|_| asks || had_list) else { return Vec::new() };
@@ -90,8 +92,10 @@ impl Editor {
             });
             let mut list = List::new(id, start, entries);
             if list.filter(file.document.text(), file.cursor()) {
+                if let Some(old) = &self.list {
+                    list.keep_choice(old);
+                }
                 self.list = Some(list);
-                return Vec::new();
             }
         } else if result != Err(Problem::Outdated) {
             return Vec::new();

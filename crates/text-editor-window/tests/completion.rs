@@ -86,7 +86,20 @@ fn a_list_opens_while_a_name_is_typed_and_gets_shorter() {
     assert_eq!(labels(&mut session), ["put"]);
     session.press("DEL");
     assert_eq!(labels(&mut session).len(), 4);
-    assert_eq!(asks(&session), 1);
+}
+
+#[test]
+fn more_letters_bring_names_that_were_left_out() {
+    let mut session = listing(&["pop", "push", "put"]);
+    session.press("u");
+    assert_eq!((labels(&mut session), asks(&session)), (vec!["push".into(), "put".into()], 2));
+    session.press("down");
+    answer(&mut session, Ok(entries(&["pub_use", "push", "put"], &(0..2))));
+    let shown = list(&mut session).unwrap();
+    assert_eq!((labels(&mut session).len(), shown.chosen), (3, 2));
+    session.press("s");
+    answer(&mut session, Err(Problem::Outdated));
+    assert_eq!(labels(&mut session), ["push", "pub_use"]);
 }
 
 #[test]

@@ -79,6 +79,14 @@ impl List {
         self.chosen = (self.chosen + if forward { 1 } else { count - 1 }) % count;
     }
 
+    /// Stays at the entry that the user went to in an older list.
+    pub fn keep_choice(&mut self, old: &Self) {
+        let Some((_, wanted)) = old.chosen().filter(|_| old.chosen > 0) else { return };
+        let same = |entry: &Entry| (&entry.label, &entry.detail) == (&wanted.label, &wanted.detail);
+        let place = self.matching.iter().position(|&index| same(&self.entries[index]));
+        self.chosen = place.unwrap_or_default();
+    }
+
     /// The chosen entry with its number on the host.
     pub fn chosen(&self) -> Option<(usize, &Entry)> {
         let index = *self.matching.get(self.chosen)?;
