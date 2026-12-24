@@ -35,6 +35,7 @@ toml = "0.9.8"
 tree-sitter = { version = "0.27.3", features = ["wasm"] }
 unicode-segmentation = "1.12.0"
 unicode-width = "0.2.2"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

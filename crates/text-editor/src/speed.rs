@@ -2,6 +2,7 @@
 
 mod timed;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,10 +37,10 @@ enum Event {
     Step(Step, Instant),
 }
 
-pub fn run(options: Options) -> ExitCode {
+pub fn run(options: Options, data: PathBuf) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let boot = move || {
-        let (app, task) = App::new(&options);
+        let (app, task) = App::new(&options, &data);
         (app, task.map(Event::App))
     };
     let window = iced::application::<_, Event, Theme, Timed>(boot, update, view)

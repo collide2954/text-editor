@@ -11,6 +11,7 @@ mod slice;
 mod speed;
 
 use std::env;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -18,7 +19,9 @@ use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
 use iced::theme::Mode;
 use iced::{Element, Font, Subscription, Task, Theme, clipboard, system, theme, window};
-use text_editor_window::{Command, Connection, Editor, Effect, Here, News, Screen};
+use text_editor_window::{
+    Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Screen, data_folder,
+};
 
 use alarm::Alarms;
 use options::{Options, USAGE};
@@ -42,23 +45,33 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let data = match data_folder() {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("There is no folder for the plugins: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     #[cfg(feature = "speed")]
-    return speed::run(options);
+    return speed::run(options, data);
     #[cfg(not(feature = "speed"))]
-    start(options)
+    start(options, data)
 }
 
 #[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own start"))]
-fn start(options: Options) -> ExitCode {
+fn start(options: Options, data: PathBuf) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings { exit_on_close_request: false, ..window::Settings::default() };
-    let application =
-        iced::application(move || App::new(&options), App::update, App::view::<iced::Renderer>)
-            .settings(settings)
-            .window(window)
-            .title(App::title)
-            .subscription(App::subscription)
-            .style(App::style);
+    let application = iced::application(
+        move || App::new(&options, &data),
+        App::update,
+        App::view::<iced::Renderer>,
+    )
+    .settings(settings)
+    .window(window)
+    .title(App::title)
+    .subscription(App::subscription)
+    .style(App::style);
     match FONTS.into_iter().fold(application, iced::Application::font).run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -72,6 +85,7 @@ fn start(options: Options) -> ExitCode {
 enum Message {
     Input(Input),
     News(News),
+    Plugins(PluginNews),
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
@@ -82,6 +96,7 @@ enum Message {
 struct App {
     editor: Editor,
     connection: Connection,
+    plugins: Plugins,
     alarms: Alarms<Message>,
     resting: Option<Here>,
     screen: Screen,
@@ -90,7 +105,7 @@ struct App {
 }
 
 impl App {
-    fn new(options: &Options) -> (Self, Task<Message>) {
+    fn new(options: &Options, data: &Path) -> (Self, Task<Message>) {
         let (sender, news) = unbounded();
         let host = options.clone();
         let connection = Connection::start(
@@ -99,10 +114,15 @@ impl App {
                 let _ = sender.unbounded_send(news);
             },
         );
+        let (sender, plugin_news) = unbounded();
+        let (plugins, active) = Plugins::start(data, options.plugin.as_deref(), move |news| {
+            let _ = sender.unbounded_send(news);
+        });
         let (sender, alarms) = unbounded();
         let mut app = Self {
             editor: Editor::default(),
             connection,
+            plugins,
             alarms: Alarms::start(move |message| {
                 let _ = sender.unbounded_send(message);
             }),
@@ -112,10 +132,17 @@ impl App {
             grays: DARK,
         };
         app.editor.set_formats(!options.no_format);
-        let effects = options.path.as_deref().map(|path| app.editor.open(path));
-        let first = app.perform(effects.unwrap_or_default());
-        let news = Task::run(news, Message::News);
-        (app, Task::batch([first, news, Task::stream(alarms), system::theme().map(Message::Mode)]))
+        // The host needs the plugins before it opens a file, so that the colors come at once.
+        let mut effects = app.editor.set_plugins(active);
+        effects.extend(options.path.as_deref().map_or_default(|path| app.editor.open(path)));
+        let tasks = [
+            app.perform(effects),
+            Task::run(news, Message::News),
+            Task::run(plugin_news, Message::Plugins),
+            Task::stream(alarms),
+            system::theme().map(Message::Mode),
+        ];
+        (app, Task::batch(tasks))
     }
 
     fn title(&self) -> String {
@@ -154,6 +181,7 @@ impl App {
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
             Message::News(News::Event(event)) => self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
+            Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
             Message::Pasted(text) => effects = self.editor.paste(&text.unwrap_or_default()),
@@ -178,6 +206,10 @@ impl App {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::Send(request) => {
                 self.connection.send(request);
+                Task::none()
+            }
+            Effect::Plugins(job) => {
+                self.plugins.send(job);
                 Task::none()
             }
             Effect::Copy(text) => clipboard::write(text),

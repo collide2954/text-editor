@@ -2,13 +2,14 @@ mod completion;
 mod definition;
 mod description;
 mod files;
+mod plugins;
 mod questions;
 mod rename;
 mod save;
 
 use std::collections::{HashMap, VecDeque};
 
-use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
+use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
@@ -16,6 +17,7 @@ use crate::completion::{List, Places};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::key::{Key, Name};
+use crate::plugins::PluginJob;
 use crate::question::Question;
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
@@ -35,6 +37,8 @@ pub enum Effect {
     Quit,
     /// Calls [`Editor::give_up`] with the number of a call after a while.
     Limit(u64),
+    /// Goes to the thread with the plugins.
+    Plugins(PluginJob),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +48,8 @@ enum Purpose {
     RunCommand,
     Commit { file: Option<FileId> },
     Rename { here: Here, old: String },
+    InstallPlugin,
+    RestorePlugin,
     Overwrite { file: FileId },
     CloseAnyway { file: Option<FileId> },
     QuitAnyway,
@@ -108,6 +114,8 @@ enum Waiting {
     },
     Commit,
     Terminal,
+    /// The packages that the host lacks.
+    Plugins,
     /// Only a failure of the call is of interest.
     Nothing,
     /// The answer comes too late, whatever it is.
@@ -139,6 +147,10 @@ pub struct Editor {
     asking: VecDeque<Question>,
     /// The questions with a no. They do not come again.
     refused: Vec<Question>,
+    /// The active plugins, once they are known.
+    plugins: Option<Vec<PluginVersion>>,
+    /// The plugins that are on their way.
+    downloading: Vec<String>,
     /// A file that was opened during a prompt. It shows when the prompt is gone.
     late: Option<FileId>,
     list: Option<List>,
@@ -179,6 +191,8 @@ impl Default for Editor {
             questions: VecDeque::new(),
             asking: VecDeque::new(),
             refused: Vec::new(),
+            plugins: None,
+            downloading: Vec::new(),
             late: None,
             list: None,
             asked: None,
@@ -304,6 +318,11 @@ impl Editor {
         if let Some(Prompt { input, purpose: Purpose::SwitchFile, .. }) = &self.prompt {
             let files = self.others(input).into_iter().map(|index| &self.files[index]);
             return files.map(|file| (file.label().to_owned(), file.path().to_owned())).collect();
+        }
+        if let Some(Prompt { input, purpose, .. }) = &self.prompt
+            && matches!(purpose, Purpose::InstallPlugin | Purpose::RestorePlugin)
+        {
+            return self.plugin_choices(purpose, input);
         }
         let choices = self.choices().into_iter().map(|command| {
             let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
@@ -479,6 +498,7 @@ impl Editor {
             (Some(Waiting::Format { file, revision, text }), result) => {
                 return self.receive_format(file, revision, &text, result);
             }
+            (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
@@ -666,6 +686,9 @@ impl Editor {
             }
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
+            Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
+            Command::UpdatePlugins => return self.look_for_updates(),
+            Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {
@@ -876,6 +899,11 @@ impl Editor {
             }
             (Purpose::Rename { here, old }, _) if !prompt.input.is_empty() => {
                 self.rename(here, old, prompt.input)
+            }
+            (purpose @ (Purpose::InstallPlugin | Purpose::RestorePlugin), _)
+                if !prompt.input.is_empty() =>
+            {
+                self.choose_plugin(&purpose, &prompt.input)
             }
             (Purpose::RunCommand, Some(command)) => self.run(command),
             (Purpose::RunCommand, None) => {

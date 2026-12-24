@@ -55,6 +55,9 @@ commands! {
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
     Accept "answer-yes" "Says yes to the question in the bottom line."
     Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
+    InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
+    UpdatePlugins "update-plugins" "Asks GitHub for new versions of the plugins, and you about each one."
+    RestorePlugin "restore-plugin" "Goes back to the version of a plugin before its last update."
     SetMark "set-mark" "Starts a selection that each movement extends."
     SelectAll "select-all" "Selects the full text."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -99,6 +102,9 @@ impl Command {
                 | Self::OtherPane
                 | Self::Accept
                 | Self::Refuse
+                | Self::InstallPlugin
+                | Self::UpdatePlugins
+                | Self::RestorePlugin
         )
     }
 }

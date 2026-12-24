@@ -1,6 +1,7 @@
 use text_editor_protocol::Call;
 
 use super::{Editor, Effect, Waiting};
+use crate::plugins::PluginJob;
 use crate::question::Question;
 
 impl Editor {
@@ -16,6 +17,11 @@ impl Editor {
             Some(Question::Run { plugin, program, .. }) => {
                 vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)]
             }
+            Some(Question::Install { id, .. }) => self.install(id),
+            Some(Question::Update { release, name, .. }) => {
+                self.message = format!("Downloading the {name} plugin {}", release.version);
+                vec![Effect::Plugins(PluginJob::Update(release))]
+            }
             None => self.has_no_question(),
         }
     }
@@ -23,7 +29,10 @@ impl Editor {
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
         let Some(question) = self.asking.pop_front() else { return self.has_no_question() };
         self.message = question.refusal();
-        self.refused.push(question);
+        // The user asks for updates with a command, and can do it again.
+        if !matches!(question, Question::Update { .. }) {
+            self.refused.push(question);
+        }
         Vec::new()
     }
 

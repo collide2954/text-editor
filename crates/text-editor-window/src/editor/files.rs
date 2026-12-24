@@ -23,7 +23,9 @@ impl Editor {
     /// Takes a file that the host has opened, and says where it is.
     pub(super) fn add(&mut self, id: FileId, path: String, text: &str) -> (usize, Vec<Effect>) {
         let Some(index) = self.with_path(&path) else {
-            self.files.push(File::new(id, path, text));
+            let file = File::new(id, path, text);
+            self.offer(file.name());
+            self.files.push(file);
             return (self.files.len() - 1, Vec::new());
         };
         if self.files[index].id() == Some(id) {

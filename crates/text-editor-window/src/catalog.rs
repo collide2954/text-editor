@@ -1,0 +1,58 @@
+/// A plugin of this repository, as far as the editor has to know it to offer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub extensions: &'static [&'static str],
+}
+
+pub const ALL: &[Known] = &[Known { id: "rust", name: "Rust", extensions: &["rs"] }];
+
+/// The plugin for a file.
+pub fn for_file(name: &str) -> Option<Known> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    let takes = |known: &&Known| !stem.is_empty() && known.extensions.contains(&extension);
+    ALL.iter().find(takes).copied()
+}
+
+/// What the user calls a plugin.
+pub fn name(id: &str) -> &str {
+    ALL.iter().find(|known| known.id == id).map_or(id, |known| known.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use text_editor_plugin::Manifest;
+
+    use super::*;
+
+    #[test]
+    fn the_catalog_has_each_plugin_of_this_repository() {
+        let mut folders = 0;
+        for folder in fs::read_dir("../../plugins").unwrap() {
+            let text = fs::read_to_string(folder.unwrap().path().join("plugin.toml")).unwrap();
+            let manifest = Manifest::read(&text).unwrap();
+            let known = ALL.iter().find(|known| known.id == manifest.id).unwrap();
+            assert_eq!(
+                (known.name, known.extensions),
+                (&*manifest.name, {
+                    let extensions: Vec<_> =
+                        manifest.extensions.iter().map(String::as_str).collect();
+                    &*extensions.leak()
+                })
+            );
+            folders += 1;
+        }
+        assert_eq!(ALL.len(), folders);
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_extension() {
+        assert_eq!(for_file("main.rs").unwrap().id, "rust");
+        for name in ["main.rs.txt", "rs", ".rs", ""] {
+            assert_eq!(for_file(name), None, "{name}");
+        }
+    }
+}
