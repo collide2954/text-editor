@@ -8,7 +8,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use proptest::prelude::*;
 use tar::{Builder, EntryType, Header};
-use text_editor_plugin::{Package, hex, pack, pack_folder, sha256};
+use text_editor_plugin::{Package, hex, pack, pack_folder, sha256, unhex};
 
 const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
     [grammar]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = 'g/a.scm'\n";
@@ -111,6 +111,10 @@ fn a_package_that_is_not_whole_is_refused() {
 fn a_hash_is_written_in_small_letters() {
     let expected = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert_eq!(hex(&sha256(b"")), expected);
+    assert_eq!(unhex(expected), Some(sha256(b"")));
+    for wrong in ["", "e3", &expected.replace('e', "+"), &"é".repeat(32)] {
+        assert_eq!(unhex(wrong), None, "{wrong}");
+    }
 }
 
 proptest! {

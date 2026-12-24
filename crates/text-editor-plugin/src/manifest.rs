@@ -28,8 +28,14 @@ impl Head {
         Ok(head)
     }
 
-    pub fn fits(&self) -> bool {
-        self.interface.matches(&INTERFACE)
+    /// Why this version of the editor cannot use the plugin.
+    pub fn misfit(&self) -> Option<String> {
+        let Self { id, version, interface } = self;
+        (!interface.matches(&INTERFACE)).then(|| {
+            format!(
+                "{id} {version} needs a plugin interface that fits {interface}, and this editor has {INTERFACE}"
+            )
+        })
     }
 }
 
@@ -67,12 +73,8 @@ pub struct ServerProgram {
 impl Manifest {
     /// Reads a manifest for this version of the interface.
     pub fn read(text: &str) -> Result<Self, String> {
-        let head = Head::read(text)?;
-        if !head.fits() {
-            let Head { id, version, interface } = head;
-            return Err(format!(
-                "{id} {version} needs a plugin interface that fits {interface}, and this editor has {INTERFACE}"
-            ));
+        if let Some(misfit) = Head::read(text)?.misfit() {
+            return Err(misfit);
         }
         let manifest: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
@@ -87,7 +89,7 @@ impl Manifest {
 }
 
 /// Whether a text can name a plugin in files and tags.
-fn is_id(text: &str) -> bool {
+pub fn is_id(text: &str) -> bool {
     let is_part = |part: &str| {
         !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
     };
@@ -123,7 +125,7 @@ mod tests {
         let expected =
             "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
-        assert!(!Head::read(&newer).unwrap().fits());
+        assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
     }
 

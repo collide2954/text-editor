@@ -131,6 +131,18 @@ pub fn hex(hash: &[u8]) -> String {
     })
 }
 
+/// Reads a SHA-256 that is written as in [`hex`].
+pub fn unhex(text: &str) -> Option<[u8; 32]> {
+    let mut hash = [0; 32];
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (place, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * place..2 * place + 2], 16).ok()?;
+    }
+    Some(hash)
+}
+
 fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() > LONGEST_PACKAGE {
         return Err("the package is too large".into());
