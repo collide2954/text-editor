@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Text;
 
+/// With fewer characters for each edit, it is faster to build the text anew.
+const FEW: usize = 500;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     pub range: Range<usize>,
@@ -96,8 +99,12 @@ impl Change {
             added += inserted;
             removed += edit.range.len();
         }
-        for edit in self.edits.iter().rev() {
-            text.replace(edit.range.clone(), &edit.text);
+        if self.edits.len() > text.len() / FEW {
+            text.replace_all(self.edits.iter().map(|edit| (&edit.range, edit.text.as_str())));
+        } else {
+            for edit in self.edits.iter().rev() {
+                text.replace(edit.range.clone(), &edit.text);
+            }
         }
         Ok(Self { edits: inverse })
     }
