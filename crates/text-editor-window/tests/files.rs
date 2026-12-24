@@ -83,10 +83,10 @@ fn what_the_host_tells_goes_to_its_file() {
     session.editor.hear(Event::Faults { file: A, edits: 0, faults: vec![fault] });
     let lines = vec![vec![Span { start: 0, end: 3, kind: Kind::Keyword }]];
     session.editor.hear(Event::Colors { file: A, edits: 0, first: 0, removed: 0, lines });
-    assert_eq!(session.editor.screen(9, 40).faults, 0);
+    assert_eq!(session.editor.screen(9, 40).mode.errors, 0);
     session.press("C-x b RET");
     let screen = session.editor.screen(9, 40);
-    assert_eq!((screen.faults, screen.bottom.as_str()), (1, "bad"));
+    assert_eq!((screen.mode.errors, screen.bottom.as_str()), (1, "bad"));
     assert_eq!(screen.rows[0].parts[0].kind, Some(Kind::Keyword));
 }
 

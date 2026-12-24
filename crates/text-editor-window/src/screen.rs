@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::documentation::DocumentationPane;
+use crate::mode::ModeLine;
 use crate::moves::Moves;
 use crate::terminal::TerminalPane;
 
@@ -59,11 +60,7 @@ pub struct Screen {
     /// The rows around the others, as long as the text can glide.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
-    pub name: String,
-    pub is_modified: bool,
-    pub place: String,
-    /// The number of errors in the file.
-    pub faults: usize,
+    pub mode: ModeLine,
     pub bottom: String,
     pub bottom_cursor: Option<usize>,
     pub terminal: Option<TerminalPane>,

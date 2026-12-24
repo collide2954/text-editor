@@ -5,6 +5,7 @@ use text_editor_protocol::{Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
+use crate::mode::{self, ModeLine};
 use crate::screen::{Row, View};
 
 /// How many changes stay for answers that arrive late.
@@ -62,6 +63,11 @@ pub struct File {
     pub changed_on_disk: bool,
     /// The turn in which the file was shown last.
     pub shown: u64,
+    pub has_windows_line_ends: bool,
+    pub is_read_only: bool,
+    pub branch: Option<String>,
+    /// The name of the plugin that takes the file.
+    pub language: Option<String>,
     changes: VecDeque<Change>,
 }
 
@@ -117,6 +123,21 @@ impl File {
     /// The rows for some lines of the text.
     pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
         self.view.rows(lines, &self.document, &self.colors, &self.faults)
+    }
+
+    pub fn mode(&self, is_active: bool) -> ModeLine {
+        let text = self.document.text();
+        let place = text.place(self.cursor());
+        ModeLine {
+            signs: mode::signs(self.has_windows_line_ends, self.is_read_only, self.is_modified()),
+            name: self.label().to_owned(),
+            part: mode::part(self.view.top, self.view.rows, text.line_count()),
+            place: Some((place.line + 1, place.column + 1)),
+            branch: self.branch.clone(),
+            language: self.language.clone().unwrap_or_else(|| "Text".into()),
+            errors: self.faults.iter().filter(|fault| fault.is_error).count(),
+            is_active,
+        }
     }
 
     /// The part of the text with the name at a position, or right before it.

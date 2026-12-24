@@ -35,7 +35,13 @@ fn settle(editor: &mut Editor, connection: &Connection, news: &Receiver<News>, a
         if is_edit {
             continue;
         }
-        let News::Reply(reply) = news.recv_timeout(LONG).unwrap() else { panic!("no reply") };
+        let reply = loop {
+            match news.recv_timeout(LONG).unwrap() {
+                News::Reply(reply) => break reply,
+                News::Event(event) => editor.hear(event),
+                News::Closed(reason) => panic!("{reason}"),
+            }
+        };
         let effects = editor.receive(reply);
         settle(editor, connection, news, effects);
     }

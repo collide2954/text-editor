@@ -196,7 +196,7 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
                     let _ = app.update(Message::Input(Input::Key(key)));
                 }
             }
-            println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.place);
+            println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.mode);
             // Plain text is drawn faster than a file with colors.
             if !has_colors(&app.screen) {
                 eprintln!("The file has no colors. Install its plugin, or give it with --plugin.");

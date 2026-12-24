@@ -1,3 +1,4 @@
+use crate::mode::{self, ModeLine};
 use crate::screen::length;
 
 /// The full text about a name, in the pane below the file.
@@ -15,7 +16,7 @@ pub struct DocumentationPane {
     pub lines: Vec<String>,
     /// The number of rows that the pane takes.
     pub height: usize,
-    pub is_active: bool,
+    pub mode: ModeLine,
 }
 
 impl Documentation {
@@ -38,8 +39,17 @@ impl Documentation {
         self.top = self.top.saturating_add_signed(lines).min(last);
     }
 
-    pub fn shown(&self, height: usize) -> Vec<String> {
-        self.lines.iter().skip(self.top).take(height).cloned().collect()
+    pub fn pane(&self, height: usize, is_active: bool) -> DocumentationPane {
+        let lines = self.lines.iter().skip(self.top).take(height).cloned().collect();
+        let mode = ModeLine {
+            signs: mode::signs(false, true, false),
+            name: "*help*".into(),
+            part: mode::part(self.top, height, self.lines.len()),
+            language: "Help".into(),
+            is_active,
+            ..ModeLine::default()
+        };
+        DocumentationPane { lines, height, mode }
     }
 }
 

@@ -232,17 +232,17 @@ fn the_cursor_keeps_its_place_in_a_long_file() {
         for _ in 0..900 {
             session.press("down");
         }
-        let line = |session: &mut Session| session.editor.screen(20, 40).place;
-        assert_eq!(line(&mut session), "901:1");
+        let line = |session: &mut Session| session.editor.screen(20, 40).mode.place;
+        assert_eq!(line(&mut session), Some((901, 1)));
         let here = session.editor.document().text().line(900);
         let format = save(&mut session);
         session.reply(format, Ok(whole(&old, &new)));
         assert_eq!(session.text(), new);
         let place = line(&mut session);
-        let number = place.split(':').next().unwrap().parse::<usize>().unwrap() - 1;
+        let number = place.unwrap().0 - 1;
         let letters = |line: Option<String>| line.unwrap().replace([' ', '\'', '"'], "");
         let now = session.editor.document().text().line(number);
-        assert_eq!(letters(now), letters(here), "{place}");
-        assert!((900..=901).contains(&number), "{place}");
+        assert_eq!(letters(now), letters(here), "{place:?}");
+        assert!((900..=901).contains(&number), "{place:?}");
     }
 }

@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use text_editor_protocol::{Answer, FileId, Problem};
+use text_editor_protocol::{Answer, Event, FileId, Problem};
 use text_editor_text::{Change, Text};
 
 type Result = std::result::Result<Answer, Problem>;
@@ -78,9 +78,32 @@ impl Files {
         self.open.get(&file).map(|file| file.path.clone()).ok_or(Problem::UnknownFile)
     }
 
+    /// How a file is on the disk now.
+    pub fn kept(&self, id: FileId) -> Option<Event> {
+        let File { path, windows_line_ends, .. } = self.open.get(&id)?;
+        Some(Event::Kept {
+            file: id,
+            has_windows_line_ends: *windows_line_ends,
+            is_read_only: is_read_only(path),
+        })
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = FileId> {
+        self.open.keys().copied()
+    }
+
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
     }
+}
+
+/// Whether a file is there and nobody may write into it, as far as the system lets this program
+/// try. Nothing is written.
+fn is_read_only(path: &Path) -> bool {
+    let opened = fs::OpenOptions::new().write(true).open(path);
+    opened.is_err_and(|error| {
+        matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
+    })
 }
 
 /// The text of a file on the disk, as the window gets it when it opens the file.

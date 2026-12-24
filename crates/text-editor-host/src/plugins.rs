@@ -205,9 +205,11 @@ impl Plugins {
         let Some(plugin) = self.owner(&path) else { return };
         let roots = self.all[&plugin].server.as_ref().map_or(&[][..], |server| &server.roots);
         let root = self.home(&plugin, &path, root(&path, roots));
+        let name = Some(self.all[&plugin].name.clone());
         if let Some(file) = self.files.get_mut(&id) {
             file.key = Some((plugin, root));
         }
+        (self.tell)(Event::Language { file: id, name });
         self.color(id);
         if !self.ask_first(id) {
             self.serve(id);
@@ -239,6 +241,7 @@ impl Plugins {
             && file.key.take().is_some()
         {
             (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
+            (self.tell)(Event::Language { file: id, name: None });
         }
     }
 

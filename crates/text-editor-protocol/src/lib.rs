@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub struct Request {
 }
 
 /// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
-/// `Edit`, `Type` and `Resize` get a reply only when they fail.
+/// `Edit`, `Type` and `Resize` get a reply only when they fail, and `Look` never gets one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {
@@ -58,6 +58,9 @@ pub enum Call {
         plugin: String,
         program: String,
     },
+    /// Looks at the open files and their repositories again. The host does this by itself for a
+    /// file that it opens or saves, and after its own work with Git.
+    Look,
     /// Adds the saved file to the next commit.
     Stage {
         file: FileId,
@@ -147,6 +150,22 @@ pub enum Event {
         file: FileId,
         edits: u64,
         faults: Vec<Fault>,
+    },
+    /// How an open file is on the disk.
+    Kept {
+        file: FileId,
+        has_windows_line_ends: bool,
+        is_read_only: bool,
+    },
+    /// The branch of the repository of a file, or the short name of a commit without a branch.
+    Branch {
+        file: FileId,
+        branch: Option<String>,
+    },
+    /// The name of the plugin that takes a file.
+    Language {
+        file: FileId,
+        name: Option<String>,
     },
     /// A plugin wants to run a program on the host for the first time.
     Asks {

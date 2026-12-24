@@ -3,18 +3,21 @@ use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
+use iced::font::Weight;
 use iced::{
     Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color,
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Hue, Key, Kind, ListPane, Pane, Row, Screen, TerminalPane, cells, rest,
+    DocumentationPane, Hue, Key, Kind, ListPane, ModeLine, Pane, Row, Screen, TerminalPane, cells,
+    rest,
 };
 
 use crate::keyboard::keys;
 use crate::motion::{FRAME, Motion};
 
 pub const FONT: Font = Font::with_name("Adwaita Mono");
+const BOLD: Font = Font { weight: Weight::Bold, ..FONT };
 
 const SIZE: f32 = 14.0;
 const LINE: f32 = 20.0;
@@ -203,7 +206,7 @@ impl<'a> Page<'a> {
     fn pane(&self) -> (f32, bool) {
         let terminal = self.screen.terminal.as_ref().map(|pane| (pane.height, pane.is_active));
         let documentation = self.screen.documentation.as_ref();
-        let pane = terminal.or(documentation.map(|pane| (pane.height, pane.is_active)));
+        let pane = terminal.or(documentation.map(|pane| (pane.height, pane.mode.is_active)));
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
     }
 }
@@ -239,13 +242,13 @@ const fn whole(value: f32) -> usize {
     value as usize
 }
 
-fn words(content: String) -> Text<String, Font> {
+fn words(content: String, font: Font) -> Text<String, Font> {
     Text {
         content,
         bounds: Size::new(f32::INFINITY, LINE),
         size: Pixels(SIZE),
         line_height: text::LineHeight::Absolute(Pixels(LINE)),
-        font: FONT,
+        font,
         align_x: text::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Auto,
@@ -269,7 +272,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
     fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
         if state.advance == 0.0 {
-            let ruler = words("0".repeat(100));
+            let ruler = words("0".repeat(100), FONT);
             let ruler = Renderer::Paragraph::with_text(ruler.as_ref());
             state.advance = ruler.min_width() / 100.0;
         }
@@ -394,7 +397,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             self.draw_rows(&mut brush, bar);
             self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
-        self.draw_bar(&mut brush, bar);
+        self.draw_mode(&mut brush, bar, &self.screen.mode);
         self.draw_pane(&mut brush, bar + BAR, hidden);
         self.draw_bottom(&mut brush, motion.list());
     }
@@ -416,9 +419,13 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
     }
 
     fn write(&mut self, content: &str, x: f32, y: f32, color: Color) {
+        self.write_in(FONT, content, x, y, color);
+    }
+
+    fn write_in(&mut self, font: Font, content: &str, x: f32, y: f32, color: Color) {
         let at = Point::new(self.bounds.x + x, self.bounds.y + y);
         let color = color.scale_alpha(self.alpha);
-        self.renderer.fill_text(words(content.to_owned()), at, color, self.bounds);
+        self.renderer.fill_text(words(content.to_owned(), font), at, color, self.bounds);
     }
 
     /// Writes a text that ends at the right edge.
@@ -535,21 +542,26 @@ impl Page<'_> {
         brush.renderer.end_layer();
     }
 
-    fn draw_bar<Renderer>(&self, brush: &mut Brush<'_, Renderer>, y: f32)
+    /// Draws the line below a pane, dimmer without the cursor.
+    fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, y: f32, mode: &ModeLine)
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (screen, grays) = (self.screen, self.grays);
-        brush.fill(0.0, y, brush.bounds.width, BAR, grays.bar);
-        let name = if screen.name.is_empty() { "No file" } else { &screen.name };
-        let state_of_file = if screen.is_modified { "  not saved" } else { "" };
-        brush.write(&format!("{name}{state_of_file}"), EDGE, y + INSET, grays.text);
-        let errors = match screen.faults {
-            0 => String::new(),
-            1 => "1 error   ".into(),
-            count => format!("{count} errors   "),
-        };
-        brush.write_right(&(errors + &screen.place), y + INSET, grays.text);
+        let grays = self.grays;
+        let (bar, text) =
+            if mode.is_active { (grays.bar, grays.text) } else { (grays.line, grays.quiet) };
+        brush.fill(0.0, y, brush.bounds.width, BAR, bar);
+        let parts = [
+            (FONT, mode.signs.clone(), text),
+            (BOLD, mode.name.clone(), text),
+            (FONT, mode.details(), text),
+            (FONT, mode.errors().unwrap_or_default(), grays.error),
+        ];
+        let mut x = EDGE;
+        for (font, part, color) in parts {
+            brush.write_in(font, &part, x, y + INSET, color);
+            x += float(cells(&part) + 2) * brush.advance;
+        }
     }
 
     /// Draws the terminal or the documentation, and its bar. The end of a pane that slides is
@@ -563,16 +575,15 @@ impl Page<'_> {
             return;
         }
         let bar = brush.bounds.height - 2.0 * BAR + hidden;
-        if let Some(DocumentationPane { lines, is_active, .. }) = self.documentation() {
+        if let Some(DocumentationPane { lines, mode, .. }) = self.documentation() {
             for (row, line) in lines.iter().enumerate() {
                 brush.write(line, EDGE, top + float(row) * LINE, grays.text);
             }
-            brush.fill(0.0, bar, brush.bounds.width, BAR, grays.bar);
-            brush.write("Documentation", EDGE, bar + INSET, grays.text);
-            if *is_active {
-                brush.write_right("q closes it", bar + INSET, grays.text);
+            self.draw_mode(brush, bar, mode);
+            if mode.is_active {
+                brush.write_right("q closes it", bar + INSET, grays.quiet);
             }
-        } else if let Some(TerminalPane { grid, height, is_active }) = self.terminal() {
+        } else if let Some(pane @ TerminalPane { grid, height, is_active }) = self.terminal() {
             for (row, runs) in grid.rows.iter().take(*height).enumerate() {
                 let y = top + float(row) * LINE;
                 for run in runs {
@@ -589,8 +600,7 @@ impl Page<'_> {
                 let color = if *is_active { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, LINE, color);
             }
-            brush.fill(0.0, bar, brush.bounds.width, BAR, grays.bar);
-            brush.write("Terminal", EDGE, bar + INSET, grays.text);
+            self.draw_mode(brush, bar, &pane.mode());
         }
     }
 
@@ -655,6 +665,19 @@ pub mod tests {
     use super::*;
     use crate::motion::tests::between;
 
+    fn mode() -> ModeLine {
+        ModeLine {
+            signs: "U:**-".into(),
+            name: "main.rs".into(),
+            part: "Bot".into(),
+            place: Some((10, 9)),
+            branch: Some("main".into()),
+            language: "Rust".into(),
+            errors: 1,
+            is_active: true,
+        }
+    }
+
     fn screen() -> Screen {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
         let row = |line, parts: &[Part]| Row {
@@ -688,10 +711,7 @@ pub mod tests {
         rows[1].cursors = vec![8];
         Screen {
             rows,
-            name: "main.rs".into(),
-            is_modified: true,
-            place: "10:9".into(),
-            faults: 1,
+            mode: mode(),
             bottom: "Command: sa".into(),
             bottom_cursor: Some(11),
             choices: vec![("save".into(), "C-x C-s".into())],
@@ -738,6 +758,7 @@ pub mod tests {
         let terminal = TerminalPane { grid, height: 3, is_active: true };
         Screen {
             terminal: Some(terminal),
+            mode: ModeLine { is_active: false, ..mode() },
             bottom: String::new(),
             bottom_cursor: None,
             choices: Vec::new(),
@@ -747,7 +768,15 @@ pub mod tests {
 
     fn with_documentation() -> Screen {
         let lines = ["fn main()", "", "Starts the program."].map(str::to_owned).to_vec();
-        let documentation = DocumentationPane { lines, height: 3, is_active: true };
+        let help = ModeLine {
+            signs: "U:%%-".into(),
+            name: "*help*".into(),
+            part: "Top".into(),
+            language: "Help".into(),
+            is_active: true,
+            ..ModeLine::default()
+        };
+        let documentation = DocumentationPane { lines, height: 3, mode: help };
         Screen { documentation: Some(documentation), terminal: None, ..with_terminal() }
     }
 
@@ -756,6 +785,7 @@ pub mod tests {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
         let mut screen = with_documentation();
         screen.documentation = None;
+        screen.mode.is_active = true;
         screen.rows[1].parts = vec![part(0, "    ", None), part(4, "values.pu", None)];
         screen.rows[1].faults.clear();
         screen.rows[1].cursors = vec![13];

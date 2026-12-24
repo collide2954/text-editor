@@ -53,9 +53,12 @@ pub fn serve(
             files: Files::default(),
             plugins: Plugins::new(data, tell()),
             terminals: Terminals::new(tell()),
-            git: Git::new(move |reply| {
-                let _ = later.send(FromHost::Reply(reply));
-            }),
+            git: Git::new(
+                move |reply| {
+                    let _ = later.send(FromHost::Reply(reply));
+                },
+                tell(),
+            ),
             sender: sender.clone(),
             greeted: false,
         };
@@ -88,10 +91,30 @@ impl Host {
             let done = result.as_ref().ok().cloned();
             send(Reply { id, result })?;
             if let Some(answer) = done {
+                self.look_after(&call, &answer);
                 self.plugins.follow(call, answer);
             }
         }
         Ok(())
+    }
+
+    /// Looks at a file that was opened or saved.
+    fn look_after(&self, call: &Call, answer: &Answer) {
+        match (call, answer) {
+            (_, Answer::Opened { file, .. }) | (Call::Save { file, .. }, _) => self.look(*file),
+            (Call::Close { file }, _) => self.git.forget(*file),
+            _ => {}
+        }
+    }
+
+    /// Tells how a file is on the disk, and later what Git says about it.
+    fn look(&self, file: FileId) {
+        if let Some(kept) = self.files.kept(file) {
+            let _ = self.sender.send(FromHost::Event(kept));
+        }
+        if let Ok(path) = self.files.path(file) {
+            self.git.look(file, path);
+        }
     }
 
     /// Does what a call asks. Without an answer, the call needs none, or it comes later from
@@ -115,13 +138,17 @@ impl Host {
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
+            Call::Look => {
+                self.files.all().for_each(|file| self.look(file));
+                return Ok(None);
+            }
             Call::Stage { file } => {
-                self.git.start(id, self.files.path(*file)?, Action::Stage);
+                self.git.start(id, *file, self.files.path(*file)?, Action::Stage);
                 return Ok(None);
             }
             Call::Commit { file, message } => {
                 let action = Action::Commit { message: message.clone() };
-                self.git.start(id, self.files.path(*file)?, action);
+                self.git.start(id, *file, self.files.path(*file)?, action);
                 return Ok(None);
             }
             Call::StartTerminal { file, rows, cells } => {
@@ -156,6 +183,7 @@ impl Host {
         };
         Ok(Some(answer))
     }
+
     /// Asks the language server of a file, which answers later.
     fn ask(&self, id: u64, file: FileId, question: Question) -> Result<Option<Answer>, Problem> {
         self.files.path(file)?;

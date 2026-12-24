@@ -87,7 +87,7 @@ fn a_jump_glides_in_its_file_but_not_to_another() {
     let text = "x\n".repeat(99);
     session.answer(Ok(Answer::Opened { file: FileId(1), path: "/b.rs".into(), text }));
     let screen = screen(&mut session);
-    assert_eq!((screen.name.as_str(), screen.moves), ("b.rs", Moves::default()));
+    assert_eq!((screen.mode.name.as_str(), screen.moves), ("b.rs", Moves::default()));
     assert_eq!(press(&mut session, "M-,").moves, Moves::default());
 }
 

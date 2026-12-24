@@ -1,5 +1,7 @@
 use text_editor_protocol::{Grid, TerminalId};
 
+use crate::mode::ModeLine;
+
 /// The part of the window below the file, with a shell in it.
 #[derive(Clone, Debug, Default)]
 pub struct Terminal {
@@ -19,6 +21,19 @@ pub struct TerminalPane {
     /// The number of rows that the pane takes.
     pub height: usize,
     pub is_active: bool,
+}
+
+impl TerminalPane {
+    pub fn mode(&self) -> ModeLine {
+        ModeLine {
+            signs: "U:%*-".into(),
+            name: "*terminal*".into(),
+            part: "Bot".into(),
+            language: "Terminal".into(),
+            is_active: self.is_active,
+            ..ModeLine::default()
+        }
+    }
 }
 
 /// The rows of a terminal in a window with this many rows.

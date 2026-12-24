@@ -14,7 +14,7 @@ use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Te
 
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::completion::{List, Places};
-use crate::documentation::{Documentation, DocumentationPane};
+use crate::documentation::Documentation;
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::moves::{Still, Tracker};
@@ -290,7 +290,7 @@ impl Editor {
         let (height, is_active) = (height(rows), self.in_pane);
         let documentation = self.documentation.as_mut().map(|documentation| {
             documentation.fit(self.size.1, height);
-            DocumentationPane { lines: documentation.shown(height), height, is_active }
+            documentation.pane(height, is_active)
         });
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
@@ -319,7 +319,6 @@ impl Editor {
         let file = self.file();
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
-        let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
@@ -333,10 +332,7 @@ impl Editor {
             above: file.rows(lines.start.saturating_sub(around)..lines.start),
             below: file.rows(lines.end..lines.end + around),
             rows: file.rows(lines),
-            faults: file.faults.iter().filter(|fault| fault.is_error).count(),
-            name: self.name().to_owned(),
-            is_modified: self.is_modified(),
-            place: format!("{}:{}", place.line + 1, place.column + 1),
+            mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
             choices,
@@ -383,6 +379,14 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
+    }
+
+    /// Asks for what another program can have done, when the user comes back to the window.
+    pub fn look(&mut self) -> Vec<Effect> {
+        if self.files.iter().all(|file| file.id().is_none()) {
+            return Vec::new();
+        }
+        vec![self.send(Call::Look, Waiting::Nothing)]
     }
 
     pub fn enter_pane(&mut self) {
@@ -572,6 +576,23 @@ impl Editor {
             Event::Faults { file, edits, faults } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].receive_faults(edits, faults);
+                }
+            }
+            Event::Kept { file, has_windows_line_ends, is_read_only } => {
+                if let Some(index) = self.index(file) {
+                    let file = &mut self.files[index];
+                    file.has_windows_line_ends = has_windows_line_ends;
+                    file.is_read_only = is_read_only;
+                }
+            }
+            Event::Branch { file, branch } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].branch = branch;
+                }
+            }
+            Event::Language { file, name } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].language = name;
                 }
             }
             Event::Asks { plugin, name, program } => {

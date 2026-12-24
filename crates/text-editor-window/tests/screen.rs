@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
-use text_editor_protocol::{Answer, FileId, Reply};
+use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Reply, Request};
 use text_editor_window::{Editor, Effect, Screen};
 
 fn editor(text: &str) -> Editor {
@@ -17,6 +17,10 @@ fn press(editor: &mut Editor, keys: &str) {
     for key in keys.split(' ') {
         editor.press(key.parse().unwrap());
     }
+}
+
+fn mode(editor: &mut Editor) -> String {
+    editor.screen(5, 40).mode.to_string()
 }
 
 fn lines(screen: &Screen) -> Vec<usize> {
@@ -110,11 +114,60 @@ fn a_click_puts_the_cursor_there() {
 fn the_mode_line_names_the_file_its_state_and_the_place() {
     let mut editor = editor("one\ntwo");
     press(&mut editor, "down right");
-    let screen = editor.screen(5, 40);
-    assert_eq!((screen.name.as_str(), screen.is_modified), ("a.rs", false));
-    assert_eq!(screen.place, "2:2");
+    assert_eq!(mode(&mut editor), "U:---  a.rs  All  (2,2)  (Text)");
     press(&mut editor, "x");
-    assert!(editor.screen(5, 40).is_modified);
+    assert_eq!(mode(&mut editor), "U:**-  a.rs  All  (2,3)  (Text)");
+}
+
+#[test]
+fn the_mode_line_tells_the_part_of_the_text() {
+    let mut editor = editor(&"x\n".repeat(99));
+    let mut part = |keys| {
+        press(&mut editor, keys);
+        editor.screen(5, 40).mode.part
+    };
+    assert_eq!([part("left"), part("next next"), part("M->")], ["Top", "2%", "Bot"]);
+}
+
+#[test]
+fn the_mode_line_shows_what_the_host_tells() {
+    let mut editor = editor("one");
+    let file = FileId(0);
+    editor.hear(Event::Branch { file, branch: Some("main".into()) });
+    editor.hear(Event::Language { file, name: Some("Rust".into()) });
+    let kept = |has_windows_line_ends, is_read_only| Event::Kept {
+        file,
+        has_windows_line_ends,
+        is_read_only,
+    };
+    editor.hear(kept(true, false));
+    let fault = |start| Fault { start, end: 3, is_error: start < 2, message: "bad".into() };
+    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(2)] });
+    let shown = "U(DOS)---  a.rs  All  (1,1)  Git:main  (Rust)  1 error";
+    assert_eq!(mode(&mut editor), shown);
+    editor.hear(kept(false, true));
+    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(1)] });
+    assert_eq!(mode(&mut editor), "U:%%-  a.rs  All  (1,1)  Git:main  (Rust)  2 errors");
+    press(&mut editor, "x");
+    assert!(mode(&mut editor).starts_with("U:%*-"));
+}
+
+#[test]
+fn only_the_pane_with_the_cursor_has_a_bright_mode_line() {
+    let mut editor = editor("one");
+    assert!(editor.screen(20, 40).mode.is_active);
+    press(&mut editor, "C-x t");
+    let screen = editor.screen(20, 40);
+    let terminal = screen.terminal.unwrap().mode();
+    assert_eq!(terminal.to_string(), "U:%*-  *terminal*  Bot  (Terminal)");
+    assert!(terminal.is_active && !screen.mode.is_active);
+}
+
+#[test]
+fn the_host_looks_again_when_the_window_gets_the_focus() {
+    assert_eq!(Editor::default().look(), []);
+    let effects = editor("one").look();
+    assert!(matches!(effects.as_slice(), [Effect::Send(Request { call: Call::Look, .. })]));
 }
 
 #[test]

@@ -2,7 +2,7 @@ use text_editor_protocol::{Answer, Call, Problem};
 
 use super::{Editor, Effect, Here, Waiting, explain};
 use crate::command::Command;
-use crate::documentation::{Documentation, DocumentationPane};
+use crate::documentation::Documentation;
 use crate::screen::Pane;
 
 impl Editor {
@@ -69,10 +69,8 @@ impl Editor {
     pub(super) fn close_documentation(&mut self) {
         let height = self.pane_height();
         let documentation = self.documentation.take().filter(|_| self.terminal.is_none());
-        self.leaving = documentation.map(|documentation| {
-            let lines = documentation.shown(height);
-            Pane::Documentation(DocumentationPane { lines, height, is_active: true })
-        });
+        self.leaving = documentation
+            .map(|documentation| Pane::Documentation(documentation.pane(height, true)));
         self.in_pane = false;
         self.file_mut().follows = true;
     }

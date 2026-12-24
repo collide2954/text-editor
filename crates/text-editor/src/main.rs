@@ -100,6 +100,7 @@ enum Message {
     /// The pixels of the screen for each pixel of the window.
     Scale(f32),
     CloseRequested,
+    Focused,
 }
 
 struct App {
@@ -175,6 +176,7 @@ impl App {
             window::open_events().map(Message::Opened),
             event::listen_with(|event, _, _| match event {
                 Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scale(scale)),
+                Event::Window(window::Event::Focused) => Some(Message::Focused),
                 _ => None,
             }),
         ])
@@ -212,6 +214,7 @@ impl App {
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
+            Message::Focused => effects = self.editor.look(),
         }
         let task = self.perform(effects);
         let resting = self.editor.resting();
