@@ -10,9 +10,17 @@ impl Editor {
     /// Takes the plugins that are active from now on, and tells the host. Before the first time, the
     /// editor offers none.
     pub fn set_plugins(&mut self, plugins: Vec<PluginVersion>) -> Vec<Effect> {
+        let find = |plugins: &[PluginVersion], id: &str| {
+            plugins.iter().find(|plugin| plugin.id == id).cloned()
+        };
+        let before = self.plugins.take().unwrap_or_default();
+        // The host asks again about the program of a new version.
         self.asking.retain(|question| match question {
-            Question::Install { id, .. } => plugins.iter().all(|plugin| plugin.id != *id),
-            _ => true,
+            Question::Install { id, .. } => find(&plugins, id).is_none(),
+            Question::Update { release, old, .. } => {
+                find(&plugins, &release.id).is_some_and(|plugin| plugin.version == *old)
+            }
+            Question::Run { plugin, .. } => find(&before, plugin) == find(&plugins, plugin),
         });
         self.plugins = Some(plugins.clone());
         vec![self.send(Call::Plugins { active: plugins }, Waiting::Plugins)]
@@ -138,5 +146,37 @@ impl Editor {
                 Vec::new()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use text_editor_protocol::Event;
+
+    use super::*;
+    use crate::releases::tests::release;
+
+    fn active(version: &str) -> Vec<PluginVersion> {
+        vec![PluginVersion { id: "a".into(), version: version.into(), sha256: [0; 32] }]
+    }
+
+    fn with_questions() -> Editor {
+        let mut editor = Editor::default();
+        editor.set_plugins(active("1.0.0"));
+        let (plugin, name, program) = ("a".into(), "A".into(), "b".into());
+        editor.hear(Event::Asks { plugin, name, program });
+        let releases = vec![(release("a", "1.1.0"), "1.0.0".into())];
+        let (plugins, message) = (active("1.0.0"), String::new());
+        editor.hear_plugins(PluginNews::Newer { plugins, releases, message });
+        editor
+    }
+
+    #[test]
+    fn the_questions_of_an_old_version_go_with_it() {
+        let mut editor = with_questions();
+        editor.set_plugins(active("1.0.0"));
+        assert_eq!(editor.asking.len(), 2);
+        editor.set_plugins(active("1.1.0"));
+        assert!(editor.asking.is_empty());
     }
 }

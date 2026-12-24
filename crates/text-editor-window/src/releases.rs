@@ -273,6 +273,14 @@ pub mod tests {
     use super::*;
     use crate::shelf::tests::plugin;
 
+    /// A release that nobody can download.
+    pub fn release(id: &str, version: &str) -> Release {
+        let asset =
+            Asset { name: String::new(), browser_download_url: String::new(), digest: None };
+        let (id, version) = (id.to_owned(), version.parse().unwrap());
+        Release { id, version, package: asset.clone(), sums: asset }
+    }
+
     /// A server on this computer in the place of GitHub.
     pub struct Server {
         pub address: String,
