@@ -1,0 +1,59 @@
+name: plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: The folder of the plugin in plugins
+        required: true
+  push:
+    tags: ["*-v[0-9]*", "!v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    env:
+      INPUT: ${{ inputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          id="${INPUT:-${GITHUB_REF_NAME%-v*}}"
+          [[ "$id" =~ ^[a-z][a-z0-9-]*$ ]]
+          grep --quiet --fixed-strings --line-regexp "id = \"$id\"" "plugins/$id/plugin.toml"
+          echo "ID=$id" >> "$GITHUB_ENV"
+      - if: github.event_name == 'push'
+        run: |
+          version="${GITHUB_REF_NAME#"$ID-v"}"
+          grep --quiet --fixed-strings --line-regexp "version = \"$version\"" "plugins/$ID/plugin.toml"
+      - run: cargo test --locked --package text-editor-plugin --package text-editor-host --package xtask
+      - run: |
+          cargo xtask plugin pack "$ID" out
+          cat out/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin
+          path: out
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin
+          path: out
+      - run: |
+          kind=()
+          if [[ "${GITHUB_REF_NAME##*-v}" == *-* ]]; then kind=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false "${kind[@]}" \
+            --notes "The commands install-plugin and update-plugins of the editor get this plugin." out/*
