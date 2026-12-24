@@ -21,3 +21,4 @@ text-editor-window.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true
+proptest.workspace = true

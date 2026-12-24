@@ -3,6 +3,7 @@
 
 mod alarm;
 mod keyboard;
+mod motion;
 mod options;
 mod page;
 #[cfg(test)]

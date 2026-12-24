@@ -3662,6 +3662,7 @@ dependencies = [
  "iced",
  "iced_test",
  "iced_wgpu",
+ "proptest",
  "text-editor-window",
 ]
 
