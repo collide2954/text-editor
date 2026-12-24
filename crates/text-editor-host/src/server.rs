@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use text_editor_protocol::{Answer, Event, Fault, FileId, Problem, Spot};
+use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
 use text_editor_text::{Change, Text};
 
 use crate::files::{self, system};
@@ -45,6 +45,7 @@ pub enum Job {
 pub enum Question {
     Define(usize),
     Describe(usize),
+    Rename(usize, String),
     Format,
 }
 
@@ -56,7 +57,7 @@ impl Question {
 
     /// Whether the answer has positions in other files too.
     const fn is_wide(&self) -> bool {
-        matches!(self, Self::Define(_))
+        matches!(self, Self::Define(_) | Self::Rename(..))
     }
 }
 
@@ -231,6 +232,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             "rootUri": root,
             "workspaceFolders": [{ "uri": root, "name": "project" }],
             "capabilities": {
+                // With these, a rename that needs more than edits is known and can be refused.
+                "workspace": { "workspaceEdit": {
+                    "documentChanges": true,
+                    "resourceOperations": ["create", "rename", "delete"],
+                } },
                 "general": { "positionEncodings": ["utf-32", "utf-16"] },
                 "textDocument": {
                     "synchronization": { "didSave": true },
@@ -322,6 +328,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let (method, parameters) = match &question {
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
+            Question::Rename(position, name) => {
+                let mut parameters = at(position);
+                parameters["newName"] = name.as_str().into();
+                ("rename", parameters)
+            }
             Question::Format => {
                 let options = json!({ "tabSize": 4, "insertSpaces": true });
                 ("formatting", json!({ "textDocument": document, "options": options }))
@@ -382,6 +393,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let (title, text) = description::describe(&result["contents"], &name);
                 Ok(Answer::Description { title, text })
             }
+            Question::Rename(..) => self.changes(result),
             Question::Format => self.unit.change(&text, result).map(Answer::Change),
         }
     }
@@ -404,6 +416,33 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             }
         }
         Ok(Answer::Spots(spots))
+    }
+
+    /// Servers write a list of files with edits, or an older map from files to edits.
+    fn changes(&self, result: &Value) -> Result<Answer, Problem> {
+        let mut files = Vec::new();
+        for change in result["documentChanges"].as_array().into_iter().flatten() {
+            if change["kind"].is_string() {
+                let reason = "This name belongs to a file, which the editor cannot rename yet";
+                return Err(Problem::System(reason.into()));
+            }
+            files.push((change["textDocument"]["uri"].as_str(), &change["edits"]));
+        }
+        if result["documentChanges"].is_null() {
+            let changes = result["changes"].as_object().into_iter().flatten();
+            files.extend(changes.map(|(uri, edits)| (Some(uri.as_str()), edits)));
+        }
+        let mut all = BTreeMap::<_, Vec<_>>::new();
+        for (uri, edits) in files {
+            let path = uri.and_then(address::file).ok_or(Problem::BadChange)?;
+            let (path, text) = self.text_of(&path)?;
+            all.entry(path).or_default().extend(self.unit.edits(&text, edits)?);
+        }
+        let changes = all.into_iter().map(|(path, edits)| {
+            let change = Change::new(edits).map_err(|_| Problem::BadChange)?;
+            Ok(FileChange { path, change })
+        });
+        changes.collect::<Result<_, _>>().map(Answer::Changes)
     }
 
     /// The path of a file as the window knows it, and its text there or on the disk.
@@ -504,6 +543,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
     match result {
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
+        Ok(Answer::Changes(changes)) => changes.is_empty(),
         Err(problem) => *problem == Problem::Outdated,
         Ok(_) => false,
     }
@@ -704,6 +744,79 @@ mod tests {
         let here = Spot { path: "/work/a b.rs".into(), position: 2 };
         let expected = [vec![there.clone()], vec![here, there], Vec::new()];
         assert_eq!(results, expected.map(|spots| Ok(Answer::Spots(spots))));
+    }
+
+    #[test]
+    fn a_rename_can_have_two_shapes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(folder.path()).unwrap().join("b.rs");
+        std::fs::write(&path, "\nab").unwrap();
+        let edits = |line, character| {
+            let start = json!({ "line": line, "character": character });
+            let end = json!({ "line": line, "character": character + 2 });
+            json!([{ "range": { "start": start, "end": end }, "newText": "x" }])
+        };
+        let (here, there) = ("file:///work/a%20b.rs", uri(&path));
+        let list = json!([
+            { "textDocument": { "uri": there, "version": null }, "edits": edits(1, 0) },
+            { "textDocument": { "uri": here, "version": 0 }, "edits": edits(0, 5) },
+            { "textDocument": { "uri": here, "version": 0 }, "edits": edits(0, 2) },
+        ]);
+        let mut map = json!({});
+        map[here] = json!([edits(0, 2)[0], edits(0, 5)[0]]);
+        map[there] = edits(1, 0);
+        let rename = || Question::Rename(1, "x".into());
+        let (messages, results) = consult("🦀ab ab", |ask| {
+            vec![
+                ask(rename()),
+                answer(1, json!({ "documentChanges": list })),
+                ask(rename()),
+                answer(2, json!({ "changes": map })),
+                ask(rename()),
+                answer(3, Value::Null),
+            ]
+        });
+        assert_eq!(messages[0]["method"], "textDocument/rename");
+        assert_eq!(messages[0]["params"]["newName"], "x");
+        let change = |path: &str, ranges: &[usize]| {
+            let edits = ranges.iter().map(|&start| Edit::new(start..start + 2, "x"));
+            FileChange { path: path.into(), change: Change::new(edits.collect()).unwrap() }
+        };
+        let mut changes =
+            vec![change("/work/a b.rs", &[1, 4]), change(path.to_str().unwrap(), &[1])];
+        changes.sort_by(|one, other| one.path.cmp(&other.path));
+        let changes = Ok(Answer::Changes(changes));
+        assert_eq!(results, [changes.clone(), changes, Ok(Answer::Changes(Vec::new()))]);
+    }
+
+    #[test]
+    fn a_rename_that_moves_a_file_is_refused_as_a_whole() {
+        let range =
+            json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let edit = json!({ "textDocument": { "uri": "file:///work/a%20b.rs" },
+            "edits": [{ "range": range, "newText": "b" }] });
+        let file = json!({ "kind": "rename", "oldUri": "file:///work/a.rs", "newUri": "file:///work/b.rs" });
+        let (_, results) = consult("a", |ask| {
+            let result = json!({ "documentChanges": [edit, file] });
+            vec![ask(Question::Rename(0, "b".into())), answer(1, result)]
+        });
+        assert!(matches!(&results[..], [Err(Problem::System(_))]), "{results:?}");
+    }
+
+    #[test]
+    fn an_edit_of_another_file_makes_a_rename_void() {
+        let other = FileId(4);
+        let (_, results) = consult("a", |ask| {
+            vec![
+                Job::Open(other, "/work/b.rs".into(), Text::from("a")),
+                ask(Question::Rename(0, "b".into())),
+                ask(Question::Format),
+                Job::Edit(other, Change::default()),
+                answer(1, json!({})),
+                answer(2, Value::Null),
+            ]
+        });
+        assert_eq!(results, [Err(Problem::Outdated), Ok(Answer::Change(Change::default()))]);
     }
 
     #[test]

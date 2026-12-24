@@ -135,8 +135,11 @@ impl Host {
             Call::Describe { file, position } => {
                 return self.ask(id, *file, Question::Describe(*position));
             }
+            Call::Rename { file, position, name } => {
+                return self.ask(id, *file, Question::Rename(*position, name.clone()));
+            }
             Call::Format { file } => return self.ask(id, *file, Question::Format),
-            Call::Complete { .. } | Call::Import { .. } | Call::Rename { .. } => {
+            Call::Complete { .. } | Call::Import { .. } => {
                 return Err(Problem::NoServer);
             }
             Call::Resize { terminal, rows, cells } => {

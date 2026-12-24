@@ -192,3 +192,38 @@ fn a_file_gets_its_usual_form_unless_it_has_an_error() {
     session.send(Call::Edit { file: MAIN, change });
     session.ask_until(&format, is_same);
 }
+
+#[test]
+fn a_rename_changes_each_file_that_has_the_name() {
+    let text = "mod other;\n\nfn main() {\n    let é = other::act();\n    drop(é);\n}\n";
+    let other = "// é 🦀\r\npub fn act() -> u8 {\r\n    1\r\n}\r\n";
+    let files = [("src/main.rs", text), ("src/other.rs", other)];
+    let Some(mut session) = Session::open(&files) else { return };
+    session.allow();
+    let rename = |part, name: &str| Call::Rename {
+        file: MAIN,
+        position: after(text, part),
+        name: name.into(),
+    };
+    let is_whole =
+        |answer: &Answer| matches!(answer, Answer::Changes(changes) if changes.len() == 2);
+    let Answer::Changes(changes) = session.ask_until(&rename("other::a", "größe"), is_whole)
+    else {
+        panic!("no changes")
+    };
+    let other = other.replace("\r\n", "\n");
+    for (change, (name, text)) in
+        changes.iter().zip([("src/main.rs", text), ("src/other.rs", &other)])
+    {
+        assert_eq!(change.path, session.path(name));
+        let mut new = Text::from(text);
+        change.change.apply(&mut new).unwrap();
+        assert_eq!(new.to_string(), text.replace("act", "größe"));
+    }
+    let refused = session.ask(rename("other::a", "1 2"));
+    assert!(matches!(refused, Err(Problem::System(_))), "{refused:?}");
+    let Err(Problem::System(reason)) = session.ask(rename("mod o", "new")) else {
+        panic!("a file was renamed")
+    };
+    assert!(reason.contains("belongs to a file"), "{reason}");
+}
