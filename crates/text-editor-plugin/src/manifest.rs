@@ -80,6 +80,9 @@ impl Manifest {
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
         }
+        if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
+            return Err("its grammar has a name that is not a word".into());
+        }
         if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
             return Err("its program is not a short name without a folder".into());
         }
@@ -95,6 +98,13 @@ pub fn is_id(text: &str) -> bool {
     text.len() <= LONGEST_NAME
         && text.starts_with(|first: char| first.is_ascii_lowercase())
         && text.split('-').all(is_part)
+}
+
+/// Whether a grammar can have this name, which is a part of a name in its code.
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= LONGEST_NAME
+        && text.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 /// Whether a text names a program that the system finds by itself. A path could lead into the
@@ -153,5 +163,16 @@ mod tests {
             let error = Manifest::read(&text).unwrap_err();
             assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
+    }
+
+    #[test]
+    fn a_grammar_has_a_word_as_its_name() {
+        for name in ["", "a\\u0000", "a b", "a-b", "é", &"a".repeat(65)] {
+            let grammar = format!("[grammar]\nname = \"{name}\"");
+            let text = RUST.replace("[grammar]\nname = \"rust\"", &grammar);
+            let error = Manifest::read(&text).unwrap_err();
+            assert_eq!(error, "its grammar has a name that is not a word", "{name}");
+        }
+        assert!(Manifest::read(&RUST.replace("name = \"rust\"", "name = \"c_sharp2\"")).is_ok());
     }
 }
