@@ -352,14 +352,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let document = json!({ "uri": file.uri, "version": edits + 1 });
                 let parameters = json!({ "textDocument": document, "contentChanges": changes });
                 self.notify("textDocument/didChange", parameters)?;
-                self.drop_questions(|waiting| waiting.needs(id))
+                self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
             }
             Job::Save(id) => self.name("textDocument/didSave", id),
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
                 self.files.remove(&id);
                 self.lists.remove(&id);
-                self.drop_questions(|waiting| waiting.needs(id))
+                self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
             }
             Job::Ask(id, question, later) => self.ask(id, question, later),
             Job::Heard(_) | Job::Stop => Ok(()),
@@ -376,6 +376,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
+            // A part of a rename breaks the program, and the user cannot see that files are missing.
+            Question::Rename(..) if self.is_busy => return Ok(()),
             Question::Rename(position, name) => {
                 let mut parameters = at(position);
                 parameters["newName"] = name.as_str().into();
@@ -432,15 +434,19 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     /// Drops the questions that have waited too long.
     fn give_up(&mut self) -> io::Result<()> {
         let now = Instant::now();
-        self.drop_questions(|waiting| waiting.until <= now)
+        self.drop_questions(&Problem::Outdated, |waiting| waiting.until <= now)
     }
 
     /// Answers some questions without the server. After an edit nobody knows whether the server
     /// means the text before it or after it.
-    fn drop_questions(&mut self, which: impl Fn(&Waiting) -> bool) -> io::Result<()> {
+    fn drop_questions(
+        &mut self,
+        problem: &Problem,
+        which: impl Fn(&Waiting) -> bool,
+    ) -> io::Result<()> {
         let dropped = self.waiting.extract_if(.., |_, waiting| which(waiting));
         for (id, waiting) in dropped.collect::<Vec<_>>() {
-            waiting.later.answer(Err(Problem::Outdated));
+            waiting.later.answer(Err(problem.clone()));
             self.notify("$/cancelRequest", json!({ "id": id }))?;
         }
         Ok(())
@@ -575,6 +581,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             (Some("textDocument/publishDiagnostics"), _) => self.faults(parameters),
             (Some("experimental/serverStatus"), _) => {
                 self.is_busy = parameters["quiescent"] == false;
+                if self.is_busy {
+                    let is_rename =
+                        |waiting: &Waiting| matches!(waiting.question, Question::Rename(..));
+                    return self.drop_questions(&Problem::NoServer, is_rename);
+                }
             }
             (Some("window/showMessage"), _) if parameters["type"] == 1 => {
                 let text = parameters["message"].as_str().unwrap_or_default();
@@ -1090,12 +1101,36 @@ mod tests {
         assert_eq!(refuse(-32603), [Err(Problem::System("no".into()))]);
     }
 
+    fn status(quiescent: bool) -> Job {
+        let parameters = json!({ "health": "ok", "quiescent": quiescent });
+        Job::Heard(Ok(json!({ "method": "experimental/serverStatus", "params": parameters })))
+    }
+
+    #[test]
+    fn a_rename_waits_until_the_server_knows_the_whole_project() {
+        let start = json!({ "line": 0, "character": 0 });
+        let edit = json!({ "range": { "start": start, "end": start }, "newText": "b" });
+        let part = json!({ "changes": { "file:///work/a%20b.rs": [edit] } });
+        let rename = || Question::Rename(0, "b".into());
+        let (messages, results) = consult("a", |ask| {
+            vec![
+                ask(rename()),
+                status(false),
+                ask(rename()),
+                status(true),
+                answer(1, part.clone()),
+                ask(rename()),
+                answer(2, part),
+            ]
+        });
+        assert_eq!(results[..2], [const { Err(Problem::NoServer) }; 2]);
+        assert!(matches!(&results[2..], [Ok(Answer::Changes(changes))] if changes.len() == 1));
+        let expected = ["textDocument/rename", "$/cancelRequest", "textDocument/rename"];
+        assert_eq!(methods(&messages), expected);
+    }
+
     #[test]
     fn a_server_that_reads_the_project_is_not_ready() {
-        let status = |quiescent| {
-            let parameters = json!({ "health": "ok", "quiescent": quiescent });
-            Job::Heard(Ok(json!({ "method": "experimental/serverStatus", "params": parameters })))
-        };
         let describe = || Question::Describe(0);
         let (_, results) = consult("a", |ask| {
             vec![

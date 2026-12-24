@@ -213,12 +213,12 @@ fn a_rename_changes_each_file_that_has_the_name() {
         position: after(text, part),
         name: name.into(),
     };
-    let is_whole =
-        |answer: &Answer| matches!(answer, Answer::Changes(changes) if changes.len() == 2);
-    let Answer::Changes(changes) = session.ask_until(&rename("other::a", "größe"), is_whole)
+    // The first answer is whole, also while the server still reads the project.
+    let Answer::Changes(changes) = session.ask_until(&rename("other::a", "größe"), |_| true)
     else {
         panic!("no changes")
     };
+    assert_eq!(changes.len(), 2);
     let other = other.replace("\r\n", "\n");
     for (change, (name, text)) in
         changes.iter().zip([("src/main.rs", text), ("src/other.rs", &other)])
