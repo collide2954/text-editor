@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request, Spot};
+use text_editor_protocol::{Answer, Call, Entry, FileId, Problem, Reply, Request, Spot};
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
 
@@ -108,6 +108,14 @@ fn after(text: &str, part: &str) -> usize {
 
 fn is_titled(answer: &Answer, line: &str) -> bool {
     matches!(answer, Answer::Description { title, .. } if title == line)
+}
+
+/// The entry with a name in front, with the number of its list and its place there.
+fn entry(answer: &Answer, name: &str, detail: &str) -> Option<(u64, usize, Entry)> {
+    let Answer::Entries { list, entries } = answer else { return None };
+    let fits = |entry: &Entry| entry.label.starts_with(name) && entry.detail.contains(detail);
+    let index = entries.iter().position(fits)?;
+    Some((*list, index, entries[index].clone()))
 }
 
 #[test]
@@ -226,4 +234,20 @@ fn a_rename_changes_each_file_that_has_the_name() {
         panic!("a file was renamed")
     };
     assert!(reason.contains("belongs to a file"), "{reason}");
+}
+
+#[test]
+fn a_method_is_completed_with_its_places() {
+    let text = "// é 🦀\nfn main() {\n    let mut é = vec![1];\n    é.ins\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let position = after(text, "é.ins");
+    let complete = Call::Complete { file: MAIN, position };
+    let has_entry = |answer: &Answer| entry(answer, "insert", "").is_some();
+    let answer = session.ask_until(&complete, has_entry);
+    let (_, _, entry) = entry(&answer, "insert", "").unwrap();
+    assert_eq!((entry.filter.as_str(), entry.range), ("insert", position - 3..position));
+    assert_eq!(entry.text, "insert(index, element);");
+    assert_eq!(entry.stops, [7..12, 14..21, 23..23]);
+    assert!(entry.detail.contains("fn(&mut self, usize, T)"), "{answer:?}");
 }

@@ -1,8 +1,10 @@
 //! A client of a language server.
 
 mod address;
+mod completion;
 mod description;
 mod place;
+mod snippet;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
@@ -43,6 +45,7 @@ pub enum Job {
 /// What a user wants to know, at a position of a file.
 #[derive(Debug)]
 pub enum Question {
+    Complete(usize),
     Define(usize),
     Describe(usize),
     Rename(usize, String),
@@ -241,6 +244,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 "textDocument": {
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": { "versionSupport": true },
+                    "completion": { "completionItem": {
+                        "snippetSupport": true,
+                        "insertReplaceSupport": true,
+                        "labelDetailsSupport": true,
+                        "preselectSupport": true,
+                    } },
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                 },
@@ -326,6 +335,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let document = json!({ "uri": file.uri });
         let at = |position: &usize| json!({ "textDocument": document, "position": self.unit.write(&text, *position) });
         let (method, parameters) = match &question {
+            Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
             Question::Rename(position, name) => {
@@ -372,9 +382,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             self.is_ready = true;
             return self.notify("initialized", json!({}));
         }
-        let Some(waiting) = id.and_then(|id| self.waiting.remove(&id)) else { return Ok(()) };
+        let waiting = id.and_then(|id| Some((id, self.waiting.remove(&id)?)));
+        let Some((id, waiting)) = waiting else { return Ok(()) };
         let result = match &message["error"] {
-            Value::Null => self.read(&waiting, &message["result"]),
+            Value::Null => self.read(id, &waiting, &message["result"]),
             error => Err(problem(error)),
         };
         let result =
@@ -384,9 +395,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     /// Turns what the server found into the answer for the window.
-    fn read(&self, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
+    fn read(&self, id: u64, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
         let (_, text) = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?.newest();
         match &waiting.question {
+            Question::Complete(position) => {
+                let entries = completion::entries(result, &text, *position, self.unit);
+                let entries = entries.into_iter().map(|(entry, _)| entry).collect();
+                Ok(Answer::Entries { list: id, entries })
+            }
             Question::Define(_) => self.spots(result),
             Question::Describe(position) => {
                 let name = text.slice(place::name(&text, *position));
@@ -541,6 +557,7 @@ fn problem(error: &Value) -> Problem {
 
 fn has_nothing(result: &Result<Answer, Problem>) -> bool {
     match result {
+        Ok(Answer::Entries { entries, .. }) => entries.is_empty(),
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
