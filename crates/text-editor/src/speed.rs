@@ -21,6 +21,8 @@ use timed::{Kind, Timed, clock};
 
 /// The limit at the 99th percentile, in milliseconds.
 const LIMIT: f64 = 8.0;
+/// The first key ends a glide, but it can come while a frame is drawn, and then it waits for two.
+const LIMIT_IN_GLIDE: f64 = 16.0;
 /// WSL can take a while to start.
 const SECONDS_TO_OPEN: u64 = 60;
 const KEYS: u64 = 300;
@@ -76,15 +78,11 @@ pub fn run(options: Options, data: PathBuf) -> ExitCode {
     };
     let scroll = line("scroll", Kind::Scroll, SCROLLS);
     let keys = [
-        line("key", Kind::Key, KEYS),
-        line("key in a list", Kind::KeyInList, KEYS_IN_LIST),
-        line("key in a glide", Kind::KeyInGlide, KEYS_IN_GLIDE),
+        line("key", Kind::Key, KEYS) <= LIMIT,
+        line("key in a list", Kind::KeyInList, KEYS_IN_LIST) <= LIMIT,
+        line("key in a glide", Kind::KeyInGlide, KEYS_IN_GLIDE) <= LIMIT_IN_GLIDE,
     ];
-    if scroll.is_finite() && keys.iter().all(|most| *most <= LIMIT) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    if scroll.is_finite() && keys == [true; 3] { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// Makes up names for the letters before the cursor. Each letter of [`NAME`] leaves fewer of them.

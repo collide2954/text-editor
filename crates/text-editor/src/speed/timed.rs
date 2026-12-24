@@ -1,7 +1,7 @@
 //! The renderer of iced with a clock around it.
 //!
 //! Each method hands its work to iced. [`Screen::present`] also waits until the graphics card is done
-//! with the frame and notes the time.
+//! with a frame that shows a key or a scroll, and notes the time.
 
 use std::borrow::Cow;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -152,7 +152,9 @@ impl Compositor for Screen {
         on_pre_present: impl FnOnce(),
     ) -> Result<(), SurfaceError> {
         self.0.present(&mut renderer.0, surface, viewport, background_color, on_pre_present)?;
-        if let Some(card) = CARD.get() {
+        // The window itself never waits for the card, so a frame that shows no key does not either.
+        let is_awaited = !clock().waiting.is_empty();
+        if let Some(card) = CARD.get().filter(|_| is_awaited) {
             let _ = card.poll(wgpu::PollType::wait_indefinitely());
         }
         let clock = &mut *clock();
