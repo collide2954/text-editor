@@ -19,6 +19,9 @@ iced.workspace = true
 iced_wgpu = { workspace = true, optional = true }
 text-editor-window.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["UI_ViewManagement"] }
+
 [dev-dependencies]
 iced_test.workspace = true
 proptest.workspace = true

@@ -3664,6 +3664,7 @@ dependencies = [
  "iced_wgpu",
  "proptest",
  "text-editor-window",
+ "windows 0.62.2",
 ]
 
 [[package]]

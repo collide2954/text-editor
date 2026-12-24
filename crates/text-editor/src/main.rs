@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
+mod animations;
 mod keyboard;
 mod motion;
 mod options;
@@ -77,6 +78,8 @@ enum Message {
     Rested(Here),
     Pasted(Option<String>),
     Mode(Mode),
+    /// Whether the system setting allows animations.
+    Animations(bool),
     CloseRequested,
 }
 
@@ -101,6 +104,10 @@ impl App {
             },
         );
         let (sender, alarms) = unbounded();
+        let animations = sender.clone();
+        animations::watch(move |is_on| {
+            let _ = animations.unbounded_send(Message::Animations(is_on));
+        });
         let mut app = Self {
             editor: Editor::default(),
             connection,
@@ -161,6 +168,7 @@ impl App {
             Message::Mode(mode) => {
                 self.grays = if mode == Mode::Light { LIGHT } else { DARK };
             }
+            Message::Animations(is_on) => self.editor.set_motion(is_on),
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
         }
         let task = self.perform(effects);
