@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use serde_json::{Value, json};
-use text_editor_text::{Place, Text};
+use text_editor_protocol::Problem;
+use text_editor_text::{Change, Edit, Place, Text};
 
 /// What a server counts in a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,20 @@ impl Unit {
     pub fn range(self, text: &Text, value: &Value) -> Option<Range<usize>> {
         Some(self.read(text, &value["start"])?..self.read(text, &value["end"])?)
     }
+
+    /// The edits of a list, which is missing when there are none.
+    pub fn edits(self, text: &Text, list: &Value) -> Result<Vec<Edit>, Problem> {
+        let edit = |edit: &Value| {
+            let range = self.range(text, &edit["range"])?;
+            Some(Edit::new(range, edit["newText"].as_str()?.replace("\r\n", "\n")))
+        };
+        let edits = list.as_array().into_iter().flatten().map(edit);
+        edits.collect::<Option<_>>().ok_or(Problem::BadChange)
+    }
+
+    pub fn change(self, text: &Text, list: &Value) -> Result<Change, Problem> {
+        Change::new(self.edits(text, list)?).map_err(|_| Problem::BadChange)
+    }
 }
 
 /// The name around a position.
@@ -49,6 +64,26 @@ pub fn name(text: &Text, position: usize) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_of_a_server_become_one_change() {
+        let place = |line, character| json!({ "line": line, "character": character });
+        let edit =
+            |start, end, text| json!({ "range": { "start": start, "end": end }, "newText": text });
+        let mut text = Text::from("🦀ab\nc");
+        let edits = json!([
+            edit(place(1, 0), place(9, 0), "x\r\n"),
+            edit(place(0, 2), place(0, 2), "1"),
+            edit(place(0, 2), place(0, 2), "2"),
+        ]);
+        Unit::Utf16.change(&text, &edits).unwrap().apply(&mut text).unwrap();
+        assert_eq!(text.to_string(), "🦀12ab\nx\n");
+        let nothing = Unit::Utf16.change(&text, &Value::Null);
+        assert_eq!(nothing, Ok(Change::default()));
+        let twice = json!([edit(place(0, 0), place(0, 3), ""), edit(place(0, 2), place(0, 4), "")]);
+        assert_eq!(Unit::Utf16.change(&text, &twice), Err(Problem::BadChange));
+        assert_eq!(Unit::Utf16.change(&text, &json!([{}])), Err(Problem::BadChange));
+    }
 
     #[test]
     fn a_name_is_around_its_position() {

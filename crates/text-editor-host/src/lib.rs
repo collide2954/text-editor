@@ -135,10 +135,10 @@ impl Host {
             Call::Describe { file, position } => {
                 return self.ask(id, *file, Question::Describe(*position));
             }
-            Call::Complete { .. }
-            | Call::Import { .. }
-            | Call::Rename { .. }
-            | Call::Format { .. } => return Err(Problem::NoServer),
+            Call::Format { file } => return self.ask(id, *file, Question::Format),
+            Call::Complete { .. } | Call::Import { .. } | Call::Rename { .. } => {
+                return Err(Problem::NoServer);
+            }
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

@@ -23,8 +23,6 @@ use place::Unit;
 
 /// How many older texts stay, for faults that belong to one of them.
 const OLD_TEXTS: usize = 100;
-/// How long a server can think about a question.
-const LIMIT: Duration = Duration::from_secs(30);
 const NOT_KNOWN: i32 = -32601;
 /// The codes of a server that dropped a question, since the text changed or it had other work.
 const DROPPED: [i32; 3] = [-32800, -32801, -32802];
@@ -47,9 +45,15 @@ pub enum Job {
 pub enum Question {
     Define(usize),
     Describe(usize),
+    Format,
 }
 
 impl Question {
+    /// How long the server can think about it. A file that is saved waits for its form.
+    const fn limit(&self) -> Duration {
+        Duration::from_secs(if matches!(self, Self::Format) { 2 } else { 30 })
+    }
+
     /// Whether the answer has positions in other files too.
     const fn is_wide(&self) -> bool {
         matches!(self, Self::Define(_))
@@ -318,9 +322,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let (method, parameters) = match &question {
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
+            Question::Format => {
+                let options = json!({ "tabSize": 4, "insertSpaces": true });
+                ("formatting", json!({ "textDocument": document, "options": options }))
+            }
         };
         self.last += 1;
-        let until = later.asked + LIMIT;
+        let until = later.asked + question.limit();
         self.waiting.insert(self.last, Waiting { file: id, question, later, until });
         let method = format!("textDocument/{method}");
         self.write(json!({ "id": self.last, "method": method, "params": parameters }))
@@ -374,6 +382,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let (title, text) = description::describe(&result["contents"], &name);
                 Ok(Answer::Description { title, text })
             }
+            Question::Format => self.unit.change(&text, result).map(Answer::Change),
         }
     }
 
@@ -733,10 +742,35 @@ mod tests {
     fn a_server_that_thinks_too_long_is_not_waited_for() {
         let (sender, replies) = channel();
         let mut later = Later::new(7, sender);
-        later.asked -= Duration::from_secs(60);
-        talk(vec![ready(), open("a"), Job::Ask(ID, Question::Describe(0), later), Job::Save(ID)]);
+        later.asked -= Duration::from_secs(2);
+        talk(vec![ready(), open("a"), Job::Ask(ID, Question::Format, later), Job::Save(ID)]);
         let result = Err(Problem::Outdated);
         assert_eq!(replies.iter().collect::<Vec<_>>(), [FromHost::Reply(Reply { id: 7, result })]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_takes_nothing_holds_up_no_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("server");
+        let greeting = r#"Content-Length: 20\r\n\r\n{"id":0,"result":{}}"#;
+        let script = format!("#!/bin/sh\nprintf '{greeting}'\nexec sleep 60\n");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (sender, replies) = channel();
+        let program = program.to_str().unwrap().to_owned();
+        let server = Server::start(program, "rust".into(), folder.path().into(), |_| {});
+        server.send(Job::Open(ID, "/work/a.rs".into(), Text::from("a\n".repeat(1 << 20).as_str())));
+        let is_ready = |result: &Result<_, _>| *result != Err(Problem::NoServer);
+        let result = std::iter::from_fn(|| {
+            server.send(Job::Ask(ID, Question::Format, Later::new(7, sender.clone())));
+            let reply = replies.recv_timeout(Duration::from_secs(20)).unwrap();
+            let FromHost::Reply(Reply { result, .. }) = reply else { panic!("an event") };
+            thread::sleep(Duration::from_millis(10));
+            Some(result)
+        });
+        assert_eq!(result.take(1000).find(is_ready), Some(Err(Problem::Outdated)));
     }
 
     #[test]

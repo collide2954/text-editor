@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request, Spot};
-use text_editor_text::{Change, Edit};
+use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
 
 /// Long enough for a server that reads the standard library for the first time.
@@ -171,4 +171,24 @@ fn a_definition_can_be_in_an_open_file_on_the_disk_or_in_the_standard_library() 
 
     let here = Spot { path: session.path("src/main.rs"), position: after(text, "let ") };
     assert_eq!(session.ask(define("\n    é")), Ok(Answer::Spots(vec![here])));
+}
+
+#[test]
+fn a_file_gets_its_usual_form_unless_it_has_an_error() {
+    let text = "// é 🦀\nfn main( ) { let é=1 ;\n\n\n\n drop( é ) }";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let is_change =
+        |answer: &Answer| matches!(answer, Answer::Change(change) if !change.is_empty());
+    let format = Call::Format { file: MAIN };
+    let Answer::Change(change) = session.ask_until(&format, is_change) else { panic!("no change") };
+    let mut text = Text::from(text);
+    change.apply(&mut text).unwrap();
+    assert_eq!(text.to_string(), "// é 🦀\nfn main() {\n    let é = 1;\n\n    drop(é)\n}\n");
+    session.send(Call::Edit { file: MAIN, change });
+    let is_same = |answer: &Answer| *answer == Answer::Change(Change::default());
+    session.ask_until(&format, is_same);
+    let change = Change::new(vec![Edit::new(0..0, "fn (\n")]).unwrap();
+    session.send(Call::Edit { file: MAIN, change });
+    session.ask_until(&format, is_same);
 }
