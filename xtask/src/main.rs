@@ -9,7 +9,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "cargo xtask grammars check
 cargo xtask grammars fetch
-cargo xtask plugin pack ID FOLDER";
+cargo xtask plugin pack ID FOLDER
+cargo xtask plugin fits MANIFEST";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -20,6 +21,7 @@ fn main() -> ExitCode {
         ["grammars", "check"] => grammar::check_all(&plugins).map(matching),
         ["grammars", "fetch"] => grammar::fetch_all(&plugins).map(matching),
         ["plugin", "pack", id, folder] => plugin::pack(&plugins, id, Path::new(folder)),
+        ["plugin", "fits", manifest] => plugin::fits(Path::new(manifest)),
         _ => Err(USAGE.into()),
     };
     match result {

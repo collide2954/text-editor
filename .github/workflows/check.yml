@@ -35,11 +35,24 @@ jobs:
           gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' > tags
           for folder in plugins/*/; do
             id="$(basename "$folder")"
-            tag="$(grep --extended-regexp "^$id-v[0-9]" tags | sort --version-sort | tail --lines 1)"
-            if [ -n "$tag" ]; then
-              gh release download "$tag" --pattern '*.tar.gz' --dir packages
-            else
+            own="$(grep --extended-regexp "^$id-v[0-9]" tags | sort --version-sort --reverse || true)"
+            if [ -z "$own" ]; then
               echo "$id has no release yet"
+              continue
+            fi
+            # The editor takes the newest version that fits, too.
+            found=
+            for tag in $own; do
+              gh release download "$tag" --pattern plugin.toml --dir "heads/$tag"
+              if cargo xtask plugin fits "heads/$tag/plugin.toml"; then
+                gh release download "$tag" --pattern '*.tar.gz' --dir packages
+                found=1
+                break
+              fi
+            done
+            if [ -z "$found" ]; then
+              echo "No release of $id fits this editor"
+              exit 1
             fi
           done
           if [ -n "$(ls packages)" ]; then

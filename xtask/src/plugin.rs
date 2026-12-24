@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use text_editor_plugin::{file_name, hex, pack_folder, sha256};
+use text_editor_plugin::{Head, file_name, hex, pack_folder, sha256};
 
 use crate::grammar::{self, Result};
 
@@ -22,6 +22,15 @@ pub fn pack(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     fs::write(out.join("plugin.toml"), manifest)?;
     fs::write(out.join("SHA256SUMS"), sums)?;
     Ok(name)
+}
+
+/// Says whether this version of the editor can use the plugin with a manifest.
+pub fn fits(manifest: &Path) -> Result<String> {
+    let head = Head::read(&fs::read_to_string(manifest)?)?;
+    match head.misfit() {
+        Some(misfit) => Err(misfit.into()),
+        None => Ok(format!("{} {} fits", head.id, head.version)),
+    }
 }
 
 #[cfg(test)]
@@ -50,6 +59,17 @@ mod tests {
         assert!(package.file("grammar/LICENSE").is_ok() && package.file("LICENSE").is_ok());
         let sums = fs::read_to_string(first.join("SHA256SUMS")).unwrap();
         assert!(sums.contains(&format!("{}  {name}\n", hex(&sha256(&bytes)))));
+    }
+
+    #[test]
+    fn a_plugin_for_another_interface_does_not_fit() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("plugin.toml");
+        let text = fs::read_to_string(plugins().join("rust/plugin.toml")).unwrap();
+        fs::write(&file, &text).unwrap();
+        assert!(fits(&file).is_ok());
+        fs::write(&file, text.replace("^1.0", "^9.0")).unwrap();
+        assert!(fits(&file).unwrap_err().to_string().contains("^9.0"));
     }
 
     #[test]
