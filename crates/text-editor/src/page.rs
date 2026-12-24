@@ -152,19 +152,28 @@ pub enum Input {
 pub struct Page<'a> {
     screen: &'a Screen,
     grays: Grays,
+    /// The pixels of the screen for each pixel of the window.
+    scale: f32,
     /// A moment in the middle of a movement, for a picture.
     #[cfg(test)]
     moment: Option<Motion>,
 }
 
 impl<'a> Page<'a> {
-    pub const fn new(screen: &'a Screen, grays: Grays) -> Self {
+    pub const fn new(screen: &'a Screen, grays: Grays, scale: f32) -> Self {
         Self {
             screen,
             grays,
+            scale,
             #[cfg(test)]
             moment: None,
         }
+    }
+
+    /// The nearest place on a pixel of the screen. Between two of them, each letter needs a picture
+    /// of its own, and those take time.
+    fn on_pixel(&self, place: f32) -> f32 {
+        (place * self.scale).round() / self.scale
     }
 
     fn documentation(&self) -> Option<&'a DocumentationPane> {
@@ -372,17 +381,18 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         let bounds = layout.bounds();
         let mut brush = Brush { renderer, bounds, advance: *advance, alpha: 1.0 };
         let height = self.open_height();
-        let hidden = height * (1.0 - motion.pane());
+        let hidden = self.on_pixel(height * (1.0 - motion.pane()));
+        let shift = self.on_pixel(motion.text() * LINE);
         let bar = brush.bounds.height - 2.0 * BAR - (height - hidden);
         if motion.moves_text() {
             // The end of the rows moves with the pane, from one place at rest to the other.
             let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
-            let end = (float(*rows) - taken) * LINE;
-            self.draw_gliding_rows(&mut brush, motion.text(), end);
-            self.draw_list(&mut brush, motion, end);
+            let end = self.on_pixel((float(*rows) - taken) * LINE);
+            self.draw_gliding_rows(&mut brush, shift, end);
+            self.draw_list(&mut brush, motion.list(), shift, end);
         } else {
             self.draw_rows(&mut brush, bar);
-            self.draw_list(&mut brush, motion, f32::INFINITY);
+            self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
         self.draw_bar(&mut brush, bar);
         self.draw_pane(&mut brush, bar + BAR, hidden);
@@ -437,12 +447,12 @@ impl Page<'_> {
     }
 
     /// Draws the rows at some distance from their place, as far as they are above the end.
-    fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, distance: f32, end: f32)
+    fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, shift: f32, end: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
         let Screen { rows, above, below, .. } = self.screen;
-        let first = -(float(above.len()) + distance) * LINE;
+        let first = -float(above.len()) * LINE - shift;
         brush.renderer.start_layer(Rectangle { height: end, ..brush.bounds });
         for (index, row) in above.iter().chain(rows).chain(below).enumerate() {
             let y = first + float(index) * LINE;
@@ -484,7 +494,7 @@ impl Page<'_> {
     }
 
     /// Draws the names that can go on at the cursor, over the text and as far as its end.
-    fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>, motion: &Motion, end: f32)
+    fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>, alpha: f32, shift: f32, end: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
@@ -493,13 +503,13 @@ impl Page<'_> {
         };
         let (grays, advance) = (self.grays, brush.advance);
         let text = gutter(advance) + float(*cell) * advance;
-        let (x, y) = (text - PAD, (float(*row) - motion.text()) * LINE);
+        let (x, y) = (text - PAD, float(*row) * LINE - shift);
         let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
         let bounds = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
         let text_area = Rectangle { height: end, ..brush.bounds };
         let Some(area) = bounds.intersection(&text_area) else { return };
         brush.renderer.start_layer(area);
-        brush.alpha = motion.list();
+        brush.alpha = alpha;
         if brush.alpha < 1.0 {
             // One rectangle with its border, because the edge shines through a second one.
             let color = grays.quiet.scale_alpha(brush.alpha);
@@ -696,7 +706,7 @@ pub mod tests {
     }
 
     pub fn simulator(screen: &Screen, grays: Grays, size: Size) -> Simulator<'_, Input> {
-        simulator_of(Page::new(screen, grays), size)
+        simulator_of(Page::new(screen, grays, 2.0), size)
     }
 
     fn simulator_of(page: Page<'_>, size: Size) -> Simulator<'_, Input> {
@@ -823,7 +833,7 @@ pub mod tests {
     /// them with those of the tests.
     fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
         for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
-            let page = Page { moment, ..Page::new(screen, grays) };
+            let page = Page { moment, ..Page::new(screen, grays, 2.0) };
             let mut window = simulator_of(page, Size::from(size));
             let picture = window.snapshot(&theme(grays)).unwrap();
             let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
@@ -844,6 +854,18 @@ pub mod tests {
             ("place", with_place(), 600.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
+        }
+    }
+
+    #[test]
+    fn letters_move_by_pixels_of_the_screen() {
+        let screen = screen();
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let page = Page::new(&screen, DARK, scale);
+            for step in 0..200_u16 {
+                let place = page.on_pixel(f32::from(step) * 0.37 - 30.0) * scale;
+                assert!((place - place.round()).abs() < 0.001, "{place} at {scale}");
+            }
         }
     }
 
@@ -878,7 +900,7 @@ pub mod tests {
         fn frame(&mut self, screen: &Screen, time: u64) -> Option<Duration> {
             let now = self.start + Duration::from_millis(time);
             let cache = self.cache.take().unwrap();
-            let page = Element::from(Page::new(screen, DARK));
+            let page = Element::from(Page::new(screen, DARK, 2.0));
             let size = Size::new(480.0, 200.0);
             let mut window = UserInterface::build(page, size, cache, &mut self.renderer);
             let (state, _) = window.update(

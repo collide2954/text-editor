@@ -20,7 +20,9 @@ use std::time::Duration;
 use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
 use iced::theme::Mode;
-use iced::{Element, Font, Subscription, Task, Theme, clipboard, system, theme, window};
+use iced::{
+    Element, Event, Font, Subscription, Task, Theme, clipboard, event, system, theme, window,
+};
 use text_editor_window::{
     Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Screen, data_folder,
 };
@@ -94,6 +96,9 @@ enum Message {
     Mode(Mode),
     /// Whether the system setting allows animations.
     Animations(bool),
+    Opened(window::Id),
+    /// The pixels of the screen for each pixel of the window.
+    Scale(f32),
     CloseRequested,
 }
 
@@ -106,6 +111,7 @@ struct App {
     screen: Screen,
     size: (usize, usize),
     grays: Grays,
+    scale: f32,
 }
 
 impl App {
@@ -138,6 +144,7 @@ impl App {
             screen: Screen::default(),
             size: (1, 1),
             grays: DARK,
+            scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
         // The host needs the plugins before it opens a file, so that the colors come at once.
@@ -165,6 +172,11 @@ impl App {
         Subscription::batch([
             system::theme_changes().map(Message::Mode),
             window::close_requests().map(|_| Message::CloseRequested),
+            window::open_events().map(Message::Opened),
+            event::listen_with(|event, _, _| match event {
+                Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scale(scale)),
+                _ => None,
+            }),
         ])
     }
 
@@ -197,6 +209,8 @@ impl App {
                 self.grays = if mode == Mode::Light { LIGHT } else { DARK };
             }
             Message::Animations(is_on) => self.editor.set_motion(is_on),
+            Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
+            Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
         }
         let task = self.perform(effects);
@@ -239,6 +253,6 @@ impl App {
     where
         Renderer: text::Renderer<Font = Font> + 'static,
     {
-        Element::from(Page::new(&self.screen, self.grays)).map(Message::Input)
+        Element::from(Page::new(&self.screen, self.grays, self.scale)).map(Message::Input)
     }
 }
