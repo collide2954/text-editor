@@ -107,7 +107,8 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
     );
     let data = shell(&distribution, &format!("rm -rf {PROJECT}-data && echo ~/{PROJECT}-data"));
     let file = format!("{PROJECT}/src/main.rs");
-    let options = Options { wsl: Some(distribution.clone()), host: Some(host.into()), path: None };
+    let options =
+        Options { wsl: Some(distribution.clone()), host: Some(host.into()), ..Options::default() };
     let (sender, news) = channel();
     let connection = Connection::start(
         move || {

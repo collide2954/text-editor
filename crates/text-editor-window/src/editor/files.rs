@@ -41,11 +41,11 @@ impl Editor {
         }
         self.current = index;
         self.marking = false;
-        self.follows = false;
         self.turn += 1;
         let turn = self.turn;
         let file = self.file_mut();
         file.shown = turn;
+        file.follows = false;
         (file.view.rows, file.view.cells) = (view.rows, view.cells);
     }
 

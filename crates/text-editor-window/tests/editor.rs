@@ -16,6 +16,7 @@ impl Session {
 
     fn with(text: &str) -> Self {
         let mut session = Self::new();
+        session.editor.set_formats(false);
         session.press("C-x C-f");
         session.write("/a.rs");
         session.press("RET");

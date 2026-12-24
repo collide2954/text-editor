@@ -11,6 +11,7 @@ const B: FileId = FileId(1);
 
 fn two_files() -> Session {
     let mut session = Session::with("one\ntwo");
+    session.editor.set_formats(false);
     session.open(B, "/src/b.rs", "three");
     session
 }
@@ -149,4 +150,33 @@ fn quitting_counts_the_unsaved_files_that_do_not_show() {
     assert_eq!(session.effects, []);
     session.press("y");
     assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn all_changed_files_are_saved_with_one_message() {
+    let mut session = two_files();
+    session.open(FileId(2), "/c.rs", "");
+    session.press("x C-x b RET y C-x s");
+    let [b, c] = [B, FileId(2)].map(|file| Call::Save { file, overwrite: false });
+    let save = |session: &Session, wanted: &Call| session.last(|call| call == wanted);
+    let (b, c) = (save(&session, &b), save(&session, &c));
+    session.reply(b, Ok(Answer::Done));
+    session.reply(c, Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Saved 2 files");
+    session.calls.clear();
+    session.press("C-x s");
+    assert_eq!((session.calls.len(), session.editor.message()), (0, "Every file is saved"));
+}
+
+#[test]
+fn a_file_that_could_not_be_saved_is_told_with_the_others() {
+    let mut session = two_files();
+    session.press("x C-x b RET y C-x s");
+    let [a, b] =
+        [A, B].map(|file| session.last(|call| *call == Call::Save { file, overwrite: false }));
+    session.reply(a, Err(Problem::System("the disk is full".into())));
+    session.reply(b, Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Saved 1 of 2 files. the disk is full");
+    session.press("C-x C-c");
+    assert!(session.editor.prompt().unwrap().label.starts_with("a.rs is not saved"));
 }

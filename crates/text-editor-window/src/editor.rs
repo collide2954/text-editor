@@ -1,15 +1,17 @@
 mod files;
+mod save;
 
 use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
-use text_editor_text::{Change, Document, Motion, Selection, Selections};
+use text_editor_text::{Change, Document, Motion, Selection, Selections, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::screen::{Screen, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
+use save::Together;
 
 /// What the window has to do for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub enum Effect {
     Copy(String),
     Paste,
     Quit,
+    /// Calls [`Editor::give_up`] with the number of a call after a while.
+    Limit(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,12 +53,17 @@ pub struct Prompt {
     purpose: Purpose,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Waiting {
     Open,
     Save {
         file: FileId,
         revision: u64,
+    },
+    Format {
+        file: FileId,
+        revision: u64,
+        text: Text,
     },
     Stage,
     Commit,
@@ -77,7 +86,8 @@ pub struct Editor {
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
-    follows: bool,
+    formats: bool,
+    together: Together,
     questions: VecDeque<Prompt>,
     terminal: Option<Terminal>,
     in_terminal: bool,
@@ -102,7 +112,8 @@ impl Default for Editor {
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
-            follows: true,
+            formats: true,
+            together: Together::default(),
             questions: VecDeque::new(),
             terminal: None,
             in_terminal: false,
@@ -175,9 +186,9 @@ impl Editor {
         });
         let rows = if terminal.is_some() { rest(rows) } else { rows };
         let file = &mut self.files[self.current];
-        self.follows |= (file.view.rows, file.view.cells) != (rows, cells);
+        file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
         (file.view.rows, file.view.cells) = (rows.max(1), cells.max(1));
-        if std::mem::take(&mut self.follows) {
+        if std::mem::take(&mut file.follows) {
             file.view.follow(&file.document);
         }
         let file = self.file();
@@ -248,7 +259,7 @@ impl Editor {
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         self.message.clear();
-        self.follows = true;
+        self.file_mut().follows = true;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
             self.ask_next();
@@ -289,7 +300,7 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
-        self.follows = true;
+        self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if let Some(prompt) = &mut self.prompt {
             prompt.input.extend(text.lines().next());
@@ -316,7 +327,10 @@ impl Editor {
                 return effects;
             }
             (Some(Waiting::Save { file, revision }), result) => {
-                self.receive_save(file, revision, result);
+                return self.receive_save(file, revision, result);
+            }
+            (Some(Waiting::Format { file, revision, text }), result) => {
+                return self.receive_format(file, revision, &text, result);
             }
             (Some(Waiting::Stage), Ok(_)) => self.message = format!("Staged {}", self.name()),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
@@ -380,7 +394,7 @@ impl Editor {
     fn close_terminal(&mut self) {
         self.terminal = None;
         self.in_terminal = false;
-        self.follows = true;
+        self.file_mut().follows = true;
     }
 
     fn open_terminal(&mut self) -> Vec<Effect> {
@@ -479,9 +493,10 @@ impl Editor {
             Command::CloseFile => return self.close(),
             Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
             Command::Save => match self.file().id() {
-                Some(file) => return self.save(file, false),
+                Some(file) => return self.save(file),
                 None => self.message = "No file is open".into(),
             },
+            Command::SaveAll => return self.save_all(),
             Command::StageFile => return self.stage(),
             Command::Commit => self.ask("Commit message: ".into(), Purpose::Commit),
             Command::OpenTerminal => return self.open_terminal(),
@@ -581,30 +596,10 @@ impl Editor {
         effects
     }
 
-    fn save(&mut self, id: FileId, overwrite: bool) -> Vec<Effect> {
-        let Some(index) = self.index(id) else { return Vec::new() };
-        let file = &mut self.files[index];
-        file.document.end_step();
-        let waiting = Waiting::Save { file: id, revision: file.revision };
-        vec![self.send(Call::Save { file: id, overwrite }, waiting)]
-    }
-
-    fn receive_save(&mut self, id: FileId, revision: u64, result: Result<Answer, Problem>) {
-        let Some(index) = self.index(id) else { return };
-        let file = &mut self.files[index];
-        match result {
-            Ok(_) => {
-                file.saved = revision;
-                self.message = format!("Saved {}", file.path());
-            }
-            Err(Problem::ChangedOnDisk) => {
-                let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
-                let purpose = Purpose::Overwrite { file: id };
-                self.questions.push_back(Prompt { label, input: String::new(), purpose });
-                self.ask_next();
-            }
-            Err(problem) => self.message = explain(&problem),
-        }
+    /// Makes a change that comes from the host, and not from the keys.
+    fn change(&mut self, index: usize, change: &Change, joins: bool) -> Vec<Effect> {
+        let change = self.files[index].document.change(change, joins);
+        self.changed_in(index, [change])
     }
 
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {
@@ -627,7 +622,7 @@ impl Editor {
         }
         if prompt.purpose.is_question() {
             return match (key.typed(), prompt.purpose.clone()) {
-                (Some('y'), Purpose::Overwrite { file }) => self.save(file, true),
+                (Some('y'), Purpose::Overwrite { file }) => self.write(file, true),
                 (Some('y'), Purpose::CloseAnyway) => self.close(),
                 (Some('y'), Purpose::Allow { plugin }) => {
                     vec![self.send(Call::Allow { plugin }, Waiting::Nothing)]

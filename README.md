@@ -31,6 +31,8 @@ To edit files in WSL, build `text-editor-host` in the distribution and give its 
 text-editor --wsl Fedora --host text-editor-host-linux project/src/main.rs
 ```
 
+A save puts the file into the usual form of its language first. `--no-format` turns that off.
+
 ## Keys
 
 The keys are those of Emacs, and `M-x` lists every command. These are new:
@@ -38,6 +40,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | Key | Work |
 |:--|:--|
 | `C-x b`, `C-x k` | Go to another open file, or close the file |
+| `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-g n` | Go to the next error |

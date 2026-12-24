@@ -27,7 +27,8 @@ commands! {
     OpenFile "open-file" "Opens a file by its path."
     SwitchFile "switch-file" "Goes to another open file by a part of its name."
     CloseFile "close-file" "Closes the file. It asks first when a change is not saved."
-    Save "save" "Writes the file to the disk."
+    Save "save" "Writes the file to the disk, in its usual form if its language has one."
+    SaveAll "save-all" "Writes each changed file to the disk."
     Quit "quit" "Closes the editor. It asks first when a change is not saved."
     RunCommand "run-command" "Runs a command by its name."
     Cancel "cancel" "Drops the prompt, the chord, the selection and the added cursors."
@@ -71,6 +72,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
+    ("C-x s", Command::SaveAll),
     ("C-x C-c", Command::Quit),
     ("M-x", Command::RunCommand),
     ("C-g", Command::Cancel),

@@ -1,0 +1,110 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_protocol::{Answer, Call, FileId, Problem};
+use text_editor_text::{Change, Edit};
+use text_editor_window::Effect;
+
+const FILE: FileId = FileId(0);
+const SAVE: Call = Call::Save { file: FILE, overwrite: false };
+
+fn whole(old: &str, new: &str) -> Answer {
+    Answer::Change(Change::new(vec![Edit::new(0..old.chars().count(), new)]).unwrap())
+}
+
+fn saves(session: &Session) -> usize {
+    session.calls.iter().filter(|request| request.call == SAVE).count()
+}
+
+/// Presses the keys to save and returns the number of the call for the usual form.
+fn save(session: &mut Session) -> u64 {
+    session.press("C-x C-s");
+    session.last(|call| *call == Call::Format { file: FILE })
+}
+
+#[test]
+fn a_file_gets_its_usual_form_before_it_is_saved() {
+    let mut session = Session::with("a=1;\nb=2;\n");
+    session.press("down end left");
+    let format = save(&mut session);
+    assert_eq!((saves(&session), session.effects.last()), (0, Some(&Effect::Limit(format))));
+    session.reply(format, Ok(whole("a=1;\nb=2;\n", "a = 1;\nb = 2;\n")));
+    assert_eq!(session.text(), "a = 1;\nb = 2;\n");
+    assert_eq!(session.calls.last().unwrap().call, SAVE);
+    assert_eq!(session.editor.document().selections().primary().head, 12);
+    session.answer(Ok(Answer::Done));
+    assert!(!session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!(session.text(), "a=1;\nb=2;\n");
+}
+
+#[test]
+fn a_file_without_a_usual_form_is_saved_as_it_is() {
+    for problem in [Problem::NoServer, Problem::Outdated, Problem::System("no".into())] {
+        let mut session = Session::with("a=1;");
+        let format = save(&mut session);
+        session.reply(format, Err(problem));
+        assert_eq!((session.text().as_str(), saves(&session)), ("a=1;", 1));
+        session.answer(Ok(Answer::Done));
+        assert_eq!(session.editor.message(), "Saved /a.rs");
+    }
+}
+
+#[test]
+fn a_save_does_not_wait_for_a_slow_answer() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    assert_eq!(saves(&session), 1);
+    session.reply(format, Ok(whole("a=1;", "a = 1;")));
+    let effects = session.editor.give_up(format);
+    session.take(effects);
+    assert_eq!((session.text().as_str(), saves(&session)), ("a=1;", 1));
+}
+
+#[test]
+fn typing_elsewhere_moves_the_usual_form() {
+    let mut session = Session::with("a=1;\nb=2;\n");
+    let format = save(&mut session);
+    session.press("M-> x");
+    session.reply(format, Ok(whole("a=1;\nb=2;\n", "a = 1;\nb = 2;\n")));
+    assert_eq!(session.text(), "a = 1;\nb = 2;\nx");
+    assert_eq!(saves(&session), 1);
+}
+
+#[test]
+fn typing_at_the_same_place_drops_the_usual_form() {
+    let mut session = Session::with("a=1;");
+    let format = save(&mut session);
+    session.press("right x");
+    session.reply(format, Ok(whole("a=1;", "a = 1;")));
+    assert_eq!((session.text().as_str(), saves(&session)), ("ax=1;", 1));
+}
+
+#[test]
+fn two_saves_do_not_race() {
+    let mut session = Session::with("a");
+    let format = save(&mut session);
+    session.press("x C-x C-s");
+    session.reply(format, Err(Problem::NoServer));
+    session.press("y C-x C-s C-x C-s");
+    assert_eq!((saves(&session), session.calls.len()), (1, 4));
+    let first = session.last(|call| *call == SAVE);
+    session.reply(first, Ok(Answer::Done));
+    let format = session.last(|call| *call == Call::Format { file: FILE });
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(saves(&session), 2);
+    assert!(!session.editor.is_modified());
+}
+
+#[test]
+fn an_answer_that_does_not_fit_the_text_is_dropped() {
+    let mut session = Session::with("a");
+    let format = save(&mut session);
+    session.reply(format, Ok(whole("a much longer text", "b")));
+    assert_eq!((session.text().as_str(), saves(&session)), ("a", 1));
+}

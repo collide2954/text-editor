@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use text_editor_protocol::{Fault, FileId};
-use text_editor_text::{Change, Document, Selection, Side, Text};
+use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
 use crate::screen::View;
@@ -15,17 +15,34 @@ struct Host {
     path: String,
 }
 
+/// How far the saving of a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saving {
+    Formatting,
+    /// The file is on its way to the disk, and maybe it was saved again since.
+    Writing {
+        again: bool,
+    },
+}
+
+fn meet(edit: &Edit, later: &Edit) -> bool {
+    edit.range.start <= later.range.end && later.range.start <= edit.range.end
+}
+
 /// An open file, or the empty text that the editor starts with.
 #[derive(Debug, Default)]
 pub struct File {
     host: Option<Host>,
     pub document: Document,
     pub view: View,
+    /// The next screen shows the place of the cursor.
+    pub follows: bool,
     pub colors: Colors,
     pub faults: Vec<Fault>,
     /// The number of changes so far.
     pub revision: u64,
     pub saved: u64,
+    pub saving: Option<Saving>,
     /// The turn in which the file was shown last.
     pub shown: u64,
     changes: VecDeque<Change>,
@@ -72,6 +89,30 @@ impl File {
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
         }
+    }
+
+    /// The changes after a revision, if they are all still there.
+    fn since(&self, revision: u64) -> Option<impl Iterator<Item = &Change>> {
+        let newer = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
+        Some(self.changes.range(self.changes.len().checked_sub(newer)?..))
+    }
+
+    /// Moves a change of an older text to the text of today, as a whole or not at all.
+    pub fn today(&self, change: &Change, revision: u64) -> Option<Change> {
+        let mut edits = change.edits().to_vec();
+        for later in self.since(revision)? {
+            for edit in &mut edits {
+                if later.edits().iter().any(|later| meet(edit, later)) {
+                    return None;
+                }
+                let side = if edit.range.is_empty() { Side::Before } else { Side::After };
+                let start = later.map(edit.range.start, side);
+                edit.range = start..later.map(edit.range.end, Side::Before).max(start);
+            }
+        }
+        let change = Change::new(edits).ok()?;
+        let end = change.edits().last().map_or(0, |edit| edit.range.end);
+        (end <= self.document.text().len()).then_some(change)
     }
 
     /// Takes the faults of the text after some number of changes.

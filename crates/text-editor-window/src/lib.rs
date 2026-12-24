@@ -3,6 +3,7 @@
 mod colors;
 mod command;
 mod connection;
+mod diff;
 mod editor;
 mod file;
 mod key;
