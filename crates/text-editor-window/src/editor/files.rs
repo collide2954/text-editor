@@ -54,12 +54,16 @@ impl Editor {
     /// The other files that match a text, with the best one first.
     pub(super) fn others(&self, input: &str) -> Vec<usize> {
         let input = input.to_lowercase();
-        let name = |index: usize| self.files[index].name().to_lowercase();
+        let name = |index: usize| self.files[index].label().to_lowercase();
         let mut found: Vec<_> = (0..self.files.len())
             .filter(|&index| index != self.current)
-            .filter(|&index| self.files[index].path().to_lowercase().contains(&input))
+            .filter(|&index| {
+                let file = &self.files[index];
+                [file.path(), file.label()].iter().any(|text| text.to_lowercase().contains(&input))
+            })
             .collect();
         found.sort_by_key(|&index| std::cmp::Reverse(self.files[index].shown));
+        // Every name matches an empty input in the same way.
         found.sort_by_key(|&index| {
             let name = name(index);
             (name != input, !name.starts_with(&input), !name.contains(&input))
@@ -70,7 +74,7 @@ impl Editor {
     pub(super) fn ask_for_file(&mut self) {
         match self.others("").first() {
             Some(&index) => {
-                let label = format!("Go to file (default {}): ", self.files[index].name());
+                let label = format!("Go to file (default {}): ", self.files[index].label());
                 self.ask(label, Purpose::SwitchFile);
             }
             None => self.message = "No other file is open".into(),
@@ -87,12 +91,14 @@ impl Editor {
     }
 
     pub(super) fn close(&mut self, file: Option<FileId>) -> Vec<Effect> {
-        let Some((id, old)) = file.and_then(|id| Some((id, self.index(id)?))) else {
+        let old = self.files.iter().position(|other| other.id() == file);
+        let is_there = |old: &usize| file.is_some() || self.files[*old].is_modified();
+        let Some(old) = old.filter(is_there) else {
             self.message = "No file is open".into();
             return Vec::new();
         };
-        let is_waiting = self.files[old].waits_to_be_written();
-        let mut effects = if is_waiting { self.write(id, false) } else { Vec::new() };
+        let waiting = file.filter(|_| self.files[old].waits_to_be_written());
+        let mut effects = waiting.map_or_default(|id| self.write(id, false));
         if self.files.len() == 1 {
             self.files.push(File::default());
         }
@@ -102,7 +108,7 @@ impl Editor {
         }
         self.files.remove(old);
         self.current -= usize::from(self.current > old);
-        effects.push(self.send(Call::Close { file: id }, Waiting::Nothing));
+        effects.extend(file.map(|file| self.send(Call::Close { file }, Waiting::Nothing)));
         effects
     }
 
@@ -111,8 +117,7 @@ impl Editor {
         let mut unsaved = self.files.iter().filter(|file| file.is_modified());
         let first = unsaved.next()?;
         Some(match unsaved.count() {
-            0 if first.id().is_none() => "The text without a file is not saved".into(),
-            0 => format!("{} is not saved", first.name()),
+            0 => first.not_saved(),
             more => format!("{} files are not saved", more + 1),
         })
     }

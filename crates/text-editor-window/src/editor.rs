@@ -302,7 +302,7 @@ impl Editor {
     fn shown_choices(&self) -> Vec<(String, String)> {
         if let Some(Prompt { input, purpose: Purpose::SwitchFile, .. }) = &self.prompt {
             let files = self.others(input).into_iter().map(|index| &self.files[index]);
-            return files.map(|file| (file.name().to_owned(), file.path().to_owned())).collect();
+            return files.map(|file| (file.label().to_owned(), file.path().to_owned())).collect();
         }
         let choices = self.choices().into_iter().map(|command| {
             let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
@@ -650,7 +650,8 @@ impl Editor {
             Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.is_modified() => {
-                let label = format!("{} is not saved. Close it anyway? (y/n) ", self.name());
+                let unsaved = self.file().not_saved();
+                let label = format!("{unsaved}. Close it anyway? (y/n) ");
                 self.ask(label, Purpose::CloseAnyway { file: self.file().id() });
             }
             Command::CloseFile => return self.close(self.file().id()),

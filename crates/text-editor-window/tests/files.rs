@@ -243,3 +243,40 @@ fn a_staged_file_is_named_when_another_one_shows() {
     session.answer(Ok(Answer::Done));
     assert_eq!(session.editor.message(), "Staged b.rs");
 }
+
+#[test]
+fn a_text_without_a_file_has_a_label_and_can_be_closed() {
+    let mut session = Session::new();
+    session.editor.set_formats(false);
+    session.press("x");
+    session.open(A, "/a.rs", "");
+    session.open(B, "/b.rs", "");
+    session.press("C-x b");
+    assert_eq!(session.editor.prompt().unwrap().label, "Go to file (default a.rs): ");
+    let choices = session.editor.screen(9, 40).choices;
+    assert_eq!(choices[1], ("text without a file".into(), String::new()));
+    session.press("ESC C-x s");
+    assert_eq!(session.editor.message(), "The text without a file is not saved");
+    session.press("y C-x s");
+    session.answer(Ok(Answer::Done));
+    let message = "Saved 1 of 2 files. The text without a file is not saved";
+    assert_eq!(session.editor.message(), message);
+
+    session.press("C-x b t e x t RET");
+    assert_eq!(session.text(), "x");
+    session.press("C-x k");
+    let label = &session.editor.prompt().unwrap().label;
+    assert_eq!(label, "The text without a file is not saved. Close it anyway? (y/n) ");
+    session.calls.clear();
+    session.press("y");
+    assert_eq!((session.editor.name(), session.calls.len()), ("b.rs", 0));
+    session.press("C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn the_only_text_without_a_file_closes_after_a_yes() {
+    let mut session = Session::new();
+    session.press("x C-x k y");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("", false));
+}

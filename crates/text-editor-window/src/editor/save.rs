@@ -22,14 +22,18 @@ impl Editor {
 
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
         let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
-        if files.is_empty() {
-            self.message = "Every file is saved".into();
-        }
+        let without_file = files.iter().find(|file| file.id().is_none());
+        let problem = without_file.map(|file| file.not_saved()).unwrap_or_default();
         // The user is asked about the others one by one.
         let waiting = files.iter().filter(|file| !file.changed_on_disk);
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
         let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
-        self.together = Together { all: waiting.len(), waiting, ..Together::default() };
+        let all = waiting.len() + usize::from(!problem.is_empty());
+        if files.is_empty() {
+            let message = if problem.is_empty() { "Every file is saved" } else { &problem };
+            message.clone_into(&mut self.message);
+        }
+        self.together = Together { all, waiting, saved: 0, problem };
         files.into_iter().flat_map(|file| self.save(file)).collect()
     }
 
