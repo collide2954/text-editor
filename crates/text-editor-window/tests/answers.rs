@@ -11,7 +11,7 @@ use session::Session;
 use text_editor_protocol::{Answer, Call, Entry, FileChange, FileId, Problem, Request, Spot};
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 33] = [
     "a",
     "b",
     "a",
@@ -42,6 +42,9 @@ const KEYS: [&str; 30] = [
     "C-h .",
     "q",
     "C-x s",
+    "C-x k",
+    "C-x k y",
+    "C-x C-f / c . r s RET",
 ];
 const PATHS: [&str; 3] = ["/a.rs", "/b.rs", "/c.rs"];
 const DISK: &str = "ab a.b\n\na: ab";
@@ -52,6 +55,8 @@ type Files = BTreeMap<FileId, (&'static str, Text)>;
 #[derive(Default)]
 struct Host {
     files: Files,
+    /// How many files were opened after the first one.
+    opened: u32,
     /// The calls without an answer, each with the files at its time.
     waiting: Vec<(Request, Files)>,
 }
@@ -118,7 +123,8 @@ impl Host {
         match call {
             Call::Open { path } => {
                 let path = PATHS.into_iter().find(|other| other == path).unwrap();
-                let file = FileId(self.files.keys().last().map_or(0, |file| file.0 + 1));
+                self.opened += 1;
+                let file = FileId(self.opened);
                 self.files.insert(file, (path, Text::from(DISK)));
                 Answer::Opened { file, path: path.into(), text: DISK.into() }
             }
@@ -209,6 +215,9 @@ proptest! {
             session.press("ESC C-x b RET");
             host.read(&mut session.calls);
             let name = session.editor.name();
+            if name.is_empty() {
+                continue;
+            }
             let mut texts = host.files.values().filter(|(path, _)| path.ends_with(name));
             let text = session.text();
             prop_assert!(texts.any(|(_, copy)| copy.to_string() == text), "{} {:?}", name, text);
