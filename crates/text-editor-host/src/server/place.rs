@@ -34,3 +34,29 @@ impl Unit {
         Some(self.read(text, &value["start"])?..self.read(text, &value["end"])?)
     }
 }
+
+/// The name around a position.
+pub fn name(text: &Text, position: usize) -> Range<usize> {
+    let position = position.min(text.len());
+    let line = text.place(position).line;
+    let before = text.slice(text.line_start(line)..position);
+    let after = text.slice(position..text.line_end(line));
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let start = position - before.chars().rev().take_while(is_word).count();
+    start..position + after.chars().take_while(is_word).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_around_its_position() {
+        let text = Text::from(
+            "é.größe_1()
+x",
+        );
+        assert_eq!([2, 5, 9].map(|position| name(&text, position)), [2..9, 2..9, 2..9]);
+        assert_eq!([1, 11, 99].map(|position| name(&text, position)), [0..1, 11..11, 12..13]);
+    }
+}

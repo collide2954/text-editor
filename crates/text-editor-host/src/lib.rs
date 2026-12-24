@@ -3,6 +3,7 @@
 mod allowed;
 mod files;
 mod git;
+mod later;
 mod painter;
 mod plugin;
 mod plugins;
@@ -12,14 +13,18 @@ mod terminals;
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Call, FromHost, Problem, Reply, Request, VERSION, read, write};
+use text_editor_protocol::{
+    Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
+};
 
 pub use files::Files;
 use git::{Action, Git};
+use later::Later;
 use plugins::Plugins;
+use server::Question;
 use terminal::Size;
 use terminals::Terminals;
 
@@ -49,6 +54,7 @@ pub fn serve(
             git: Git::new(move |reply| {
                 let _ = later.send(FromHost::Reply(reply));
             }),
+            sender: sender.clone(),
             greeted: false,
         };
         let read = host.answer(reader, |reply| {
@@ -65,6 +71,7 @@ struct Host {
     plugins: Plugins,
     terminals: Terminals,
     git: Git,
+    sender: Sender<FromHost>,
     greeted: bool,
 }
 
@@ -122,10 +129,12 @@ impl Host {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
                 return Ok(None);
             }
+            Call::Describe { file, position } => {
+                return self.ask(id, *file, Question::Describe(*position));
+            }
             Call::Complete { .. }
             | Call::Import { .. }
             | Call::Define { .. }
-            | Call::Describe { .. }
             | Call::Rename { .. }
             | Call::Format { .. } => return Err(Problem::NoServer),
             Call::Resize { terminal, rows, cells } => {
@@ -134,5 +143,11 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+    /// Asks the language server of a file, which answers later.
+    fn ask(&self, id: u64, file: FileId, question: Question) -> Result<Option<Answer>, Problem> {
+        self.files.path(file)?;
+        self.plugins.ask(file, question, Later::new(id, self.sender.clone()));
+        Ok(None)
     }
 }

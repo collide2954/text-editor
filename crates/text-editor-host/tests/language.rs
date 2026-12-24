@@ -1,0 +1,140 @@
+//! What a real language server knows about a small project.
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
+use text_editor_window::{Connection, News};
+
+/// Long enough for a server that reads the standard library for the first time.
+const LONG: Duration = Duration::from_secs(120);
+const MAIN: FileId = FileId(0);
+
+struct Session {
+    folder: TempDir,
+    connection: Connection,
+    news: Receiver<News>,
+    next: u64,
+}
+
+impl Session {
+    /// Opens `src/main.rs` of a new project with these files, and allows the language server. It
+    /// is `None` on a computer without one.
+    fn open(files: &[(&str, &str)]) -> Option<Self> {
+        let version = Command::new("rust-analyzer").arg("--version").output();
+        if !version.is_ok_and(|output| output.status.success()) {
+            eprintln!("skipped, because rust-analyzer does not run here");
+            return None;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("src")).unwrap();
+        let package = "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        fs::write(folder.path().join("Cargo.toml"), package).unwrap();
+        for (name, text) in files {
+            fs::write(folder.path().join(name), text).unwrap();
+        }
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.env("TEXT_EDITOR_DATA", folder.path().join("data"));
+        let (sender, news) = channel();
+        let connection = Connection::start(
+            || Ok(host),
+            move |news| {
+                let _ = sender.send(news);
+            },
+        );
+        let mut session = Self { folder, connection, news, next: 1 };
+        session.ask(Call::Open { path: session.path("src/main.rs") }).unwrap();
+        Some(session)
+    }
+
+    fn path(&self, name: &str) -> String {
+        shown(&self.folder.path().join(name))
+    }
+
+    fn send(&mut self, call: Call) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.connection.send(Request { id, call });
+        id
+    }
+
+    fn wait_for(&mut self, id: u64) -> Result<Answer, Problem> {
+        loop {
+            match self.news.recv_timeout(LONG).unwrap() {
+                News::Reply(reply) if reply.id == id => return reply.result,
+                News::Reply(Reply { .. }) | News::Event(_) => {}
+                News::Closed(reason) => panic!("{reason}"),
+            }
+        }
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+        let id = self.send(call);
+        self.wait_for(id)
+    }
+
+    /// Asks until the answer fits, since the server knows more and more while it reads the project.
+    fn ask_until(&mut self, call: &Call, fits: impl Fn(&Answer) -> bool) -> Answer {
+        let start = Instant::now();
+        loop {
+            match self.ask(call.clone()) {
+                Ok(answer) if fits(&answer) => return answer,
+                result => assert!(start.elapsed() < LONG, "{result:?}"),
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn allow(&mut self) {
+        assert_eq!(self.ask(Call::Allow { plugin: "Rust".into() }), Ok(Answer::Done));
+    }
+}
+
+fn shown(path: &Path) -> String {
+    dunce::canonicalize(path).unwrap().to_str().unwrap().to_owned()
+}
+
+/// The position after a part of a text.
+fn after(text: &str, part: &str) -> usize {
+    text[..text.find(part).unwrap() + part.len()].chars().count()
+}
+
+fn is_titled(answer: &Answer, line: &str) -> bool {
+    matches!(answer, Answer::Description { title, .. } if title == line)
+}
+
+#[test]
+fn a_server_has_to_run_before_it_answers() {
+    let text = "fn main() {}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    let describe = Call::Describe { file: MAIN, position: 4 };
+    assert_eq!(session.ask(describe.clone()), Err(Problem::NoServer));
+    session.allow();
+    assert_eq!(session.ask(describe.clone()), Err(Problem::NoServer));
+    session.ask_until(&describe, |answer| is_titled(answer, "fn main()"));
+    let unknown = Call::Describe { file: FileId(9), position: 0 };
+    assert_eq!(session.ask(unknown), Err(Problem::UnknownFile));
+}
+
+#[test]
+fn a_description_has_the_type_and_the_documentation() {
+    let text = "/// Says *what* to do in a [`Vec`].\n///\n/// ```\n/// act(1);\n/// ```\n\
+        fn act(way: u8) -> Vec<u8> {\n    vec![way]\n}\n\nfn main() {\n    let é = act(1);\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let describe = |part| Call::Describe { file: MAIN, position: after(text, part) };
+    session.ask_until(&describe("let é"), |answer| is_titled(answer, "let é: Vec<u8>"));
+    let Ok(Answer::Description { title, text }) = session.ask(describe("= ac")) else {
+        panic!("no description")
+    };
+    assert_eq!(title, "fn act(way: u8) -> Vec<u8>");
+    assert!(text.contains("a `Vec`.\n\nact(1);"), "{text}");
+    let nothing = Answer::Description { title: String::new(), text: String::new() };
+    assert_eq!(session.ask(describe("{\n ")), Ok(nothing));
+}

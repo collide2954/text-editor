@@ -7,9 +7,10 @@ use text_editor_protocol::{Answer, Call, Event, FileId, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
+use crate::later::Later;
 use crate::painter::{self, Job};
 use crate::plugin::{Plugin, bundled};
-use crate::server::{self, Server};
+use crate::server::{self, Question, Server};
 
 type Tell = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -73,6 +74,11 @@ impl Plugins {
             }
             _ => {}
         }
+    }
+
+    /// Answers a question about a file later.
+    pub fn ask(&self, file: FileId, question: Question, later: Later) {
+        self.tell_server(file, server::Job::Ask(file, question, later));
     }
 
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {
