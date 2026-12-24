@@ -20,6 +20,8 @@ pub struct List {
     /// Where the letters begin that the user typed.
     pub start: usize,
     entries: Vec<Entry>,
+    /// What the letters are compared with, in small letters. They are made once, not for each key.
+    small: Vec<String>,
     /// The entries that match, with the best one first.
     matching: Vec<usize>,
     chosen: usize,
@@ -38,8 +40,9 @@ pub struct ListPane {
 }
 
 impl List {
-    pub const fn new(id: u64, start: usize, entries: Vec<Entry>) -> Self {
-        Self { id, start, entries, matching: Vec::new(), chosen: 0, top: 0 }
+    pub fn new(id: u64, start: usize, entries: Vec<Entry>) -> Self {
+        let small = entries.iter().map(|entry| entry.filter.to_lowercase()).collect();
+        Self { id, start, entries, small, matching: Vec::new(), chosen: 0, top: 0 }
     }
 
     pub fn follow(&mut self, change: &Change) {
@@ -54,7 +57,7 @@ impl List {
     pub fn filter(&mut self, text: &Text, cursor: usize) -> bool {
         let mut typed = Typed::default();
         let mut found = Vec::with_capacity(self.entries.len());
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, (entry, small)) in self.entries.iter().zip(&self.small).enumerate() {
             let start = entry.range.start;
             if start > cursor || cursor > text.len() {
                 continue;
@@ -62,7 +65,7 @@ impl List {
             if typed.start != Some(start) {
                 typed = Typed::new(start, text.slice(start..cursor));
             }
-            found.extend(typed.rank(&entry.filter).map(|rank| (rank, index)));
+            found.extend(typed.rank(&entry.filter, small).map(|rank| (rank, index)));
         }
         found.sort_by_key(|(rank, _)| *rank);
         self.matching = found.into_iter().map(|(_, index)| index).collect();
@@ -124,28 +127,25 @@ impl List {
 struct Typed {
     start: Option<usize>,
     text: String,
-    small: Vec<char>,
+    small: String,
 }
 
 impl Typed {
     fn new(start: usize, text: String) -> Self {
-        let small = text.chars().flat_map(char::to_lowercase).collect();
-        Self { start: Some(start), text, small }
+        Self { start: Some(start), small: text.to_lowercase(), text }
     }
 
     /// How well a name matches: it starts with the letters, it does without their case, or it has
     /// them in their order.
-    fn rank(&self, name: &str) -> Option<u8> {
+    fn rank(&self, name: &str, small: &str) -> Option<u8> {
         if name.starts_with(&self.text) {
             return Some(0);
         }
-        let letters = || name.chars().flat_map(char::to_lowercase);
-        let mut start = letters();
-        if self.small.iter().all(|letter| start.next() == Some(*letter)) {
+        if small.starts_with(&self.small) {
             return Some(1);
         }
-        let mut rest = letters();
-        self.small.iter().all(|letter| rest.any(|other| other == *letter)).then_some(2)
+        let mut rest = small.chars();
+        self.small.chars().all(|letter| rest.any(|other| other == letter)).then_some(2)
     }
 }
 
