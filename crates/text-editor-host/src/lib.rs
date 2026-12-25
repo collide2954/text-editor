@@ -1,7 +1,9 @@
 //! The program beside the files.
 
 mod allowed;
+mod code;
 mod compare;
+mod console;
 mod environment;
 mod files;
 mod git;
@@ -185,6 +187,11 @@ impl Host {
             }
             Call::Type { terminal, bytes } => {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
+                return Ok(None);
+            }
+            Call::Run { terminal, file, start, end } => {
+                let order = self.plugins.order(*file, *start..*end)?;
+                self.terminals.get_or_last(*terminal)?.run(order);
                 return Ok(None);
             }
             Call::Program { terminal } => {

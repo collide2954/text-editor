@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use text_editor_plugin::{ServerProgram, sha256};
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
+use text_editor_protocol::{Answer, Call, Event, FileId, Language, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
+use crate::code::code;
+use crate::console::Order;
 use crate::environment::{Environment, Environments};
 use crate::files::{from_home, system};
 use crate::later::Later;
@@ -156,6 +159,7 @@ impl Plugins {
             let Some(open) = self.files.get(&file) else { continue };
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
             if is_old && is_new && keeps_servers {
+                self.tell_language(file);
                 self.color(file);
                 self.ask_first(file);
             } else if is_old || is_new {
@@ -230,6 +234,20 @@ impl Plugins {
         }
         let plugin = self.all.values().find(|plugin| plugin.interpreter.is_some());
         Ok(root(path, plugin.ok_or(Problem::NoInterpreter)?.roots()))
+    }
+
+    /// What it takes to run the code of a file at a selection, which can be a cursor.
+    pub fn order(&self, file: FileId, selection: Range<usize>) -> Result<Order, Problem> {
+        let File { path, text, key, .. } = self.files.get(&file).ok_or(Problem::UnknownFile)?;
+        let key = key.as_ref().filter(|(plugin, _)| self.all[plugin].interpreter.is_some());
+        let environment = self.environment(key.ok_or(Problem::NoInterpreter)?);
+        let of_path = if cfg!(windows) { "python" } else { "python3" };
+        Ok(Order {
+            code: code(text, selection)?,
+            path: path.display().to_string(),
+            python: environment
+                .map_or_else(|| of_path.into(), |own| own.python().display().to_string()),
+        })
     }
 
     /// The environment that the user has chosen for the project of a file.
@@ -323,16 +341,24 @@ impl Plugins {
         let Some(path) = self.files.get(&id).map(|file| file.path.clone()) else { return };
         let Some(plugin) = self.owner(&path) else { return };
         let root = self.home(&plugin, &path, root(&path, self.all[&plugin].roots()));
-        let name = Some(self.all[&plugin].name.clone());
         let project = (plugin, root);
         if let Some(file) = self.files.get_mut(&id) {
             file.key = Some(project.clone());
         }
-        (self.tell)(Event::Language { file: id, name });
+        self.tell_language(id);
         self.color(id);
         self.share(id);
         self.ask_first(id);
         self.start(&project);
+    }
+
+    fn tell_language(&self, id: FileId) {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        let language = key.map(|(plugin, _)| &self.all[plugin]).map(|plugin| Language {
+            name: plugin.name.clone(),
+            runs_code: plugin.interpreter.is_some(),
+        });
+        (self.tell)(Event::Language { file: id, language });
     }
 
     /// Asks the user about the programs for a file that are not allowed yet. The window drops a
@@ -363,7 +389,7 @@ impl Plugins {
             for server in 0..servers {
                 (self.tell)(Event::Faults { file: id, server, edits, faults: Vec::new() });
             }
-            (self.tell)(Event::Language { file: id, name: None });
+            self.tell_language(id);
         }
     }
 

@@ -25,7 +25,7 @@ pub struct Request {
 }
 
 /// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
-/// `Edit`, `Type` and `Resize` get a reply only when they fail, and `Look` never gets one.
+/// `Edit`, `Type`, `Resize` and `Run` get a reply only when they fail, and `Look` never gets one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {
@@ -94,6 +94,14 @@ pub enum Call {
         terminal: TerminalId,
         rows: u16,
         cells: u16,
+    },
+    /// Runs code of a file with Python in a terminal, or in the one that started last: the text between
+    /// two positions, or without any the cell or the line around them.
+    Run {
+        terminal: Option<TerminalId>,
+        file: FileId,
+        start: usize,
+        end: usize,
     },
     /// Asks for the program that runs in a terminal besides the shell.
     Program {
@@ -190,10 +198,10 @@ pub enum Event {
         edits: u64,
         differences: Vec<Difference>,
     },
-    /// The name of the plugin that takes a file.
+    /// What the plugin that takes a file tells about its language.
     Language {
         file: FileId,
-        name: Option<String>,
+        language: Option<Language>,
     },
     /// A plugin wants to run programs on the host for the first time.
     Asks {
@@ -212,6 +220,13 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    pub name: String,
+    /// Whether the plugin runs code of the file.
+    pub runs_code: bool,
 }
 
 /// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
@@ -380,6 +395,10 @@ pub enum Problem {
     UnknownTerminal,
     /// No plugin runs code, so there are no environments.
     NoInterpreter,
+    /// There is nothing to run at the cursor or in the selection.
+    NoCode,
+    /// The line is the start of a block.
+    PartOfCode,
     /// The folder has no environment.
     NoEnvironment {
         folder: String,

@@ -1,9 +1,9 @@
 use std::env;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as Told, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -14,6 +14,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use text_editor_protocol::{Answer, Event, Grid, Hue, Run, TerminalId};
 
+use crate::console::{self, Console, Order, Sight, Step};
 use crate::environment::Environment;
 use crate::later::Later;
 
@@ -26,6 +27,7 @@ enum Job {
     Output(Vec<u8>),
     Resize(Size),
     Program(Later),
+    Run(Order),
     End,
 }
 
@@ -146,6 +148,11 @@ impl Terminal {
         let _ = self.jobs.send(Job::Program(later));
     }
 
+    /// Runs code with the Python in the terminal, and starts one first if the shell waits.
+    pub fn run(&self, order: Order) {
+        let _ = self.jobs.send(Job::Run(order));
+    }
+
     pub fn resize(&self, size: Size) {
         let _ = self.jobs.send(Job::Resize(size));
     }
@@ -199,11 +206,21 @@ fn show(
     jobs: &Receiver<Job>,
     tell: &impl Fn(Event),
 ) {
+    let keyboard = answers.0.clone();
     let mut term = Term::new(Config::default(), &size, answers);
     let mut parser: Processor = Processor::new();
+    let mut console = Console::new(Instant::now());
     let mut has_ended = false;
-    while let Ok(first) = jobs.recv() {
-        for job in std::iter::once(first).chain(jobs.try_iter()) {
+    loop {
+        // Code can wait for a time when the program in the terminal says nothing.
+        let limit = if console.is_waiting() { console::PAUSE } else { Duration::MAX };
+        let first = match jobs.recv_timeout(limit) {
+            Ok(job) => Some(job),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let is_new = first.is_some();
+        for job in first.into_iter().chain(jobs.try_iter()) {
             match job {
                 Job::Output(bytes) => parser.advance(&mut term, &bytes),
                 Job::Resize(size) => {
@@ -211,8 +228,17 @@ fn show(
                     let _ = shell.terminal.resize(size.for_program());
                 }
                 Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
+                Job::Run(order) => console.add(order, Instant::now()),
                 Job::End => has_ended = true,
             }
+        }
+        match console.step(&sight(&term), || shell.program(), Instant::now()) {
+            Some(Step::Type(text)) => drop(keyboard.send(text.into_bytes())),
+            Some(Step::Tell(text)) => tell(Event::Notice(text)),
+            None => {}
+        }
+        if !is_new {
+            continue;
         }
         tell(Event::Terminal { terminal: id, grid: grid(&term) });
         if has_ended {
@@ -221,6 +247,19 @@ fn show(
         thread::sleep(PAUSE);
     }
     tell(Event::Ended { terminal: id });
+}
+
+fn sight(term: &Term<Answers>) -> Sight {
+    let cursor = term.grid().cursor.point;
+    let row = &term.grid()[cursor.line];
+    let cells = |columns: std::ops::Range<usize>| {
+        columns.map(|column| row[Column(column)].c).collect::<String>()
+    };
+    Sight {
+        before: cells(0..cursor.column.0),
+        after: cells(cursor.column.0..term.columns()),
+        row: term.history_size() + usize::from(number(cursor.line.0)),
+    }
 }
 
 fn grid(term: &Term<Answers>) -> Grid {

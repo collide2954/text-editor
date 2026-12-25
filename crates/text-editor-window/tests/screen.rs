@@ -1,6 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
-use text_editor_protocol::{Answer, Call, Difference, Event, Fault, FileId, Reply, Request};
+use text_editor_protocol::{
+    Answer, Call, Difference, Event, Fault, FileId, Language, Reply, Request,
+};
 use text_editor_window::{Editor, Effect, Fringe, Novelty, Screen};
 
 fn editor(text: &str) -> Editor {
@@ -180,7 +182,10 @@ fn the_mode_line_shows_what_the_host_tells() {
     let mut editor = editor("one");
     let file = FileId(0);
     editor.hear(Event::Branch { file, branch: Some("main".into()) });
-    editor.hear(Event::Language { file, name: Some("Rust".into()) });
+    editor.hear(Event::Language {
+        file,
+        language: Some(Language { name: "Rust".into(), runs_code: false }),
+    });
     let kept = |has_windows_line_ends, is_read_only| Event::Kept {
         file,
         has_windows_line_ends,

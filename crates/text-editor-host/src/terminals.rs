@@ -43,6 +43,12 @@ impl Terminals {
         self.running.remove(&terminal).map(|_| Answer::Done).ok_or(Problem::UnknownTerminal)
     }
 
+    /// A terminal, or else the one that started last.
+    pub fn get_or_last(&self, terminal: Option<TerminalId>) -> Result<&Terminal, Problem> {
+        let last = || self.running.values().next_back().ok_or(Problem::UnknownTerminal);
+        terminal.map_or_else(last, |terminal| self.get(terminal))
+    }
+
     pub fn get(&self, terminal: TerminalId) -> Result<&Terminal, Problem> {
         self.running.get(&terminal).ok_or(Problem::UnknownTerminal)
     }

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use shared::{bring, environment, python};
+use shared::{bring, environment, python as python_plugin};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
@@ -29,9 +29,15 @@ struct Session {
 
 impl Session {
     fn open(path: &Path) -> Self {
+        Self::with(path, &[])
+    }
+
+    /// Opens a file with a host that has some variables.
+    fn with(path: &Path, variables: &[(&str, &str)]) -> Self {
         let (sender, news) = channel();
         let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         host.env("TEXT_EDITOR_DATA", path.with_file_name("data"));
+        host.envs(variables.iter().copied());
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -147,13 +153,53 @@ fn a_new_terminal_has_the_programs_of_the_chosen_environment() {
         fs::set_permissions(programs.join("greet"), PermissionsExt::from_mode(0o755)).unwrap();
     }
     let mut session = Session::open(&folder.path().join("a.py"));
-    for call in bring(&python()) {
+    for call in bring(&python_plugin()) {
         session.ask(call).unwrap();
     }
     session.ask(Call::UseEnvironment { file: FILE, folder: Some("own".into()) }).unwrap();
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
     session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
     session.wait_for("a42b");
+}
+
+/// Runs a cell and a line of a file with a Python of its own. Nothing happens without a Python on the
+/// computer.
+fn run_code(variables: &[(&str, &str)]) {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let folder = tempfile::tempdir().unwrap();
+    let own = folder.path().join(".venv");
+    let made = Command::new(python).args(["-m", "venv", "--without-pip"]).arg(&own).status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("There is no Python for this test");
+        return;
+    }
+    let path = folder.path().join("é.py");
+    let cell = "# %%\nimport sys\ndef f(a):\n    b = a * 2\n\n    return b / (a - 1)\nfor a in 20, 21:\n    \
+                print(f'é={f(a) * 0 + a * 2}')\n\nsys.prefix == sys.base_prefix\n";
+    fs::write(&path, format!("{cell}# %%\nf(1)\n")).unwrap();
+    let mut session = Session::with(&path, variables);
+    for call in bring(&python_plugin()) {
+        session.ask(call).unwrap();
+    }
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 40, cells: 100 }).unwrap();
+    let run = |start, end| Call::Run { terminal: None, file: FILE, start, end };
+    session.send(run(9, 9));
+    let end = cell.chars().count();
+    session.send(run(end + 5, end + 9));
+    session.wait_for("é=42.0");
+    session.wait_for("False");
+    session.wait_for("\n6");
+    session.wait_for("ZeroDivisionError");
+}
+
+#[test]
+fn code_runs_in_the_python_of_the_project() {
+    run_code(&[]);
+}
+
+#[test]
+fn code_runs_in_an_older_prompt_of_python() {
+    run_code(&[("PYTHON_BASIC_REPL", "1")]);
 }
 
 #[test]

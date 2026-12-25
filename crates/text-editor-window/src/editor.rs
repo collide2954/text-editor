@@ -635,9 +635,9 @@ impl Editor {
                     self.files[index].receive_differences(edits, differences);
                 }
             }
-            Event::Language { file, name } => {
+            Event::Language { file, language } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].language = name;
+                    self.files[index].language = language;
                 }
             }
             Event::Asks { plugin, name, programs } => {
@@ -1021,6 +1021,8 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
         Problem::NoInterpreter => "No active plugin runs code".into(),
+        Problem::NoCode => "There is no code to run".into(),
+        Problem::PartOfCode => "The line needs the ones after it, so select them too".into(),
         Problem::NoEnvironment { folder } => format!("There is no environment in {folder}"),
         Problem::NoServer => "No language server is ready for this file".into(),
         Problem::Outdated => "The text changed in the meantime".into(),
