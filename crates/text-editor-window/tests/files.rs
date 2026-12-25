@@ -302,7 +302,7 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     let message = "Saved 1 of 2 files. *scratch* is not saved";
     assert_eq!(session.editor.message(), message);
 
-    session.press("C-x b t e x t RET");
+    session.press("C-x b s c r RET");
     assert_eq!(session.text(), "x");
     session.press("C-x k");
     let label = &session.editor.prompt().unwrap().label;
