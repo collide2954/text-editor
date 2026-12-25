@@ -3,3 +3,7 @@ xtask = "run --quiet --package xtask --"
 
 [env]
 ICED_TEST_BACKEND = "tiny-skia"
+
+# The C part of tree-sitter gets the WebAssembly functions from this program and not from a DLL.
+CFLAGS_x86_64_pc_windows_msvc = "-DLIBWASM_STATIC"
+CFLAGS_aarch64_pc_windows_msvc = "-DLIBWASM_STATIC"
