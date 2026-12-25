@@ -80,7 +80,8 @@ impl Document {
     }
 
     /// Puts a new text in place of the old one and forgets the history. The change leads from the old
-    /// text to the new one, so that the selections stay on their text.
+    /// text to the new one, so that the selections stay on their text. But a cursor stays before text
+    /// that is inserted exactly at it.
     pub fn load(&mut self, text: Text, change: &Change) {
         self.selections =
             self.selections.map(|selection| selection.after(change)).within(text.len());

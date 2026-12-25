@@ -225,6 +225,14 @@ fn a_load_keeps_the_cursors_and_forgets_the_undo() {
 }
 
 #[test]
+fn a_load_keeps_a_cursor_before_text_inserted_at_it() {
+    let mut document = document("b\nc", &[(0, 0), (2, 2)]);
+    let change = Change::new(vec![Edit::new(0..0, "a\n"), Edit::new(2..2, "bb\n")]).unwrap();
+    document.load(Text::from("a\nb\nbb\nc"), &change);
+    assert_eq!(heads(&document), [0, 4]);
+}
+
+#[test]
 fn a_load_never_leaves_a_cursor_outside_the_text() {
     let mut document = document("one two", &[(7, 7)]);
     document.load(Text::from("one"), &Change::default());
