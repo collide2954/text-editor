@@ -52,6 +52,8 @@ pub struct Row {
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
     pub faults: Vec<Mark>,
+    /// The cells of links to a line of a file, in the output of the terminal.
+    pub links: Vec<Range<usize>>,
     pub is_current: bool,
     pub fringe: Fringe,
     /// The pieces of a line in a listing, which replace `parts`.
@@ -59,6 +61,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Creates a row without highlights.
+    pub fn plain(text: &str) -> Self {
+        Self { parts: vec![Part { cell: 0, text: text.into(), kind: None }], ..Self::default() }
+    }
+
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
@@ -247,7 +254,7 @@ impl View {
     }
 
     /// Returns the visible cells of a line that a range covers. A line ending counts as one cell.
-    fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
+    pub fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
         let (start, end) = (text.line_start(line), text.line_end(line));
         if range.is_empty() || range.start > end || range.end <= start {
             return None;
@@ -260,7 +267,8 @@ impl View {
         (from < to).then_some(from..to)
     }
 }
-fn width(character: char, at: usize) -> usize {
+/// Returns the width of a character that starts at the cell `at` of its line.
+pub fn width(character: char, at: usize) -> usize {
     if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }
 }
 

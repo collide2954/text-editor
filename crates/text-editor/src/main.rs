@@ -234,10 +234,15 @@ impl App {
                 return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
-            Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
+            Message::Input(Input::WheelInPane(lines)) => {
+                effects = self.editor.scroll_pane(lines);
+            }
             Message::Input(Input::ClickList(row)) => effects = self.editor.click_list(row),
             Message::Input(Input::ClickMode) => effects = self.editor.click_mode(),
             Message::Input(Input::ClickPane(place)) => effects = self.editor.click_pane(place),
+            Message::Input(Input::SelectInPane { row, cell }) => {
+                self.editor.select_in_pane(row, cell);
+            }
             Message::Input(Input::Size { rows, cells, width }) => {
                 self.size = (rows, cells);
                 effects = self.editor.set_size(rows, width);

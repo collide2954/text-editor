@@ -188,7 +188,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
     assert_eq!(screen(&mut session).documentation, None);
     session.press("TAB");
     let pane = completions(&mut session);
-    assert_eq!(pane.lines, ["cursor-above", "cursor-below"]);
+    assert_eq!(pane.lines(), ["cursor-above", "cursor-below"]);
     assert_eq!(pane.details[0], "C-S-up    Adds a cursor on the line above.");
     assert_eq!((pane.detail_cell, pane.chosen, pane.height), (14, Some(0), 8));
     assert_eq!(pane.mode.to_string(), "U:%%-  *Completions*  All  (Completions)");
@@ -202,7 +202,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
 #[test]
 fn tab_completes_a_single_choice_from_its_middle() {
     let mut session = session();
-    session.press("M-x t e r m TAB");
+    session.press("M-x n - t e r m TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "open-terminal");
     session.press("TAB");
     assert_eq!(screen(&mut session).documentation, None);
@@ -213,17 +213,17 @@ fn the_pane_follows_the_letters_and_the_choice() {
     let mut session = session();
     session.press("M-x TAB");
     let pane = completions(&mut session);
-    assert_eq!((pane.lines.len(), pane.mode.part.as_str()), (8, "Top"));
+    assert_eq!((pane.lines().len(), pane.mode.part.as_str()), (8, "Top"));
     for _ in 0..8 {
         session.press("C-n");
     }
     let moved = completions(&mut session);
-    assert_eq!((moved.chosen, &moved.lines[0]), (Some(7), &pane.lines[1]));
+    assert_eq!((moved.chosen, &moved.lines()[0]), (Some(7), &pane.lines()[1]));
     session.editor.scroll_pane(3);
     assert_eq!(completions(&mut session).chosen, Some(4));
     session.press("s a v");
     let pane = completions(&mut session);
-    assert_eq!((pane.lines[0].as_str(), pane.chosen), ("save", Some(0)));
+    assert_eq!((pane.lines()[0].as_ref(), pane.chosen), ("save", Some(0)));
 }
 
 #[test]
@@ -236,13 +236,13 @@ fn a_canceled_prompt_closes_its_pane_and_keeps_its_text() {
     session.press("C-g");
     let closed = screen(&mut session);
     assert!(closed.moves.pane.is_some() && closed.documentation.is_none());
-    assert!(matches!(closed.leaving, Some(Pane::Documentation(pane)) if pane.lines.len() == 2));
+    assert!(matches!(closed.leaving, Some(Pane::Documentation(pane)) if pane.lines().len() == 2));
     session.press("C-x b");
     assert_eq!(names(&mut session), ["*Completions*"]);
     session.press("RET");
     let pane = completions(&mut session);
     assert!(pane.mode.is_active);
-    assert_eq!(pane.lines[0], "cursor-above  C-S-up    Adds a cursor on the line above.");
+    assert_eq!(pane.lines()[0], "cursor-above  C-S-up    Adds a cursor on the line above.");
     session.press("q x");
     assert_eq!(session.text(), "xone();");
 }
@@ -279,7 +279,7 @@ fn the_other_panes_are_buffers_with_names() {
     assert!(screen(&mut session).terminal.unwrap().is_active);
     session.press("C-x b h e l p RET");
     let help = screen(&mut session).documentation.unwrap();
-    assert!(help.mode.is_active && help.lines == ["fn one()"]);
+    assert!(help.mode.is_active && help.lines() == ["fn one()"]);
     session.press("q C-x b");
     assert_eq!(names(&mut session), ["a.rs", "*terminal*", "*help*"]);
     session.press("RET");
@@ -358,12 +358,12 @@ fn the_kept_choices_have_their_whole_descriptions() {
     let mut session = session();
     session.editor.set_size(20, 40);
     session.press("M-x c u r s o r - TAB C-g C-x b RET");
-    let rows = completions(&mut session).lines;
+    let rows = completions(&mut session).lines();
     let above = "cursor-above  C-S-up    Adds a cursor on the line above.";
     assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
-    assert!(rows.join(" ").starts_with(above), "{rows:?}");
+    assert!(rows.concat().starts_with(above), "{rows:?}");
     session.editor.set_size(20, 80);
-    assert_eq!(completions(&mut session).lines[0], above);
+    assert_eq!(completions(&mut session).lines()[0], above);
 }
 
 #[test]

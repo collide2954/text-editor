@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::{Event as Told, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use text_editor_protocol::{Answer, Event, Grid, Hue, Problem, Run, TerminalId};
+use text_editor_protocol::{
+    Answer, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
+};
 
 use crate::later::Later;
 use crate::shell::line as command_line;
@@ -32,12 +34,21 @@ const LONGEST_START: Duration = Duration::from_secs(2);
 /// character after it would be read as one key.
 const EMPTY: &str = if cfg!(windows) { "\u{1b}[1;5H\u{1b}[1;5F" } else { "\u{5}\u{15}" };
 
+/// Number of lines that the emulator keeps above the screen.
+const SCROLLBACK: usize = 10_000;
+/// Maximum size of the text of a terminal in bytes. The answer with it must fit into one frame.
+const LONGEST_TEXT: usize = LONGEST_FRAME as usize - 1024;
+
+/// The empty cells beside a character that is two cells wide.
+const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 enum Job {
     Output(Vec<u8>),
     Resize(Size),
     Program(Later),
+    Text(Later),
     Run(Command, Later),
     End,
 }
@@ -96,7 +107,7 @@ pub struct Terminal {
     shell: Box<dyn ChildKiller + Send + Sync>,
     /// The process ID of the shell.
     number: Option<u32>,
-    is_new: Cell<bool>,
+    is_new: cell::Cell<bool>,
 }
 
 impl Terminal {
@@ -147,7 +158,7 @@ impl Terminal {
             let shell = Shell { number, terminal: pair.master.as_ref() };
             show(id, size, answers, &shell, &waiting, &tell);
         });
-        Ok(Self { jobs, input, shell, number, is_new: Cell::new(true) })
+        Ok(Self { jobs, input, shell, number, is_new: cell::Cell::new(true) })
     }
 
     pub fn type_in(&self, bytes: Vec<u8>) {
@@ -172,6 +183,11 @@ impl Terminal {
     /// Answers with the name of the program that is running in the shell, if there is one.
     pub fn name_program(&self, later: Later) {
         let _ = self.jobs.send(Job::Program(later));
+    }
+
+    /// Answers with the text of the scrollback and the screen.
+    pub fn send_text(&self, later: Later) {
+        let _ = self.jobs.send(Job::Text(later));
     }
 
     pub fn resize(&self, size: Size) {
@@ -290,7 +306,7 @@ fn show(
     tell: &impl Fn(Event),
 ) {
     let input = answers.0.clone();
-    let mut term = Term::new(Config::default(), &size, answers);
+    let mut term = new_term(size, answers);
     let mut parser: Processor = Processor::new();
     let mut has_ended = false;
     let mut early: Option<(Command, Later)> = None;
@@ -323,6 +339,9 @@ fn show(
                     let _ = shell.terminal.resize(size.for_program());
                 }
                 Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
+                Job::Text(later) => {
+                    later.answer(Ok(Answer::Text(end_of(&text(&term), LONGEST_TEXT).to_owned())));
+                }
                 Job::Run(command, later) if command.is_first => early = Some((command, later)),
                 Job::Run(command, later) => run(&command, later),
                 Job::End => has_ended = true,
@@ -341,6 +360,11 @@ fn show(
         thread::sleep(PAUSE);
     }
     tell(Event::Ended { terminal: id });
+}
+
+fn new_term(size: Size, answers: Answers) -> Term<Answers> {
+    let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
+    Term::new(config, &size, answers)
 }
 
 /// Returns the time at which synchronized output expires, if the program has started it. The parser
@@ -370,6 +394,11 @@ fn grid(term: &Term<Answers>) -> Grid {
         cursor: mode.contains(TermMode::SHOW_CURSOR).then_some(place),
         has_application_arrows: mode.contains(TermMode::APP_CURSOR),
         has_bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+        scrollback: match term.grid().history_size() {
+            _ if mode.contains(TermMode::ALT_SCREEN) => Scrollback::AlternateScreen,
+            0 => Scrollback::Empty,
+            _ => Scrollback::HasLines,
+        },
     }
 }
 
@@ -379,7 +408,7 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
     let mut end = 0;
     for column in 0..term.columns() {
         let cell = &row[Column(column)];
-        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+        if cell.flags.intersects(SPACERS) {
             continue;
         }
         let (mut fore, mut back) = (hue(cell.fg), hue(cell.bg));
@@ -388,8 +417,7 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
         }
         let at = number(column);
         let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        // The emulator stores a tab in one cell, with empty cells after it.
-        let shown = if cell.c == '\t' { ' ' } else { cell.c };
+        let shown = shown(cell);
         if shown == ' ' && back == Hue::Page {
             continue;
         }
@@ -407,6 +435,40 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
         end = at + width;
     }
     runs
+}
+
+/// Returns the text of the scrollback and the screen. The rows of a wrapped line are joined, and
+/// trailing spaces and the blank lines at the end are removed.
+fn text(term: &Term<Answers>) -> String {
+    let grid = term.grid();
+    let mut text = String::new();
+    for row in (grid.topmost_line().0..=grid.bottommost_line().0).map(|line| &grid[Line(line)]) {
+        let cells = (0..term.columns()).map(|column| &row[Column(column)]);
+        for cell in cells.filter(|cell| !cell.flags.intersects(SPACERS)) {
+            text.push(shown(cell));
+            text.extend(cell.zerowidth().into_iter().flatten());
+        }
+        if !row[term.last_column()].flags.contains(Flags::WRAPLINE) {
+            text.truncate(text.trim_end_matches(' ').len());
+            text.push('\n');
+        }
+    }
+    text.truncate(text.trim_end_matches([' ', '\n']).len());
+    text
+}
+
+/// Returns the last lines of a string that fit into `limit` bytes.
+fn end_of(text: &str, limit: usize) -> &str {
+    let end = &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..];
+    let is_whole = end.len() == text.len();
+    let line = end.find('\n').filter(|_| !is_whole).map_or(0, |line_end| line_end + 1);
+    &end[line..]
+}
+
+/// Returns the visible character of a cell. The emulator stores a tab in one cell, with empty cells
+/// after it.
+const fn shown(cell: &Cell) -> char {
+    if cell.c == '\t' { ' ' } else { cell.c }
 }
 
 fn hue(color: Color) -> Hue {
@@ -439,6 +501,66 @@ mod tests {
         }
     }
 
+    const fn size(rows: u16, cells: u16) -> Size {
+        Size { rows, cells }
+    }
+
+    fn after(size: Size, output: &str) -> Term<Answers> {
+        let mut term = new_term(size, Answers(channel().0));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, output.as_bytes());
+        term
+    }
+
+    #[test]
+    fn the_text_has_each_line_of_the_output_once_and_whole() {
+        let small = size(3, 10);
+        for (output, expected) in [
+            ("", ""),
+            ("one  \r\n\r\ntwo \r\n\r\n\r\n", "one\n\ntwo"),
+            ("1\r\n2\r\n3\r\n4\r\n5", "1\n2\n3\n4\n5"),
+            ("0123456789abcdefghijklm\r\nn", "0123456789abcdefghijklm\nn"),
+            ("0123456789\r\nabc", "0123456789\nabc"),
+            ("0123456  9 bc", "0123456  9 bc"),
+            ("012345678\u{65e5}\u{672c}", "012345678\u{65e5}\u{672c}"),
+            ("e\u{301}\u{1f980}!", "e\u{301}\u{1f980}!"),
+            ("a\tb", "a       b"),
+            ("\u{1b}[1;31mred\u{1b}[0m", "red"),
+        ] {
+            assert_eq!(text(&after(small, output)), expected, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn the_scrollback_has_a_limit() {
+        let lines: Vec<_> = (0..SCROLLBACK + 50).map(|line| line.to_string()).collect();
+        let text = text(&after(size(4, 20), &lines.join("\r\n")));
+        assert_eq!(text.lines().count(), SCROLLBACK + 4);
+        assert_eq!(text.lines().next(), Some("46"));
+    }
+
+    #[test]
+    fn the_scrollback_and_the_alternate_screen_are_reported() {
+        let small = size(3, 10);
+        let shown = |output: &str| grid(&after(small, output)).scrollback;
+        assert_eq!(shown("text"), Scrollback::Empty);
+        let lines = "1\r\n2\r\n3\r\n4";
+        assert_eq!(shown(lines), Scrollback::HasLines);
+        let vim = format!("{lines}\u{1b}[?1049h\u{1b}[Hvim");
+        assert_eq!(shown(&vim), Scrollback::AlternateScreen);
+        assert_eq!(text(&after(small, &vim)), "vim");
+        assert_eq!(shown(&format!("{vim}\u{1b}[?1049l")), Scrollback::HasLines);
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_keeps_its_end() {
+        let text = "one\ntwo\u{e9}\nthree";
+        assert_eq!(end_of(text, text.len()), text);
+        assert_eq!(end_of(text, text.len() - 1), "two\u{e9}\nthree");
+        assert_eq!(end_of(text, 7), "three");
+        assert_eq!(end_of("\u{e9}\u{e9}", 3), "\u{e9}");
+    }
+
     /// The system can have given the number of its process to another one.
     #[test]
     fn a_shell_that_has_ended_is_not_ended_again() {
@@ -450,7 +572,7 @@ mod tests {
             input: channel().0,
             shell,
             number: None,
-            is_new: Cell::new(true),
+            is_new: cell::Cell::new(true),
         };
         let first = terminal(jobs, shell.clone());
         drop(first);

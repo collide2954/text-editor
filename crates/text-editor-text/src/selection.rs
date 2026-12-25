@@ -101,7 +101,10 @@ impl Selections {
         Self { list: vec![self.primary()], primary: 0 }
     }
 
-    pub(crate) fn map(&self, move_one: impl FnMut(Selection) -> Selection) -> Self {
+    /// Returns the selections after `move_one` has moved each of them. Those that then overlap are
+    /// merged.
+    #[must_use]
+    pub fn map(&self, move_one: impl FnMut(Selection) -> Selection) -> Self {
         Self::with_primary(self.iter().map(move_one).collect(), self.primary)
     }
 

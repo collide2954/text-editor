@@ -100,15 +100,15 @@ impl Editor {
         let own = match self.cover {
             _ if !self.in_pane => Buffer::File(self.current),
             Some(Cover::Preview) => Buffer::File(self.current),
-            None => Buffer::Terminal,
+            None | Some(Cover::Output) => Buffer::Terminal,
             Some(Cover::Help) => Buffer::Help,
             Some(Cover::Completions) => Buffer::Completions,
         };
         let others = [
             (Buffer::File(self.current), !self.file().is_scratch() || self.is_modified()),
             (Buffer::Terminal, self.terminal.is_some()),
-            (Buffer::Help, self.help.is_some()),
-            (Buffer::Completions, self.completions.is_some()),
+            (Buffer::Help, self.covers.help.is_some()),
+            (Buffer::Completions, self.covers.completions.is_some()),
         ];
         let others = others.into_iter().filter(|(buffer, is_there)| *is_there && *buffer != own);
         found.extend(

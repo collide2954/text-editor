@@ -14,7 +14,8 @@ use iced::Size;
 use tempfile::TempDir;
 use text_editor_plugin::pack_folder;
 use text_editor_window::{
-    Connection, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Row, Screen,
+    Connection, DocumentationPane, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Row,
+    Screen,
 };
 
 use crate::options::Options;
@@ -267,6 +268,14 @@ fn a_rust_file_goes_from_an_error_to_a_commit() {
     let screen =
         session.wait("cargo check", |screen| terminal_text(screen).contains("target(s) in"));
     draw(&screen, "slice-terminal");
+    session.press("C-x C-j");
+    let screen = session.wait("output as text", |screen| screen.documentation.is_some());
+    draw(&screen, "slice-output");
+    let lines = screen.documentation.unwrap().lines();
+    assert!(lines.iter().any(|line| line.contains("cargo check --color always")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("target(s) in")), "{lines:?}");
+    session.press("q");
+    assert!(session.screen().terminal.is_some_and(|pane| pane.is_active));
 
     assert_eq!(project.run("git log -1 --format=%s"), "Print a number");
     assert_eq!(project.run("git status --short src"), "");
@@ -302,7 +311,7 @@ fn a_language_server_helps_with_names() {
     draw(&screen, "slice-type");
     session.press("C-h .");
     let screen = session.wait("documentation", |screen| {
-        let mut lines = screen.documentation.iter().flat_map(|pane| &pane.lines);
+        let mut lines = screen.documentation.iter().flat_map(DocumentationPane::lines);
         lines.any(|line| line.contains("Gives twice the number."))
     });
     draw(&screen, "slice-documentation");
@@ -395,7 +404,7 @@ fn a_folder_is_listed_and_changed() {
     go_to(&mut session, "chapter 10.md");
     session.press("C-o");
     let has_text =
-        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.lines.len() > 1);
+        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.rows.len() > 1);
     draw_both(&session.wait("preview", has_text), "dired-preview");
     session.press("C-o");
 

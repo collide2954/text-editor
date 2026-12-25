@@ -20,7 +20,7 @@ impl Editor {
         if self.cover == Some(Cover::Preview) {
             self.close_documentation();
         } else {
-            self.preview = Some(Preview::default());
+            self.covers.preview = Some(Preview::default());
             self.cover = Some(Cover::Preview);
             self.file_mut().follows = true;
         }
@@ -38,14 +38,14 @@ impl Editor {
             return None;
         }
         let path = file.line_here()?.path.clone();
-        let preview = self.preview.as_mut().filter(|preview| preview.path != path)?;
+        let preview = self.covers.preview.as_mut().filter(|preview| preview.path != path)?;
         preview.path.clone_from(&path);
         Some(self.send(Call::Read { path: path.clone() }, Waiting::Preview { path }))
     }
 
     /// Clears the path, so that the preview reads the file again, which may have changed.
     pub(super) fn preview_again(&mut self) {
-        if let Some(preview) = &mut self.preview {
+        if let Some(preview) = &mut self.covers.preview {
             preview.path.clear();
         }
     }
@@ -59,7 +59,7 @@ impl Editor {
         };
         let text = Documentation::preview(path::name(path), &text);
         // If the content is the same, the pane keeps its scroll position.
-        if let Some(preview) = &mut self.preview
+        if let Some(preview) = &mut self.covers.preview
             && preview.path == path
             && !preview.text.is_same(&text)
         {

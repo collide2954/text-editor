@@ -1,0 +1,363 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, Grid, Hue, Problem, Run, Scrollback, TerminalId,
+};
+use text_editor_window::{DocumentationPane, Effect, Screen};
+
+const TERMINAL: TerminalId = TerminalId(0);
+const ROWS: usize = 20;
+const CELLS: usize = 40;
+
+fn grid(lines: &[&str]) -> Grid {
+    let run = |line: &&str| Run {
+        cell: 0,
+        text: (*line).to_owned(),
+        width: line.len().try_into().unwrap(),
+        fore: Hue::Text,
+        back: Hue::Page,
+        is_bold: false,
+    };
+    let rows = lines.iter().map(|line| vec![run(line)]).collect();
+    Grid { rows, scrollback: Scrollback::HasLines, ..Grid::default() }
+}
+
+fn show(session: &mut Session, grid: Grid) {
+    session.editor.hear(Event::Terminal { terminal: TERMINAL, grid });
+}
+
+/// An open file above a shell with the keyboard focus. The pane has 8 rows.
+fn with_shell() -> Session {
+    let mut session = Session::with("one\ntwo\nthree\n");
+    session.editor.set_size(ROWS, CELLS);
+    session.press("C-x t");
+    session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+    show(&mut session, grid(&["$ live"]));
+    session.calls.clear();
+    session
+}
+
+/// A shell whose output is open as text, with the keyboard focus.
+fn reading(text: &str) -> Session {
+    let mut session = with_shell();
+    session.press("C-x C-j");
+    session.answer(Ok(Answer::Text(text.into())));
+    session.calls.clear();
+    session
+}
+
+fn numbers(last: usize) -> String {
+    (1..=last).map(|number| number.to_string()).collect::<Vec<_>>().join("\n")
+}
+
+fn screen(session: &mut Session) -> Screen {
+    session.editor.screen(ROWS, CELLS)
+}
+
+fn pane(session: &mut Session) -> DocumentationPane {
+    screen(session).documentation.unwrap()
+}
+
+fn lines(session: &mut Session) -> Vec<String> {
+    pane(session).lines()
+}
+
+fn wheel(session: &mut Session, lines: isize) {
+    let effects = session.editor.scroll_pane(lines);
+    session.take(effects);
+}
+
+/// Presses and releases the mouse button at a row and a cell of the pane.
+fn click(session: &mut Session, row: usize, cell: usize) {
+    session.take_click(row, cell);
+    let effects = session.editor.release();
+    session.take(effects);
+}
+
+fn calls(session: &Session) -> Vec<Call> {
+    session.calls.iter().map(|request| request.call.clone()).collect()
+}
+
+/// Whether the pane shows the screen of the shell with the keyboard focus.
+fn is_live(session: &mut Session) -> bool {
+    let screen = screen(session);
+    screen.documentation.is_none() && screen.terminal.is_some_and(|pane| pane.is_active)
+}
+
+const REQUEST: Call = Call::Scrollback { terminal: TERMINAL };
+
+fn locate(path: &str) -> Call {
+    Call::Locate { terminal: TERMINAL, path: path.into() }
+}
+
+#[test]
+fn the_output_opens_as_text_and_the_same_key_returns_to_the_shell() {
+    let mut session = with_shell();
+    session.press("C-x C-j");
+    assert_eq!(calls(&session), [REQUEST]);
+    assert!(is_live(&mut session));
+    session.answer(Ok(Answer::Text("one\n$ two".into())));
+    let shown = screen(&mut session);
+    assert!(shown.terminal.is_none() && shown.wants_key);
+    let text = shown.documentation.unwrap();
+    assert_eq!(text.lines(), ["one", "$ two"]);
+    assert_eq!(text.mode.to_string(), "U:%%-  *terminal*  All  (2,6)  (Terminal text)");
+    assert_eq!((text.rows[1].cursors.as_slice(), text.mode.is_active), ([5].as_slice(), true));
+    assert_eq!(text.key_help, "q returns to the shell");
+
+    session.press("C-p C-a");
+    show(&mut session, grid(&["$ later"]));
+    let text = pane(&mut session);
+    assert_eq!(
+        (text.lines()[1].as_str(), text.rows[0].cursors.as_slice()),
+        ("$ two", [0].as_slice())
+    );
+    session.press("C-x C-j");
+    assert!(is_live(&mut session));
+    assert_eq!(calls(&session), [REQUEST]);
+    session.press("l C-x C-j");
+    let typed = Call::Type { terminal: TERMINAL, bytes: "l".into() };
+    assert_eq!(calls(&session)[1..], [typed, REQUEST]);
+    session.answer(Ok(Answer::Text("$ later".into())));
+    assert_eq!(lines(&mut session), ["$ later"]);
+    session.press("q");
+    assert!(is_live(&mut session));
+}
+
+#[test]
+fn keys_do_not_reach_the_program_while_the_output_is_open() {
+    let mut session = with_shell();
+    session.press("C-x C-j a C-w RET C-n");
+    assert_eq!(session.editor.message(), "");
+    session.press("C-g C-SPC M->");
+    session.answer(Ok(Answer::Text("text".into())));
+    session.press("a C-w");
+    let message = "Press q to return to the shell, or C-x o to switch to the file";
+    assert_eq!(session.editor.message(), message);
+    let effects = session.editor.paste("text");
+    session.take(effects);
+    assert_eq!(session.editor.message(), message);
+    assert_eq!((calls(&session), session.text().as_str()), (vec![REQUEST], "one\ntwo\nthree\n"));
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+    session.press("C-x o x");
+    assert_eq!(session.text(), "xone\ntwo\nthree\n");
+    assert_eq!(lines(&mut session), ["text"]);
+    session.press("C-x o C-x t");
+    assert!(is_live(&mut session));
+}
+
+#[test]
+fn a_wrapped_line_of_the_output_is_copied_whole() {
+    let line = "0123456789".repeat(9);
+    let mut session = reading(&format!("$ x\n{line}\n$"));
+    let rows = lines(&mut session);
+    assert_eq!(rows, ["$ x", &line[..40], &line[..40], &line[..10], "$"]);
+    session.press("C-p C-a M-w");
+    assert_eq!(session.effects, [Effect::Copy(format!("{line}\n"))]);
+    // The cursor after a full row is still in the pane.
+    session.press("C-p C-e");
+    assert_eq!(pane(&mut session).rows[2].cursors, [39]);
+    assert_eq!(pane(&mut session).mode.place, Some((2, 81)));
+}
+
+#[test]
+fn the_wheel_opens_the_output_and_returns_after_its_end() {
+    let mut session = with_shell();
+    session.press("C-x o");
+    session.calls.clear();
+    wheel(&mut session, 3);
+    assert_eq!(calls(&session), []);
+    wheel(&mut session, -3);
+    wheel(&mut session, -2);
+    assert_eq!(calls(&session), [REQUEST]);
+    session.answer(Ok(Answer::Text(numbers(50))));
+    let text = pane(&mut session);
+    assert_eq!((text.lines()[0].as_str(), text.mode.is_active), ("38", false));
+    assert!(screen(&mut session).mode.is_active);
+    wheel(&mut session, -99);
+    assert_eq!(lines(&mut session)[0], "1");
+    wheel(&mut session, 99);
+    assert_eq!(lines(&mut session)[0], "43");
+    wheel(&mut session, 1);
+    let live = screen(&mut session);
+    assert!(live.documentation.is_none() && live.mode.is_active);
+    // The keys were in the shell, and stay there.
+    session.press("C-x o");
+    session.calls.clear();
+    wheel(&mut session, -1);
+    session.answer(Ok(Answer::Text(numbers(50))));
+    assert!(pane(&mut session).mode.is_active);
+    wheel(&mut session, 1);
+    wheel(&mut session, 1);
+    assert!(is_live(&mut session));
+}
+
+#[test]
+fn the_wheel_can_return_before_the_output_is_there() {
+    let mut session = with_shell();
+    wheel(&mut session, -1);
+    wheel(&mut session, 2);
+    let request = session.calls[0].id;
+    session.reply(request, Ok(Answer::Text(numbers(50))));
+    assert!(is_live(&mut session));
+    session.press("C-x C-j C-x C-j C-x C-j");
+    let [_, first, second] = session.calls.as_slice() else { panic!("{:?}", session.calls) };
+    let (first, second) = (first.id, second.id);
+    session.reply(first, Ok(Answer::Text(numbers(50))));
+    session.press("C-p");
+    session.reply(second, Ok(Answer::Text(numbers(51))));
+    assert_eq!(pane(&mut session).mode.place, Some((49, 3)));
+}
+
+#[test]
+fn the_wheel_leaves_a_screen_without_scrollback_alone() {
+    for scrollback in [Scrollback::Empty, Scrollback::AlternateScreen] {
+        let mut session = with_shell();
+        show(&mut session, Grid { scrollback, ..grid(&["a"]) });
+        wheel(&mut session, -3);
+        assert_eq!(calls(&session), []);
+        // The key works there too.
+        session.press("C-x C-j");
+        assert_eq!(calls(&session), [REQUEST]);
+    }
+}
+
+#[test]
+fn the_key_lists_the_folder_everywhere_else() {
+    let lists = |session: &Session| {
+        calls(session).iter().any(|call| matches!(call, Call::List { .. } | Call::Open { .. }))
+    };
+    let mut session = with_shell();
+    session.press("C-x o C-x C-j");
+    assert!(lists(&session) && !calls(&session).contains(&REQUEST));
+    let mut session = with_shell();
+    session.press("C-x o C-h .");
+    session.answer(Ok(Answer::Description { title: "one".into(), text: String::new() }));
+    session.press("C-x C-j");
+    assert!(lists(&session) && !calls(&session).contains(&REQUEST));
+}
+
+#[test]
+fn the_output_can_be_opened_by_the_name_of_the_command() {
+    let mut session = Session::with("one");
+    session.press("M-x r e a d - t RET");
+    assert_eq!(session.editor.message(), "No terminal is open");
+    session.press("C-x t C-x C-j");
+    assert_eq!(session.editor.message(), "The terminal is still starting");
+    session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+    session.press("C-x o M-x r e a d - t RET");
+    assert_eq!(calls(&session).last(), Some(&REQUEST));
+    session.answer(Ok(Answer::Text("text".into())));
+    assert!(session.editor.screen(20, 80).documentation.unwrap().mode.is_active);
+}
+
+const RESULTS: &str = "$ go test\n    a_test.go:2: wrong\nFAIL\n0123456789 0123456789 0123456789 \
+    b_test.go:12:3: also\n$";
+
+#[test]
+fn a_click_or_return_on_a_link_of_the_output_opens_its_line() {
+    let mut session = reading(RESULTS);
+    let rows = pane(&mut session).rows.into_iter().enumerate();
+    let links = rows.flat_map(|(at, row)| row.links.into_iter().map(move |cells| (at, cells)));
+    assert_eq!(links.collect::<Vec<_>>(), [(1, 4..15), (3, 33..40), (4, 0..7)]);
+    for (row, cell) in [(0, 2), (1, 2), (1, 17), (2, 0), (4, 9), (7, 0)] {
+        click(&mut session, row, cell);
+        assert_eq!(calls(&session), [], "{row} {cell}");
+    }
+    for (row, cell, path) in [(1, 4, "a_test.go"), (3, 35, "b_test.go"), (4, 2, "b_test.go")] {
+        session.calls.clear();
+        click(&mut session, row, cell);
+        assert_eq!(calls(&session), [locate(path)]);
+    }
+    session.answer(Ok(Answer::Path("/a.rs".into())));
+    assert_eq!(session.editor.document().selections().primary().head, 14);
+    assert!(screen(&mut session).mode.is_active);
+
+    session.press("C-x o M-< RET");
+    assert_eq!(session.editor.message(), "No file and line in this line of the output");
+    session.calls.clear();
+    session.press("C-n RET");
+    assert_eq!(calls(&session), [locate("a_test.go")]);
+    session.answer(Ok(Answer::Path("/a.rs".into())));
+    assert_eq!(session.editor.document().selections().primary().head, 4);
+}
+
+#[test]
+fn a_selection_that_starts_in_a_link_opens_nothing() {
+    let mut session = reading(RESULTS);
+    session.take_click(1, 4);
+    session.editor.select_in_pane(1, 13);
+    let effects = session.editor.release();
+    assert_eq!(effects, [Effect::OfferSelection("a_test.go".into())]);
+    session.press("C-g");
+    assert_eq!(session.editor.release(), []);
+    // The button can go up outside of the window.
+    session.take_click(1, 4);
+    let effects = session.editor.click(0, 1, false);
+    session.take(effects);
+    assert_eq!(session.editor.release(), []);
+    assert!(!calls(&session).contains(&locate("a_test.go")));
+}
+
+#[test]
+fn the_newest_link_of_the_shell_opens_from_its_output_too() {
+    let mut session = reading("a.go:1: old");
+    show(&mut session, grid(&["b.go:2: new"]));
+    session.press("M-g l");
+    assert_eq!(calls(&session), [locate("b.go")]);
+}
+
+#[test]
+fn the_output_stays_when_the_shell_ends() {
+    let mut session = reading("a.go:1: old");
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    let text = pane(&mut session);
+    assert_eq!((text.lines()[0].as_str(), text.key_help), ("a.go:1: old", "q closes it"));
+    session.press("RET");
+    assert_eq!((calls(&session), session.editor.message()), (vec![], "No terminal is open"));
+    session.press("a");
+    assert!(session.editor.message().starts_with("Press q to close this pane"));
+    session.press("q");
+    let closed = screen(&mut session);
+    assert!(closed.documentation.is_none() && closed.terminal.is_none() && closed.mode.is_active);
+
+    let mut session = with_shell();
+    session.press("C-x C-j");
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    session.answer(Err(Problem::UnknownTerminal));
+    let closed = screen(&mut session);
+    assert!(closed.documentation.is_none() && closed.terminal.is_none() && closed.mode.is_active);
+}
+
+#[test]
+fn an_error_returns_to_the_shell() {
+    let mut session = with_shell();
+    session.press("C-x C-j");
+    session.answer(Err(Problem::System("no text".into())));
+    assert!(is_live(&mut session));
+    assert_eq!(session.editor.message(), "no text");
+}
+
+#[test]
+fn the_output_is_the_buffer_of_the_terminal() {
+    let mut session = reading("text");
+    session.press("C-x b");
+    assert_eq!(session.editor.offers()[0].0, "a.rs");
+    assert_eq!(session.editor.offers().len(), 1);
+    session.press("ESC C-x k");
+    assert!(is_live(&mut session));
+    assert_eq!((calls(&session), session.editor.prompt()), (vec![], None));
+}
+
+#[test]
+fn a_new_command_in_the_terminal_shows_the_shell() {
+    let mut session = reading("text");
+    session.press("C-x o C-c t");
+    session.answer(Ok(Answer::Command(vec!["go".into()])));
+    let run = Call::Run { terminal: TERMINAL, file: FileId(0), words: vec!["go".into()] };
+    assert_eq!(calls(&session).last(), Some(&run));
+    assert!(screen(&mut session).terminal.is_some());
+}
