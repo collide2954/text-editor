@@ -12,7 +12,8 @@ use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
 /// A text with something to color for each extension that a plugin takes.
-const SAMPLES: [(&str, &str); 1] = [("rs", "// a\nfn a() {}\n")];
+const SAMPLES: [(&str, &str); 3] =
+    [("py", "# a\ndef a(): pass\n"), ("pyi", "# a\ndef a(): ...\n"), ("rs", "// a\nfn a() {}\n")];
 
 #[test]
 #[ignore = "it needs downloaded packages"]

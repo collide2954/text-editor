@@ -176,8 +176,9 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "M-x");
     session.write("install-pl");
     press(&mut session, "RET");
-    assert_eq!(session.editor.offers(), [("rust".into(), ".rs".into())]);
+    assert!(session.editor.offers().contains(&("python".into(), ".py .pyi".into())));
     session.write("Rust");
+    assert_eq!(session.editor.offers(), [("rust".into(), ".rs".into())]);
     press(&mut session, "RET");
     assert_eq!(jobs(&mut session), [install()]);
     let message = "installed".to_owned();

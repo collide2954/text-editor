@@ -1,0 +1,10 @@
+id = "python"
+name = "Python"
+version = "1.0.0"
+interface = "^1.0"
+extensions = ["py", "pyi"]
+
+[grammar]
+name = "python"
+wasm = "grammar/tree-sitter-python.wasm"
+highlights = "highlights.scm"

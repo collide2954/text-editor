@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn the_files_of_this_repository_match_their_lock() {
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
-        assert_eq!(check_all(&plugins).unwrap(), 3);
+        assert_eq!(check_all(&plugins).unwrap(), 5);
     }
 
     #[test]
