@@ -41,8 +41,8 @@ On Windows, close the editor of that folder first, because a program that runs c
 
 A save puts the file into the usual form of its language first. `--no-format` turns that off.
 
-Scrolls, panes and lists move for about a tenth of a second, and not at all when the "Animation
-effects" of Windows are off.
+The window is light or dark like the desktop. Scrolls, panes and lists move for about a tenth of a
+second, and not at all when GNOME is set to reduced motion or Windows shows no animations.
 
 ## Keys
 

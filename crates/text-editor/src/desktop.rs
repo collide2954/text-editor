@@ -50,10 +50,11 @@ fn follow(tell: impl Fn(Setting)) {
     use iced::futures::executor::block_on_stream;
     use mundy::{Interest, Preferences};
 
-    for wishes in block_on_stream(Preferences::stream(Interest::ColorScheme)) {
+    let interest = Interest::ColorScheme | Interest::ReducedMotion;
+    for wishes in block_on_stream(Preferences::stream(interest)) {
         let mode = if wishes.color_scheme.is_dark() { Mode::Dark } else { Mode::Light };
         tell(Setting::Mode(mode));
-        tell(Setting::Animations(true));
+        tell(Setting::Animations(!wishes.reduced_motion.is_reduce()));
     }
 }
 
