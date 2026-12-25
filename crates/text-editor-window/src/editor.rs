@@ -590,6 +590,11 @@ impl Editor {
                     self.files[index].branch = branch;
                 }
             }
+            Event::Differences { file, edits, differences } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].receive_differences(edits, differences);
+                }
+            }
             Event::Language { file, name } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].language = name;

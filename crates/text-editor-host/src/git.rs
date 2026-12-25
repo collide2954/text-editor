@@ -6,6 +6,12 @@ use std::thread;
 
 use text_editor_protocol::{Answer, Event, FileId, Problem, Reply};
 
+use crate::compare::Comparer;
+use crate::files::decode;
+
+/// The most bytes of a staged text that is compared.
+const LONGEST: usize = 16 * 1024 * 1024;
+
 /// What Git does with a file and its repository.
 #[derive(Debug)]
 pub enum Action {
@@ -30,9 +36,10 @@ impl Git {
     pub fn new(
         reply: impl Fn(Reply) + Send + 'static,
         tell: impl Fn(Event) + Send + 'static,
+        comparer: Comparer,
     ) -> Self {
         let (jobs, waiting) = channel();
-        let watch = Watch { tell, looks: BTreeMap::new() };
+        let watch = Watch { tell, comparer, looks: BTreeMap::new(), staged: BTreeMap::new() };
         thread::spawn(move || watch.work(&waiting, &reply));
         Self { jobs }
     }
@@ -54,8 +61,11 @@ impl Git {
 
 struct Watch<Tell> {
     tell: Tell,
+    comparer: Comparer,
     /// The files to look at.
     looks: BTreeMap<FileId, PathBuf>,
+    /// The number of the staged text of each file, as the comparer knows it.
+    staged: BTreeMap<FileId, String>,
 }
 
 impl<Tell: Fn(Event)> Watch<Tell> {
@@ -76,6 +86,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 Ok(Job::Forget(file)) => {
                     self.looks.remove(&file);
+                    self.staged.remove(&file);
                 }
                 Err(TryRecvError::Empty) => self.look_into_a_folder(),
                 Err(TryRecvError::Disconnected) => return,
@@ -93,15 +104,52 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             .partition(|(_, path)| self::folder(path) == folder);
         self.looks = others;
         let files: BTreeMap<_, _> = files;
-        let branch = branch(&folder);
-        for file in files.into_keys() {
+        let staged = staged(&folder, files.values());
+        let branch = staged.is_ok().then(|| branch(&folder)).flatten();
+        let staged = staged.unwrap_or_default();
+        for (file, path) in files {
             (self.tell)(Event::Branch { file, branch: branch.clone() });
+            let staged = path.file_name().and_then(|name| staged.get(&*name.to_string_lossy()));
+            if staged == self.staged.get(&file) {
+                continue;
+            }
+            self.comparer.stage(file, staged.and_then(|number| content(&folder, number)));
+            match staged {
+                Some(number) => self.staged.insert(file, number.clone()),
+                None => self.staged.remove(&file),
+            };
         }
     }
 }
 
 fn folder(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+/// The numbers of the staged texts of some files in a folder, by their names. A file in a conflict
+/// has none.
+fn staged<'a>(
+    folder: &Path,
+    files: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> Result<BTreeMap<String, String>, String> {
+    let names = files.filter_map(|path| path.file_name());
+    let list = git(folder, |git| {
+        git.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"]).args(names.clone())
+    })?;
+    let entry = |line: &str| {
+        let (numbers, name) = line.split_once('\t')?;
+        let mut numbers = numbers.split(' ').skip(1);
+        let number = numbers.next()?;
+        (numbers.next()? == "0").then(|| (name.to_owned(), number.to_owned()))
+    };
+    Ok(list.split('\0').filter_map(entry).collect())
+}
+
+/// A staged text with the line ends of an open file.
+fn content(folder: &Path, number: &str) -> Option<String> {
+    let text = output(folder, |git| git.args(["cat-file", "blob", number])).ok()?;
+    let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
+    Some(text)
 }
 
 /// The current branch, or the start of the current commit if it is on none.
@@ -127,16 +175,21 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {
+    output(folder, fill).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What a command of Git prints, or the first line of what went wrong.
+fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());
     // No window shows a question of Git, so it fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
     let output = fill(crate::server::quiet(&mut command)).output();
     let output = output.map_err(|error| format!("Git does not run: {error}"))?;
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     if output.status.success() {
-        return Ok(text(&output.stdout));
+        return Ok(output.stdout);
     }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let all = text(&output.stderr) + "\n" + &text(&output.stdout);
     let first = all.lines().find(|line| !line.trim().is_empty() && !line.starts_with("On branch"));
     Err(first.unwrap_or("Git failed without a word").to_owned())

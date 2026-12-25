@@ -279,14 +279,7 @@ mod tests {
     #[test]
     fn only_a_text_that_moves_glides() {
         let at = |line, text| {
-            let row = Row {
-                line,
-                parts: Vec::new(),
-                cursors: Vec::new(),
-                selected: Vec::new(),
-                faults: Vec::new(),
-                is_current: false,
-            };
+            let row = Row { line, ..Row::default() };
             let moves = Moves { text, ..Moves::default() };
             Screen { rows: vec![row], moves, ..Screen::default() }
         };

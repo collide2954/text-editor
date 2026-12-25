@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
-use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Reply, Request};
-use text_editor_window::{Editor, Effect, Screen};
+use text_editor_protocol::{Answer, Call, Difference, Event, Fault, FileId, Reply, Request};
+use text_editor_window::{Editor, Effect, Fringe, Novelty, Screen};
 
 fn editor(text: &str) -> Editor {
     let mut editor = Editor::default();
@@ -72,6 +72,52 @@ fn the_text_follows_the_cursor_and_no_more_than_it_must() {
     assert_eq!(*lines(&screen).last().unwrap(), 101);
     press(&mut editor, "up");
     assert_eq!(lines(&editor.screen(10, 40)), lines(&screen));
+}
+
+/// The new and changed lines, and those after or before a gap.
+fn git(editor: &mut Editor) -> Vec<(Option<Novelty>, bool, bool)> {
+    let rows = editor.screen(5, 40).rows;
+    let marks = |Fringe { novelty, is_after_deleted, is_before_deleted, .. }| {
+        (novelty, is_after_deleted, is_before_deleted)
+    };
+    rows.into_iter().map(|row| marks(row.fringe)).collect()
+}
+
+#[test]
+fn lines_that_differ_from_the_staged_text_have_marks() {
+    let mut editor = editor("one\ntwo\nthree");
+    let list = [(0..1, 0), (1..2, 3), (3..3, 1)];
+    let list = list.map(|(lines, removed)| Difference { lines, removed }).to_vec();
+    let tell = |edits| Event::Differences { file: FileId(0), edits, differences: list.clone() };
+    editor.hear(tell(0));
+    let (new, changed) =
+        ((Some(Novelty::New), false, false), (Some(Novelty::Changed), false, false));
+    assert_eq!(git(&mut editor), [new, changed, (None, false, true)]);
+    press(&mut editor, "RET");
+    let moved = [new, new, changed, (None, false, true)];
+    assert_eq!(git(&mut editor), moved);
+    editor.hear(tell(0));
+    assert_eq!(git(&mut editor), moved);
+    editor.hear(tell(1));
+    assert_eq!(git(&mut editor), [new, changed, (None, false, false), (None, true, false)]);
+}
+
+#[test]
+fn a_line_with_an_error_or_a_cut_has_a_mark() {
+    let mut editor = editor("one two\n\nthree");
+    let fault = |start, end, is_error| Fault { start, end, is_error, message: "bad".into() };
+    let faults = vec![fault(0, 12, true), fault(1, 2, false), fault(9, 12, false)];
+    editor.hear(Event::Faults { file: FileId(0), edits: 0, faults });
+    let mut marks = |keys| {
+        press(&mut editor, keys);
+        let rows = editor.screen(5, 5).rows;
+        rows.iter().map(|row| (row.fringe.has_error, row.fringe.is_cut)).collect::<Vec<_>>()
+    };
+    let (error, warning) = (Some(true), Some(false));
+    let start = [(error, [false, true]), (None, [false, false]), (warning, [false, false])];
+    assert_eq!(marks("home"), start);
+    let end = [(error, [true, false]), (None, [false, false]), (warning, [true, false])];
+    assert_eq!(marks("end"), end);
 }
 
 #[test]

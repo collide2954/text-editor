@@ -162,6 +162,13 @@ pub enum Event {
         file: FileId,
         branch: Option<String>,
     },
+    /// How the text after this many edits differs from the staged one, in the order of the lines.
+    /// Without a staged text, nothing differs.
+    Differences {
+        file: FileId,
+        edits: u64,
+        differences: Vec<Difference>,
+    },
     /// The name of the plugin that takes a file.
     Language {
         file: FileId,
@@ -183,6 +190,15 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+/// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
+/// lines were deleted before the line at the start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub lines: Range<usize>,
+    /// The number of old lines.
+    pub removed: usize,
 }
 
 /// One way to go on with a name.

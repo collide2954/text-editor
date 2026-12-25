@@ -92,6 +92,10 @@ impl Files {
         self.open.keys().copied()
     }
 
+    pub fn text(&self, file: FileId) -> Option<Text> {
+        self.open.get(&file).map(|file| file.text.clone())
+    }
+
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
     }
@@ -113,7 +117,7 @@ pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
 }
 
 /// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.
-fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
+pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
     let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
     let windows_line_ends = has_only_windows_line_ends(&text);
     let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };

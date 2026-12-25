@@ -9,8 +9,8 @@ use iced::{
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Hue, Key, Kind, ListPane, ModeLine, Pane, Row, Screen, TerminalPane, cells,
-    rest,
+    DocumentationPane, Fringe, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row, Screen,
+    TerminalPane, cells, rest,
 };
 
 use crate::keyboard::keys;
@@ -23,7 +23,11 @@ const SIZE: f32 = 14.0;
 const LINE: f32 = 20.0;
 const BAR: f32 = 24.0;
 const EDGE: f32 = 8.0;
-const GUTTER_CELLS: usize = 6;
+/// The strips beside the text.
+const FRINGE: f32 = 12.0;
+/// The cells of the numbers of the lines, and those between them and the text.
+const NUMBER: usize = 5;
+const GAP: usize = 2;
 const CHOICES: usize = 8;
 
 /// The grays of the window, and the colors that only code has.
@@ -230,7 +234,7 @@ impl State {
 
 /// The space before the text of a line.
 fn gutter(advance: f32) -> f32 {
-    EDGE + float(GUTTER_CELLS + 1) * advance
+    FRINGE + float(NUMBER + GAP) * advance
 }
 
 pub fn float(count: usize) -> f32 {
@@ -296,7 +300,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             Event::Window(window::Event::RedrawRequested(now)) => {
                 let rows = whole((bounds.height - 2.0 * BAR) / LINE).max(1);
                 let cells =
-                    whole((bounds.width - gutter(state.advance) - EDGE) / state.advance).max(1);
+                    whole((bounds.width - gutter(state.advance) - FRINGE) / state.advance).max(1);
                 if state.size != (rows, cells) {
                     state.size = (rows, cells);
                     let width = whole((bounds.width - 2.0 * EDGE) / state.advance).max(1);
@@ -435,6 +439,10 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
     }
 }
 
+/// The width of a bar for Git, and the height of the mark for deleted lines.
+const GIT: f32 = 3.0;
+/// The width of the mark for deleted lines.
+const DELETED: f32 = 8.0;
 const INSET: f32 = (BAR - LINE) / 2.0;
 /// The space around the text of the list.
 const PAD: f32 = 6.0;
@@ -484,8 +492,9 @@ impl Page<'_> {
             let x = gutter + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
         }
-        let number = format!("{:>GUTTER_CELLS$}", row.line);
-        brush.write(&number, EDGE - advance, y, grays.quiet);
+        let number = format!("{:>NUMBER$}", row.line);
+        brush.write(&number, FRINGE, y, grays.quiet);
+        self.draw_fringe(brush, row.fringe, y);
         for part in &row.parts {
             let x = gutter + float(part.cell) * advance;
             brush.write(&part.text, x, y, grays.code(part.kind));
@@ -497,6 +506,39 @@ impl Page<'_> {
         }
         for cursor in &row.cursors {
             brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
+        }
+    }
+
+    /// Draws an error or a warning on the left, Git on the right, and the cuts next to the text.
+    fn draw_fringe<Renderer>(&self, brush: &mut Brush<'_, Renderer>, fringe: Fringe, y: f32)
+    where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let grays = self.grays;
+        let (width, advance) = (brush.bounds.width, brush.advance);
+        if let Some(is_error) = fringe.has_error {
+            let color = if is_error { grays.error } else { grays.warning };
+            brush.write_in(BOLD, "!", (FRINGE - advance) / 2.0, y, color);
+        }
+        let [left, right] = fringe.is_cut;
+        if left {
+            brush.write("\u{2039}", gutter(advance) - advance, y, grays.quiet);
+        }
+        if right {
+            brush.write("\u{203a}", width - FRINGE, y, grays.quiet);
+        }
+        if let Some(novelty) = fringe.novelty {
+            let color = match novelty {
+                Novelty::New => grays.string,
+                Novelty::Changed => grays.kind,
+            };
+            brush.fill(width - GIT, y, GIT, LINE, color);
+        }
+        if fringe.is_after_deleted {
+            brush.fill(width - DELETED, y, DELETED, GIT, grays.error);
+        }
+        if fringe.is_before_deleted {
+            brush.fill(width - DELETED, y + LINE - GIT, DELETED, GIT, grays.error);
         }
     }
 
@@ -680,14 +722,7 @@ pub mod tests {
 
     fn screen() -> Screen {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
-        let row = |line, parts: &[Part]| Row {
-            line,
-            parts: parts.to_vec(),
-            cursors: Vec::new(),
-            selected: Vec::new(),
-            faults: Vec::new(),
-            is_current: false,
-        };
+        let row = |line, parts: &[Part]| Row { line, parts: parts.to_vec(), ..Row::default() };
         let first = [
             part(0, "fn", Some(Kind::Keyword)),
             part(2, " ", None),
@@ -706,6 +741,7 @@ pub mod tests {
         ];
         let mut rows = vec![row(9, &first), row(10, &second), row(11, &[part(0, "}", None)])];
         rows[1].faults.push(Mark { cells: 16..19, is_error: true });
+        rows[1].fringe.has_error = Some(true);
         rows[0].selected.push(3..7);
         rows[1].is_current = true;
         rows[1].cursors = vec![8];
@@ -800,6 +836,36 @@ pub mod tests {
         Screen { list: Some(list), ..screen }
     }
 
+    /// Lines with each mark in the strips beside the text.
+    fn with_marks() -> Screen {
+        let mut screen = with_list();
+        screen.list = None;
+        let row = |line, text: &str, fringe| Row {
+            line,
+            parts: vec![Part { cell: 0, text: text.into(), kind: None }],
+            fringe,
+            ..Row::default()
+        };
+        let none = Fringe::default();
+        screen.rows = vec![
+            row(98, "a new line", Fringe { novelty: Some(Novelty::New), ..none }),
+            row(99, "another one", Fringe { novelty: Some(Novelty::New), ..none }),
+            row(
+                100,
+                "a changed line with an error",
+                Fringe { novelty: Some(Novelty::Changed), has_error: Some(true), ..none },
+            ),
+            row(
+                101,
+                "a warning after deleted lines",
+                Fringe { has_error: Some(false), is_after_deleted: true, ..none },
+            ),
+            row(102, &"cut at both edges ".repeat(9)[..56], Fringe { is_cut: [true; 2], ..none }),
+            row(100_000, "deleted lines below", Fringe { is_before_deleted: true, ..none }),
+        ];
+        screen
+    }
+
     /// An accepted entry with its first argument selected.
     fn with_place() -> Screen {
         let mut screen = with_list();
@@ -816,9 +882,8 @@ pub mod tests {
             line,
             parts: vec![Part { cell: 0, text: format!("line {line}"), kind: None }],
             cursors: if line == 12 { vec![0] } else { Vec::new() },
-            selected: Vec::new(),
-            faults: Vec::new(),
             is_current: line == 12,
+            ..Row::default()
         };
         let rows = |first: usize| (first..first + 7).map(row).collect::<Vec<_>>();
         let old = Screen {
@@ -882,6 +947,7 @@ pub mod tests {
             ("documentation", with_documentation(), 480.0, 220.0),
             ("list", with_list(), 600.0, 200.0),
             ("place", with_place(), 600.0, 200.0),
+            ("marks", with_marks(), 560.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }

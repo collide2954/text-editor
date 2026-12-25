@@ -1,6 +1,7 @@
 //! The program beside the files.
 
 mod allowed;
+mod compare;
 mod files;
 mod git;
 mod later;
@@ -22,6 +23,7 @@ use text_editor_protocol::{
     Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
 
+use compare::Comparer;
 pub use files::Files;
 use git::{Action, Git};
 use later::Later;
@@ -49,6 +51,7 @@ pub fn serve(
             }
         };
         let later = sender.clone();
+        let comparer = Comparer::start(tell());
         let mut host = Host {
             files: Files::default(),
             plugins: Plugins::new(data, tell()),
@@ -58,7 +61,9 @@ pub fn serve(
                     let _ = later.send(FromHost::Reply(reply));
                 },
                 tell(),
+                comparer.clone(),
             ),
+            comparer,
             sender: sender.clone(),
             greeted: false,
         };
@@ -76,6 +81,7 @@ struct Host {
     plugins: Plugins,
     terminals: Terminals,
     git: Git,
+    comparer: Comparer,
     sender: Sender<FromHost>,
     greeted: bool,
 }
@@ -98,11 +104,20 @@ impl Host {
         Ok(())
     }
 
-    /// Looks at a file that was opened or saved.
+    /// Looks at a file that was opened or saved, and at none that was closed.
     fn look_after(&self, call: &Call, answer: &Answer) {
         match (call, answer) {
-            (_, Answer::Opened { file, .. }) | (Call::Save { file, .. }, _) => self.look(*file),
-            (Call::Close { file }, _) => self.git.forget(*file),
+            (_, Answer::Opened { file, .. }) => {
+                if let Some(text) = self.files.text(*file) {
+                    self.comparer.open(*file, text);
+                }
+                self.look(*file);
+            }
+            (Call::Save { file, .. }, _) => self.look(*file),
+            (Call::Close { file }, _) => {
+                self.git.forget(*file);
+                self.comparer.close(*file);
+            }
             _ => {}
         }
     }
@@ -131,6 +146,9 @@ impl Host {
             Call::Edit { file, change } => {
                 let answer = self.files.edit(*file, change)?;
                 self.plugins.follow(call.clone(), answer);
+                if let Some(text) = self.files.text(*file) {
+                    self.comparer.edit(*file, text);
+                }
                 return Ok(None);
             }
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,

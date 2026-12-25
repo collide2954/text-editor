@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use tempfile::TempDir;
-use text_editor_protocol::{Call, Event, FileId, Request};
+use text_editor_protocol::{Call, Difference, Event, FileId, Request};
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -94,6 +95,21 @@ impl Session {
         })
     }
 
+    /// The next differences after some edits.
+    fn differences(&self, wanted: u64) -> Vec<Difference> {
+        self.event(|event| match event {
+            Event::Differences { file: FILE, edits, differences } => {
+                (edits == wanted).then_some(differences)
+            }
+            _ => None,
+        })
+    }
+
+    fn insert(&mut self, position: usize, text: &str) {
+        let change = Change::new(vec![Edit::new(position..position, text)]).unwrap();
+        self.send(Call::Edit { file: FILE, change });
+    }
+
     fn git(&self, line: &str) {
         git(self.folder.path(), &line.split(' ').collect::<Vec<_>>());
     }
@@ -112,6 +128,33 @@ fn the_branch_is_told_and_renewed() {
     session.git("checkout --quiet other");
     session.send(Call::Stage { file: FILE });
     assert_eq!(session.branch().as_deref(), Some("other"));
+}
+
+#[test]
+fn unsaved_changes_are_compared_with_the_staged_text() {
+    // The line ends of Windows on the disk are no difference.
+    let folder = repository("one\ntwo\n");
+    fs::write(folder.path().join("a.txt"), "one\r\ntwo\r\n").unwrap();
+    let mut session = Session::open(folder);
+    assert_eq!(session.differences(0), []);
+    session.insert(4, "new\n");
+    assert_eq!(session.differences(1), [Difference { lines: 1..2, removed: 0 }]);
+    session.send(Call::Save { file: FILE, overwrite: true });
+    session.insert(0, "x");
+    let two = Difference { lines: 0..2, removed: 1 };
+    assert_eq!(session.differences(2), [two]);
+    session.send(Call::Stage { file: FILE });
+    assert_eq!(session.differences(2), [Difference { lines: 0..1, removed: 1 }]);
+}
+
+#[test]
+fn a_file_that_leaves_git_has_no_differences() {
+    let mut session = Session::open(repository("one\n"));
+    session.insert(0, "x");
+    assert_eq!(session.differences(1).len(), 1);
+    session.git("rm --quiet --cached a.txt");
+    session.send(Call::Look);
+    assert_eq!(session.differences(1), []);
 }
 
 #[test]
