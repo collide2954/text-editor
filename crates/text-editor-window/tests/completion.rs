@@ -103,6 +103,37 @@ fn more_letters_bring_names_that_were_left_out() {
 }
 
 #[test]
+fn a_click_on_a_row_of_the_list_accepts_it() {
+    let names: Vec<_> = (10..30).map(|number| format!("p{number}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let click = |session: &mut Session, row| {
+        session.calls.clear();
+        let effects = session.editor.click_list(row);
+        session.take(effects);
+    };
+    let mut session = listing(&names);
+    click(&mut session, 2);
+    assert_eq!((session.text().as_str(), list(&mut session)), ("p12", None));
+    assert_eq!(session.editor.document().selections().primary().range(), 3..3);
+    assert_eq!(session.calls[0].call, Call::Import { file: FILE, list: 7, entry: 2 });
+    // The list scrolls after its last visible row.
+    let mut session = listing(&names);
+    for _ in 0..12 {
+        session.press("down");
+    }
+    assert_eq!(labels(&mut session)[0], "p13");
+    click(&mut session, 0);
+    assert_eq!(session.text(), "p13");
+    let mut session = listing(&names[..2]);
+    click(&mut session, 2);
+    assert_eq!((session.text().as_str(), labels(&mut session).len()), ("p", 2));
+    // Without a list, the click has no effect.
+    session.press("C-g");
+    click(&mut session, 0);
+    assert_eq!((session.text().as_str(), session.calls.len()), ("p", 0));
+}
+
+#[test]
 fn a_dot_and_two_colons_open_a_list() {
     let mut session = Session::with("");
     session.press("a . b : c : :");

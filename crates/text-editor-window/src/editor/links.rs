@@ -5,6 +5,13 @@ use super::{Editor, Effect, Opening, Waiting, explain};
 use crate::link::Link;
 
 impl Editor {
+    /// Moves the keyboard focus to the file, after a click on its mode line.
+    pub fn click_mode(&mut self) -> Vec<Effect> {
+        self.message.clear();
+        self.in_pane = false;
+        self.look_after_panes()
+    }
+
     /// Moves the keyboard focus to the pane below the file, and opens the link at the clicked cell.
     pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
         self.message.clear();

@@ -166,8 +166,11 @@ pub enum Input {
     ClickMiddle(Option<(usize, usize)>),
     Wheel(isize),
     WheelInPane(isize),
-    /// A click in the pane below the file, at a row and a cell, or `None` on the mode line above
-    /// it.
+    /// A click on a row of the completion list.
+    ClickList(usize),
+    /// A click on the mode line between the file and the pane below it.
+    ClickMode,
+    /// A click in the pane below the file, at a row and a cell, or `None` on its mode line.
     ClickPane(Option<(usize, usize)>),
     /// The number of rows, and the widths of the file and of the window in cells.
     Size {
@@ -253,6 +256,35 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Returns the area of the completion list without its scroll animation.
+    fn list_area(&self, advance: f32) -> Option<Rectangle> {
+        let ListPane { row, cell, width, entries, .. } = self.screen.list.as_ref()?;
+        let x = gutter(advance) + float(*cell) * advance - PAD;
+        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
+        Some(Rectangle { x, y: float(*row) * LINE, width, height })
+    }
+
+    /// Returns the input for a click with the left button. Without a pane, the mode line and the
+    /// minibuffer do not react.
+    fn click(&self, state: &State, at: Point, height: f32) -> Option<Input> {
+        let list = self.list_area(state.advance).filter(|area| area.contains(at));
+        let (pane, _) = self.pane();
+        let end = height - 2.0 * BAR - pane;
+        let y = at.y - end - BAR;
+        if let Some(area) = list {
+            Some(Input::ClickList(whole((at.y - area.y) / LINE)))
+        } else if at.y <= end {
+            let (row, cell) = state.cell_at(at, self.row_start(state.advance));
+            Some(Input::Click { row, cell, extend: state.shift })
+        } else if pane == 0.0 || y >= pane {
+            None
+        } else if y < 0.0 {
+            Some(Input::ClickMode)
+        } else {
+            Some(Input::ClickPane((y < pane - BAR).then(|| state.pane_cell_at(at.x, y))))
+        }
+    }
+
     /// Returns the request for an input method, which opens its candidate window at the cursor.
     fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
         let (screen, advance) = (self.screen, state.advance);
@@ -300,10 +332,9 @@ impl State {
         (whole(at.y / LINE), whole(cell.round()))
     }
 
-    /// Returns the row and the cell in the pane below the file, or `None` above the pane. `y`
-    /// counts from the top of the pane.
-    fn pane_cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
-        (y >= 0.0).then(|| (whole(y / LINE), whole((x - EDGE) / self.advance)))
+    /// Returns the row and the cell in the pane below the file. `y` counts from the top of the pane.
+    fn pane_cell_at(&self, x: f32, y: f32) -> (usize, usize) {
+        (whole(y / LINE), whole((x - EDGE) / self.advance))
     }
 
     /// Updates `preedit` from an input method event, and returns the committed text.
@@ -438,27 +469,19 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
-                let (pane, _) = self.pane();
-                if at.y > bounds.height - 2.0 * BAR - pane {
-                    if pane > 0.0 && at.y < bounds.height - BAR {
-                        let y = at.y - (bounds.height - BAR - pane);
-                        shell.publish(Input::ClickPane(state.pane_cell_at(at.x, y)));
-                    }
-                } else {
-                    state.is_down = true;
-                    shell.publish(Input::Click { row, cell, extend: state.shift });
-                }
+                let Some(click) = self.click(state, at, bounds.height) else { return };
+                state.is_down = matches!(click, Input::Click { .. });
+                shell.publish(click);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let (pane, _) = self.pane();
-                if at.y <= bounds.height - 2.0 * BAR - pane {
+                let end = bounds.height - 2.0 * BAR - pane;
+                let is_in_pane = (end + BAR..end + BAR + pane).contains(&at.y);
+                if at.y <= end {
                     let cell = state.cell_at(at, self.row_start(state.advance));
                     shell.publish(Input::ClickMiddle(Some(cell)));
-                } else if pane > 0.0 && at.y < bounds.height - BAR
-                    || self.screen.bottom_cursor.is_some()
-                {
+                } else if is_in_pane || self.screen.bottom_cursor.is_some() {
                     shell.publish(Input::ClickMiddle(None));
                 }
             }
@@ -708,13 +731,13 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let Some(ListPane { row, cell, width, entries, chosen }) = &self.screen.list else {
+        let (grays, advance) = (self.grays, brush.advance);
+        let area = self.list_area(advance);
+        let Some((ListPane { entries, chosen, .. }, area)) = self.screen.list.as_ref().zip(area)
+        else {
             return;
         };
-        let (grays, advance) = (self.grays, brush.advance);
-        let text = gutter(advance) + float(*cell) * advance;
-        let (x, y) = (text - PAD, float(*row) * LINE - shift);
-        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
+        let Rectangle { x, y, width, height } = Rectangle { y: area.y - shift, ..area };
         let bounds = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
         let text_area = Rectangle { height: end, ..brush.bounds };
         let Some(area) = bounds.intersection(&text_area) else { return };
@@ -737,7 +760,7 @@ impl Page<'_> {
             if is_chosen {
                 brush.fill(x + 1.0, y + 1.0, width - 2.0, LINE - 2.0, grays.selection);
             }
-            brush.write(label, text, y, grays.text);
+            brush.write(label, x + PAD, y, grays.text);
             let detail_width = float(cells(detail)) * advance;
             let color = if is_chosen { grays.text } else { grays.quiet };
             brush.write(detail, x + width - PAD - detail_width, y, color);
@@ -1526,7 +1549,47 @@ pub mod tests {
         let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
         assert_eq!(click(EDGE + 8.4 * 4.5, top + 1.5 * LINE), [Input::ClickPane(Some((1, 4)))]);
         assert_eq!(click(EDGE, top), [Input::ClickPane(Some((0, 0)))]);
-        assert_eq!(click(EDGE, top - 1.0), [Input::ClickPane(None)]);
+        assert_eq!(click(EDGE, top + 3.0 * LINE - 1.0), [Input::ClickPane(Some((2, 0)))]);
+    }
+
+    #[test]
+    fn a_click_on_a_mode_line_belongs_to_the_pane_above_it() {
+        let press = |button| Event::Mouse(mouse::Event::ButtonPressed(button));
+        let click =
+            |screen: &Screen, y, button| reported(screen, Point::new(EDGE, y), [press(button)]);
+        let (left, middle) = (mouse::Button::Left, mouse::Button::Middle);
+        let end = 200.0 - 2.0 * BAR;
+        let file_end = end - 3.0 * LINE - BAR;
+        let split = with_terminal();
+        assert!(matches!(click(&split, file_end - 1.0, left)[..], [Input::Click { .. }]));
+        for y in [file_end + 1.0, file_end + BAR - 1.0] {
+            assert_eq!(click(&split, y, left), [Input::ClickMode]);
+            assert_eq!(click(&split, y, middle), []);
+        }
+        for y in [end, end + BAR - 1.0] {
+            assert_eq!(click(&split, y, left), [Input::ClickPane(None)]);
+        }
+        assert_eq!(click(&split, end + BAR, left), []);
+        // Without a pane, the file always has the keyboard focus.
+        assert_eq!(click(&with_list(), end + 1.0, left), []);
+    }
+
+    #[test]
+    fn a_click_on_the_list_does_not_reach_the_text_behind_it() {
+        let left = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let click = |cell: f32, y| {
+            let at = Point::new(gutter(8.4) + cell * 8.4, y);
+            reported(&with_list(), at, [left.clone(), release.clone()])
+        };
+        // The list has 4 rows from the row 2, and starts at the cell 11.
+        for (y, row) in [(2.0 * LINE, 0), (3.0 * LINE - 1.0, 0), (5.5 * LINE, 3)] {
+            assert_eq!(click(11.0, y), [Input::ClickList(row)]);
+        }
+        let in_text = |row, cell| [Input::Click { row, cell, extend: false }, Input::Release];
+        assert_eq!(click(11.0, 1.5 * LINE), in_text(1, 11));
+        assert_eq!(click(11.0, 6.5 * LINE), in_text(6, 11));
+        assert_eq!(click(10.0, 3.5 * LINE), in_text(3, 10));
     }
 
     #[test]
