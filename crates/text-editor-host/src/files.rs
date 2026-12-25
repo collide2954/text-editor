@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use text_editor_protocol::{Answer, FileId, Problem};
+use text_editor_protocol::{Answer, Event, FileId, Problem};
 use text_editor_text::{Change, Text};
 
 type Result = std::result::Result<Answer, Problem>;
@@ -78,9 +78,40 @@ impl Files {
         self.open.get(&file).map(|file| file.path.clone()).ok_or(Problem::UnknownFile)
     }
 
+    /// How a file is on the disk now.
+    pub fn kept(&self, id: FileId) -> Option<Event> {
+        let File { path, windows_line_ends, .. } = self.open.get(&id)?;
+        Some(Event::Kept {
+            file: id,
+            has_windows_line_ends: *windows_line_ends,
+            is_read_only: is_read_only(path),
+        })
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = FileId> {
+        self.open.keys().copied()
+    }
+
+    pub fn text(&self, file: FileId) -> Option<Text> {
+        self.open.get(&file).map(|file| file.text.clone())
+    }
+
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
     }
+}
+
+/// Whether a file is there and this program may not write into it. Other programs do not see the
+/// question as a write.
+fn is_read_only(path: &Path) -> bool {
+    #[cfg(unix)]
+    let asked = rustix::fs::access(path, rustix::fs::Access::WRITE_OK).map_err(io::Error::from);
+    // Only Windows itself can tell all rights. It reports no write when nothing was written.
+    #[cfg(not(unix))]
+    let asked = fs::OpenOptions::new().write(true).open(path);
+    asked.is_err_and(|error| {
+        matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
+    })
 }
 
 /// The text of a file on the disk, as the window gets it when it opens the file.
@@ -90,7 +121,7 @@ pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
 }
 
 /// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.
-fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
+pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
     let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
     let windows_line_ends = has_only_windows_line_ends(&text);
     let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };

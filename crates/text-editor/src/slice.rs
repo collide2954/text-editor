@@ -105,7 +105,7 @@ impl Project {
         session.editor.set_size(30, 96);
         let effects = session.editor.open(&format!("{folder}/{file}"));
         session.perform(effects);
-        session.wait("open", |screen| !screen.name.is_empty());
+        session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
         session.wait("question", |screen| screen.bottom.contains("wants to run"));
         session.press("C-c y");
         session
@@ -197,7 +197,10 @@ impl Session {
                 let effects = self.editor.receive(reply);
                 self.perform(effects);
             }
-            Ok(Heard::Host(News::Event(event))) => self.editor.hear(event),
+            Ok(Heard::Host(News::Event(event))) => {
+                let effects = self.editor.hear(event);
+                self.perform(effects);
+            }
             Ok(Heard::Host(News::Closed(reason))) => panic!("{reason}"),
             Ok(Heard::Plugins(news)) => {
                 let effects = self.editor.hear_plugins(news);
@@ -228,7 +231,7 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
     session.press("C-e RET");
     session.write("    let a: u8 = \"one\";");
     session.press("C-x C-s");
-    let screen = session.wait("error of rust-analyzer", |screen| screen.faults > 0);
+    let screen = session.wait("error of rust-analyzer", |screen| screen.mode.errors > 0);
     println!("  {}", screen.bottom);
     draw(&screen, "slice-error");
 
@@ -238,7 +241,7 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
     session.write("    println!(\"{a}\");");
     session.press("C-x C-s");
     session.wait("save", |screen| screen.bottom.starts_with("Saved"));
-    session.wait("no error", |screen| screen.faults == 0 && !screen.is_modified);
+    session.wait("no error", |screen| screen.mode.errors == 0 && screen.mode.signs == "U:---");
     session.press("C-x v a");
     session.wait("stage", |screen| screen.bottom.starts_with("Staged"));
     session.press("C-x v c");
@@ -291,10 +294,10 @@ fn a_language_server_in_wsl_helps_with_names() {
     session.press("q");
 
     session.press("M-.");
-    let screen = session.wait("definition", |screen| screen.name == "numbers.rs");
-    assert_eq!(screen.place, "2:8");
+    let screen = session.wait("definition", |screen| screen.mode.name == "numbers.rs");
+    assert_eq!(screen.mode.place, Some((2, 8)));
     session.press("M-,");
-    assert_eq!(session.screen().name, "main.rs");
+    assert_eq!(session.screen().mode.name, "main.rs");
 
     session.press("C-c r DEL DEL DEL DEL DEL DEL");
     session.write("twice");

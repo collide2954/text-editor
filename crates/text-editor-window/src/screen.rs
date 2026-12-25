@@ -6,7 +6,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
+use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
+use crate::mode::ModeLine;
 use crate::moves::Moves;
 use crate::terminal::TerminalPane;
 
@@ -27,8 +29,21 @@ pub struct Mark {
     pub is_error: bool,
 }
 
+/// The marks in the strips beside a row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fringe {
+    /// An error begins in the line, or else a warning, which is false.
+    pub has_error: Option<bool>,
+    pub novelty: Option<Novelty>,
+    pub is_after_deleted: bool,
+    /// The last line of the text can also be before deleted lines.
+    pub is_before_deleted: bool,
+    /// The line goes on to the left and to the right of the screen.
+    pub is_cut: [bool; 2],
+}
+
 /// One line of the text as the screen shows it, measured in cells.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// The number of the line, counted from one.
     pub line: usize,
@@ -37,6 +52,7 @@ pub struct Row {
     pub selected: Vec<Range<usize>>,
     pub faults: Vec<Mark>,
     pub is_current: bool,
+    pub fringe: Fringe,
 }
 
 impl Row {
@@ -59,11 +75,7 @@ pub struct Screen {
     /// The rows around the others, as long as the text can glide.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
-    pub name: String,
-    pub is_modified: bool,
-    pub place: String,
-    /// The number of errors in the file.
-    pub faults: usize,
+    pub mode: ModeLine,
     pub bottom: String,
     pub bottom_cursor: Option<usize>,
     pub terminal: Option<TerminalPane>,
@@ -72,7 +84,7 @@ pub struct Screen {
     /// The pane that was there before, as long as it can slide away.
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
-    /// The names and keys of the commands that match, with the best one first.
+    /// What the prompt offers, each with a detail such as its keys. The first one is what RET takes.
     pub choices: Vec<(String, String)>,
     pub moves: Moves,
 }
@@ -155,6 +167,7 @@ impl View {
         document: &Document,
         colors: &Colors,
         faults: &[Fault],
+        differences: &Differences,
     ) -> Vec<Row> {
         let text = document.text();
         let current = text.place(document.selections().primary().head).line;
@@ -168,7 +181,13 @@ impl View {
         let row = |line| {
             let mut row = self.row(document, line, colors.line(line));
             row.is_current = line == current;
+            (row.fringe.novelty, row.fringe.is_after_deleted) = differences.line(line);
+            let next = line + 1;
+            row.fringe.is_before_deleted = next == text.line_count() && differences.line(next).1;
             for fault in &faults {
+                if text.place(fault.start).line == line {
+                    row.fringe.has_error = row.fringe.has_error.max(Some(fault.is_error));
+                }
                 let marked = fault.start..fault.end.max(fault.start + 1);
                 if let Some(cells) = self.covered(text, line, &marked) {
                     row.faults.push(Mark { cells, is_error: fault.is_error });
@@ -184,14 +203,10 @@ impl View {
         let content = text.line(line).unwrap_or_default();
         let (start, end) = (text.line_start(line), text.line_end(line));
         let shown = self.left..self.left + self.cells;
-        let mut row = Row {
-            line: line + 1,
-            parts: parts(&content, &shown, spans),
-            cursors: Vec::new(),
-            selected: Vec::new(),
-            faults: Vec::new(),
-            is_current: false,
-        };
+        let (parts, goes_on) = parts(&content, &shown, spans);
+        let is_cut = [self.left > 0 && !content.is_empty(), goes_on];
+        let fringe = Fringe { is_cut, ..Fringe::default() };
+        let mut row = Row { line: line + 1, parts, fringe, ..Row::default() };
         for selection in document.selections().iter() {
             if (start..=end).contains(&selection.head) {
                 let cell = cell(&content, selection.head - start);
@@ -227,12 +242,13 @@ fn cell(line: &str, column: usize) -> usize {
     line.chars().take(column).fold(0, |at, character| at + width(character, at))
 }
 
-fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> Vec<Part> {
+/// The parts of a line on the screen, and whether it goes on after them.
+fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) {
     let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
     for (column, character) in line.chars().enumerate() {
         if at >= shown.end {
-            break;
+            return (parts, true);
         }
         let next = at + width(character, at);
         if next > shown.start {
@@ -253,11 +269,25 @@ fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> Vec<Part> {
         }
         at = next;
     }
-    parts
+    (parts, at > shown.end)
 }
 /// The number of cells that a text without tabs takes.
 pub fn length(text: &str) -> usize {
     cell(text, usize::MAX)
+}
+
+/// The end of a text that is too long for its cells.
+pub fn cut_start(text: &str, cells: usize) -> String {
+    let mut left = length(text);
+    if left <= cells {
+        return text.to_owned();
+    }
+    let gone = text.chars().take_while(|character| {
+        let is_gone = left >= cells.max(1);
+        left -= width(*character, 0);
+        is_gone
+    });
+    format!("\u{2026}{}", text.chars().skip(gone.count()).collect::<String>())
 }
 
 /// The start of a text that is too long for its cells.

@@ -11,7 +11,9 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use text_editor_protocol::{Event, Grid, Hue, Run, TerminalId};
+use text_editor_protocol::{Answer, Event, Grid, Hue, Run, TerminalId};
+
+use crate::later::Later;
 
 /// The pause between two pictures, so that a flood of output stays below 250 of them a second.
 const PAUSE: Duration = Duration::from_millis(4);
@@ -21,6 +23,7 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 enum Job {
     Output(Vec<u8>),
     Resize(Size),
+    Program(Later),
     End,
 }
 
@@ -84,6 +87,7 @@ impl Terminal {
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let shell = child.clone_killer();
+        let number = child.process_id();
         let mut output = pair.master.try_clone_reader()?;
         let mut keyboard = pair.master.take_writer()?;
 
@@ -112,12 +116,20 @@ impl Terminal {
             let _ = ended.send(Job::End);
         });
         let answers = Answers(input.clone());
-        thread::spawn(move || show(id, size, answers, pair.master.as_ref(), &waiting, &tell));
+        thread::spawn(move || {
+            let shell = Shell { number, terminal: pair.master.as_ref() };
+            show(id, size, answers, &shell, &waiting, &tell);
+        });
         Ok(Self { jobs, input, shell })
     }
 
     pub fn type_in(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
+    }
+
+    /// Answers with the program that runs besides the shell.
+    pub fn name_program(&self, later: Later) {
+        let _ = self.jobs.send(Job::Program(later));
     }
 
     pub fn resize(&self, size: Size) {
@@ -132,11 +144,44 @@ impl Drop for Terminal {
     }
 }
 
+struct Shell<'a> {
+    /// The number of its process.
+    number: Option<u32>,
+    terminal: &'a dyn MasterPty,
+}
+
+impl Shell<'_> {
+    /// The program that has the keyboard, unless it is the shell.
+    #[cfg(unix)]
+    fn program(&self) -> Option<String> {
+        let leader = u32::try_from(self.terminal.process_group_leader()?).ok()?;
+        if Some(leader) == self.number {
+            return None;
+        }
+        let name = std::fs::read_to_string(format!("/proc/{leader}/comm"));
+        Some(name.map_or_else(|_| "A program".into(), |name| name.trim().to_owned()))
+    }
+
+    /// The newest program that the shell has started and that still runs.
+    #[cfg(windows)]
+    fn program(&self) -> Option<String> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        let kind = ProcessRefreshKind::nothing();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        let shell = Pid::from_u32(self.number?);
+        let children = system.processes().values().filter(|other| other.parent() == Some(shell));
+        let newest = children.max_by_key(|child| child.start_time())?;
+        let name = Path::new(newest.name()).file_stem()?;
+        Some(name.to_string_lossy().into_owned())
+    }
+}
+
 fn show(
     id: TerminalId,
     size: Size,
     answers: Answers,
-    program: &dyn MasterPty,
+    shell: &Shell<'_>,
     jobs: &Receiver<Job>,
     tell: &impl Fn(Event),
 ) {
@@ -149,8 +194,9 @@ fn show(
                 Job::Output(bytes) => parser.advance(&mut term, &bytes),
                 Job::Resize(size) => {
                     term.resize(size);
-                    let _ = program.resize(size.for_program());
+                    let _ = shell.terminal.resize(size.for_program());
                 }
+                Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
                 Job::End => has_ended = true,
             }
         }

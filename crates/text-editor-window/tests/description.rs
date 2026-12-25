@@ -95,7 +95,7 @@ fn the_documentation_opens_below_the_file_and_q_closes_it() {
     let screen = session.editor.screen(20, 40);
     let pane = screen.documentation.unwrap();
     assert_eq!(pane.lines, ["fn one() -> u8", "", "Gives one.", "", "    let a = one();"]);
-    assert!(pane.is_active && pane.height == 8);
+    assert!(pane.mode.is_active && pane.height == 8);
     session.press("x");
     assert_eq!(session.text(), "one();");
     assert!(session.editor.message().starts_with("Press q to close"));

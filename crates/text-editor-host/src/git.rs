@@ -1,9 +1,16 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Problem, Reply};
+use text_editor_protocol::{Answer, Event, FileId, Problem, Reply};
+
+use crate::compare::Comparer;
+use crate::files::decode;
+
+/// The most bytes of a staged text that is compared.
+const LONGEST: usize = 16 * 1024 * 1024;
 
 /// What Git does with a file and its repository.
 #[derive(Debug)]
@@ -12,31 +19,159 @@ pub enum Action {
     Commit { message: String },
 }
 
+#[derive(Debug)]
+enum Job {
+    Act(u64, PathBuf, Action),
+    Look(FileId, PathBuf),
+    Forget(FileId),
+}
+
 /// Runs Git on a thread of its own, one command after the other. A hook can take long.
 #[derive(Debug)]
 pub struct Git {
-    jobs: Sender<(u64, PathBuf, Action)>,
+    jobs: Sender<Job>,
 }
 
 impl Git {
-    pub fn new(reply: impl Fn(Reply) + Send + 'static) -> Self {
-        let (jobs, waiting) = channel::<(u64, PathBuf, Action)>();
-        thread::spawn(move || {
-            for (id, path, action) in waiting {
-                reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
-            }
-        });
+    pub fn new(
+        reply: impl Fn(Reply) + Send + 'static,
+        tell: impl Fn(Event) + Send + 'static,
+        comparer: Comparer,
+    ) -> Self {
+        let (jobs, waiting) = channel();
+        let watch = Watch {
+            tell,
+            comparer,
+            open: BTreeMap::new(),
+            looks: BTreeMap::new(),
+            staged: BTreeMap::new(),
+        };
+        thread::spawn(move || watch.work(&waiting, &reply));
         Self { jobs }
     }
 
     /// Answers the call with this number later.
     pub fn start(&self, id: u64, path: PathBuf, action: Action) {
-        let _ = self.jobs.send((id, path, action));
+        let _ = self.jobs.send(Job::Act(id, path, action));
+    }
+
+    /// Tells the state of the repository of a file, once the other work is done.
+    pub fn look(&self, file: FileId, path: PathBuf) {
+        let _ = self.jobs.send(Job::Look(file, path));
+    }
+
+    pub fn forget(&self, file: FileId) {
+        let _ = self.jobs.send(Job::Forget(file));
     }
 }
 
+struct Watch<Tell> {
+    tell: Tell,
+    comparer: Comparer,
+    /// Every file that it has looked at and that is still open.
+    open: BTreeMap<FileId, PathBuf>,
+    /// The files to look at.
+    looks: BTreeMap<FileId, PathBuf>,
+    /// The number of the staged text of each file, as the comparer knows it.
+    staged: BTreeMap<FileId, String>,
+}
+
+impl<Tell: Fn(Event)> Watch<Tell> {
+    fn work(mut self, waiting: &Receiver<Job>, reply: &impl Fn(Reply)) {
+        loop {
+            let job = if self.looks.is_empty() {
+                waiting.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                waiting.try_recv()
+            };
+            match job {
+                Ok(Job::Act(id, path, action)) => {
+                    reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
+                    // A commit is news for the other files of the repository too.
+                    self.looks.clone_from(&self.open);
+                }
+                Ok(Job::Look(file, path)) => {
+                    self.open.insert(file, path.clone());
+                    self.looks.insert(file, path);
+                }
+                Ok(Job::Forget(file)) => {
+                    self.open.remove(&file);
+                    self.looks.remove(&file);
+                    self.staged.remove(&file);
+                }
+                Err(TryRecvError::Empty) => self.look_into_a_folder(),
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// Looks at the files of one folder together, since each start of Git takes a while.
+    fn look_into_a_folder(&mut self) {
+        let Some(folder) = self.looks.values().next().map(|path| folder(path).to_owned()) else {
+            return;
+        };
+        let (files, others) = std::mem::take(&mut self.looks)
+            .into_iter()
+            .partition(|(_, path)| self::folder(path) == folder);
+        self.looks = others;
+        let files: BTreeMap<_, _> = files;
+        let staged = staged(&folder, files.values());
+        let branch = staged.is_ok().then(|| branch(&folder)).flatten();
+        let staged = staged.unwrap_or_default();
+        for (file, path) in files {
+            (self.tell)(Event::Branch { file, branch: branch.clone() });
+            let staged = path.file_name().and_then(|name| staged.get(&*name.to_string_lossy()));
+            if staged == self.staged.get(&file) {
+                continue;
+            }
+            self.comparer.stage(file, staged.and_then(|number| content(&folder, number)));
+            match staged {
+                Some(number) => self.staged.insert(file, number.clone()),
+                None => self.staged.remove(&file),
+            };
+        }
+    }
+}
+
+fn folder(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
+
+/// The numbers of the staged texts of some files in a folder, by their names. A file in a conflict
+/// has none.
+fn staged<'a>(
+    folder: &Path,
+    files: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> Result<BTreeMap<String, String>, String> {
+    let names = files.filter_map(|path| path.file_name());
+    let list = git(folder, |git| {
+        git.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"]).args(names.clone())
+    })?;
+    let entry = |line: &str| {
+        let (numbers, name) = line.split_once('\t')?;
+        let mut numbers = numbers.split(' ').skip(1);
+        let number = numbers.next()?;
+        (numbers.next()? == "0").then(|| (name.to_owned(), number.to_owned()))
+    };
+    Ok(list.split('\0').filter_map(entry).collect())
+}
+
+/// A staged text with the line ends of an open file.
+fn content(folder: &Path, number: &str) -> Option<String> {
+    let text = output(folder, |git| git.args(["cat-file", "blob", number])).ok()?;
+    let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
+    Some(text)
+}
+
+/// The current branch, or the start of the current commit if it is on none.
+fn branch(folder: &Path) -> Option<String> {
+    let name = git(folder, |git| git.args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
+    let name = name.or_else(|_| git(folder, |git| git.args(["rev-parse", "--short", "HEAD"])));
+    name.ok().map(|name| name.trim().to_owned())
+}
+
 fn run(path: &Path, action: Action) -> Result<Answer, String> {
-    let folder = path.parent().unwrap_or(path);
+    let folder = folder(path);
     match action {
         Action::Stage => {
             git(folder, |git| git.args(["add", "--"]).arg(path))?;
@@ -51,16 +186,21 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {
+    output(folder, fill).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What a command of Git prints, or the first line of what went wrong.
+fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());
     // No window shows a question of Git, so it fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
     let output = fill(crate::server::quiet(&mut command)).output();
     let output = output.map_err(|error| format!("Git does not run: {error}"))?;
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     if output.status.success() {
-        return Ok(text(&output.stdout));
+        return Ok(output.stdout);
     }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let all = text(&output.stderr) + "\n" + &text(&output.stdout);
     let first = all.lines().find(|line| !line.trim().is_empty() && !line.starts_with("On branch"));
     Err(first.unwrap_or("Git failed without a word").to_owned())

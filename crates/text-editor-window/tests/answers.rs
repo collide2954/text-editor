@@ -11,7 +11,7 @@ use session::Session;
 use text_editor_protocol::{Answer, Call, Entry, FileChange, FileId, Problem, Request, Spot};
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 33] = [
+const KEYS: [&str; 34] = [
     "a",
     "b",
     "a",
@@ -43,7 +43,8 @@ const KEYS: [&str; 33] = [
     "q",
     "C-x s",
     "C-x k",
-    "C-x k y",
+    "C-x k d",
+    "C-x k s",
     "C-x C-f / c . r s RET",
 ];
 const PATHS: [&str; 3] = ["/a.rs", "/b.rs", "/c.rs"];

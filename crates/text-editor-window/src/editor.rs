@@ -3,6 +3,7 @@ mod definition;
 mod description;
 mod files;
 mod plugins;
+mod prompts;
 mod questions;
 mod rename;
 mod save;
@@ -14,8 +15,8 @@ use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Te
 
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::completion::{List, Places};
-use crate::documentation::{Documentation, DocumentationPane};
-use crate::file::File;
+use crate::documentation::Documentation;
+use crate::file::{File, Kept};
 use crate::key::{Key, Name};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
@@ -26,6 +27,8 @@ use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
 use description::LEAVE;
+pub use prompts::Prompt;
+use prompts::Purpose;
 use rename::Renaming;
 use save::Together;
 
@@ -40,34 +43,24 @@ pub enum Effect {
     Limit(u64),
     /// Goes to the thread with the plugins.
     Plugins(PluginJob),
+    /// Keeps the last command of `M-x` for the next start.
+    Remember(Command),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Purpose {
-    OpenFile,
-    SwitchFile,
-    RunCommand,
-    Commit { file: Option<FileId> },
-    Rename { here: Here, old: String },
-    InstallPlugin,
-    RestorePlugin,
-    Overwrite { file: FileId },
-    CloseAnyway { file: Option<FileId> },
-    QuitAnyway,
+/// Whether the host has to look at the files once the keys go to one, because the user can have
+/// worked with Git in the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Look {
+    #[default]
+    Done,
+    Due,
 }
 
-impl Purpose {
-    const fn is_question(&self) -> bool {
-        matches!(self, Self::Overwrite { .. } | Self::CloseAnyway { .. } | Self::QuitAnyway)
-    }
-}
-
-/// A question in the line at the bottom of the window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Prompt {
-    pub label: String,
-    pub input: String,
-    purpose: Purpose,
+/// A text to read that covers the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cover {
+    Help,
+    Completions,
 }
 
 /// What happens with a file after the host has opened it.
@@ -115,6 +108,7 @@ enum Waiting {
     },
     Commit,
     Terminal,
+    Program,
     /// The packages that the host lacks.
     Plugins,
     /// Only a failure of the call is of interest.
@@ -145,6 +139,8 @@ pub struct Editor {
     /// Where the user was before each jump, with the last one at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
+    /// The commands of `M-x`, with the last one first.
+    recent: Vec<Command>,
     asking: VecDeque<Question>,
     /// The last question that was on the screen.
     seen: Option<Question>,
@@ -161,10 +157,13 @@ pub struct Editor {
     places: Option<Places>,
     title: Option<(Here, String)>,
     terminal: Option<Terminal>,
-    /// It covers the terminal.
-    documentation: Option<Documentation>,
+    help: Option<Documentation>,
+    /// The choices of the last prompt that showed them all.
+    completions: Option<Documentation>,
+    cover: Option<Cover>,
     /// The keys go to the pane below the file.
     in_pane: bool,
+    look: Look,
     /// The last pane, until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
@@ -195,6 +194,7 @@ impl Default for Editor {
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
+            recent: Vec::new(),
             asking: VecDeque::new(),
             seen: None,
             refused: Vec::new(),
@@ -206,8 +206,11 @@ impl Default for Editor {
             places: None,
             title: None,
             terminal: None,
-            documentation: None,
+            help: None,
+            completions: None,
+            cover: None,
             in_pane: false,
+            look: Look::Done,
             leaving: None,
             tracker: Tracker::default(),
             size: (24, 80),
@@ -288,9 +291,11 @@ impl Editor {
     /// What a window with this many rows and cells of text shows.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         let (height, is_active) = (height(rows), self.in_pane);
-        let documentation = self.documentation.as_mut().map(|documentation| {
-            documentation.fit(self.size.1, height);
-            DocumentationPane { lines: documentation.shown(height), height, is_active }
+        let width = self.size.1;
+        let documentation = self.completions_pane(height).or_else(|| {
+            let covering = self.covering()?;
+            covering.fit(width, height);
+            Some(covering.pane(height, is_active))
         });
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
@@ -319,7 +324,6 @@ impl Editor {
         let file = self.file();
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
-        let place = file.document.text().place(file.cursor());
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
@@ -333,10 +337,7 @@ impl Editor {
             above: file.rows(lines.start.saturating_sub(around)..lines.start),
             below: file.rows(lines.end..lines.end + around),
             rows: file.rows(lines),
-            faults: file.faults.iter().filter(|fault| fault.is_error).count(),
-            name: self.name().to_owned(),
-            is_modified: self.is_modified(),
-            place: format!("{}:{}", place.line + 1, place.column + 1),
+            mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
             choices,
@@ -348,23 +349,6 @@ impl Editor {
         }
     }
 
-    fn shown_choices(&self) -> Vec<(String, String)> {
-        if let Some(Prompt { input, purpose: Purpose::SwitchFile, .. }) = &self.prompt {
-            let files = self.others(input).into_iter().map(|index| &self.files[index]);
-            return files.map(|file| (file.label().to_owned(), file.path().to_owned())).collect();
-        }
-        if let Some(Prompt { input, purpose, .. }) = &self.prompt
-            && matches!(purpose, Purpose::InstallPlugin | Purpose::RestorePlugin)
-        {
-            return self.plugin_choices(purpose, input);
-        }
-        let choices = self.choices().into_iter().map(|command| {
-            let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
-            (command.name().to_owned(), keys.map_or("", |(keys, _)| keys).to_owned())
-        });
-        choices.collect()
-    }
-
     pub fn scroll(&mut self, lines: isize) {
         self.tracker.glide();
         let file = self.file_mut();
@@ -372,7 +356,7 @@ impl Editor {
     }
 
     /// Puts the cursor at a row and a cell of the screen.
-    pub fn click(&mut self, row: usize, cell: usize, extend: bool) {
+    pub fn click(&mut self, row: usize, cell: usize, extend: bool) -> Vec<Effect> {
         let file = self.file();
         let head = file.view.position(file.document.text(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
@@ -383,34 +367,49 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
+        self.look_after_terminal()
+    }
+
+    /// Looks again when the keys have gone from the terminal to a file, whatever the way.
+    fn look_after_terminal(&mut self) -> Vec<Effect> {
+        self.note_terminal();
+        if self.in_pane || std::mem::take(&mut self.look) == Look::Done {
+            return Vec::new();
+        }
+        self.look()
+    }
+
+    const fn note_terminal(&mut self) {
+        if self.in_pane && self.cover.is_none() {
+            self.look = Look::Due;
+        }
+    }
+
+    /// Asks for what another program can have done, when the user comes back to the window.
+    pub fn look(&mut self) -> Vec<Effect> {
+        if self.files.iter().all(|file| file.id().is_none()) {
+            return Vec::new();
+        }
+        vec![self.send(Call::Look, Waiting::Nothing)]
     }
 
     pub fn enter_pane(&mut self) {
+        if self.prompt.as_ref().is_some_and(Prompt::has_pane) {
+            return;
+        }
         self.close_list();
         self.in_pane = self.has_pane();
+        self.note_terminal();
     }
 
     const fn has_pane(&self) -> bool {
-        self.terminal.is_some() || self.documentation.is_some()
-    }
-
-    /// The commands that match the text in the prompt.
-    pub fn choices(&self) -> Vec<Command> {
-        let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
-            return Vec::new();
-        };
-        let mut found: Vec<_> = Command::ALL
-            .iter()
-            .copied()
-            .filter(|command| input.split_whitespace().all(|part| command.name().contains(part)))
-            .collect();
-        found.sort_by_key(|command| (command.name() != input, !command.name().starts_with(input)));
-        found
+        self.terminal.is_some() || self.cover.is_some()
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
-        let effects = self.press_one(key);
+        let mut effects = self.press_one(key);
         self.leave_places();
+        effects.extend(self.look_after_terminal());
         effects
     }
 
@@ -474,8 +473,7 @@ impl Editor {
         self.stop_motion();
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
-        if let Some(prompt) = &mut self.prompt {
-            prompt.input.extend(text.lines().next());
+        if self.paste_in_prompt(&text) {
             return Vec::new();
         }
         if self.in_documentation() {
@@ -497,6 +495,12 @@ impl Editor {
     }
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
+        let mut effects = self.receive_one(reply);
+        effects.extend(self.look_after_terminal());
+        effects
+    }
+
+    fn receive_one(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
             (Some(Waiting::Entries { revision }), result) => {
                 return self.receive_entries(reply.id, revision, result);
@@ -551,6 +555,7 @@ impl Editor {
                     return vec![self.send(call, Waiting::Nothing)];
                 }
             }
+            (Some(Waiting::Program), result) => return self.receive_program(result),
             (Some(Waiting::Terminal), Err(problem)) => {
                 self.close_terminal();
                 self.message = explain(&problem);
@@ -562,7 +567,7 @@ impl Editor {
     }
 
     /// Takes what the host tells by itself.
-    pub fn hear(&mut self, event: Event) {
+    pub fn hear(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Colors { file, edits, first, removed, lines } => {
                 if let Some(index) = self.index(file) {
@@ -572,6 +577,26 @@ impl Editor {
             Event::Faults { file, edits, faults } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].receive_faults(edits, faults);
+                }
+            }
+            Event::Kept { file, has_windows_line_ends, is_read_only } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].kept = Kept { has_windows_line_ends, is_read_only };
+                }
+            }
+            Event::Branch { file, branch } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].branch = branch;
+                }
+            }
+            Event::Differences { file, edits, differences } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].receive_differences(edits, differences);
+                }
+            }
+            Event::Language { file, name } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].language = name;
                 }
             }
             Event::Asks { plugin, name, program } => {
@@ -592,20 +617,27 @@ impl Editor {
             }
             Event::Notice(notice) => self.message = notice,
         }
+        self.look_after_terminal()
     }
 
     fn close_terminal(&mut self) {
-        let terminal = self.terminal.take().filter(|_| self.documentation.is_none());
+        let is_covered = self.cover.is_some() || self.prompt.as_ref().is_some_and(Prompt::has_pane);
+        if let Some(Prompt { purpose: Purpose::EndTerminal { .. }, .. }) = self.prompt {
+            self.prompt = None;
+            self.show_late();
+            self.ask_next();
+        }
+        let terminal = self.terminal.take().filter(|_| !is_covered);
         self.leaving = terminal.map(|Terminal { grid, .. }| {
             let height = self.pane_height();
             Pane::Terminal(TerminalPane { grid, height, is_active: self.in_pane })
         });
-        self.in_pane &= self.documentation.is_some();
+        self.in_pane &= self.cover.is_some();
         self.file_mut().follows = true;
     }
 
     fn open_terminal(&mut self) -> Vec<Effect> {
-        self.documentation = None;
+        self.cover = None;
         self.in_pane = true;
         if self.terminal.is_some() {
             return Vec::new();
@@ -614,6 +646,48 @@ impl Editor {
         self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
         let file = self.file().id();
         vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
+    }
+
+    /// Asks the host for the program in the terminal. The prompt takes the keys at once, so that none
+    /// of them reaches the program.
+    fn ask_for_program(&mut self) -> Vec<Effect> {
+        let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
+            self.message = "The terminal still starts".into();
+            return Vec::new();
+        };
+        self.ask(String::new(), Purpose::EndTerminal { program: None });
+        vec![self.send(Call::Program { terminal }, Waiting::Program)]
+    }
+
+    fn receive_program(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
+        let waits = Purpose::EndTerminal { program: None };
+        if self.prompt.as_ref().is_none_or(|prompt| prompt.purpose != waits) {
+            return Vec::new();
+        }
+        self.prompt = None;
+        let effects = match result {
+            Ok(Answer::Program(Some(program))) => {
+                let label = format!("{program} runs in the terminal. End it? (y/n) ");
+                self.ask(label, Purpose::EndTerminal { program: Some(program) });
+                Vec::new()
+            }
+            Ok(_) => self.end_terminal(),
+            Err(problem) => {
+                self.message = explain(&problem);
+                Vec::new()
+            }
+        };
+        self.show_late();
+        self.ask_next();
+        effects
+    }
+
+    /// Ends the shell. The pane goes when the host says that the shell has ended.
+    fn end_terminal(&mut self) -> Vec<Effect> {
+        let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
+            return Vec::new();
+        };
+        vec![self.send(Call::EndTerminal { terminal }, Waiting::Nothing)]
     }
 
     fn type_in(&mut self, code: String) -> Vec<Effect> {
@@ -645,12 +719,6 @@ impl Editor {
         };
         let call = Call::Commit { file, message: message.to_owned() };
         vec![self.send(call, Waiting::Commit)]
-    }
-
-    fn ask_next(&mut self) {
-        if self.prompt.is_none() {
-            self.prompt = self.questions.pop_front();
-        }
     }
 
     fn next_fault(&mut self) {
@@ -715,13 +783,18 @@ impl Editor {
         match command {
             Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
             Command::SwitchFile => self.ask_for_file(),
+            Command::CloseFile if self.in_documentation() => self.drop_documentation(),
+            Command::CloseFile if self.in_pane => return self.ask_for_program(),
             Command::CloseFile if self.is_modified() => {
-                let unsaved = self.file().not_saved();
-                let label = format!("{unsaved}. Close it anyway? (y/n) ");
-                self.ask(label, Purpose::CloseAnyway { file: self.file().id() });
+                let (file, unsaved) = (self.file().id(), self.file().not_saved());
+                let label = match file {
+                    Some(_) => "Save it (s), drop the changes (d) or stay (n)?",
+                    None => "Drop it (d) or stay (n)?",
+                };
+                self.ask(format!("{unsaved}. {label} "), Purpose::CloseChanged { file });
             }
             Command::CloseFile => return self.close(self.file().id()),
-            Command::RunCommand => self.ask("Command: ".into(), Purpose::RunCommand),
+            Command::RunCommand => self.ask("M-x ".into(), Purpose::RunCommand),
             Command::Save => match self.file().id() {
                 Some(file) => return self.save(file),
                 None => self.message = "No file is open".into(),
@@ -882,84 +955,6 @@ impl Editor {
             self.waiting.insert(id, waiting);
         }
         Effect::Send(Request { id, call })
-    }
-
-    fn ask(&mut self, label: String, purpose: Purpose) {
-        self.prompt = Some(Prompt { label, input: String::new(), purpose });
-    }
-
-    fn press_in_prompt(&mut self, key: Key) -> Vec<Effect> {
-        let Some(mut prompt) = self.prompt.take() else { return Vec::new() };
-        if key == CANCEL || key.name == Name::Escape {
-            return Vec::new();
-        }
-        if prompt.purpose.is_question() {
-            return match (key.typed(), prompt.purpose.clone()) {
-                (Some('y'), Purpose::Overwrite { file }) => self.write(file, true),
-                (Some('y'), Purpose::CloseAnyway { file }) => self.close(file),
-                (Some('y'), _) => self.quit(),
-                (Some('n'), _) => Vec::new(),
-                _ => {
-                    self.prompt = Some(prompt);
-                    Vec::new()
-                }
-            };
-        }
-        match (key.name, key.typed()) {
-            (Name::Enter, _) => {
-                self.prompt = Some(prompt);
-                return self.finish_prompt();
-            }
-            (Name::Backspace, _) => {
-                prompt.input.pop();
-            }
-            (_, Some(character)) => prompt.input.push(character),
-            (Name::Character('y'), None) if key.control => {
-                self.prompt = Some(prompt);
-                return vec![Effect::Paste];
-            }
-            _ => {}
-        }
-        self.prompt = Some(prompt);
-        Vec::new()
-    }
-
-    fn finish_prompt(&mut self) -> Vec<Effect> {
-        let choice = self.choices().first().copied();
-        let Some(prompt) = self.prompt.take() else { return Vec::new() };
-        match (prompt.purpose, choice) {
-            (Purpose::OpenFile, _) if !prompt.input.is_empty() => {
-                self.in_pane = false;
-                self.open(&prompt.input)
-            }
-            (Purpose::SwitchFile, _) => {
-                match self.others(&prompt.input).first() {
-                    Some(&index) => {
-                        self.in_pane = false;
-                        self.show(index);
-                    }
-                    None => self.message = format!("No open file matches {}", prompt.input),
-                }
-                Vec::new()
-            }
-            (Purpose::Commit { file }, _) if !prompt.input.is_empty() => {
-                self.commit(file, &prompt.input)
-            }
-            (Purpose::Rename { here, old }, _) if !prompt.input.is_empty() => {
-                self.rename(here, old, prompt.input)
-            }
-            (purpose @ (Purpose::InstallPlugin | Purpose::RestorePlugin), _)
-                if !prompt.input.is_empty() =>
-            {
-                self.choose_plugin(&purpose, &prompt.input)
-            }
-            (Purpose::RunCommand, Some(command)) => self.run(command),
-            (Purpose::RunCommand, None) => {
-                self.message = format!("No command matches {}", prompt.input);
-                Vec::new()
-            }
-            _ => Vec::new(),
-        }
     }
 }
 

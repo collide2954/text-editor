@@ -120,7 +120,7 @@ fn a_file_that_closes_too_early_is_still_saved() {
     let mut session = Session::with("a=1;");
     session.press("x");
     let format = save(&mut session);
-    session.press("C-x k y");
+    session.press("C-x k d");
     let calls: Vec<_> = session.calls.iter().rev().take(2).map(|request| &request.call).collect();
     assert_eq!(calls, [&Call::Close { file: FILE }, &SAVE]);
     session.reply(format, Err(Problem::NoServer));
@@ -134,7 +134,7 @@ fn a_file_that_closes_too_early_is_still_saved() {
 fn the_last_save_of_a_closed_file_is_not_lost() {
     let mut session = Session::with("");
     session.editor.set_formats(false);
-    session.press("x C-x C-s y C-x C-s C-x k y");
+    session.press("x C-x C-s y C-x C-s C-x k d");
     assert_eq!(saves(&session), 2);
 }
 
@@ -232,17 +232,17 @@ fn the_cursor_keeps_its_place_in_a_long_file() {
         for _ in 0..900 {
             session.press("down");
         }
-        let line = |session: &mut Session| session.editor.screen(20, 40).place;
-        assert_eq!(line(&mut session), "901:1");
+        let line = |session: &mut Session| session.editor.screen(20, 40).mode.place;
+        assert_eq!(line(&mut session), Some((901, 1)));
         let here = session.editor.document().text().line(900);
         let format = save(&mut session);
         session.reply(format, Ok(whole(&old, &new)));
         assert_eq!(session.text(), new);
         let place = line(&mut session);
-        let number = place.split(':').next().unwrap().parse::<usize>().unwrap() - 1;
+        let number = place.unwrap().0 - 1;
         let letters = |line: Option<String>| line.unwrap().replace([' ', '\'', '"'], "");
         let now = session.editor.document().text().line(number);
-        assert_eq!(letters(now), letters(here), "{place}");
-        assert!((900..=901).contains(&number), "{place}");
+        assert_eq!(letters(now), letters(here), "{place:?}");
+        assert!((900..=901).contains(&number), "{place:?}");
     }
 }

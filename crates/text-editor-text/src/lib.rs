@@ -1,10 +1,12 @@
 mod change;
 mod document;
 mod history;
+mod matches;
 mod selection;
 mod text;
 
 pub use change::{Change, ChangeError, Edit, Side};
 pub use document::{Document, Motion};
+pub use matches::{MOST_DIFFERENCES, matches};
 pub use selection::{Selection, Selections};
 pub use text::{Place, Text};

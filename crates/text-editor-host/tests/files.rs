@@ -149,3 +149,22 @@ fn a_save_keeps_the_rights_and_the_link() {
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o750);
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_look_at_a_file_is_no_write_for_other_programs() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use text_editor_host::Files;
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let mut files = Files::default();
+    let Ok(Answer::Opened { file, .. }) = files.open(path.to_str().unwrap()) else {
+        panic!("the file did not open");
+    };
+    let writes = inotify::init(CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&writes, &path, WatchFlags::CLOSE_WRITE).unwrap();
+    assert!(files.kept(file).is_some());
+    let told = rustix::io::read(&writes, &mut [0; 256]);
+    assert_eq!(told, Err(rustix::io::Errno::AGAIN));
+}

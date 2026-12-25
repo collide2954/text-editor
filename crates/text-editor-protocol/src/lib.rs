@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub struct Request {
 }
 
 /// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
-/// `Edit`, `Type` and `Resize` get a reply only when they fail.
+/// `Edit`, `Type` and `Resize` get a reply only when they fail, and `Look` never gets one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {
@@ -58,6 +58,9 @@ pub enum Call {
         plugin: String,
         program: String,
     },
+    /// Looks at the open files and their repositories again. The host does this by itself for a
+    /// file that it opens or saves, and after its own work with Git.
+    Look,
     /// Adds the saved file to the next commit.
     Stage {
         file: FileId,
@@ -81,6 +84,14 @@ pub enum Call {
         terminal: TerminalId,
         rows: u16,
         cells: u16,
+    },
+    /// Asks for the program that runs in a terminal besides the shell.
+    Program {
+        terminal: TerminalId,
+    },
+    /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
+    EndTerminal {
+        terminal: TerminalId,
     },
     /// Asks how the name before a position can go on.
     Complete {
@@ -148,6 +159,29 @@ pub enum Event {
         edits: u64,
         faults: Vec<Fault>,
     },
+    /// How an open file is on the disk.
+    Kept {
+        file: FileId,
+        has_windows_line_ends: bool,
+        is_read_only: bool,
+    },
+    /// The branch of the repository of a file, or the short name of a commit without a branch.
+    Branch {
+        file: FileId,
+        branch: Option<String>,
+    },
+    /// How the text after this many edits differs from the staged one, in the order of the lines.
+    /// Without a staged text, nothing differs.
+    Differences {
+        file: FileId,
+        edits: u64,
+        differences: Vec<Difference>,
+    },
+    /// The name of the plugin that takes a file.
+    Language {
+        file: FileId,
+        name: Option<String>,
+    },
     /// A plugin wants to run a program on the host for the first time.
     Asks {
         plugin: String,
@@ -164,6 +198,15 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+/// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
+/// lines were deleted before the line at the start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub lines: Range<usize>,
+    /// The number of old lines.
+    pub removed: usize,
 }
 
 /// One way to go on with a name.
@@ -287,6 +330,8 @@ pub enum Answer {
     Terminal {
         terminal: TerminalId,
     },
+    /// The name of the program in a terminal, if one runs.
+    Program(Option<String>),
     Entries {
         list: u64,
         entries: Vec<Entry>,

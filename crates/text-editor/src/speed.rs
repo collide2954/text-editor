@@ -196,7 +196,7 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
                     let _ = app.update(Message::Input(Input::Key(key)));
                 }
             }
-            println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.place);
+            println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.mode);
             // Plain text is drawn faster than a file with colors.
             if !has_colors(&app.screen) {
                 eprintln!("The file has no colors. Install its plugin, or give it with --plugin.");
@@ -279,14 +279,7 @@ mod tests {
     #[test]
     fn only_a_text_that_moves_glides() {
         let at = |line, text| {
-            let row = Row {
-                line,
-                parts: Vec::new(),
-                cursors: Vec::new(),
-                selected: Vec::new(),
-                faults: Vec::new(),
-                is_current: false,
-            };
+            let row = Row { line, ..Row::default() };
             let moves = Moves { text, ..Moves::default() };
             Screen { rows: vec![row], moves, ..Screen::default() }
         };

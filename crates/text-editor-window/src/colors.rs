@@ -19,6 +19,10 @@ impl Colors {
         Self { text, ..Self::default() }
     }
 
+    pub const fn text(&self) -> &Text {
+        &self.text
+    }
+
     pub fn line(&self, line: usize) -> &[Span] {
         self.shown.get(line).map_or(&[], |line| line)
     }

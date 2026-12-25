@@ -82,7 +82,7 @@ fn a_fault_is_marked_and_explained_on_its_line() {
     let [mark] = screen.rows[1].faults.as_slice() else { panic!("not one mark") };
     assert_eq!((mark.cells.start, mark.cells.end, mark.is_error), (12, 14, true));
     assert_eq!(screen.bottom, "");
-    assert_eq!(screen.faults, 1);
+    assert_eq!(screen.mode.errors, 1);
     press(&mut editor, "down");
     assert_eq!(editor.screen(9, 40).bottom, "expected u8");
 }

@@ -1,6 +1,7 @@
 //! The program beside the files.
 
 mod allowed;
+mod compare;
 mod files;
 mod git;
 mod later;
@@ -22,6 +23,7 @@ use text_editor_protocol::{
     Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
 
+use compare::Comparer;
 pub use files::Files;
 use git::{Action, Git};
 use later::Later;
@@ -49,13 +51,19 @@ pub fn serve(
             }
         };
         let later = sender.clone();
+        let comparer = Comparer::start(tell());
         let mut host = Host {
             files: Files::default(),
             plugins: Plugins::new(data, tell()),
             terminals: Terminals::new(tell()),
-            git: Git::new(move |reply| {
-                let _ = later.send(FromHost::Reply(reply));
-            }),
+            git: Git::new(
+                move |reply| {
+                    let _ = later.send(FromHost::Reply(reply));
+                },
+                tell(),
+                comparer.clone(),
+            ),
+            comparer,
             sender: sender.clone(),
             greeted: false,
         };
@@ -73,6 +81,7 @@ struct Host {
     plugins: Plugins,
     terminals: Terminals,
     git: Git,
+    comparer: Comparer,
     sender: Sender<FromHost>,
     greeted: bool,
 }
@@ -88,10 +97,39 @@ impl Host {
             let done = result.as_ref().ok().cloned();
             send(Reply { id, result })?;
             if let Some(answer) = done {
+                self.look_after(&call, &answer);
                 self.plugins.follow(call, answer);
             }
         }
         Ok(())
+    }
+
+    /// Looks at a file that was opened or saved, and at none that was closed.
+    fn look_after(&self, call: &Call, answer: &Answer) {
+        match (call, answer) {
+            (_, Answer::Opened { file, .. }) => {
+                if let Some(text) = self.files.text(*file) {
+                    self.comparer.open(*file, text);
+                }
+                self.look(*file);
+            }
+            (Call::Save { file, .. }, _) => self.look(*file),
+            (Call::Close { file }, _) => {
+                self.git.forget(*file);
+                self.comparer.close(*file);
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells how a file is on the disk, and later what Git says about it.
+    fn look(&self, file: FileId) {
+        if let Some(kept) = self.files.kept(file) {
+            let _ = self.sender.send(FromHost::Event(kept));
+        }
+        if let Ok(path) = self.files.path(file) {
+            self.git.look(file, path);
+        }
     }
 
     /// Does what a call asks. Without an answer, the call needs none, or it comes later from
@@ -108,6 +146,9 @@ impl Host {
             Call::Edit { file, change } => {
                 let answer = self.files.edit(*file, change)?;
                 self.plugins.follow(call.clone(), answer);
+                if let Some(text) = self.files.text(*file) {
+                    self.comparer.edit(*file, text);
+                }
                 return Ok(None);
             }
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
@@ -115,6 +156,10 @@ impl Host {
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
+            Call::Look => {
+                self.files.all().for_each(|file| self.look(file));
+                return Ok(None);
+            }
             Call::Stage { file } => {
                 self.git.start(id, self.files.path(*file)?, Action::Stage);
                 return Ok(None);
@@ -133,6 +178,12 @@ impl Host {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
                 return Ok(None);
             }
+            Call::Program { terminal } => {
+                let terminal = self.terminals.get(*terminal)?;
+                terminal.name_program(Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
+            Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
             Call::Complete { file, position } => {
                 return self.ask(id, *file, Question::Complete(*position));
             }
@@ -156,6 +207,7 @@ impl Host {
         };
         Ok(Some(answer))
     }
+
     /// Asks the language server of a file, which answers later.
     fn ask(&self, id: u64, file: FileId, question: Question) -> Result<Option<Answer>, Problem> {
         self.files.path(file)?;

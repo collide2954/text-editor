@@ -24,7 +24,8 @@ use iced::{
     Element, Event, Font, Subscription, Task, Theme, clipboard, event, system, theme, window,
 };
 use text_editor_window::{
-    Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Screen, data_folder,
+    Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
+    data_folder,
 };
 
 use alarm::Alarms;
@@ -100,12 +101,14 @@ enum Message {
     /// The pixels of the screen for each pixel of the window.
     Scale(f32),
     CloseRequested,
+    Focused,
 }
 
 struct App {
     editor: Editor,
     connection: Connection,
     plugins: Plugins,
+    recent: Recent,
     alarms: Alarms<Message>,
     resting: Option<Here>,
     screen: Screen,
@@ -128,6 +131,7 @@ impl App {
         let (plugins, active) = Plugins::start(data, options.plugin.as_deref(), move |news| {
             let _ = sender.unbounded_send(news);
         });
+        let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let animations = sender.clone();
         animations::watch(move |is_on| {
@@ -137,6 +141,7 @@ impl App {
             editor: Editor::default(),
             connection,
             plugins,
+            recent,
             alarms: Alarms::start(move |message| {
                 let _ = sender.unbounded_send(message);
             }),
@@ -147,6 +152,7 @@ impl App {
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
+        app.editor.set_recent(&commands);
         // The host needs the plugins before it opens a file, so that the colors come at once.
         let mut effects = app.editor.set_plugins(active);
         effects.extend(options.path.as_deref().map_or_default(|path| app.editor.open(path)));
@@ -175,6 +181,7 @@ impl App {
             window::open_events().map(Message::Opened),
             event::listen_with(|event, _, _| match event {
                 Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scale(scale)),
+                Event::Window(window::Event::Focused) => Some(Message::Focused),
                 _ => None,
             }),
         ])
@@ -189,7 +196,7 @@ impl App {
         match message {
             Message::Input(Input::Key(key)) => effects = self.editor.press(key),
             Message::Input(Input::Click { row, cell, extend }) => {
-                self.editor.click(row, cell, extend);
+                effects = self.editor.click(row, cell, extend);
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
             Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
@@ -199,7 +206,7 @@ impl App {
                 effects = self.editor.set_size(rows, width);
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
-            Message::News(News::Event(event)) => self.editor.hear(event),
+            Message::News(News::Event(event)) => effects = self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
@@ -212,6 +219,7 @@ impl App {
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
+            Message::Focused => effects = self.editor.look(),
         }
         let task = self.perform(effects);
         let resting = self.editor.resting();
@@ -237,6 +245,10 @@ impl App {
             }
             Effect::Plugins(job) => {
                 self.plugins.send(job);
+                Task::none()
+            }
+            Effect::Remember(command) => {
+                self.recent.add(command);
                 Task::none()
             }
             Effect::Copy(text) => clipboard::write(text),

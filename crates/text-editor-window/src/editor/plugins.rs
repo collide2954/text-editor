@@ -1,7 +1,8 @@
 use text_editor_plugin::is_id;
 use text_editor_protocol::{Answer, Call, PluginVersion, Problem};
 
-use super::{Editor, Effect, Purpose, Waiting, explain};
+use super::prompts::Purpose;
+use super::{Editor, Effect, Waiting, explain};
 use crate::catalog::{self, Known};
 use crate::plugins::{Download, PluginJob, PluginNews};
 use crate::question::Question;
@@ -129,23 +130,23 @@ impl Editor {
         found
     }
 
-    /// Starts what the user wants with the plugin that a prompt has named.
-    pub(super) fn choose_plugin(&mut self, purpose: &Purpose, input: &str) -> Vec<Effect> {
-        let first = self.plugin_choices(purpose, input).into_iter().next().map(|(id, _)| id);
-        match (purpose, first) {
-            (Purpose::RestorePlugin, Some(id)) => {
-                let plugin = self.plugins.iter().flatten().find(|plugin| plugin.id == id);
-                let job = |plugin: &PluginVersion| PluginJob::Restore(plugin.clone());
-                plugin.map(|plugin| Effect::Plugins(job(plugin))).into_iter().collect()
-            }
-            (_, Some(id)) => self.install(id),
-            // A plugin can be newer than this editor.
-            (Purpose::InstallPlugin, None) if is_id(input) => self.install(input.into()),
-            _ => {
-                self.message = format!("No plugin matches {input}");
-                Vec::new()
-            }
+    /// Starts what the user wants with the plugin that a prompt has offered.
+    pub(super) fn choose_plugin(&mut self, purpose: &Purpose, id: &str) -> Vec<Effect> {
+        if *purpose == Purpose::InstallPlugin {
+            return self.install(id.into());
         }
+        let plugin = self.plugins.iter().flatten().find(|plugin| plugin.id == id);
+        let job = |plugin: &PluginVersion| PluginJob::Restore(plugin.clone());
+        plugin.map(|plugin| Effect::Plugins(job(plugin))).into_iter().collect()
+    }
+
+    /// Installs a plugin that can be newer than this editor.
+    pub(super) fn install_unknown(&mut self, id: &str) -> Vec<Effect> {
+        if is_id(id) {
+            return self.install(id.into());
+        }
+        self.message = format!("No plugin matches {id}");
+        Vec::new()
     }
 }
 

@@ -1,10 +1,12 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Fault, FileId, Kind, Span};
+use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
+use crate::differences::Differences;
+use crate::mode::{self, ModeLine};
 use crate::screen::{Row, View};
 
 /// How many changes stay for answers that arrive late.
@@ -14,6 +16,13 @@ const OLD_CHANGES: usize = 1000;
 struct Host {
     file: FileId,
     path: String,
+}
+
+/// How the file is on the disk.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Kept {
+    pub has_windows_line_ends: bool,
+    pub is_read_only: bool,
 }
 
 /// How far the saving of a file is.
@@ -54,14 +63,21 @@ pub struct File {
     pub follows: bool,
     pub colors: Colors,
     pub faults: Vec<Fault>,
+    differences: Differences,
     /// The number of changes so far.
     pub revision: u64,
     pub saved: u64,
     pub saving: Option<Saving>,
     /// The last save failed, because another program had written the file.
     pub changed_on_disk: bool,
+    /// The file closes after the save that runs.
+    pub closes: bool,
     /// The turn in which the file was shown last.
     pub shown: u64,
+    pub kept: Kept,
+    pub branch: Option<String>,
+    /// The name of the plugin that takes the file.
+    pub language: Option<String>,
     changes: VecDeque<Change>,
 }
 
@@ -116,7 +132,23 @@ impl File {
 
     /// The rows for some lines of the text.
     pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
-        self.view.rows(lines, &self.document, &self.colors, &self.faults)
+        self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
+    }
+
+    pub fn mode(&self, is_active: bool) -> ModeLine {
+        let text = self.document.text();
+        let place = text.place(self.cursor());
+        let Kept { has_windows_line_ends, is_read_only } = self.kept;
+        ModeLine {
+            signs: mode::signs(has_windows_line_ends, is_read_only, self.is_modified()),
+            name: self.label().to_owned(),
+            part: mode::part(self.view.top, self.view.rows, text.line_count()),
+            place: Some((place.line + 1, place.column + 1)),
+            branch: self.branch.clone(),
+            language: self.language.clone().unwrap_or_else(|| "Text".into()),
+            errors: self.faults.iter().filter(|fault| fault.is_error).count(),
+            is_active,
+        }
     }
 
     /// The part of the text with the name at a position, or right before it.
@@ -164,6 +196,7 @@ impl File {
     /// Notes a change of the document, so that all that belongs to the text moves with it.
     pub fn follow(&mut self, change: &Change) {
         self.revision += 1;
+        self.differences.follow(self.colors.text(), change);
         self.colors.change(change);
         move_faults(&mut self.faults, change);
         self.changes.push_back(change.clone());
@@ -199,6 +232,14 @@ impl File {
         let change = Change::new(edits).ok()?;
         let end = change.edits().last().map_or(0, |edit| edit.range.end);
         (end <= self.document.text().len()).then_some(change)
+    }
+
+    /// Takes the differences of the text after some number of changes. The host sends newer ones
+    /// soon if the text has changed since.
+    pub fn receive_differences(&mut self, revision: u64, differences: Vec<Difference>) {
+        if revision == self.revision {
+            self.differences.receive(differences);
+        }
     }
 
     /// Takes the faults of the text after some number of changes.
