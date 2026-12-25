@@ -418,6 +418,9 @@ fn names_change_as_text() {
     session.press("RET");
     assert_eq!(names(&mut session), ["src", "xa.rs", "b9.rs", "b10.rs"]);
     assert_eq!(here(&session), "b9.rs", "RET goes to the next name");
+    session.press("S-TAB");
+    assert_eq!(here(&session), "xa.rs", "shift and TAB go back");
+    session.press("TAB");
     let mode = session.editor.screen(20, 60).mode.to_string();
     assert_eq!(mode, "U:**-  work  All  (Editable Dired)");
     let row = &session.editor.screen(20, 60).rows[2];
