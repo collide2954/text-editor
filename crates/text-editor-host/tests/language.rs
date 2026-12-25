@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, Entry, FileId, Problem, Reply, Request, Spot};
+use text_editor_protocol::{Answer, Call, Entry, Event, FileId, Problem, Reply, Request, Spot};
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
 
@@ -48,6 +48,8 @@ struct Session {
     connection: Connection,
     news: Receiver<News>,
     next: u64,
+    /// What the host told the user, for a test that fails.
+    notices: Vec<String>,
     /// The last field, so that the server has ended before the next one starts.
     _turn: Turn,
 }
@@ -78,7 +80,8 @@ impl Session {
                 let _ = sender.send(news);
             },
         );
-        let mut session = Self { folder, connection, news, next: 1, _turn: turn };
+        let mut session =
+            Self { folder, connection, news, next: 1, notices: Vec::new(), _turn: turn };
         for call in shared::bring(&shared::rust()) {
             session.ask(call).unwrap();
         }
@@ -101,6 +104,7 @@ impl Session {
         loop {
             match self.news.recv_timeout(LONG).unwrap() {
                 News::Reply(reply) if reply.id == id => return reply.result,
+                News::Event(Event::Notice(notice)) => self.notices.push(notice),
                 News::Reply(Reply { .. }) | News::Event(_) => {}
                 News::Closed(reason) => panic!("{reason}"),
             }
@@ -118,7 +122,7 @@ impl Session {
         loop {
             match self.ask(call.clone()) {
                 Ok(answer) if fits(&answer) => return answer,
-                result => assert!(start.elapsed() < LONG, "{result:?}"),
+                result => assert!(start.elapsed() < LONG, "{result:?}, {:?}", self.notices),
             }
             thread::sleep(Duration::from_millis(50));
         }

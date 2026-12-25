@@ -262,6 +262,8 @@ struct Client<'a, Input, Tell> {
     has_more: bool,
     /// The server still reads the project, so it finds little.
     is_busy: bool,
+    /// What the server last told about its own problems.
+    trouble: String,
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
@@ -280,6 +282,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             is_ready: false,
             has_more: false,
             is_busy: false,
+            trouble: String::new(),
         }
     }
 
@@ -631,6 +634,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             (None, Some(_)) => return self.take_answer(message),
             (Some("textDocument/publishDiagnostics"), _) => self.faults(parameters),
             (Some("experimental/serverStatus"), _) => {
+                self.note_trouble(parameters);
                 self.is_busy = parameters["quiescent"] == false;
                 if self.is_busy {
                     let is_rename =
@@ -656,6 +660,16 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Tells the user once about each problem that makes the server know too little.
+    fn note_trouble(&mut self, status: &Value) {
+        let message = if status["health"] == "ok" { None } else { status["message"].as_str() };
+        let trouble = message.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        if trouble != self.trouble && !trouble.is_empty() {
+            (self.tell)(Event::Notice(format!("The language server has a problem: {trouble}")));
+        }
+        self.trouble = trouble;
     }
 
     fn faults(&self, parameters: &Value) {
@@ -1221,6 +1235,20 @@ mod tests {
     fn status(quiescent: bool) -> Job {
         let parameters = json!({ "health": "ok", "quiescent": quiescent });
         Job::Heard(Ok(json!({ "method": "experimental/serverStatus", "params": parameters })))
+    }
+
+    #[test]
+    fn a_problem_of_the_server_is_told_once() {
+        let status = |health: &str, message: Value| {
+            let parameters = json!({ "health": health, "quiescent": true, "message": message });
+            Job::Heard(Ok(json!({ "method": "experimental/serverStatus", "params": parameters })))
+        };
+        let broken = || status("warning", "no\n\n  library".into());
+        let jobs =
+            vec![ready(), status("ok", Value::Null), broken(), broken(), status("ok", Value::Null)];
+        let (_, events) = talk(jobs);
+        let notice = "The language server has a problem: no library";
+        assert_eq!(events, [Event::Notice(notice.into())]);
     }
 
     #[test]
