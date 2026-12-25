@@ -5,7 +5,7 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, rust, talk, variant, version};
+use shared::{bring, python, rust, talk, variant, version};
 use text_editor_protocol::{Answer, Call, Event, FileId, FromHost, Kind, Problem, Reply, Span};
 use text_editor_text::{Change, Edit};
 
@@ -115,6 +115,19 @@ fn a_new_version_with_another_program_asks_again() {
     let said = talk(data.path(), calls);
     assert_eq!(questions(&said), ["sh"]);
     assert_eq!(answers(&said).last(), Some(&&Err(Problem::UnknownPlugin)));
+}
+
+#[test]
+fn one_question_names_both_servers_of_python() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("a.py");
+    fs::write(&path, "").unwrap();
+    let mut calls = bring(&python()).to_vec();
+    calls.push(Call::Open { path: path.to_str().unwrap().into() });
+    let said = talk(data.path(), calls);
+    let is_question = |message: &&FromHost| matches!(message, FromHost::Event(Event::Asks { .. }));
+    assert_eq!(said.iter().filter(is_question).count(), 1);
+    assert_eq!(questions(&said), ["ty server", "ruff server"]);
 }
 
 #[test]

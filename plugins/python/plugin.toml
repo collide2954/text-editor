@@ -1,10 +1,23 @@
 id = "python"
 name = "Python"
 version = "1.0.0"
-interface = "^1.0"
+interface = "^1.1"
 extensions = ["py", "pyi"]
 
 [grammar]
 name = "python"
 wasm = "grammar/tree-sitter-python.wasm"
 highlights = "highlights.scm"
+
+[[server]]
+program = "ty"
+arguments = ["server"]
+language = "python"
+tasks = ["errors", "names"]
+roots = ["uv.lock", "pixi.lock", "pixi.toml", "pyproject.toml", "setup.py", "requirements.txt", ".git"]
+
+[[server]]
+program = "ruff"
+arguments = ["server"]
+language = "python"
+tasks = ["errors", "format"]

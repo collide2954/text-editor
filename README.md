@@ -144,7 +144,8 @@ server with its task, and the errors come from all of them. When two servers mar
 text, the window shows only one of them.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
-has a grammar and its own rules for the colors, in `highlights.scm`. Files from other projects have a
+has a grammar, its own rules for the colors in `highlights.scm`, and two servers: `ty` for types and
+names, and `ruff` for its rules and the usual form. Files from other projects have a
 lock with their version, address and SHA-256. The tests compare the files with it, and
 `cargo xtask grammars fetch` downloads them again.
 
