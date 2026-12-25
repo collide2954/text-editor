@@ -11,6 +11,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ use place::Unit;
 const OLD_TEXTS: usize = 100;
 /// How many lists of each file stay. The window can mean the list before one that it has not seen.
 const LISTS: usize = 2;
+/// How long the complaints of a server can come after its end.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 const NOT_KNOWN: i32 = -32601;
 /// The code of a question that the client took back.
 const TAKEN_BACK: i32 = -32800;
@@ -154,16 +157,31 @@ fn run(
     else {
         return Err(ErrorKind::BrokenPipe.into());
     };
-    let complaint = thread::spawn(move || complaints(errors).last());
+    let complaint = last_complaint(errors);
     listen(output, heard);
     let mut client = Client::new(feed(input), language, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
     drop(client);
     let _ = child.kill();
     child.wait()?;
-    match (result, complaint.join().ok().flatten()) {
-        (Err(_), Some(complaint)) => Err(io::Error::other(complaint)),
-        (result, _) => result,
+    result.map_err(|error| complaint().map_or(error, io::Error::other))
+}
+
+/// Reads all complaints of a server, and gives the last one after its end.
+fn last_complaint(errors: impl Read + Send + 'static) -> impl FnOnce() -> Option<String> {
+    let last = Arc::new(Mutex::new(None));
+    let (is_open, end) = channel::<()>();
+    let newest = Arc::clone(&last);
+    thread::spawn(move || {
+        for complaint in complaints(errors) {
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(complaint);
+        }
+        drop(is_open);
+    });
+    move || {
+        // A program that the server has started can keep this open for ever.
+        let _ = end.recv_timeout(LAST_WORDS);
+        last.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -789,8 +807,6 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use text_editor_protocol::{FromHost, Reply};
 
     use super::*;
@@ -831,6 +847,17 @@ mod tests {
     fn complaints_can_have_strange_bytes() {
         let complaints: Vec<_> = complaints(&b"a\xff\r\n \nwhy\n"[..]).collect();
         assert_eq!(complaints, ["a\u{fffd}", "why"]);
+    }
+
+    #[test]
+    fn nobody_waits_for_a_program_that_the_server_left_behind() {
+        let (output, mut input) = io::pipe().unwrap();
+        let complaint = last_complaint(output);
+        input.write_all(b"why\n").unwrap();
+        let (sender, answer) = channel();
+        thread::spawn(move || sender.send(complaint()));
+        assert_eq!(answer.recv_timeout(10 * LAST_WORDS), Ok(Some("why".into())));
+        drop(input);
     }
 
     #[test]
