@@ -20,7 +20,7 @@ use text_editor_window::{
 
 use crate::options::Options;
 use crate::page::{
-    DARK, Grays, LIGHT,
+    DARK, LIGHT, Look,
     tests::{simulator, theme},
 };
 
@@ -130,9 +130,9 @@ fn draw(screen: &Screen, name: &str) {
     draw_in(screen, name, DARK);
 }
 
-fn draw_in(screen: &Screen, name: &str, grays: &'static Grays) {
-    let mut window = simulator(screen, grays, Size::new(830.0, 648.0));
-    let picture = window.snapshot(&theme(grays)).unwrap();
+fn draw_in(screen: &Screen, name: &str, look: &Look) {
+    let mut window = simulator(screen, look, Size::new(830.0, 648.0));
+    let picture = window.snapshot(&theme(look)).unwrap();
     if let Ok(folder) = env::var("TEXT_EDITOR_PICTURES") {
         picture.matches_image(format!("{folder}/{name}.png")).unwrap();
     }

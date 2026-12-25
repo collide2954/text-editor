@@ -31,7 +31,7 @@ use text_editor_window::{
 use alarm::Alarms;
 use desktop::Setting;
 use options::{Options, USAGE};
-use page::{DARK, FONT, Grays, Input, LIGHT, Page};
+use page::{DARK, FONT, Input, LIGHT, Look, Page};
 
 /// The application ID of the window. The desktop uses it to find the launcher and the icon, whose
 /// files have the same name.
@@ -137,11 +137,11 @@ struct App {
     screen: Screen,
     /// The rows and cells of the text area, or `None` until the window has its size.
     size: Option<(usize, usize)>,
-    grays: &'static Grays,
+    look: &'static Look,
     scale: f32,
 }
 
-fn grays(mode: Mode) -> &'static Grays {
+fn look(mode: Mode) -> &'static Look {
     if mode == Mode::Light { LIGHT } else { DARK }
 }
 
@@ -176,7 +176,7 @@ impl App {
             resting: None,
             screen: Screen::default(),
             size: None,
-            grays: mode.map_or(DARK, grays),
+            look: mode.map_or(DARK, look),
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
@@ -222,12 +222,12 @@ impl App {
     /// itself on GNOME. Windows draws its own title bar, and does not report a change of the mode
     /// to a window with an explicit theme.
     fn theme(&self) -> Option<Theme> {
-        let theme = if self.grays.is_light() { Theme::Light } else { Theme::Dark };
+        let theme = if self.look.grays.is_light() { Theme::Light } else { Theme::Dark };
         cfg!(target_os = "linux").then_some(theme)
     }
 
     const fn style(&self, _: &Theme) -> theme::Style {
-        theme::Style { background_color: self.grays.page, text_color: self.grays.text }
+        theme::Style { background_color: self.look.grays.window, text_color: self.look.grays.text }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -267,7 +267,7 @@ impl App {
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
             }
-            Message::Desktop(Setting::Mode(mode)) => self.grays = grays(mode),
+            Message::Desktop(Setting::Mode(mode)) => self.look = look(mode),
             Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
@@ -322,7 +322,7 @@ impl App {
     where
         Renderer: text::Renderer<Font = Font> + 'static,
     {
-        Element::from(Page::new(&self.screen, self.grays, self.scale)).map(Message::Input)
+        Element::from(Page::new(&self.screen, self.look, self.scale)).map(Message::Input)
     }
 }
 

@@ -4,6 +4,7 @@ use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
+use iced::border::{self, Radius};
 use iced::font::Weight;
 use iced::{
     Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color,
@@ -22,8 +23,7 @@ pub const FONT: Font = Font::with_name("Adwaita Mono");
 const BOLD: Font = Font { weight: Weight::Bold, ..FONT };
 
 const SIZE: f32 = 14.0;
-const LINE: f32 = 20.0;
-const BAR: f32 = 24.0;
+/// Space between the edge of a pane and the text of a listing, a terminal or a mode line.
 const EDGE: f32 = 8.0;
 /// Width of the fringes, the strips with marks on the left and the right of the text.
 const FRINGE: f32 = 12.0;
@@ -32,9 +32,76 @@ const NUMBER: usize = 5;
 /// Space between the line numbers and the text, in cells.
 const GAP: usize = 2;
 
-/// The color theme of the window: grays, and colors for the selection, diagnostics and code.
+/// The sizes of the window in logical pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    /// Space between the panes, and between them and the edge of the window.
+    gap: f32,
+    /// Space between the edge of a pane and its rows, at the top and on both sides.
+    pad: f32,
+    /// Corner radius of a pane.
+    corner: f32,
+    /// Corner radius of a list and of the current line.
+    round: f32,
+    /// Height of a row.
+    line: f32,
+    /// Height of a mode line and of the minibuffer.
+    bar: f32,
+}
+
+impl Space {
+    /// Returns the space above and below the text in a mode line.
+    fn inset(&self) -> f32 {
+        (self.bar - self.line) / 2.0
+    }
+
+    /// Returns the areas of the window, relative to its top left corner. `open` is the height of
+    /// the pane below the file, and `hidden` its part below the edge of the window.
+    fn areas(&self, size: Size, open: f32, hidden: f32) -> Areas {
+        let Self { gap, pad, bar, .. } = *self;
+        let (start, width) = (gap + pad, size.width - 2.0 * gap);
+        let row = |y| Rectangle { x: gap, y, width, height: bar };
+        let rows = |y, end| Rectangle { x: start, y, width: width - 2.0 * pad, height: end - y };
+        let bottom = size.height - bar;
+        let pane_mode = row(bottom - gap - bar + hidden);
+        let mode = row(bottom - gap - bar - (open - hidden));
+        Areas {
+            file: rows(start, mode.y),
+            pane: rows(mode.y + bar + start, pane_mode.y),
+            bottom: rows(bottom, size.height),
+            mode,
+            pane_mode,
+        }
+    }
+
+    /// Returns the height of a pane with this many rows, with its mode line and the gap above it.
+    fn pane(&self, rows: usize) -> f32 {
+        self.gap + self.pad + float(rows) * self.line + self.bar
+    }
+}
+
+/// The areas of the window. Those with rows do not include the space around the rows.
+#[derive(Clone, Copy, Debug)]
+struct Areas {
+    file: Rectangle,
+    mode: Rectangle,
+    pane: Rectangle,
+    pane_mode: Rectangle,
+    bottom: Rectangle,
+}
+
+/// The colors and the sizes of the window, in the dark or in the light version.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub grays: Grays,
+    pub space: Space,
+}
+
+/// The colors of the window: grays, and colors for the selection, diagnostics and code.
 #[derive(Clone, Copy, Debug)]
 pub struct Grays {
+    /// The background between the panes and of the minibuffer.
+    pub window: Color,
     pub page: Color,
     pub text: Color,
     quiet: Color,
@@ -44,6 +111,10 @@ pub struct Grays {
     found: Color,
     found_now: Color,
     bar: Color,
+    /// The mode line of a pane without the keyboard focus.
+    idle_bar: Color,
+    /// The background of the completion list.
+    list: Color,
     divider: Color,
     error: Color,
     warning: Color,
@@ -55,7 +126,7 @@ pub struct Grays {
     comment: Color,
 }
 
-/// The 8 basic colors of a terminal, for the dark and for the light theme. The 8 bright colors are
+/// The 8 basic colors of a terminal, for the dark and for the light version. The 8 bright colors are
 /// the same.
 const HUES: [[Color; 2]; 8] = [
     [color!(0x5f_5d_66), color!(0x24_1f_31)],
@@ -115,13 +186,21 @@ impl Grays {
     }
 }
 
-/// The dark theme. The grays of both themes are from libadwaita 1.10: the view, its text, dimmed
+/// The dark version without a theme. The grays of both versions are from libadwaita 1.10: the view, its text, dimmed
 /// text, a hovered row, the sidebar and the borders. The selection is its blue accent color at 30%
-/// opacity, and a match of a search is its yellow accent color at 10% in the dark theme and at 12%
-/// in the light one. The match at the cursor has the same hue with more saturation, because more
+/// opacity, and a match of a search is its yellow accent color at 10% in the dark version and at
+/// 12% in the light one. The match at the cursor has the same hue with more saturation, because more
 /// opacity would leave less than the contrast of 4.5:1 to comments. The highlighting colors are not
 /// from libadwaita.
-pub const DARK: &Grays = &Grays {
+pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN };
+
+pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN };
+
+/// The sizes without a theme, where the panes fill the window.
+const PLAIN: Space = Space { gap: 0.0, pad: 0.0, corner: 0.0, round: 0.0, line: 20.0, bar: 24.0 };
+
+const DARK_GRAYS: Grays = Grays {
+    window: color!(0x1d_1d_20),
     page: color!(0x1d_1d_20),
     text: color!(0xff_ff_ff),
     quiet: color!(0x99_99_9b),
@@ -130,6 +209,8 @@ pub const DARK: &Grays = &Grays {
     found: color!(0x34_2e_25),
     found_now: color!(0x43_2d_00),
     bar: color!(0x2e_2e32),
+    idle_bar: color!(0x26_26_29),
+    list: color!(0x26_26_29),
     divider: color!(0x3f_3f_41),
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
@@ -141,7 +222,8 @@ pub const DARK: &Grays = &Grays {
     comment: color!(0x9a_99_96),
 };
 
-pub const LIGHT: &Grays = &Grays {
+const LIGHT_GRAYS: Grays = Grays {
+    window: color!(0xff_ff_ff),
     page: color!(0xff_ff_ff),
     text: color!(0x33_33_38),
     quiet: color!(0x6a_69_6e),
@@ -150,6 +232,8 @@ pub const LIGHT: &Grays = &Grays {
     found: color!(0xf8_f1_e0),
     found_now: color!(0xff_e9_b0),
     bar: color!(0xeb_eb_ed),
+    idle_bar: color!(0xf7_f7_f7),
+    list: color!(0xf7_f7_f7),
     divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
     warning: color!(0x9c_6e_03),
@@ -200,7 +284,7 @@ pub enum Input {
 #[derive(Debug)]
 pub struct Page<'a> {
     screen: &'a Screen,
-    grays: &'static Grays,
+    look: &'a Look,
     /// The scale factor of the window.
     scale: f32,
     /// The state of the animations in a snapshot test.
@@ -209,10 +293,10 @@ pub struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
-    pub const fn new(screen: &'a Screen, grays: &'static Grays, scale: f32) -> Self {
+    pub const fn new(screen: &'a Screen, look: &'a Look, scale: f32) -> Self {
         Self {
             screen,
-            grays,
+            look,
             scale,
             #[cfg(test)]
             moment: None,
@@ -257,7 +341,7 @@ impl<'a> Page<'a> {
     fn open_height(&self) -> f32 {
         let height = self.documentation().map(|pane| pane.height);
         let height = height.or(self.terminal().map(|pane| pane.height));
-        height.map_or(0.0, |rows| float(rows) * LINE + BAR)
+        height.map_or(0.0, |rows| self.look.space.pane(rows))
     }
 
     /// Returns the height of the pane below the file with its mode line, and whether the pane is
@@ -266,7 +350,7 @@ impl<'a> Page<'a> {
         let terminal = self.screen.terminal.as_ref().map(|pane| (pane.height, pane.is_active));
         let documentation = self.screen.documentation.as_ref();
         let pane = terminal.or(documentation.map(|pane| (pane.height, pane.mode.is_active)));
-        pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
+        pane.map_or((0.0, false), |(rows, is_active)| (self.look.space.pane(rows), is_active))
     }
 
     /// Returns the input for a turn of the mouse wheel, or `None` until the turns add up to a line.
@@ -275,7 +359,7 @@ impl<'a> Page<'a> {
         state.wheel -= match delta {
             mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
             // A touchpad reports physical pixels.
-            mouse::ScrollDelta::Pixels { y, .. } => y / (LINE * self.scale),
+            mouse::ScrollDelta::Pixels { y, .. } => y / (self.look.space.line * self.scale),
         };
         let lines = isize::try_from(whole(state.wheel.abs())).unwrap_or(isize::MAX);
         if lines == 0 {
@@ -327,66 +411,71 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// Returns the area of the completion list without its scroll animation.
+    /// Returns the area of the completion list without its scroll animation, relative to the rows
+    /// of the file.
     fn list_area(&self, advance: f32) -> Option<Rectangle> {
         let ListPane { row, cell, width, entries, .. } = self.screen.list.as_ref()?;
         let x = gutter(advance) + float(*cell) * advance - PAD;
-        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * LINE);
-        Some(Rectangle { x, y: float(*row) * LINE, width, height })
+        let line = self.look.space.line;
+        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * line);
+        Some(Rectangle { x, y: float(*row) * line, width, height })
     }
 
     /// Returns the input for a click with the left button. Without a pane, the mode line and the
     /// minibuffer do not react.
-    fn click(&self, state: &State, at: Point, height: f32) -> Option<Input> {
-        let list = self.list_area(state.advance).filter(|area| area.contains(at));
+    fn click(&self, state: &State, at: Point, size: Size) -> Option<Input> {
+        let line = self.look.space.line;
         let (pane, _) = self.pane();
-        let end = height - 2.0 * BAR - pane;
-        let y = at.y - end - BAR;
+        let areas = self.look.space.areas(size, pane, 0.0);
+        let in_file = within(at, areas.file);
+        let list = self.list_area(state.advance).filter(|area| area.contains(in_file));
         if let Some(area) = list {
-            Some(Input::ClickList(whole((at.y - area.y) / LINE)))
-        } else if at.y <= end {
-            let (row, cell) = state.cell_at(at, self.row_start(state.advance));
+            Some(Input::ClickList(whole((in_file.y - area.y) / line)))
+        } else if at.y <= areas.mode.y {
+            let (row, cell) = state.cell_at(in_file, self.row_start(state.advance), line);
             Some(Input::Click { row, cell, extend: state.shift })
-        } else if pane == 0.0 || y >= pane {
+        } else if pane == 0.0 || at.y >= areas.pane_mode.y + areas.pane_mode.height {
             None
-        } else if y < 0.0 {
+        } else if at.y < areas.mode.y + areas.mode.height {
             Some(Input::ClickMode)
-        } else if y >= pane - BAR {
+        } else if at.y >= areas.pane_mode.y {
             Some(Input::ClickPane(None))
         } else if self.has_document() {
             // In a document, the cursor goes to the nearest edge of a character.
-            let (row, cell) = state.cell_at(Point { y, ..at }, EDGE);
+            let (row, cell) = state.cell_at(within(at, areas.pane), EDGE, line);
             Some(if state.shift {
                 Input::SelectInPane { row, cell }
             } else {
                 Input::ClickPane(Some((row, cell)))
             })
         } else {
-            Some(Input::ClickPane(Some(state.pane_cell_at(at.x, y))))
+            Some(Input::ClickPane(Some(state.pane_cell_at(within(at, areas.pane), line))))
         }
     }
 
     /// Returns the request for an input method, which opens its candidate window at the cursor.
     fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
         let (screen, advance) = (self.screen, state.advance);
+        let space = &self.look.space;
+        let Areas { file, pane, bottom, .. } = space.areas(bounds.size(), self.open_height(), 0.0);
         let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
-        let (x, y) = if screen.bottom_cursor.is_some() {
-            let (_, cell) = self.bottom(bottom_cells(bounds.width, advance));
-            (EDGE + float(cell) * advance, bounds.height - BAR + INSET)
+        let (area, x, y) = if screen.bottom_cursor.is_some() {
+            let (_, cell) = self.bottom(text_cells(bottom.width, advance));
+            (bottom, EDGE + float(cell) * advance, space.inset())
         } else if let Some((row, cell)) = terminal.and_then(|pane| pane.grid.cursor) {
-            let top = bounds.height - BAR - self.open_height();
-            (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE)
+            (pane, EDGE + f32::from(cell) * advance, f32::from(row) * space.line)
         } else {
             let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
             let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
             let cell = cell.copied().unwrap_or_default();
-            (self.row_start(advance) + float(cell) * advance, float(row) * LINE)
+            (file, self.row_start(advance) + float(cell) * advance, float(row) * space.line)
         };
+        let (x, y) = (bounds.x + area.x + x, bounds.y + area.y + y);
         // iced sends the cursor area only when it changes, so an input method that opens later does
         // not receive it. The other width counts as a change, and rounds to the same value.
         let width = if state.has_reopened { 2.25 } else { 2.0 };
         InputMethod::Enabled {
-            cursor: Rectangle { x: bounds.x + x, y: bounds.y + y, width, height: LINE },
+            cursor: Rectangle { x, y, width, height: space.line },
             purpose: if terminal.is_some() { Purpose::Terminal } else { Purpose::Normal },
             preedit: state.preedit.clone(),
         }
@@ -417,30 +506,30 @@ struct State {
 }
 
 impl State {
-    fn cell_at(&self, at: Point, start: f32) -> (usize, usize) {
+    /// Returns the row and the cell of a point in an area with rows. The text starts at `start`, and
+    /// `line` is the height of a row.
+    fn cell_at(&self, at: Point, start: f32, line: f32) -> (usize, usize) {
         let cell = (at.x - start) / self.advance;
-        (whole(at.y / LINE), whole(cell.round()))
+        (whole(at.y / line), whole(cell.round()))
     }
 
-    /// Returns the row and the cell in the pane below the file. `y` counts from the top of the pane.
-    fn pane_cell_at(&self, x: f32, y: f32) -> (usize, usize) {
-        (whole(y / LINE), whole((x - EDGE) / self.advance))
+    /// Returns the row and the cell in the terminal.
+    fn pane_cell_at(&self, at: Point, line: f32) -> (usize, usize) {
+        (whole(at.y / line), whole((at.x - EDGE) / self.advance))
     }
 
     /// Returns the input for a movement of the mouse, or `None` if the left button is not pressed.
-    /// `pane` is the height of the pane below the file, with its mode line. Outside of the area
-    /// where the button was pressed, the nearest row counts.
-    fn drag(&self, at: Point, start: f32, height: f32, pane: f32) -> Option<Input> {
+    /// Outside of the area where the button was pressed, the nearest row counts.
+    fn drag(&self, at: Point, start: f32, areas: &Areas, line: f32) -> Option<Input> {
         match self.pressed? {
             Area::File => {
-                let (row, cell) = self.cell_at(at, start);
+                let (row, cell) = self.cell_at(within(at, areas.file), start, line);
                 let row = row.min(self.size.0.saturating_sub(1));
                 Some(Input::Click { row, cell, extend: true })
             }
             Area::Pane => {
-                let y = at.y - (height - BAR - pane);
-                let (row, cell) = self.cell_at(Point { y, ..at }, EDGE);
-                let rows = whole((pane - BAR) / LINE);
+                let (row, cell) = self.cell_at(within(at, areas.pane), EDGE, line);
+                let rows = whole(areas.pane.height / line);
                 Some(Input::SelectInPane { row: row.min(rows.saturating_sub(1)), cell })
             }
         }
@@ -464,8 +553,13 @@ impl State {
     }
 }
 
-/// Returns the width of the minibuffer in cells.
-fn bottom_cells(width: f32, advance: f32) -> usize {
+/// Returns the position of a point relative to an area.
+const fn within(at: Point, area: Rectangle) -> Point {
+    Point::new(at.x - area.x, at.y - area.y)
+}
+
+/// Returns the number of cells in an area without line numbers.
+fn text_cells(width: f32, advance: f32) -> usize {
     whole((width - 2.0 * EDGE) / advance)
 }
 
@@ -483,12 +577,12 @@ const fn whole(value: f32) -> usize {
     value as usize
 }
 
-fn words(content: String, font: Font) -> Text<String, Font> {
+fn words(content: String, font: Font, line: f32) -> Text<String, Font> {
     Text {
         content,
-        bounds: Size::new(f32::INFINITY, LINE),
+        bounds: Size::new(f32::INFINITY, line),
         size: Pixels(SIZE),
-        line_height: text::LineHeight::Absolute(Pixels(LINE)),
+        line_height: text::LineHeight::Absolute(Pixels(line)),
         font,
         align_x: text::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
@@ -513,7 +607,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
     fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
         if state.advance == 0.0 {
-            let ruler = words("0".repeat(100), FONT);
+            let ruler = words("0".repeat(100), FONT, self.look.space.line);
             let ruler = Renderer::Paragraph::with_text(ruler.as_ref());
             state.advance = ruler.min_width() / 100.0;
         }
@@ -533,14 +627,16 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        let space = &self.look.space;
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
-                let rows = whole((bounds.height - 2.0 * BAR) / LINE).max(1);
+                let Areas { file, .. } = space.areas(bounds.size(), 0.0, 0.0);
+                let rows = whole(file.height / space.line).max(1);
                 let cells =
-                    whole((bounds.width - gutter(state.advance) - FRINGE) / state.advance).max(1);
+                    whole((file.width - gutter(state.advance) - FRINGE) / state.advance).max(1);
                 if state.size != (rows, cells) {
                     state.size = (rows, cells);
-                    let width = whole((bounds.width - 2.0 * EDGE) / state.advance).max(1);
+                    let width = text_cells(file.width, state.advance).max(1);
                     shell.publish(Input::Size { rows, cells, width });
                 }
                 if state.motion.follow(self.screen, rows, *now) {
@@ -578,7 +674,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let Some(click) = self.click(state, at, bounds.height) else { return };
+                let Some(click) = self.click(state, at, bounds.size()) else { return };
                 state.pressed = match click {
                     Input::Click { .. } => Some(Area::File),
                     Input::SelectInPane { .. } => Some(Area::Pane),
@@ -589,11 +685,13 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (pane, _) = self.pane();
-                let end = bounds.height - 2.0 * BAR - pane;
-                let is_in_pane = (end + BAR..end + BAR + pane).contains(&at.y);
-                if at.y <= end {
-                    let cell = state.cell_at(at, self.row_start(state.advance));
+                let Areas { file, mode, pane_mode, .. } =
+                    space.areas(bounds.size(), self.pane().0, 0.0);
+                let end = pane_mode.y + pane_mode.height;
+                let is_in_pane = (mode.y + mode.height..end).contains(&at.y);
+                if at.y <= mode.y {
+                    let start = self.row_start(state.advance);
+                    let cell = state.cell_at(within(at, file), start, space.line);
                     shell.publish(Input::ClickMiddle(Some(cell)));
                 } else if is_in_pane || self.screen.bottom_cursor.is_some() {
                     shell.publish(Input::ClickMiddle(None));
@@ -602,7 +700,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let start = self.row_start(state.advance);
-                if let Some(input) = state.drag(at, start, bounds.height, self.pane().0) {
+                let areas = space.areas(bounds.size(), self.pane().0, 0.0);
+                if let Some(input) = state.drag(at, start, &areas, space.line) {
                     shell.publish(input);
                 }
             }
@@ -612,7 +711,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let last = bounds.height - 2.0 * BAR - self.pane().0;
+                let last = space.areas(bounds.size(), self.pane().0, 0.0).mode.y;
                 let is_below = cursor.position_in(bounds).is_some_and(|at| at.y > last);
                 if let Some(input) = self.wheel(state, *delta, is_below) {
                     shell.publish(input);
@@ -636,41 +735,72 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         #[cfg(test)]
         let motion = self.moment.as_ref().unwrap_or(motion);
         let bounds = layout.bounds();
-        let mut brush = Brush { renderer, bounds, advance: *advance, alpha: 1.0 };
+        let space = &self.look.space;
         let height = self.open_height();
         let hidden = self.on_pixel(height * (1.0 - motion.pane()));
-        let shift = self.on_pixel(motion.text() * LINE);
-        let bar = brush.bounds.height - 2.0 * BAR - (height - hidden);
+        let areas = space.areas(bounds.size(), height, hidden);
+        let mut brush = Brush {
+            renderer,
+            window: bounds,
+            area: areas.file,
+            look: self.look,
+            advance: *advance,
+            alpha: 1.0,
+        };
+        let shift = self.on_pixel(motion.text() * space.line);
+        self.draw_frame(&mut brush, areas.file, areas.mode);
+        brush.area = areas.file;
         if motion.moves_text() {
             // The lower edge of the text moves with the pane, between its positions without and
             // with a pane.
             let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
-            let end = self.on_pixel((float(*rows) - taken) * LINE);
+            let end = self.on_pixel((float(*rows) - taken) * space.line);
             self.draw_gliding_rows(&mut brush, shift, end);
             self.draw_list(&mut brush, motion.list(), shift, end);
         } else {
-            self.draw_rows(&mut brush, bar);
+            self.draw_rows(&mut brush);
             self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
-        self.draw_mode(&mut brush, bar, &self.screen.mode);
-        self.draw_pane(&mut brush, bar + BAR, hidden);
+        self.draw_mode(&mut brush, areas.mode, &self.screen.mode);
+        if hidden == 0.0 || hidden < height {
+            self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
+            self.draw_pane(&mut brush, &areas);
+        }
+        brush.area = areas.bottom;
         self.draw_bottom(&mut brush, motion.list());
     }
 }
 
-/// Draws rectangles and monospaced text at positions in the window. Each cell is `advance` wide.
+/// Draws rectangles and monospaced text at positions in an area. Each cell is `advance` wide.
 struct Brush<'a, Renderer> {
     renderer: &'a mut Renderer,
-    bounds: Rectangle,
+    /// The bounds of the window.
+    window: Rectangle,
+    /// The current area, relative to the window.
+    area: Rectangle,
+    look: &'a Look,
     advance: f32,
     /// The opacity of everything that is drawn, from 0 to 1.
     alpha: f32,
 }
 
 impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
+    /// Returns the bounds in the window of a rectangle in the current area.
+    fn place(&self, x: f32, y: f32, width: f32, height: f32) -> Rectangle {
+        let (left, top) = (self.window.x + self.area.x, self.window.y + self.area.y);
+        Rectangle { x: left + x, y: top + y, width, height }
+    }
+
     fn fill(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
-        let bounds = Rectangle { x: self.bounds.x + x, y: self.bounds.y + y, width, height };
+        let bounds = self.place(x, y, width, height);
         self.renderer.fill_quad(Quad { bounds, ..Quad::default() }, color.scale_alpha(self.alpha));
+    }
+
+    /// Fills a rectangle with round corners.
+    fn fill_round(&mut self, area: Rectangle, radius: impl Into<Radius>, color: Color) {
+        let bounds = self.place(area.x, area.y, area.width, area.height);
+        let quad = Quad { bounds, border: border::rounded(radius), ..Quad::default() };
+        self.renderer.fill_quad(quad, color.scale_alpha(self.alpha));
     }
 
     fn write(&mut self, content: &str, x: f32, y: f32, color: Color) {
@@ -681,15 +811,16 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
         let color = color.scale_alpha(self.alpha);
         for (cell, piece) in pieces(content) {
             let x = x + float(cell) * self.advance;
-            let at = Point::new(self.bounds.x + x, self.bounds.y + y);
-            self.renderer.fill_text(words(piece.to_owned(), font), at, color, self.bounds);
+            let at = self.place(x, y, 0.0, 0.0).position();
+            let words = words(piece.to_owned(), font, self.look.space.line);
+            self.renderer.fill_text(words, at, color, self.window);
         }
     }
 
     /// Writes a right-aligned string.
     fn write_right(&mut self, content: &str, y: f32, color: Color) {
         let width = float(content.chars().count()) * self.advance;
-        self.write(content, self.bounds.width - EDGE - width, y, color);
+        self.write(content, self.area.width - EDGE - width, y, color);
     }
 }
 
@@ -719,18 +850,18 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
 const GIT: f32 = 3.0;
 /// Width of the mark for deleted lines.
 const DELETED: f32 = 8.0;
-const INSET: f32 = (BAR - LINE) / 2.0;
 /// Padding on the left and the right of the completion list.
 const PAD: f32 = 6.0;
 
 impl Page<'_> {
-    fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, end: f32)
+    fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
     where
         Renderer: text::Renderer<Font = Font>,
     {
         for (index, row) in self.screen.rows.iter().enumerate() {
-            let y = float(index) * LINE;
-            if y + LINE > end {
+            let line = self.look.space.line;
+            let y = float(index) * line;
+            if y + line > brush.area.height {
                 break;
             }
             self.draw_row(brush, row, y);
@@ -744,11 +875,12 @@ impl Page<'_> {
         Renderer: text::Renderer<Font = Font>,
     {
         let Screen { rows, above, below, .. } = self.screen;
-        let first = -float(above.len()) * LINE - shift;
-        brush.renderer.start_layer(Rectangle { height: end, ..brush.bounds });
+        let line = self.look.space.line;
+        let first = -float(above.len()) * line - shift;
+        brush.renderer.start_layer(brush.place(0.0, 0.0, brush.area.width, end));
         for (index, row) in above.iter().chain(rows).chain(below).enumerate() {
-            let y = first + float(index) * LINE;
-            if y > -LINE && y < end {
+            let y = first + float(index) * line;
+            if y > -line && y < end {
                 self.draw_row(brush, row, y);
             }
         }
@@ -763,7 +895,7 @@ impl Page<'_> {
         self.draw_text(brush, row, self.row_start(brush.advance), y, !pane_is_active);
         if !self.screen.is_listing {
             let number = format!("{:>NUMBER$}", row.line);
-            brush.write(&number, FRINGE, y, self.grays.quiet);
+            brush.write(&number, FRINGE, y, self.look.grays.quiet);
             self.draw_fringe(brush, row.fringe, y);
         }
     }
@@ -780,20 +912,22 @@ impl Page<'_> {
     ) where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance) = (self.grays, brush.advance);
+        let (grays, advance) = (&self.look.grays, brush.advance);
+        let line = self.look.space.line;
         let has_keys = is_active && self.screen.bottom_cursor.is_none();
         let cursor_color = if has_keys { grays.text } else { grays.quiet };
         if row.is_current {
-            brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
+            let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
+            brush.fill_round(area, self.look.space.round, grays.line);
         }
         for range in &row.selected {
             let x = start + float(range.start) * advance;
-            brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
+            brush.fill(x, y, float(range.len()) * advance, line, grays.selection);
         }
         for found in &row.found {
             let x = start + float(found.cells.start) * advance;
             let color = if found.is_current { grays.found_now } else { grays.found };
-            brush.fill(x, y, float(found.cells.len()) * advance, LINE, color);
+            brush.fill(x, y, float(found.cells.len()) * advance, line, color);
         }
         for piece in &row.pieces {
             let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
@@ -807,14 +941,14 @@ impl Page<'_> {
         for mark in &row.faults {
             let color = if mark.is_error { grays.error } else { grays.warning };
             let x = start + float(mark.cells.start) * advance;
-            brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
+            brush.fill(x, y + line - 2.0, float(mark.cells.len()) * advance, 2.0, color);
         }
         for cells in &row.links {
             let x = start + float(cells.start) * advance;
-            brush.fill(x, y + LINE - 2.0, float(cells.len()) * advance, 1.0, grays.quiet);
+            brush.fill(x, y + line - 2.0, float(cells.len()) * advance, 1.0, grays.quiet);
         }
         for cursor in &row.cursors {
-            brush.fill(bar_at(start, *cursor, advance), y, 2.0, LINE, cursor_color);
+            brush.fill(bar_at(start, *cursor, advance), y, 2.0, line, cursor_color);
         }
     }
 
@@ -824,8 +958,8 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let grays = self.grays;
-        let (width, advance) = (brush.bounds.width, brush.advance);
+        let Look { grays, space } = self.look;
+        let (width, advance) = (brush.area.width, brush.advance);
         if let Some(is_error) = fringe.has_error {
             let color = if is_error { grays.error } else { grays.warning };
             brush.write_in(BOLD, "!", (FRINGE - advance) / 2.0, y, color);
@@ -842,13 +976,13 @@ impl Page<'_> {
                 Novelty::New => grays.string,
                 Novelty::Changed => grays.kind,
             };
-            brush.fill(width - GIT, y, GIT, LINE, color);
+            brush.fill(width - GIT, y, GIT, space.line, color);
         }
         if fringe.is_after_deleted {
             brush.fill(width - DELETED, y, DELETED, GIT, grays.error);
         }
         if fringe.is_before_deleted {
-            brush.fill(width - DELETED, y + LINE - GIT, DELETED, GIT, grays.error);
+            brush.fill(width - DELETED, y + space.line - GIT, DELETED, GIT, grays.error);
         }
     }
 
@@ -857,34 +991,38 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance) = (self.grays, brush.advance);
+        let (grays, advance) = (&self.look.grays, brush.advance);
+        let line = self.look.space.line;
         let area = self.list_area(advance);
         let Some((ListPane { entries, chosen, .. }, area)) = self.screen.list.as_ref().zip(area)
         else {
             return;
         };
         let Rectangle { x, y, width, height } = Rectangle { y: area.y - shift, ..area };
-        let bounds = Rectangle { x: brush.bounds.x + x, y: brush.bounds.y + y, width, height };
-        let text_area = Rectangle { height: end, ..brush.bounds };
+        let bounds = brush.place(x, y, width, height);
+        let text_area = brush.place(0.0, 0.0, brush.area.width, end);
         let Some(area) = bounds.intersection(&text_area) else { return };
         brush.renderer.start_layer(area);
         brush.alpha = alpha;
-        if brush.alpha < 1.0 {
+        let round = self.look.space.round;
+        if brush.alpha < 1.0 || round > 0.0 {
             // One rectangle with a border, because a separate rectangle for the border would be
             // visible through the transparent list.
             let color = grays.quiet.scale_alpha(brush.alpha);
-            let border = Border { color, ..iced::border::width(1) };
+            let border = Border { color, width: 1.0, radius: round.into() };
             let frame = Quad { bounds, border, ..Quad::default() };
-            brush.renderer.fill_quad(frame, grays.line.scale_alpha(brush.alpha));
+            brush.renderer.fill_quad(frame, grays.list.scale_alpha(brush.alpha));
         } else {
             brush.fill(x, y, width, height, grays.quiet);
-            brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.line);
+            brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.list);
         }
         for (index, (label, detail)) in entries.iter().enumerate() {
-            let y = y + float(index) * LINE;
+            let y = y + float(index) * line;
             let is_chosen = index == *chosen;
             if is_chosen {
-                brush.fill(x + 1.0, y + 1.0, width - 2.0, LINE - 2.0, grays.selection);
+                let area =
+                    Rectangle { x: x + 1.0, y: y + 1.0, width: width - 2.0, height: line - 2.0 };
+                brush.fill_round(area, round, grays.selection);
             }
             brush.write(label, x + PAD, y, grays.text);
             let detail_width = float(cells(detail)) * advance;
@@ -895,16 +1033,42 @@ impl Page<'_> {
         brush.renderer.end_layer();
     }
 
-    /// Draws a mode line, dimmed if its pane is not active.
-    fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, y: f32, mode: &ModeLine)
+    /// Draws the background of a pane from its top to its mode line. Without a theme, the panes
+    /// have the background of the window.
+    fn draw_frame<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        rows: Rectangle,
+        mode: Rectangle,
+    ) where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let Look { grays, space } = self.look;
+        if grays.page == grays.window {
+            return;
+        }
+        let y = rows.y - space.pad;
+        let height = mode.y + mode.height - y;
+        brush.area = Rectangle { y, height, ..mode };
+        let area = Rectangle { x: 0.0, y: 0.0, ..brush.area };
+        brush.fill_round(area, space.corner, grays.page);
+    }
+
+    /// Draws a mode line in its area, dimmed if its pane is not active. Panes without a gap have a
+    /// divider between them.
+    fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, area: Rectangle, mode: &ModeLine)
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let grays = self.grays;
+        let Look { grays, space } = self.look;
         let (bar, text) =
-            if mode.is_active { (grays.bar, grays.text) } else { (grays.line, grays.quiet) };
-        brush.fill(0.0, y, brush.bounds.width, BAR, bar);
-        brush.fill(0.0, y + BAR - 1.0, brush.bounds.width, 1.0, grays.divider);
+            if mode.is_active { (grays.bar, grays.text) } else { (grays.idle_bar, grays.quiet) };
+        brush.area = area;
+        let Rectangle { width, height, .. } = area;
+        brush.fill_round(Rectangle { x: 0.0, y: 0.0, ..area }, border::bottom(space.corner), bar);
+        if space.gap == 0.0 {
+            brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
+        }
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
@@ -913,67 +1077,66 @@ impl Page<'_> {
         ];
         let mut x = EDGE;
         for (font, part, color) in parts {
-            brush.write_in(font, &part, x, y + INSET, color);
+            brush.write_in(font, &part, x, space.inset(), color);
             x += float(cells(&part) + 2) * brush.advance;
         }
     }
 
     /// Draws the terminal or the documentation with its mode line. While the pane opens or closes,
     /// its lower part is below the edge of the window.
-    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, top: f32, hidden: f32)
+    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, areas: &Areas)
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance) = (self.grays, brush.advance);
-        if hidden > 0.0 && hidden >= self.open_height() {
-            return;
-        }
-        let bar = brush.bounds.height - 2.0 * BAR + hidden;
+        let (grays, advance) = (&self.look.grays, brush.advance);
+        let (line, inset) = (self.look.space.line, self.look.space.inset());
+        brush.area = areas.pane;
         if let Some(pane @ DocumentationPane { rows, mode, .. }) = self.documentation() {
             if let Some(chosen) = pane.chosen {
-                let y = top + float(chosen) * LINE;
-                brush.fill(0.0, y, brush.bounds.width, LINE, grays.selection);
+                let y = float(chosen) * line;
+                let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
+                brush.fill_round(area, self.look.space.round, grays.selection);
             }
             for (index, row) in rows.iter().enumerate() {
-                self.draw_text(brush, row, EDGE, top + float(index) * LINE, mode.is_active);
+                self.draw_text(brush, row, EDGE, float(index) * line, mode.is_active);
             }
             let details = EDGE + float(pane.detail_cell) * advance;
             for (row, detail) in pane.details.iter().enumerate() {
                 let color = if pane.chosen == Some(row) { grays.text } else { grays.quiet };
-                brush.write(detail, details, top + float(row) * LINE, color);
+                brush.write(detail, details, float(row) * line, color);
             }
-            self.draw_mode(brush, bar, mode);
-            let room = bottom_cells(brush.bounds.width, advance);
+            self.draw_mode(brush, areas.pane_mode, mode);
+            let room = text_cells(brush.area.width, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
             if mode.is_active && has_room {
-                brush.write_right(pane.key_help, bar + INSET, grays.quiet);
+                brush.write_right(pane.key_help, inset, grays.quiet);
             }
         } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
         {
             for (row, runs) in grid.rows.iter().take(*height).enumerate() {
-                let y = top + float(row) * LINE;
+                let y = float(row) * line;
                 for run in runs {
                     let x = EDGE + f32::from(run.cell) * advance;
                     if run.back != Hue::Page {
                         let width = f32::from(run.width) * advance;
-                        brush.fill(x, y, width, LINE, grays.hue(run.back));
+                        brush.fill(x, y, width, line, grays.hue(run.back));
                     }
                     let font = if run.is_bold { BOLD } else { FONT };
                     brush.write_in(font, &run.text, x, y, grays.hue(run.fore));
                 }
             }
             for link in links.iter().filter(|link| link.row < *height) {
-                let (x, y) = (EDGE + float(link.cells.start) * advance, float(link.row + 1) * LINE);
+                let (x, y) = (EDGE + float(link.cells.start) * advance, float(link.row + 1) * line);
                 let width = float(link.cells.len()) * advance;
-                brush.fill(x, top + y - 2.0, width, 1.0, grays.quiet);
+                brush.fill(x, y - 2.0, width, 1.0, grays.quiet);
             }
             if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
-                let (x, y) = (bar_at(EDGE, cell.into(), advance), top + f32::from(row) * LINE);
+                let (x, y) = (bar_at(EDGE, cell.into(), advance), f32::from(row) * line);
                 let has_keys = *is_active && self.screen.bottom_cursor.is_none();
                 let color = if has_keys { grays.text } else { grays.quiet };
-                brush.fill(x, y, 2.0, LINE, color);
+                brush.fill(x, y, 2.0, line, color);
             }
-            self.draw_mode(brush, bar, &pane.mode());
+            self.draw_mode(brush, areas.pane_mode, &pane.mode());
         }
     }
 
@@ -982,24 +1145,24 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (screen, grays, advance) = (self.screen, self.grays, brush.advance);
-        let (width, y) = (brush.bounds.width, brush.bounds.height - BAR);
+        let (screen, grays, advance) = (self.screen, &self.look.grays, brush.advance);
+        let (line_height, y) = (self.look.space.line, self.look.space.inset());
         // An opening or closing pane extends behind the minibuffer, so the minibuffer needs its own
         // layer.
-        let area = Rectangle { y: brush.bounds.y + y, height: BAR, ..brush.bounds };
-        brush.renderer.start_layer(area);
-        brush.fill(0.0, y, width, BAR, grays.page);
-        let room = bottom_cells(width, advance);
+        let Rectangle { x, width, height, .. } = brush.area;
+        brush.renderer.start_layer(brush.place(-x, 0.0, brush.window.width, height));
+        brush.fill(-x, 0.0, brush.window.width, height, grays.window);
+        let room = text_cells(width, advance);
         let (line, cursor) = self.bottom(room);
-        brush.write(&line, EDGE, y + INSET, grays.text);
+        brush.write(&line, EDGE, y, grays.text);
         let cell = cells(&line);
         if screen.bottom_cursor.is_some() {
-            brush.fill(bar_at(EDGE, cursor, advance), y + INSET, 2.0, LINE, grays.text);
+            brush.fill(bar_at(EDGE, cursor, advance), y, 2.0, line_height, grays.text);
         }
-        brush.write_right(&self.note(room), y + INSET, grays.quiet);
+        brush.write_right(&self.note(room), y, grays.quiet);
         brush.alpha = hint_alpha;
         for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
-            brush.write(&part, EDGE + float(cell + at) * advance, y + INSET, grays.quiet);
+            brush.write(&part, EDGE + float(cell + at) * advance, y, grays.quiet);
         }
         brush.alpha = 1.0;
         brush.renderer.end_layer();
@@ -1085,6 +1248,9 @@ pub mod tests {
 
     use super::*;
     use crate::motion::tests::between;
+
+    const LINE: f32 = PLAIN.line;
+    const BAR: f32 = PLAIN.bar;
 
     fn hint() -> Hint {
         let about = "C-x C-s   Writes the file to the disk.".into();
@@ -1267,18 +1433,14 @@ pub mod tests {
         }
     }
 
-    /// A theme with the page behind the text, which the real window takes from its style.
-    pub fn theme(grays: &Grays) -> Theme {
-        let palette = Palette { background: grays.page, ..Palette::DARK };
+    /// A theme with the background of the window, which the real window takes from its style.
+    pub fn theme(look: &Look) -> Theme {
+        let palette = Palette { background: look.grays.window, ..Palette::DARK };
         Theme::custom("Page", palette)
     }
 
-    pub fn simulator<'a>(
-        screen: &'a Screen,
-        grays: &'static Grays,
-        size: Size,
-    ) -> Simulator<'a, Input> {
-        simulator_of(Page::new(screen, grays, 2.0), size)
+    pub fn simulator<'a>(screen: &'a Screen, look: &'a Look, size: Size) -> Simulator<'a, Input> {
+        simulator_of(Page::new(screen, look, 2.0), size)
     }
 
     fn simulator_of(page: Page<'_>, size: Size) -> Simulator<'_, Input> {
@@ -1569,10 +1731,10 @@ pub mod tests {
     /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
     /// them with those of the tests.
     fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
-        for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
-            let page = Page { moment, ..Page::new(screen, grays, 2.0) };
+        for (tone, look) in [("dark", DARK), ("light", LIGHT)] {
+            let page = Page { moment, ..Page::new(screen, look, 2.0) };
             let mut window = simulator_of(page, Size::from(size));
-            let picture = window.snapshot(&theme(grays)).unwrap();
+            let picture = window.snapshot(&theme(look)).unwrap();
             let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
             if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {
                 picture.matches_image(format!("{folder}/{name}-{tone}.png")).unwrap();
@@ -1604,7 +1766,7 @@ pub mod tests {
 
     #[test]
     fn each_color_of_a_text_can_be_read_on_a_match() {
-        for grays in [DARK, LIGHT] {
+        for Look { grays, .. } in [DARK, LIGHT] {
             let Grays { text, quiet, error, keyword, kind, .. } = *grays;
             let Grays { function, string, constant, comment, .. } = *grays;
             for back in [grays.found, grays.found_now] {
@@ -1781,7 +1943,7 @@ pub mod tests {
             assert!((at.x - x).abs() < 1.0 && (at.y - y).abs() < 0.01, "{at:?} is not {x}, {y}");
             assert_eq!(purpose, wanted);
         };
-        assert_at(&screen(), EDGE + 6.0 * advance, 200.0 - BAR + INSET, Purpose::Normal);
+        assert_at(&screen(), EDGE + 6.0 * advance, 200.0 - BAR + PLAIN.inset(), Purpose::Normal);
         let in_text = Screen { bottom_cursor: None, ..screen() };
         assert_at(&in_text, gutter(advance) + 8.0 * advance, LINE, Purpose::Normal);
         let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
