@@ -161,12 +161,12 @@ impl Host {
                 return Ok(None);
             }
             Call::Stage { file } => {
-                self.git.start(id, *file, self.files.path(*file)?, Action::Stage);
+                self.git.start(id, self.files.path(*file)?, Action::Stage);
                 return Ok(None);
             }
             Call::Commit { file, message } => {
                 let action = Action::Commit { message: message.clone() };
-                self.git.start(id, *file, self.files.path(*file)?, action);
+                self.git.start(id, self.files.path(*file)?, action);
                 return Ok(None);
             }
             Call::StartTerminal { file, rows, cells } => {

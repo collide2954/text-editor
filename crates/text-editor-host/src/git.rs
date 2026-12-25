@@ -21,7 +21,7 @@ pub enum Action {
 
 #[derive(Debug)]
 enum Job {
-    Act(u64, FileId, PathBuf, Action),
+    Act(u64, PathBuf, Action),
     Look(FileId, PathBuf),
     Forget(FileId),
 }
@@ -39,14 +39,20 @@ impl Git {
         comparer: Comparer,
     ) -> Self {
         let (jobs, waiting) = channel();
-        let watch = Watch { tell, comparer, looks: BTreeMap::new(), staged: BTreeMap::new() };
+        let watch = Watch {
+            tell,
+            comparer,
+            open: BTreeMap::new(),
+            looks: BTreeMap::new(),
+            staged: BTreeMap::new(),
+        };
         thread::spawn(move || watch.work(&waiting, &reply));
         Self { jobs }
     }
 
     /// Answers the call with this number later.
-    pub fn start(&self, id: u64, file: FileId, path: PathBuf, action: Action) {
-        let _ = self.jobs.send(Job::Act(id, file, path, action));
+    pub fn start(&self, id: u64, path: PathBuf, action: Action) {
+        let _ = self.jobs.send(Job::Act(id, path, action));
     }
 
     /// Tells the state of the repository of a file, once the other work is done.
@@ -62,6 +68,8 @@ impl Git {
 struct Watch<Tell> {
     tell: Tell,
     comparer: Comparer,
+    /// Every file that it has looked at and that is still open.
+    open: BTreeMap<FileId, PathBuf>,
     /// The files to look at.
     looks: BTreeMap<FileId, PathBuf>,
     /// The number of the staged text of each file, as the comparer knows it.
@@ -77,14 +85,17 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 waiting.try_recv()
             };
             match job {
-                Ok(Job::Act(id, file, path, action)) => {
+                Ok(Job::Act(id, path, action)) => {
                     reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
-                    self.looks.insert(file, path);
+                    // A commit is news for the other files of the repository too.
+                    self.looks.clone_from(&self.open);
                 }
                 Ok(Job::Look(file, path)) => {
+                    self.open.insert(file, path.clone());
                     self.looks.insert(file, path);
                 }
                 Ok(Job::Forget(file)) => {
+                    self.open.remove(&file);
                     self.looks.remove(&file);
                     self.staged.remove(&file);
                 }

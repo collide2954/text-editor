@@ -79,8 +79,12 @@ impl Session {
     }
 
     fn branch(&self) -> Option<String> {
+        self.branch_of(FILE)
+    }
+
+    fn branch_of(&self, wanted: FileId) -> Option<String> {
         self.event(|event| match event {
-            Event::Branch { file: FILE, branch } => Some(branch),
+            Event::Branch { file, branch } => (file == wanted).then_some(branch),
             _ => None,
         })
     }
@@ -163,6 +167,20 @@ fn a_commit_without_a_branch_has_its_number() {
     git(folder.path(), &["checkout", "--quiet", "--detach"]);
     let branch = Session::open(folder).branch().unwrap();
     assert!(branch.len() >= 7 && branch.chars().all(|digit| digit.is_ascii_hexdigit()));
+}
+
+#[test]
+fn a_commit_is_told_to_the_other_files_too() {
+    let folder = repository("one\n");
+    let other = folder.path().join("b.txt");
+    fs::write(&other, "").unwrap();
+    git(folder.path(), &["checkout", "--quiet", "--detach"]);
+    let mut session = Session::open(folder);
+    session.send(Call::Open { path: other.to_str().unwrap().into() });
+    let old = session.branch_of(FileId(1));
+    session.git("add b.txt");
+    session.send(Call::Commit { file: FILE, message: "Two".into() });
+    assert_ne!(session.branch_of(FileId(1)), old);
 }
 
 #[test]
