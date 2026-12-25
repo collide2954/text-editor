@@ -11,7 +11,8 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Turns the program into a test of the time from a key to a finished frame.
+# Builds a latency test instead of the editor. It measures the time from a key press to the
+# finished frame.
 speed = ["dep:iced_wgpu", "dep:text-editor-protocol"]
 
 [dependencies]

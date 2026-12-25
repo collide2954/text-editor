@@ -2,7 +2,7 @@
 Type=Application
 Name=text-editor
 GenericName=Text Editor
-Comment=Edits code with the keys of Emacs
+Comment=Edit code with Emacs key bindings
 Exec=text-editor %f
 Icon=io.github.collide2954.TextEditor
 Terminal=false

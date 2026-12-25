@@ -41,6 +41,7 @@ pub struct Grays {
     line: Color,
     selection: Color,
     bar: Color,
+    divider: Color,
     error: Color,
     warning: Color,
     keyword: Color,
@@ -112,7 +113,7 @@ impl Grays {
 }
 
 /// The dark theme. The grays of both themes are from libadwaita 1.10: the view, its text, dimmed
-/// text, a hovered row, and the sidebar. The selection is its blue accent color at 30%
+/// text, a hovered row, the sidebar and the borders. The selection is its blue accent color at 30%
 /// opacity. The highlighting colors are not from libadwaita.
 pub const DARK: Grays = Grays {
     page: color!(0x1d_1d_20),
@@ -121,6 +122,7 @@ pub const DARK: Grays = Grays {
     line: color!(0x26_26_29),
     selection: color!(0x24_3c_5b),
     bar: color!(0x2e_2e32),
+    divider: color!(0x3f_3f_41),
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
     keyword: color!(0xff_a3_48),
@@ -134,10 +136,11 @@ pub const DARK: Grays = Grays {
 pub const LIGHT: Grays = Grays {
     page: color!(0xff_ff_ff),
     text: color!(0x33_33_38),
-    quiet: color!(0x8f_8f_91),
+    quiet: color!(0x6a_69_6e),
     line: color!(0xf7_f7_f7),
     selection: color!(0xc2_da_f7),
     bar: color!(0xeb_eb_ed),
+    divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
     warning: color!(0x9c_6e_03),
     keyword: color!(0xa8_3c_00),
@@ -752,6 +755,7 @@ impl Page<'_> {
         let (bar, text) =
             if mode.is_active { (grays.bar, grays.text) } else { (grays.line, grays.quiet) };
         brush.fill(0.0, y, brush.bounds.width, BAR, bar);
+        brush.fill(0.0, y + BAR - 1.0, brush.bounds.width, 1.0, grays.divider);
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
