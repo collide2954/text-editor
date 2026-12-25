@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -98,6 +99,7 @@ pub struct Server {
     /// Receives the path of each file that a response refers to, unless it is open in this server.
     finds: Receiver<PathBuf>,
     found: BTreeSet<PathBuf>,
+    has_ended: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -109,12 +111,22 @@ impl Server {
         let (jobs, waiting) = channel();
         let heard = jobs.clone();
         let (found, finds) = channel();
+        let has_ended = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&has_ended);
         thread::spawn(move || {
-            if let Err(error) = run(&program, language, &root, heard, waiting, found, &tell) {
+            let result = run(&program, language, &root, heard, waiting, found, &tell);
+            if let Err(End { was_ready, error }) = result {
+                ended.store(was_ready, Ordering::Release);
                 tell(Event::Notice(format!("{program} is not running: {error}")));
             }
         });
-        Self { jobs, outlet, finds, found: BTreeSet::new() }
+        Self { jobs, outlet, finds, found: BTreeSet::new(), has_ended }
+    }
+
+    /// Whether the server ended unexpectedly after it was ready. A program that is missing or fails
+    /// at its start does not count, because it would fail again.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended.load(Ordering::Acquire)
     }
 
     /// Whether a response referred to this file, so that this server can handle it too. Returns
@@ -145,6 +157,19 @@ impl Drop for Server {
     }
 }
 
+/// The unexpected end of a language server.
+struct End {
+    /// The server had responded to `initialize`.
+    was_ready: bool,
+    error: io::Error,
+}
+
+impl From<io::Error> for End {
+    fn from(error: io::Error) -> Self {
+        Self { was_ready: false, error }
+    }
+}
+
 fn run(
     program: &str,
     language: String,
@@ -153,7 +178,7 @@ fn run(
     jobs: Receiver<Job>,
     found: Sender<PathBuf>,
     tell: &impl Fn(Event),
-) -> io::Result<()> {
+) -> Result<(), End> {
     let mut command = Command::new(program);
     command.current_dir(root);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -161,16 +186,17 @@ fn run(
     let (Some(input), Some(output), Some(errors)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        return Err(ErrorKind::BrokenPipe.into());
+        return Err(io::Error::from(ErrorKind::BrokenPipe).into());
     };
     let complaint = last_complaint(errors);
     listen(output, heard);
     let mut client = Client::new(feed(input), language, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
+    let was_ready = client.is_ready;
     drop(client);
     let _ = child.kill();
     child.wait()?;
-    result.map_err(|error| complaint().map_or(error, io::Error::other))
+    result.map_err(|error| End { was_ready, error: complaint().map_or(error, io::Error::other) })
 }
 
 /// Reads the stderr of a server on a separate thread. After the server exits, the returned function
