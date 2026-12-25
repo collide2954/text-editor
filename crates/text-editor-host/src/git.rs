@@ -145,7 +145,9 @@ fn staged<'a>(
 ) -> Result<BTreeMap<String, String>, String> {
     let names = files.filter_map(|path| path.file_name());
     let list = git(folder, |git| {
-        git.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"]).args(names.clone())
+        only_look(git)
+            .args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .args(names.clone())
     })?;
     let entry = |line: &str| {
         let (numbers, name) = line.split_once('\t')?;
@@ -158,15 +160,17 @@ fn staged<'a>(
 
 /// A staged text with the line ends of an open file.
 fn content(folder: &Path, number: &str) -> Option<String> {
-    let text = output(folder, |git| git.args(["cat-file", "blob", number])).ok()?;
+    let text = output(folder, |git| only_look(git).args(["cat-file", "blob", number])).ok()?;
     let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
     Some(text)
 }
 
 /// The current branch, or the start of the current commit if it is on none.
 fn branch(folder: &Path) -> Option<String> {
-    let name = git(folder, |git| git.args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
-    let name = name.or_else(|_| git(folder, |git| git.args(["rev-parse", "--short", "HEAD"])));
+    let name =
+        git(folder, |git| only_look(git).args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
+    let name =
+        name.or_else(|_| git(folder, |git| only_look(git).args(["rev-parse", "--short", "HEAD"])));
     name.ok().map(|name| name.trim().to_owned())
 }
 
@@ -183,6 +187,11 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
             Ok(Answer::Committed { summary: summary.trim().to_owned() })
         }
     }
+}
+
+/// A look is not asked for, so it starts no program that the repository names.
+fn only_look(git: &mut Command) -> &mut Command {
+    git.args(["-c", "core.fsmonitor=false"])
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {

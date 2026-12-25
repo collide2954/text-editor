@@ -244,3 +244,12 @@ fn the_index_of_another_repository_stays() {
     assert_eq!(session.differences(1), []);
     assert!(fs::read(&index).unwrap() == old);
 }
+
+#[test]
+fn a_look_starts_no_program_of_the_repository() {
+    let folder = repository("one\n");
+    git(folder.path(), &["config", "core.fsmonitor", "echo ran > ran.txt #"]);
+    let session = Session::open(folder);
+    session.branch();
+    assert!(!session.folder.path().join("ran.txt").exists());
+}
