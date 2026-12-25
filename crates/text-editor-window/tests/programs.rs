@@ -261,3 +261,14 @@ fn a_new_size_reaches_the_terminal() {
     let effects = session.editor.set_size(30, 100);
     assert_eq!(session.calls(effects), []);
 }
+
+#[test]
+fn a_new_size_reaches_a_terminal_that_is_still_starting() {
+    let mut session = Session::new("text");
+    session.press("C-x t");
+    assert_eq!(session.editor.set_size(30, 100), []);
+    let started = Ok(Answer::Terminal { terminal: TERMINAL });
+    let effects = session.editor.receive(Reply { id: session.last, result: started });
+    let resize = Call::Resize { terminal: TERMINAL, rows: 12, cells: 100 };
+    assert_eq!(session.calls(effects), [resize]);
+}

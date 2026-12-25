@@ -16,6 +16,7 @@ pub struct Terminal {
     pub early: Vec<u8>,
     /// The command that waits until the shell runs, and the file whose folder it runs in.
     pub command: Option<(FileId, Vec<String>)>,
+    /// The size on the host.
     pub rows: u16,
     pub cells: u16,
 }
