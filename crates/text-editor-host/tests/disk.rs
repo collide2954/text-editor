@@ -1,0 +1,231 @@
+//! Open files that other programs change, with a real host.
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
+use text_editor_text::{Change, Edit};
+use text_editor_window::{Connection, News};
+
+const LONG: Duration = Duration::from_secs(20);
+/// Long enough for two checks of the watcher.
+const QUIET: Duration = Duration::from_millis(1300);
+const FILE: FileId = FileId(0);
+
+struct Session {
+    folder: TempDir,
+    connection: Connection,
+    news: Receiver<News>,
+    next: u64,
+    changes: Vec<(FileId, bool)>,
+    has_windows_line_ends: bool,
+}
+
+impl Session {
+    /// Opens `a.txt` with this content.
+    fn open(text: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a.txt"), text).unwrap();
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.env("TEXT_EDITOR_DATA", folder.path().join("data"));
+        let (sender, news) = channel();
+        let connection = Connection::start(
+            || Ok(host),
+            move |news| {
+                let _ = sender.send(news);
+            },
+        );
+        let (changes, next, has_windows_line_ends) = (Vec::new(), 1, false);
+        let mut session = Self { folder, connection, news, next, changes, has_windows_line_ends };
+        session.ask(Call::Open { path: session.path("a.txt").to_str().unwrap().into() }).unwrap();
+        session
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn send(&mut self, call: Call) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.connection.send(Request { id, call });
+        id
+    }
+
+    fn hear(&mut self, limit: Duration) -> Option<Reply> {
+        match self.news.recv_timeout(limit) {
+            Ok(News::Reply(reply)) => return Some(reply),
+            Ok(News::Event(Event::DiskChanged { file, is_gone })) => {
+                self.changes.push((file, is_gone));
+            }
+            Ok(News::Event(Event::Kept { has_windows_line_ends, .. })) => {
+                self.has_windows_line_ends = has_windows_line_ends;
+            }
+            Ok(News::Event(_)) | Err(RecvTimeoutError::Timeout) => {}
+            other => panic!("{other:?}"),
+        }
+        None
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+        let id = self.send(call);
+        loop {
+            match self.hear(LONG) {
+                Some(reply) if reply.id == id => return reply.result,
+                _ => {}
+            }
+        }
+    }
+
+    /// Waits for the next change on the disk.
+    fn change(&mut self) -> (FileId, bool) {
+        let start = Instant::now();
+        while self.changes.is_empty() {
+            assert!(start.elapsed() < LONG, "no change was reported");
+            self.hear(QUIET);
+        }
+        self.changes.remove(0)
+    }
+
+    /// The changes in a time without any.
+    fn rest(&mut self) -> Vec<(FileId, bool)> {
+        let start = Instant::now();
+        while start.elapsed() < QUIET {
+            self.hear(QUIET.saturating_sub(start.elapsed()));
+        }
+        std::mem::take(&mut self.changes)
+    }
+
+    fn edit(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let change = Change::new(vec![Edit::new(range, text)]).unwrap();
+        self.send(Call::Edit { file: FILE, change });
+    }
+
+    fn save(&mut self) -> Result<Answer, Problem> {
+        self.ask(Call::Save { file: FILE, overwrite: false })
+    }
+}
+
+fn text(text: &str) -> Answer {
+    Answer::Text(text.into())
+}
+
+#[test]
+fn each_change_of_another_program_is_told_once() {
+    let mut session = Session::open("one");
+    assert_eq!(session.rest(), []);
+    session.write("a.txt", "two!");
+    assert_eq!(session.change(), (FILE, false));
+    assert_eq!(session.rest(), []);
+    session.write("a.txt", "three");
+    assert_eq!(session.change(), (FILE, false));
+    assert_eq!(session.ask(Call::Reload { file: FILE }), Ok(text("three")));
+    session.edit(0..3, "three");
+    assert_eq!(session.rest(), []);
+    assert_eq!(session.save(), Ok(Answer::Done));
+}
+
+#[test]
+fn the_same_content_with_a_new_time_is_no_change() {
+    let mut session = Session::open("one");
+    session.write("a.txt", "one");
+    let new = session.path("new");
+    fs::write(&new, "one").unwrap();
+    fs::rename(new, session.path("a.txt")).unwrap();
+    assert_eq!(session.rest(), []);
+}
+
+#[test]
+fn the_own_saves_are_no_changes() {
+    let mut session = Session::open("one");
+    let start = Instant::now();
+    while start.elapsed() < QUIET {
+        session.edit(0..0, "x");
+        session.save().unwrap();
+    }
+    assert_eq!(session.rest(), []);
+}
+
+#[test]
+fn a_deleted_file_is_told_and_can_come_back() {
+    let mut session = Session::open("one");
+    fs::remove_file(session.path("a.txt")).unwrap();
+    assert_eq!(session.change(), (FILE, true));
+    assert_eq!(session.rest(), []);
+    session.write("a.txt", "one");
+    assert_eq!(session.rest(), []);
+    session.write("a.txt", "other");
+    assert_eq!(session.change(), (FILE, false));
+}
+
+#[test]
+fn new_line_ends_are_a_change_with_the_same_text() {
+    let mut session = Session::open("a\nb\n");
+    session.write("a.txt", "a\r\nb\r\n");
+    assert_eq!(session.change(), (FILE, false));
+    assert!(!session.has_windows_line_ends);
+    assert_eq!(session.ask(Call::Reload { file: FILE }), Ok(text("a\nb\n")));
+    assert_eq!(session.rest(), []);
+    assert!(session.has_windows_line_ends);
+    session.save().unwrap();
+    assert_eq!(fs::read(session.path("a.txt")).unwrap(), b"a\r\nb\r\n");
+}
+
+#[test]
+fn a_file_that_became_no_text_is_told_and_does_not_load() {
+    let mut session = Session::open("one");
+    fs::write(session.path("a.txt"), [0xff, 0xfe]).unwrap();
+    assert_eq!(session.change(), (FILE, false));
+    assert_eq!(session.ask(Call::Reload { file: FILE }), Err(Problem::NotText));
+    assert_eq!(session.save(), Err(Problem::ChangedOnDisk));
+}
+
+#[test]
+fn a_look_checks_the_files_and_a_closed_file_is_not_watched() {
+    let mut session = Session::open("one");
+    let b = session.path("b.txt");
+    session.ask(Call::Open { path: b.to_str().unwrap().into() }).unwrap();
+    session.ask(Call::Close { file: FILE }).unwrap();
+    session.write("a.txt", "two");
+    session.write("b.txt", "two");
+    session.send(Call::Look);
+    assert_eq!(session.change(), (FileId(1), false));
+    assert_eq!(session.rest(), []);
+}
+
+#[test]
+fn a_file_with_a_new_name_is_watched_there() {
+    let mut session = Session::open("one");
+    let b = session.path("b.txt");
+    let call = Call::SaveAs {
+        file: Some(FILE),
+        path: b.to_str().unwrap().into(),
+        text: "one!".into(),
+        overwrite: false,
+    };
+    assert!(matches!(session.ask(call), Ok(Answer::Opened { file: FileId(1), .. })));
+    assert_eq!(session.rest(), []);
+    session.write("b.txt", "two");
+    assert_eq!(session.change(), (FileId(1), false));
+}
+
+/// Without the lock on the state of the file, the host could wait for the thread forever.
+#[test]
+fn the_host_ends_while_it_watches_files() {
+    let session = Session::open("one");
+    let Session { connection, news, folder: _folder, .. } = session;
+    drop(connection);
+    let is_end = |news: &News| matches!(news, News::Closed(_));
+    let start = Instant::now();
+    while !is_end(&news.recv_timeout(LONG).unwrap()) {}
+    assert!(start.elapsed() < LONG);
+}

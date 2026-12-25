@@ -3,10 +3,13 @@ use std::env;
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
 
+use tempfile::{NamedTempFile, PersistError};
 use text_editor_protocol::{Answer, Event, FileId, LONGEST_FRAME, Problem};
 use text_editor_text::{Change, Text};
+
+use crate::disk::{Content, Disk, Shared, Stamp, Version, lock};
 
 type Result = std::result::Result<Answer, Problem>;
 
@@ -17,21 +20,34 @@ const MOST_LINKS: usize = 40;
 /// window.
 const LONGEST: u64 = LONGEST_FRAME as u64 - 64 * 1024;
 
-/// The size and the modification time of a file, to detect changes by other programs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
-    length: u64,
-    modified: Option<SystemTime>,
-}
-
 #[derive(Debug)]
 struct File {
     path: PathBuf,
     text: Text,
-    /// The content that was last read from the disk or written to it.
-    on_disk: Text,
-    windows_line_ends: bool,
-    stamp: Option<Stamp>,
+    /// The file on the disk, which the watcher checks at the same time.
+    disk: Shared,
+    /// The version that `reload` has read, until the window sends the next edit.
+    reloaded: Option<Version>,
+    /// Whether an edit was refused, so that the text differs from the one in the window.
+    is_out_of_sync: bool,
+}
+
+impl File {
+    fn new(path: PathBuf, disk: Disk) -> Self {
+        let (text, disk) = (disk.content().text.clone(), Arc::new(Mutex::new(disk)));
+        Self { path, text, disk, reloaded: None, is_out_of_sync: false }
+    }
+
+    /// Accepts the version from `reload` if it is now the text of the document, and drops it
+    /// otherwise. Returns whether it was accepted.
+    fn finish_reload(&mut self) -> bool {
+        let version = self.reloaded.take().filter(|version| version.content.text == self.text);
+        let is_loaded = version.is_some();
+        if let Some(version) = version {
+            lock(&self.disk).accept(version);
+        }
+        is_loaded
+    }
 }
 
 /// The open files of one window.
@@ -43,26 +59,9 @@ pub struct Files {
 
 impl Files {
     pub fn open(&mut self, path: &str) -> Result {
-        let path = from_home(path);
-        let (path, stamp, bytes) = match dunce::canonicalize(&path) {
-            Ok(path) => {
-                let stamp = stamp(&path).map_err(system)?;
-                let bytes = content(&path)?;
-                (path, stamp, bytes)
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                (new_path(&path).map_err(system)?, None, Vec::new())
-            }
-            Err(error) => return Err(system(error)),
-        };
-        let (text, windows_line_ends) = decode(bytes)?;
-        let file = FileId(self.next);
-        self.next += 1;
-        let shown = path.to_string_lossy().into_owned();
-        let on_disk = Text::from(text.as_str());
-        let state = File { path, text: on_disk.clone(), on_disk, windows_line_ends, stamp };
-        self.open.insert(file, state);
-        Ok(Answer::Opened { file, path: shown, text })
+        let path = resolved(&from_home(path)).map_err(system)?;
+        let version = Version::read(&path)?;
+        Ok(self.add(path.clone(), Disk::new(path, version)))
     }
 
     /// Reopens a file at its new path after a move, with the content that was last read or written.
@@ -70,42 +69,85 @@ impl Files {
     pub fn reopen(&mut self, old: FileId, path: &str) -> Result {
         let path = Path::new(path);
         let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        let old = self.file(old)?;
-        let (on_disk, windows_line_ends) = (old.on_disk.clone(), old.windows_line_ends);
-        let now = stamp(&path).map_err(system)?;
-        // A move to another disk can round the modification time, so this also compares the
-        // content.
-        let is_same =
-            now.is_none() || now == old.stamp || read(&path).is_ok_and(|now| now == on_disk);
-        let stamp = if is_same { now } else { old.stamp };
+        let disk = lock(&self.file(old)?.disk).moved(path.clone())?;
+        Ok(self.add(path, disk))
+    }
+
+    fn add(&mut self, path: PathBuf, disk: Disk) -> Answer {
         let file = FileId(self.next);
         self.next += 1;
-        let (shown, text) = (path.to_string_lossy().into_owned(), on_disk.to_string());
-        let state = File { path, text: on_disk.clone(), on_disk, windows_line_ends, stamp };
+        let state = File::new(path, disk);
+        let (path, text) = (state.path.to_string_lossy().into_owned(), state.text.to_string());
         self.open.insert(file, state);
-        Ok(Answer::Opened { file, path: shown, text })
+        Answer::Opened { file, path, text }
     }
 
-    pub fn edit(&mut self, file: FileId, change: &Change) -> Result {
-        change.apply(&mut self.file(file)?.text).map_err(|_| Problem::BadChange)?;
+    /// Applies an edit. Returns whether it has loaded the version from `reload`.
+    pub fn edit(&mut self, id: FileId, change: &Change) -> std::result::Result<bool, Problem> {
+        let file = self.synced(id)?;
+        if change.apply(&mut file.text).is_err() {
+            file.is_out_of_sync = true;
+            return Err(Problem::OutOfSync { file: id });
+        }
+        Ok(file.finish_reload())
+    }
+
+    /// Replaces the text of a file, after an edit was refused.
+    pub fn replace(&mut self, id: FileId, text: &str) -> Result {
+        let file = self.file(id)?;
+        file.text = Text::from(text);
+        file.is_out_of_sync = false;
+        file.finish_reload();
         Ok(Answer::Done)
     }
 
-    pub fn save(&mut self, file: FileId, overwrite: bool) -> Result {
-        let file = self.file(file)?;
-        if !overwrite && stamp(&file.path).map_err(system)? != file.stamp {
-            return Err(Problem::ChangedOnDisk);
+    /// Reads a file from the disk again, and returns its content. The document stays the same until
+    /// the window sends the difference as an edit.
+    pub fn reload(&mut self, id: FileId) -> Result {
+        let file = self.file(id)?;
+        let version = lock(&file.disk).reload()?;
+        let text = version.content.text.to_string();
+        if version.content.text == file.text {
+            lock(&file.disk).accept(version);
+        } else {
+            file.reloaded = Some(version);
         }
-        // The save replaces the file by a rename, which would also overwrite a read-only file.
-        if is_read_only(&file.path) {
-            return Err(Problem::System("This file is read-only, so it was not saved".into()));
-        }
-        let text = file.text.to_string();
-        let text = if file.windows_line_ends { text.replace('\n', "\r\n") } else { text };
-        write_whole(&file.path, text.as_bytes()).map_err(system)?;
-        file.on_disk = file.text.clone();
-        file.stamp = stamp(&file.path).map_err(system)?;
+        Ok(Answer::Text(text))
+    }
+
+    pub fn save(&mut self, id: FileId, overwrite: bool) -> Result {
+        let file = self.synced(id)?;
+        lock(&file.disk).save(file.text.clone(), overwrite)?;
+        file.reloaded = None;
         Ok(Answer::Done)
+    }
+
+    /// Writes a document to another path with the line endings of `old`, and opens it there.
+    pub fn save_as(
+        &mut self,
+        old: Option<FileId>,
+        path: &str,
+        text: &str,
+        overwrite: bool,
+    ) -> Result {
+        let is_folder = path.ends_with(std::path::is_separator);
+        let path = resolved(&from_home(path)).map_err(system)?;
+        if is_folder || path.is_dir() {
+            return Err(Problem::System(format!("{} is a folder", path.display())));
+        }
+        if let Some((open, _)) = self.open.iter().find(|(_, file)| file.path == path) {
+            if Some(*open) == old {
+                return self.save(*open, overwrite);
+            }
+            let name = path.file_name().unwrap_or_default().display();
+            return Err(Problem::System(format!("{name} is already open")));
+        }
+        let old = old.and_then(|old| self.open.get(&old));
+        let has_windows_line_ends =
+            old.is_some_and(|old| lock(&old.disk).content().has_windows_line_ends);
+        let content = Content { text: Text::from(text), has_windows_line_ends };
+        let disk = Disk::create(path.clone(), content, overwrite)?;
+        Ok(self.add(path, disk))
     }
 
     pub fn close(&mut self, file: FileId) -> Result {
@@ -118,10 +160,10 @@ impl Files {
 
     /// Returns the line endings and the current read-only state of a file as an event.
     pub fn kept(&self, id: FileId) -> Option<Event> {
-        let File { path, windows_line_ends, .. } = self.open.get(&id)?;
+        let File { path, disk, .. } = self.open.get(&id)?;
         Some(Event::Kept {
             file: id,
-            has_windows_line_ends: *windows_line_ends,
+            has_windows_line_ends: lock(disk).content().has_windows_line_ends,
             is_read_only: is_read_only(path),
         })
     }
@@ -134,8 +176,24 @@ impl Files {
         self.open.get(&file).map(|file| file.text.clone())
     }
 
+    /// Returns the state of a file on the disk, for the watcher.
+    pub fn disk(&self, file: FileId) -> Option<Shared> {
+        self.open.get(&file).map(|file| Arc::clone(&file.disk))
+    }
+
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
+    }
+
+    /// Returns a problem if an edit of the file was refused. The window answers it with `Replace`.
+    pub fn check_sync(&self, id: FileId) -> std::result::Result<(), Problem> {
+        let file = self.open.get(&id).ok_or(Problem::UnknownFile)?;
+        if file.is_out_of_sync { Err(Problem::OutOfSync { file: id }) } else { Ok(()) }
+    }
+
+    fn synced(&mut self, id: FileId) -> std::result::Result<&mut File, Problem> {
+        self.check_sync(id)?;
+        self.file(id)
     }
 }
 
@@ -145,24 +203,31 @@ pub fn from_home(path: &str) -> PathBuf {
     rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
 }
 
+/// Returns the canonical path of a file, which can be missing.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    match dunce::canonicalize(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => new_path(path),
+        result => result,
+    }
+}
+
 /// Returns the path that a missing file will have when it is created. It resolves a broken symbolic
-/// link to the file, and the links in the path of its folder.
+/// link to the file, and the links in the path of the nearest folder that exists.
 fn new_path(path: &Path) -> io::Result<PathBuf> {
     let mut path = std::path::absolute(path)?;
     for _ in 0..MOST_LINKS {
         let Ok(target) = fs::read_link(&path) else { break };
         path = path.parent().map_or_else(|| target.clone(), |folder| folder.join(&target));
     }
-    let folder = path.parent().and_then(|folder| dunce::canonicalize(folder).ok());
-    Ok(match (folder, path.file_name()) {
-        (Some(folder), Some(name)) => folder.join(name),
-        _ => path,
-    })
+    let folder = path.ancestors().skip(1).find_map(|folder| {
+        Some((path.strip_prefix(folder).ok()?, dunce::canonicalize(folder).ok()?))
+    });
+    Ok(folder.map(|(rest, folder)| folder.join(rest)).unwrap_or(path))
 }
 
 /// Whether the file exists and the host is not allowed to write to it. Programs that watch the file
 /// do not see this check as a write.
-fn is_read_only(path: &Path) -> bool {
+pub fn is_read_only(path: &Path) -> bool {
     #[cfg(unix)]
     let asked = rustix::fs::access(path, rustix::fs::Access::WRITE_OK).map_err(io::Error::from);
     // On Windows, only an attempt to open the file covers all permissions. Windows does not report
@@ -174,10 +239,10 @@ fn is_read_only(path: &Path) -> bool {
     })
 }
 
-/// Returns the text of a file on the disk, decoded as in `Files::open`.
-pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
-    let (text, _) = decode(content(path)?)?;
-    Ok(Text::from(text.as_str()))
+/// Reads and decodes a text file.
+pub fn read(path: &Path) -> std::result::Result<Content, Problem> {
+    let (text, has_windows_line_ends) = decode(content(path)?)?;
+    Ok(Content { text: Text::from(text.as_str()), has_windows_line_ends })
 }
 
 fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
@@ -228,17 +293,34 @@ fn has_only_windows_line_ends(text: &str) -> bool {
     pairs > 0 && pairs == text.matches('\n').count() && pairs == text.matches('\r').count()
 }
 
-fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
-    match fs::metadata(path) {
-        Ok(data) => Ok(Some(Stamp { length: data.len(), modified: data.modified().ok() })),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+/// Writes a temporary file in the same folder and renames it to `path`, so that a crash leaves
+/// either the old or the new content. Returns the stamp of the new file.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
+    let new = write_beside(path, bytes)?;
+    let stamp = Stamp::of(&new.as_file().metadata()?);
+    new.persist(path).map_err(|error| error.error)?;
+    Ok(stamp)
 }
 
-/// Writes a temporary file in the same folder and renames it to `path`, so that a crash leaves
-/// either the old or the new content.
-pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a new file in the same way, and fails with `AlreadyExists` instead of replacing a file.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
+    let new = write_beside(path, bytes)?;
+    let stamp = Stamp::of(&new.as_file().metadata()?);
+    match new.persist_noclobber(path) {
+        // Not every file system supports a rename that never replaces a file.
+        Err(PersistError { error, file }) if error.kind() != ErrorKind::AlreadyExists => {
+            if path.try_exists()? {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            file.persist(path).map_err(|error| error.error)?;
+        }
+        result => drop(result.map_err(|error| error.error)?),
+    }
+    Ok(stamp)
+}
+
+/// Writes a temporary file with the content, the permissions and the attributes that `path` gets.
+fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let mut new = tempfile::Builder::new();
     #[cfg(unix)]
@@ -261,8 +343,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         copy_attributes(path, new.as_file());
     }
     new.as_file().sync_all()?;
-    new.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    Ok(new)
 }
 
 /// Copies the extended attributes of the old file, such as access control lists, as far as the

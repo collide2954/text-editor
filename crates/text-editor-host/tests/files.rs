@@ -118,13 +118,19 @@ fn a_file_that_fits_in_no_message_does_not_end_the_host() {
 }
 
 #[test]
-fn a_change_outside_the_text_is_refused() {
+fn a_file_with_a_refused_edit_is_not_saved_until_its_text_is_replaced() {
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("a.txt");
     fs::write(&path, "abc").unwrap();
-    let results = ask(vec![HELLO, open(&path), edit(2..9, "x"), SAVE]);
-    assert_eq!(results[2], Err(Problem::BadChange));
+    let replace = Call::Replace { file: FileId(0), text: "whole".into(), edits: 3 };
+    let calls =
+        vec![HELLO, open(&path), edit(2..9, "x"), edit(0..0, "y"), SAVE, replace, edit(0..0, "a ")];
+    let refused = Err(Problem::OutOfSync { file: FileId(0) });
+    let results = ask(calls.clone());
+    assert_eq!(results[2..], [refused.clone(), refused.clone(), refused, Ok(Answer::Done)]);
     assert_eq!(fs::read_to_string(&path).unwrap(), "abc");
+    ask([calls, vec![SAVE]].concat());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a whole");
 }
 
 #[test]
@@ -156,6 +162,181 @@ fn a_file_that_another_program_changed_is_not_overwritten() {
     assert_eq!(files.save(file, true), Ok(Answer::Done));
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
     assert_eq!(files.save(file, false), Ok(Answer::Done));
+}
+
+/// Opens one file directly.
+fn opened(path: &Path) -> (Files, FileId) {
+    let mut files = Files::default();
+    let Ok(Answer::Opened { file, .. }) = files.open(path.to_str().unwrap()) else {
+        panic!("the file did not open");
+    };
+    (files, file)
+}
+
+fn change(range: std::ops::Range<usize>, text: &str) -> Change {
+    Change::new(vec![Edit::new(range, text)]).unwrap()
+}
+
+fn text(text: &str) -> Answer {
+    Answer::Text(text.into())
+}
+
+fn system(text: &str) -> Problem {
+    Problem::System(text.into())
+}
+
+#[test]
+fn a_file_that_was_only_touched_is_saved_without_a_question() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let (mut files, file) = opened(&path);
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    files.edit(file, &change(3..3, "!")).unwrap();
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+    fs::write(&path, "one!\r\n").unwrap();
+    assert_eq!(files.save(file, false), Err(Problem::ChangedOnDisk));
+}
+
+#[test]
+fn a_deleted_file_and_its_folder_come_back_with_a_save() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("src/a.txt");
+    fs::create_dir(folder.path().join("src")).unwrap();
+    fs::write(&path, "one").unwrap();
+    let (mut files, file) = opened(&path);
+    fs::remove_dir_all(folder.path().join("src")).unwrap();
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+}
+
+#[test]
+fn a_new_file_brings_its_folders() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("new/folder/a.txt");
+    let results = ask(vec![HELLO, open(&path), edit(0..0, "hi"), SAVE, open(&path)]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "hi");
+    assert!(matches!(&results[3], Ok(Answer::Opened { text, .. }) if text == "hi"));
+}
+
+#[test]
+fn a_file_that_is_loaded_again_is_known_after_the_edit() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one\n").unwrap();
+    let (mut files, file) = opened(&path);
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    assert_eq!(files.reload(file), Ok(text("one\ntwo\n")));
+    assert_eq!(files.text(file).unwrap().to_string(), "one\n");
+    // A save before the edit still has the old text.
+    assert_eq!(files.save(file, false), Err(Problem::ChangedOnDisk));
+    assert_eq!(files.edit(file, &change(4..4, "two\n")), Ok(true));
+    assert_eq!(files.edit(file, &change(8..8, "three\n")), Ok(false));
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+    assert_eq!(fs::read(&path).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+}
+
+#[test]
+fn an_edit_between_the_reload_and_its_answer_keeps_the_disk_unknown() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let (mut files, file) = opened(&path);
+    fs::write(&path, "theirs").unwrap();
+    assert_eq!(files.reload(file), Ok(text("theirs")));
+    assert_eq!(files.edit(file, &change(3..3, "x")), Ok(false));
+    assert_eq!(files.edit(file, &change(0..4, "theirs")), Ok(false));
+    assert_eq!(files.save(file, false), Err(Problem::ChangedOnDisk));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(files.reload(file), Err(system("The file does not exist on the disk")));
+}
+
+#[test]
+fn a_text_is_written_and_opened_under_another_name() {
+    let folder = TempDir::new().unwrap();
+    let (old, new) = (folder.path().join("a.txt"), folder.path().join("new/b.txt"));
+    fs::write(&old, "one\r\ntwo\r\n").unwrap();
+    let (mut files, file) = opened(&old);
+    files.edit(file, &change(0..0, "x")).unwrap();
+    let path = new.to_str().unwrap();
+    let Ok(Answer::Opened { file: second, path: shown, text }) =
+        files.save_as(Some(file), path, "xone\ntwo\n", false)
+    else {
+        panic!("the file was not written")
+    };
+    assert_eq!((second, text.as_str()), (FileId(1), "xone\ntwo\n"));
+    assert_eq!(PathBuf::from(shown), dunce::canonicalize(&new).unwrap());
+    assert_eq!(fs::read(&new).unwrap(), b"xone\r\ntwo\r\n");
+    assert_eq!(fs::read(&old).unwrap(), b"one\r\ntwo\r\n");
+    files.edit(second, &change(0..1, "")).unwrap();
+    assert_eq!(files.save(second, false), Ok(Answer::Done));
+    assert_eq!(fs::read(&new).unwrap(), b"one\r\ntwo\r\n");
+}
+
+#[test]
+fn another_file_is_overwritten_only_after_a_yes() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "theirs").unwrap();
+    let (mut files, name) = (Files::default(), path.to_str().unwrap());
+    assert_eq!(files.save_as(None, name, "mine", false), Err(Problem::Exists));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+    assert!(matches!(files.save_as(None, name, "mine", true), Ok(Answer::Opened { .. })));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_folder_and_an_open_file_are_no_place_for_a_text() {
+    let folder = TempDir::new().unwrap();
+    let (a, b) = (folder.path().join("a.txt"), folder.path().join("b.txt"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let (mut files, file) = opened(&a);
+    files.open(b.to_str().unwrap()).unwrap();
+    let there = dunce::canonicalize(folder.path()).unwrap();
+    for (typed, problem) in [
+        (folder.path().to_owned(), format!("{} is a folder", there.display())),
+        (folder.path().join("new/"), format!("{} is a folder", there.join("new").display())),
+        (folder.path().join("../").join(there.file_name().unwrap()).join("b.txt"), {
+            "b.txt is already open".into()
+        }),
+    ] {
+        let result = files.save_as(Some(file), typed.to_str().unwrap(), "x", true);
+        assert_eq!(result, Err(system(&problem)));
+    }
+    assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+    assert!(!folder.path().join("new").exists());
+}
+
+#[test]
+fn the_own_name_is_an_ordinary_save() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let (mut files, file) = opened(&path);
+    files.edit(file, &change(3..3, "!")).unwrap();
+    let name = path.to_str().unwrap();
+    assert_eq!(files.save_as(Some(file), name, "one!", false), Ok(Answer::Done));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one!");
+    fs::write(&path, "theirs").unwrap();
+    assert_eq!(files.save_as(Some(file), name, "one!", false), Err(Problem::ChangedOnDisk));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_folder_behind_a_link_has_one_path() {
+    let folder = TempDir::new().unwrap();
+    fs::create_dir(folder.path().join("real")).unwrap();
+    std::os::unix::fs::symlink("real", folder.path().join("link")).unwrap();
+    let path = folder.path().join("link/new/a.txt");
+    let results = ask(vec![HELLO, open(&path), SAVE, open(&path)]);
+    let path = |result: &Result<_, _>| match result {
+        Ok(Answer::Opened { path, .. }) => String::clone(path),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(path(&results[1]), path(&results[3]));
 }
 
 /// Opens a file, does something to it and moves it, and opens it again as the first window does.

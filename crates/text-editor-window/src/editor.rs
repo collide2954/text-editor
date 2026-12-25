@@ -761,6 +761,7 @@ impl Editor {
                     self.close_terminal();
                 }
             }
+            Event::DiskChanged { .. } => {}
             Event::Notice(notice) => self.message = notice,
         }
         self.look_after_panes()
@@ -1168,7 +1169,9 @@ fn explain(problem: &Problem) -> String {
         Problem::Outdated => "The request expired, because of an edit or a timeout".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),
         Problem::BadChange => "The host rejected an invalid change".into(),
+        Problem::OutOfSync { .. } => "The host has an older version of this file".into(),
         Problem::ChangedOnDisk => "The file changed on disk".into(),
+        Problem::Exists => "The file already exists".into(),
         Problem::System(text) => text.clone(),
     }
 }

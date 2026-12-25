@@ -49,6 +49,8 @@ pub enum Job {
     /// A file that is open in another server. This server reads it only from the disk.
     OpenElsewhere(FileId, PathBuf, Text),
     Edit(FileId, Change),
+    /// The whole text after a number of edits.
+    Replace(FileId, Text, u64),
     Save(FileId),
     Close(FileId),
     Ask(FileId, Question, Later),
@@ -449,6 +451,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 self.notify("textDocument/didChange", parameters)?;
                 self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
             }
+            Job::Replace(id, text, edits) => self.replace(id, text, edits),
             Job::Save(id) => self.name("textDocument/didSave", id),
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
@@ -460,6 +463,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Job::Ask(id, question, later) => self.ask(id, question, later),
             Job::Heard(_) | Job::Stop => Ok(()),
         }
+    }
+
+    fn replace(&mut self, id: FileId, text: Text, edits: u64) -> io::Result<()> {
+        self.lists.remove(&id);
+        if let Some((_, old)) = self.others.get_mut(&id) {
+            *old = text;
+        } else if let Some(file) = self.files.get_mut(&id) {
+            let document = json!({ "uri": file.uri, "version": edits });
+            let changes = json!([{ "text": text.to_string() }]);
+            // The older versions have other numbers than in the window.
+            file.texts = vec![(edits, text)];
+            let parameters = json!({ "textDocument": document, "contentChanges": changes });
+            self.notify("textDocument/didChange", parameters)?;
+        }
+        self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
     }
 
     fn ask(&mut self, id: FileId, question: Question, later: Later) -> io::Result<()> {
@@ -729,7 +747,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         if let Some(found) = open(&path) {
             return Ok(found);
         }
-        let text = files::read(&path)?;
+        let text = files::read(&path)?.text;
         let _ = self.found.send(path.clone());
         let other = self.others.values().find(|(other, _)| address::same(other, &path));
         let unsaved = other.map(|(_, newest)| place::difference(&text, newest));
@@ -963,6 +981,21 @@ mod tests {
             { "range": { "start": place(0, 2), "end": place(0, 2) }, "text": "x" },
         ]);
         assert_eq!(messages[3]["params"]["contentChanges"], changes);
+    }
+
+    #[test]
+    fn a_replaced_text_is_sent_as_a_whole() {
+        let change = Change::new(vec![Edit::new(4..4, "x")]).unwrap();
+        let replace = Job::Replace(ID, Text::from("other"), 4);
+        let (messages, _) = talk(vec![open("one"), ready(), replace, Job::Edit(ID, change)]);
+        let whole = &messages[3]["params"];
+        assert_eq!(whole["textDocument"]["version"], 4);
+        assert_eq!(whole["contentChanges"], json!([{ "text": "other" }]));
+        let next = &messages[4]["params"];
+        assert_eq!(next["textDocument"]["version"], 5);
+        let place = json!({ "line": 0, "character": 4 });
+        let changes = json!([{ "range": { "start": place, "end": place }, "text": "x" }]);
+        assert_eq!(next["contentChanges"], changes);
     }
 
     #[test]

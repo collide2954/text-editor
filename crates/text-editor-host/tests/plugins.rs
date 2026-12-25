@@ -89,6 +89,19 @@ fn a_file_gets_the_colors_of_a_plugin_that_comes_later() {
 }
 
 #[test]
+fn a_replaced_text_gets_its_colors() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&rust()).to_vec();
+    calls.push(open(data.path(), "// a\n1;"));
+    calls.push(Call::Replace { file: FILE, text: "1;\n\n// a".into(), edits: 5 });
+    let change = Change::new(vec![Edit::new(0..0, "\n")]).unwrap();
+    calls.push(Call::Edit { file: FILE, change });
+    let (number, comment) = (vec![span(0, 1, Kind::Constant)], vec![span(0, 4, Kind::Comment)]);
+    let expected = vec![vec![], number, vec![], comment];
+    assert_eq!(colors(&talk(data.path(), calls)), (expected, 6));
+}
+
+#[test]
 fn a_new_version_colors_the_open_files_again() {
     let data = tempfile::tempdir().unwrap();
     let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();

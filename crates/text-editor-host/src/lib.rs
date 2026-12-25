@@ -3,6 +3,7 @@
 mod allowed;
 mod bin;
 mod compare;
+mod disk;
 mod files;
 mod folders;
 mod git;
@@ -26,9 +27,11 @@ use std::thread;
 use text_editor_protocol::{
     Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
+use text_editor_text::{Change, Text};
 
 use bin::Bin;
 use compare::Comparer;
+use disk::Watcher;
 pub use files::Files;
 use files::from_home;
 use git::{Action, Git};
@@ -61,6 +64,7 @@ pub fn serve(
         let comparer = Comparer::start(tell());
         let mut host = Host {
             files: Files::default(),
+            watcher: Watcher::start(tell()),
             plugins: Plugins::new(data, tell()),
             terminals: Terminals::new(tell()),
             git: Git::new(
@@ -86,6 +90,7 @@ pub fn serve(
 
 struct Host {
     files: Files,
+    watcher: Watcher,
     plugins: Plugins,
     terminals: Terminals,
     git: Git,
@@ -122,18 +127,27 @@ impl Host {
         Ok(())
     }
 
-    /// Requests the Git state of a file that was opened or saved, and forgets a file that was
-    /// closed.
+    /// Starts to watch a file that was opened, requests the Git state of a file that was opened,
+    /// loaded or saved, and forgets a file that was closed.
     fn look_after(&self, call: &Call, answer: &Answer) {
         match (call, answer) {
             (_, Answer::Opened { file, .. }) => {
                 if let Some(text) = self.files.text(*file) {
                     self.comparer.open(*file, text);
                 }
+                if let Some(disk) = self.files.disk(*file) {
+                    self.watcher.open(*file, disk);
+                }
                 self.look(*file);
             }
-            (Call::Save { file, .. }, _) => self.look(*file),
+            (
+                Call::Save { file, .. }
+                | Call::SaveAs { file: Some(file), .. }
+                | Call::Reload { file },
+                _,
+            ) => self.look(*file),
             (Call::Close { file }, _) => {
+                self.watcher.close(*file);
                 self.git.forget(*file);
                 self.comparer.close(*file);
             }
@@ -181,20 +195,19 @@ impl Host {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
                 return Ok(None);
             }
-            Call::Edit { file, change } => {
-                let answer = self.files.edit(*file, change)?;
-                self.plugins.follow(call.clone(), answer);
-                if let Some(text) = self.files.text(*file) {
-                    self.comparer.edit(*file, text);
-                }
-                return Ok(None);
-            }
+            Call::Edit { file, change } => return self.edit(*file, change).map(|()| None),
+            Call::Replace { file, text, edits } => self.replace(*file, text, *edits)?,
+            Call::Reload { file } => self.files.reload(*file)?,
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
+            Call::SaveAs { file, path, text, overwrite } => {
+                self.files.save_as(*file, path, text, *overwrite)?
+            }
             Call::Close { file } => self.files.close(*file)?,
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
             Call::Look => {
+                self.watcher.look();
                 self.files.all().for_each(|file| self.look(file));
                 return Ok(None);
             }
@@ -242,7 +255,7 @@ impl Host {
             | Call::Rename { file, .. }
             | Call::Test { file, .. }
             | Call::Format { file, .. } => {
-                self.files.path(*file)?;
+                self.files.check_sync(*file)?;
                 self.ask(id, *file, call.clone());
                 return Ok(None);
             }
@@ -252,6 +265,26 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    fn edit(&mut self, file: FileId, change: &Change) -> Result<(), Problem> {
+        let is_loaded = self.files.edit(file, change)?;
+        self.plugins.edit(file, change.clone());
+        if let Some(text) = self.files.text(file) {
+            self.comparer.edit(file, text);
+        }
+        // The document now has a newer version of the disk, which is the same state as after a save.
+        if is_loaded {
+            self.plugins.saved(file);
+            self.look(file);
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, file: FileId, text: &str, edits: u64) -> Result<Answer, Problem> {
+        let answer = self.files.replace(file, text)?;
+        self.comparer.replace(file, Text::from(text), edits);
+        Ok(answer)
     }
 
     fn work(&self, id: u64, call: Call) {
