@@ -5,6 +5,7 @@ mod compare;
 mod files;
 mod git;
 mod later;
+mod notebook;
 mod outlet;
 mod packages;
 mod painter;
@@ -200,7 +201,15 @@ impl Host {
                 return self.ask(id, *file, Question::Rename(*position, name.clone()));
             }
             Call::Format { file } => return self.ask(id, *file, Question::Format),
-            Call::RunCell { .. } | Call::StopCells { .. } => return Err(Problem::NoCells),
+            Call::RunCell { file, position } => {
+                let later = || Later::new(id, self.sender.clone());
+                self.plugins.run_cell(*file, *position, later)?;
+                return Ok(None);
+            }
+            Call::StopCells { file } => {
+                self.plugins.stop_cells(*file);
+                return Ok(None);
+            }
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

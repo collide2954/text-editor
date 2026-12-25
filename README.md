@@ -80,6 +80,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-c r` | Rename in every file |
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
+| `C-c C-c`, `C-c C-i` | Run the cell at the cursor, or stop the cells that run |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
 ## Window
@@ -109,6 +110,17 @@ M-x git-commit   C-x v c   Commits what is staged.          1 of 2, TAB shows al
 are clear, and when there are none it opens `*Completions*` with every choice, its keys and what it
 does. `M-x` puts the commands that you used last first, also after a restart. Their names are in
 `~/.local/share/text-editor/commands`.
+
+## Cells
+
+In a Quarto document, `C-c C-c` runs the Python cell at the cursor in a Jupyter kernel. The result shows
+below the cell and is not part of the file. A long one shows its first 20 and its last 9 lines.
+
+Cells run only on this key. After a change, each result that a new run would not give again turns pale,
+also in the cells that use a changed name. The mode line says `(Studio:run)` while a cell runs.
+
+The kernel starts with the first cell, in the folder of the document, and ends when the file closes. It
+is the `python3` of the path, which needs `ipykernel`. On Windows it is `python`.
 
 ## Plugins
 
@@ -143,6 +155,9 @@ editor has the interface 1.1.0, and takes the newest release of a plugin that fi
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. Files from other
 projects have a lock with their version, address and SHA-256. The tests compare the files with it, and
 `cargo xtask grammars fetch` downloads them again.
+
+The Studio plugin names the Python for the cells of a document. The code that runs them is in the
+editor, and there are no colors for these documents yet.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for

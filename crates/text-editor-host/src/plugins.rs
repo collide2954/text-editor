@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use text_editor_cells::Format;
 use text_editor_plugin::sha256;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
@@ -9,6 +10,7 @@ use text_editor_text::{Change, Text};
 use crate::allowed::Allowed;
 use crate::files::system;
 use crate::later::Later;
+use crate::notebook::{self, Document, Notebooks};
 use crate::outlet::Tell;
 use crate::packages::Packages;
 use crate::painter::{self, Painter};
@@ -43,17 +45,20 @@ pub struct Plugins {
     allowed: Allowed,
     painters: BTreeMap<String, Painter>,
     servers: BTreeMap<Key, Server>,
+    notebooks: Notebooks,
     /// All open files, since a plugin for them can come later.
     files: BTreeMap<FileId, File>,
 }
 
 impl Plugins {
     pub fn new(data: &Path, tell: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let tell: Tell = Arc::new(tell);
         Self {
             all: BTreeMap::new(),
             active: Vec::new(),
             packages: Packages::new(data),
-            tell: Arc::new(tell),
+            notebooks: Notebooks::new(Arc::clone(&tell)),
+            tell,
             allowed: Allowed::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
@@ -110,14 +115,16 @@ impl Plugins {
         }
     }
 
-    /// Puts a plugin in the place of its old version, and hands it the open files. A server with
-    /// the same program goes on.
+    /// Puts a plugin in the place of its old version, and hands it the open files. A server and a
+    /// kernel with the same program go on.
     fn replace(&mut self, id: &str, new: Option<Plugin>) {
         let server = new.as_ref().and_then(|plugin| plugin.server.clone());
+        let kernel = new.as_ref().and_then(|plugin| plugin.kernel.clone());
         let old = match new {
             Some(plugin) => self.all.insert(id.to_owned(), plugin),
             None => self.all.remove(id),
         };
+        let keeps_kernel = old.as_ref().is_some_and(|old| old.kernel == kernel);
         let keeps_server = old.is_some_and(|old| old.server == server);
         if let Some(painter) = self.painters.remove(id) {
             for (file, removed) in painter.end() {
@@ -138,7 +145,7 @@ impl Plugins {
         for file in files {
             let Some(open) = self.files.get(&file) else { continue };
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
-            if is_old && is_new && keeps_server {
+            if is_old && is_new && keeps_server && keeps_kernel {
                 self.color(file);
                 self.ask_first(file);
             } else if is_old || is_new {
@@ -150,9 +157,8 @@ impl Plugins {
 
     /// Lets a plugin run a program from now on.
     pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
-        let server = self.all.get(id).and_then(|plugin| plugin.server.as_ref());
         // A new version can want another program than the one that the user has read.
-        if server.is_none_or(|server| server.program != program) {
+        if !self.all.get(id).is_some_and(|plugin| plugin.runs(program)) {
             return Err(Problem::UnknownPlugin);
         }
         self.allowed.add(id, program).map_err(system)?;
@@ -173,12 +179,47 @@ impl Plugins {
             (Call::Close { file }, _) => {
                 self.paint(file, painter::Job::Close(file));
                 self.tell_servers(|| server::Job::Close(file));
+                self.notebooks.close(file);
                 if let Some(key) = self.files.remove(&file).and_then(|file| file.key) {
                     self.end_unused(&key);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Runs the cell at a position of a file. The answer comes from the notebook.
+    pub fn run_cell(
+        &mut self,
+        id: FileId,
+        position: usize,
+        later: impl FnOnce() -> Later,
+    ) -> Result<(), Problem> {
+        let file = self.files.get(&id).ok_or(Problem::UnknownFile)?;
+        let plugin = file.key.as_ref().map(|(plugin, _)| &self.all[plugin]);
+        let format = file.path.file_name().and_then(|name| Format::of(&name.to_string_lossy()));
+        let Some((Plugin { id: plugin, name, kernel: Some(program), .. }, format)) =
+            plugin.zip(format)
+        else {
+            return Err(Problem::NoCells);
+        };
+        let (plugin, program) = (plugin.clone(), program.clone());
+        if !self.allowed.has(&plugin, &program) {
+            return Err(Problem::NotAllowed { plugin, name: name.clone(), program });
+        }
+        self.notebooks.open(id, || Document {
+            format,
+            folder: file.path.parent().unwrap_or(&file.path).to_owned(),
+            text: file.text.clone(),
+            edits: file.edits,
+            program,
+        });
+        self.notebooks.send(id, notebook::Job::Run(position, later()));
+        Ok(())
+    }
+
+    pub fn stop_cells(&self, id: FileId) {
+        self.notebooks.send(id, notebook::Job::Stop);
     }
 
     /// Answers a question about a file later.
@@ -237,6 +278,7 @@ impl Plugins {
     fn leave(&mut self, id: FileId) {
         self.paint(id, painter::Job::Close(id));
         self.tell_servers(|| server::Job::Close(id));
+        self.notebooks.close(id);
         if let Some(file) = self.files.get_mut(&id)
             && file.key.take().is_some()
         {
@@ -282,6 +324,7 @@ impl Plugins {
             file.edits += 1;
         }
         self.tell_servers(|| server::Job::Edit(id, change.clone()));
+        self.notebooks.send(id, notebook::Job::Edit(change.clone()));
         self.paint(id, painter::Job::Edit(id, change));
     }
 

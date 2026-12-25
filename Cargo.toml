@@ -39,6 +39,8 @@ sha2 = "0.10.9"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 tar = { version = "0.4.47", default-features = false }
 tempfile = "3.23.0"
+text-editor-cells = { path = "crates/text-editor-cells" }
+text-editor-kernel = { path = "crates/text-editor-kernel" }
 text-editor-plugin = { path = "crates/text-editor-plugin" }
 text-editor-protocol = { path = "crates/text-editor-protocol" }
 text-editor-text = { path = "crates/text-editor-text" }

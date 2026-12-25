@@ -20,6 +20,8 @@ pub struct Plugin {
     extensions: Vec<String>,
     pub grammar: Option<Arc<Grammar>>,
     pub server: Option<ServerProgram>,
+    /// The Python that runs the cells of its files.
+    pub kernel: Option<String>,
 }
 
 impl Plugin {
@@ -41,6 +43,7 @@ impl Plugin {
             extensions: manifest.extensions,
             grammar,
             server: manifest.server,
+            kernel: manifest.kernel.map(|kernel| python(kernel.program)),
         })
     }
 
@@ -48,6 +51,17 @@ impl Plugin {
         let extension = path.extension().and_then(|extension| extension.to_str());
         extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
     }
+
+    /// Whether the plugin wants to run a program.
+    pub fn runs(&self, program: &str) -> bool {
+        let server = self.server.as_ref().map(|server| &server.program);
+        server.into_iter().chain(&self.kernel).any(|own| own == program)
+    }
+}
+
+/// Python for Windows has no program with the number.
+fn python(program: String) -> String {
+    if cfg!(windows) && program == "python3" { "python".into() } else { program }
 }
 
 #[cfg(test)]

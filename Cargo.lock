@@ -4191,18 +4191,24 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "dunce",
+ "hmac",
  "portable-pty",
  "proptest",
  "rustix 1.1.7",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tempfile",
+ "text-editor-cells",
+ "text-editor-kernel",
  "text-editor-plugin",
  "text-editor-protocol",
  "text-editor-text",
  "text-editor-window",
+ "tokio",
  "tree-sitter",
  "wasmparser",
+ "zeromq",
 ]
 
 [[package]]
