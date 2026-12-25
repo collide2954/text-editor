@@ -35,7 +35,7 @@ pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
 pub use link::Link;
 pub use listing::{Piece, Tone};
-pub use mode::ModeLine;
+pub use mode::{ModeLine, ServerMark};
 pub use moves::Moves;
 pub use plugins::{Active, Download, PluginJob, PluginNews, Plugins, Theme};
 pub use recent::Recent;

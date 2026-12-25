@@ -450,7 +450,7 @@ impl Editor {
         let Some(pane) = pane else { return };
         self.file_mut().follows = true;
         if !self.has_pane() {
-            self.leaving = Some(Pane::Documentation(pane));
+            self.leaving = Some(Pane::Documentation(Box::new(pane)));
         }
     }
 

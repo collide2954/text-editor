@@ -1,7 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_protocol::{
-    Answer, Call, Difference, Event, Fault, FileId, Language, Reply, Request,
+    Answer, Call, Difference, Event, Fault, FileId, Language, Reply, Request, ServerId,
+    ServerState, Service,
 };
 use text_editor_window::{Editor, Effect, Fringe, Novelty, Screen};
 
@@ -199,6 +200,48 @@ fn the_mode_line_shows_what_the_host_tells() {
     assert_eq!(mode(&mut editor), "U:%%-  a.rs  All  (1,1)  Git:main  (Rust)  2 errors");
     press(&mut editor, "x");
     assert!(mode(&mut editor).starts_with("U:%*-"));
+}
+
+#[test]
+fn the_mode_line_shows_the_language_server_and_its_state() {
+    let mut editor = editor("one");
+    let file = FileId(0);
+    let service = |service| Event::Service { file, program: "/bin/server".into(), service };
+    let state = |id, state| Event::ServerState { server: ServerId(id), state };
+    let start = "U:---  a.rs  All  (1,1)  (Rust)";
+    let language = Language { name: "Rust".into(), ..Language::default() };
+    editor.hear(Event::Language { file, language: Some(language) });
+    assert_eq!(mode(&mut editor), start);
+    let first = Service::Server(ServerId(1));
+    for (event, text, is_off) in [
+        (service(Service::NotAllowed), "[server: not allowed]", true),
+        (service(Service::NotTrusted), "[server: not trusted]", true),
+        (service(first), "[server: starting]", false),
+        (state(1, ServerState::Ready), "[server]", false),
+        (state(1, ServerState::Loading), "[server: loading]", false),
+        // The server of another project.
+        (state(2, ServerState::Ready), "[server: loading]", false),
+        (state(1, ServerState::Ended), "[server: not running]", true),
+        (service(Service::Server(ServerId(2))), "[server]", false),
+        (service(Service::Off), "[server: not running]", true),
+    ] {
+        editor.hear(event);
+        assert_eq!(mode(&mut editor), format!("{start}  {text}"));
+        assert_eq!(editor.screen(20, 40).mode.server.unwrap().is_off, is_off, "{text}");
+    }
+    editor.hear(Event::Language { file, language: None });
+    assert_eq!(mode(&mut editor), "U:---  a.rs  All  (1,1)  (Text)");
+}
+
+#[test]
+fn a_lost_host_leaves_no_language_server() {
+    let mut editor = editor("one");
+    let service = Service::Server(ServerId(1));
+    editor.hear(Event::Service { file: FileId(0), program: "server".into(), service });
+    editor.hear(Event::ServerState { server: ServerId(1), state: ServerState::Ready });
+    assert!(mode(&mut editor).ends_with("  [server]"));
+    editor.disconnect("The host ended");
+    assert!(mode(&mut editor).ends_with("  [server: not running]"));
 }
 
 #[test]

@@ -286,7 +286,7 @@ const LIGHT_GRAYS: Grays = Grays {
     list: color!(0xf7_f7_f7),
     divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
-    warning: color!(0x9c_6e_03),
+    warning: color!(0x90_54_00),
     keyword: color!(0xa8_3c_00),
     kind: color!(0x1a_5f_b4),
     function: color!(0x0b_6e_75),
@@ -367,7 +367,7 @@ impl<'a> Page<'a> {
 
     fn documentation(&self) -> Option<&'a DocumentationPane> {
         let leaving = match &self.screen.leaving {
-            Some(Pane::Documentation(pane)) => Some(pane),
+            Some(Pane::Documentation(pane)) => Some(&**pane),
             _ => None,
         };
         self.screen.documentation.as_ref().or(leaving)
@@ -1123,14 +1123,18 @@ impl Page<'_> {
         if space.gap == 0.0 {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
+        let server = mode.server.as_ref();
+        let server_color =
+            if server.is_some_and(|mark| mark.is_off) { grays.warning } else { text };
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
             (FONT, mode.details(), text),
             (FONT, mode.errors().unwrap_or_default(), grays.error),
+            (FONT, server.map_or_default(|mark| mark.text.clone()), server_color),
         ];
         let mut x = space.pad + EDGE;
-        for (font, part, color) in parts {
+        for (font, part, color) in parts.into_iter().filter(|(_, part, _)| !part.is_empty()) {
             brush.write_in(font, &part, x, space.inset(), color);
             x += float(cells(&part) + 2) * brush.advance;
         }
@@ -1299,7 +1303,9 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
+    use text_editor_window::{
+        Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
+    };
 
     use super::*;
     use crate::motion::tests::between;
@@ -1450,8 +1456,19 @@ pub mod tests {
             branch: Some("main".into()),
             language: "Rust".into(),
             errors: 1,
+            server: None,
             is_active: true,
         }
+    }
+
+    /// Two panes, one with a server that is loading and one with a server that is off.
+    fn with_servers() -> Screen {
+        let mark = |text: &str, is_off| Some(ServerMark { text: text.into(), is_off });
+        let mut screen = with_documentation();
+        screen.mode.server = mark("[rust-analyzer: not trusted]", true);
+        let pane = screen.documentation.as_mut().unwrap();
+        pane.mode = ModeLine { server: mark("[rust-analyzer: loading]", false), ..mode() };
+        screen
     }
 
     /// A prompt whose input matches nothing.
@@ -1832,8 +1849,21 @@ pub mod tests {
             ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
+            ("servers", with_servers(), 760.0, 240.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
+        }
+    }
+
+    #[test]
+    fn each_color_of_a_mode_line_can_be_read() {
+        for Look { grays, .. } in [*DARK, *LIGHT].into_iter().chain(adwaita()) {
+            for (back, text) in [(grays.bar, grays.text), (grays.idle_bar, grays.quiet)] {
+                for color in [text, grays.error, grays.warning] {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
         }
     }
 
