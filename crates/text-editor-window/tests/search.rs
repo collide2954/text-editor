@@ -629,3 +629,19 @@ fn a_canceled_search_in_a_listing_returns_to_its_file() {
         assert_eq!(here(&session), "b9.rs", "{refresh}");
     }
 }
+
+#[test]
+fn a_preview_that_is_read_again_keeps_the_search_at_a_match() {
+    let mut session = listing();
+    session.press("C-n C-o");
+    session.answer(Ok(Answer::Text("one\ntwo\n".into())));
+    session.press("C-x o");
+    let effects = session.editor.look();
+    session.take(effects);
+    session.press("C-s t w o");
+    let read = session.last(|call| matches!(call, Call::Read { .. }));
+    session.reply(read, Ok(Answer::Text("one\ntwo\nthree\n".into())));
+    let Screen { note, documentation, .. } = screen(&mut session);
+    let place = documentation.unwrap().mode.place;
+    assert_eq!((note.as_str(), place), ("1 of 1", Some((2, 4))));
+}
