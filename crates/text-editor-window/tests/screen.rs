@@ -227,5 +227,5 @@ fn the_bottom_line_shows_the_prompt_the_chord_or_the_message() {
     let screen = editor.screen(5, 40);
     assert_eq!(screen.bottom, "M-x save");
     assert_eq!(screen.bottom_cursor, Some(8));
-    assert_eq!(screen.choices[0].0, "save");
+    assert_eq!(editor.offers()[0].0, "save");
 }

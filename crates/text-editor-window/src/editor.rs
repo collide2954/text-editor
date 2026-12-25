@@ -314,12 +314,12 @@ impl Editor {
         }
         let list = self.list_pane();
         let question = self.shown_question();
-        let choices = self.shown_choices();
+        let hint = self.hint();
         let moves = self.tracker.compare(Still {
             file: self.file().id(),
             has_pane,
             has_names: list.is_some(),
-            has_choices: !choices.is_empty(),
+            has_choices: hint.is_some(),
         });
         let file = self.file();
         let lines = file.view.lines();
@@ -340,7 +340,7 @@ impl Editor {
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
-            choices,
+            hint,
             leaving: self.leaving.clone(),
             terminal,
             documentation,

@@ -176,7 +176,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "M-x");
     session.write("install-pl");
     press(&mut session, "RET");
-    assert_eq!(session.editor.screen(9, 80).choices, [("rust".into(), ".rs".into())]);
+    assert_eq!(session.editor.offers(), [("rust".into(), ".rs".into())]);
     session.write("Rust");
     press(&mut session, "RET");
     assert_eq!(jobs(&mut session), [install()]);
@@ -211,7 +211,7 @@ fn a_plugin_goes_back_by_its_name() {
     press(&mut session, "M-x");
     session.write("restore-plugin");
     press(&mut session, "RET");
-    assert_eq!(session.editor.screen(9, 80).choices, [("rust".into(), "1.1.0".into())]);
+    assert_eq!(session.editor.offers(), [("rust".into(), "1.1.0".into())]);
     session.write("other");
     press(&mut session, "RET");
     assert_eq!(session.editor.message(), "No plugin matches other");

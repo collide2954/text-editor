@@ -55,10 +55,10 @@ fn a_part_of_a_name_or_a_path_finds_an_open_file() {
     let mut session = two_files();
     session.open(FileId(2), "/test/b.rs", "");
     session.press("C-x b");
-    let choices = session.editor.screen(9, 40).choices;
+    let choices = session.editor.offers();
     assert_eq!(choices, ["b.rs", "a.rs"].map(|name| (name.into(), String::new())));
     session.write("a.");
-    assert_eq!(session.editor.screen(9, 40).choices, [("a.rs".into(), String::new())]);
+    assert_eq!(session.editor.offers(), [("a.rs".into(), String::new())]);
     session.press("RET");
     assert_eq!(session.editor.name(), "a.rs");
     session.press("C-x b s r c RET");
@@ -131,7 +131,7 @@ fn two_files_with_one_name_are_told_apart_by_their_paths() {
     let mut session = two_files();
     session.open(FileId(2), "/test/b.rs", "");
     session.press("C-x b a RET C-x b");
-    let choices = session.editor.screen(9, 40).choices;
+    let choices = session.editor.offers();
     let expected = [("b.rs", "/test/b.rs"), ("b.rs", "/src/b.rs")];
     assert_eq!(choices, expected.map(|(name, path)| (name.into(), path.into())));
 }
@@ -293,7 +293,7 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     session.open(A, "/a.rs", "");
     session.open(B, "/b.rs", "");
     session.press("C-x b");
-    let choices = session.editor.screen(9, 40).choices;
+    let choices = session.editor.offers();
     assert_eq!(choices[1], ("*scratch*".into(), String::new()));
     session.press("ESC C-x s");
     assert_eq!(session.editor.message(), "*scratch* is not saved");

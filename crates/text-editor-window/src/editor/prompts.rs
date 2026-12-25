@@ -6,7 +6,7 @@ use crate::command::{Command, DEFAULT_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
-use crate::screen::{Pane, cut, length};
+use crate::screen::{Hint, Pane, cut, length};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -173,14 +173,34 @@ impl Editor {
         }
     }
 
-    /// The choices with their details for the line at the bottom. The first one is what RET takes.
-    pub(super) fn shown_choices(&self) -> Vec<(String, String)> {
+    /// What the prompt offers, each with a detail such as its keys. The first one is what RET takes.
+    pub fn offers(&self) -> Vec<(String, String)> {
         let mut choices = self.offered();
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
         if chosen < choices.len() {
             choices.rotate_left(chosen);
         }
         choices.into_iter().map(|choice| (choice.name, choice.detail)).collect()
+    }
+
+    /// The choice that RET takes, for the line at the bottom.
+    pub(super) fn hint(&self) -> Option<Hint> {
+        let prompt = self.prompt.as_ref()?;
+        let choices = self.offered();
+        let choice = choices.get(prompt.chosen)?;
+        let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
+        let is_path = matches!(choice.goal, Goal::Buffer(_));
+        let parts = [choice.detail.as_str(), choice.help.as_str()];
+        // The detail of a file is its path again.
+        let parts = parts.into_iter().skip(usize::from(is_path)).filter(|part| !part.is_empty());
+        Some(Hint {
+            rest: rest.unwrap_or_else(|| format!(" \u{2192} {}", choice.name)),
+            about: parts.collect::<Vec<_>>().join("   "),
+            is_path,
+            place: prompt.chosen + 1,
+            count: choices.len(),
+            has_pane: prompt.has_pane(),
+        })
     }
 
     /// The pane with all choices, if it is open.

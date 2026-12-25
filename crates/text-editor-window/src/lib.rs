@@ -33,7 +33,7 @@ pub use moves::Moves;
 pub use plugins::{Download, PluginJob, PluginNews, Plugins};
 pub use recent::Recent;
 pub use releases::Release;
-pub use screen::{Fringe, Mark, Pane, Part, Row, Screen};
+pub use screen::{Fringe, Hint, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
 pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::data_folder;

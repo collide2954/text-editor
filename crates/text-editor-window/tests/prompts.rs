@@ -20,7 +20,7 @@ fn screen(session: &mut Session) -> Screen {
 }
 
 fn names(session: &mut Session) -> Vec<String> {
-    screen(session).choices.into_iter().map(|(name, _)| name).collect()
+    session.editor.offers().into_iter().map(|(name, _)| name).collect()
 }
 
 fn completions(session: &mut Session) -> DocumentationPane {
@@ -50,8 +50,24 @@ fn the_choices_stand_behind_the_text_with_their_keys() {
     let screen = screen(&mut session);
     assert_eq!(screen.bottom, "M-x git");
     let expected = [("git-commit", "C-x v c"), ("git-stage", "C-x v a")];
-    assert_eq!(screen.choices, expected.map(|(name, keys)| (name.into(), keys.into())));
+    assert_eq!(session.editor.offers(), expected.map(|(name, keys)| (name.into(), keys.into())));
     assert_eq!(screen.documentation, None);
+}
+
+#[test]
+fn the_line_has_the_rest_of_the_choice_and_its_description() {
+    let mut session = session();
+    session.press("M-x g i t");
+    let hint = screen(&mut session).hint.unwrap();
+    assert_eq!((hint.rest.as_str(), hint.place, hint.count), ("-commit", 1, 2));
+    assert!(hint.about.starts_with("C-x v c   "), "{}", hint.about);
+    session.press("C-n");
+    let hint = screen(&mut session).hint.unwrap();
+    assert_eq!((hint.rest.as_str(), hint.place, hint.has_pane), ("-stage", 2, false));
+    session.press("C-g M-x t e r m");
+    assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} open-terminal");
+    session.write("x");
+    assert_eq!(screen(&mut session).hint, None);
 }
 
 #[test]

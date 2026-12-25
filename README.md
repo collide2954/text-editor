@@ -75,13 +75,13 @@ bars on the right compare the text with the one that is staged, also before a sa
 lines, blue for changed lines and a red mark where lines are gone. A file that Git does not know has no
 bars.
 
-The last line of the window takes the text for a command and shows what it can be:
+The last line of the window takes the text for a command and shows the best match behind it:
 
 ```text
-M-x git{git-commit C-x v c | git-stage C-x v a}
+M-x git-commit   C-x v c   Commits what is staged.          1 of 2, TAB shows all
 ```
 
-`RET` takes the first one. `C-n`, `C-p` and the arrows move through them. `TAB` writes the letters that
+`RET` takes it. `C-n`, `C-p` and the arrows go to the next match and back. `TAB` writes the letters that
 are clear, and when there are none it opens `*Completions*` with every choice, its keys and what it
 does. `M-x` puts the commands that you used last first, also after a restart. Their names are in
 `~/.local/share/text-editor/commands`.

@@ -9,8 +9,8 @@ use iced::{
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Fringe, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row, Screen,
-    TerminalPane, cells, cut, cut_start, rest,
+    DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
+    Screen, TerminalPane, cells, cut, cut_start, rest,
 };
 
 use crate::keyboard::keys;
@@ -656,8 +656,8 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the one line at the bottom. The choices in it can be on the way.
-    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, choices_alpha: f32)
+    /// Draws the one line at the bottom. The hint in it can be on the way.
+    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
@@ -675,69 +675,41 @@ impl Page<'_> {
             cut(&screen.bottom, room)
         };
         brush.write(&line, EDGE, y + INSET, grays.text);
-        let mut cell = cells(&line);
+        let cell = cells(&line);
         if has_cursor {
             brush.fill(EDGE + float(cell) * advance, y + INSET, 2.0, LINE, grays.text);
         }
-        brush.alpha = choices_alpha;
-        for (word, look) in in_line(&screen.choices, room - cell.min(room)) {
-            let (font, color) = match look {
-                Look::Plain => (FONT, grays.text),
-                Look::Bold => (BOLD, grays.text),
-                Look::Quiet => (FONT, grays.quiet),
-            };
-            brush.write_in(font, &word, EDGE + float(cell) * advance, y + INSET, color);
-            cell += cells(&word);
+        brush.alpha = hint_alpha;
+        for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
+            brush.write(&part, EDGE + float(cell + at) * advance, y + INSET, grays.quiet);
         }
         brush.alpha = 1.0;
         brush.renderer.end_layer();
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look {
-    Plain,
-    Bold,
-    Quiet,
-}
-
-/// The choices of a prompt with their details, as far as they fit into some cells of one line.
-fn in_line(choices: &[(String, String)], room: usize) -> Vec<(String, Look)> {
-    const MORE: &str = " | \u{2026}}";
-    if choices.is_empty() {
-        return Vec::new();
+/// The parts of a hint with their cells, as far as they fit into some cells of one line.
+fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
+    const GAP: usize = 3;
+    let rest = cut(&hint.rest, room);
+    let about_start = cells(&rest) + GAP;
+    let mut left = room.saturating_sub(about_start);
+    let place = format!("{} of {}", hint.place, hint.count);
+    let whole = format!("{place}, TAB shows all");
+    let has_room = cells(&hint.about) + GAP + cells(&whole) <= left;
+    let end = if has_room && !hint.has_pane { whole } else { place };
+    let mut parts = vec![(0, rest)];
+    if hint.count > 1 && cells(&end) <= left {
+        left = left.saturating_sub(cells(&end) + GAP);
+        parts.push((room - cells(&end), end));
     }
-    let mut words = vec![("{".to_owned(), Look::Plain)];
-    let mut left = room.saturating_sub(1);
-    for (index, (name, detail)) in choices.iter().enumerate() {
-        let gap = if index == 0 { "" } else { " | " };
-        let spaced = if detail.is_empty() { String::new() } else { format!(" {detail}") };
-        let end = if index + 1 == choices.len() { "}" } else { MORE };
-        let used = cells(gap) + cells(name) + cells(&spaced);
-        if used + cells(end) > left {
-            let room = left.saturating_sub(cells(name) + 1 + cells(end));
-            if index > 0 {
-                words.push((MORE.into(), Look::Plain));
-            } else if room > 0 {
-                // The end of a path tells more than its start.
-                words.push((name.clone(), Look::Bold));
-                words.push((format!(" {}", cut_start(detail, room)), Look::Quiet));
-                words.push((end.into(), Look::Plain));
-            } else if left > 2 {
-                words.push((cut(&format!("{name}\u{2026}"), left - 1), Look::Bold));
-                words.push(("}".into(), Look::Plain));
-            } else {
-                words.clear();
-            }
-            return words;
-        }
-        left -= used;
-        let look = if index == 0 { Look::Bold } else { Look::Plain };
-        words.extend([(gap.into(), Look::Plain), (name.clone(), look), (spaced, Look::Quiet)]);
+    // The end of a path tells more than its start.
+    let shorten = if hint.is_path { cut_start } else { cut };
+    if left > 1 {
+        parts.push((about_start, shorten(&hint.about, left)));
     }
-    words.push(("}".into(), Look::Plain));
-    words.retain(|(word, _)| !word.is_empty());
-    words
+    parts.retain(|(_, part)| !part.is_empty());
+    parts
 }
 
 impl<'a, Renderer> From<Page<'a>> for Element<'a, Input, Theme, Renderer>
@@ -764,43 +736,45 @@ pub mod tests {
     use super::*;
     use crate::motion::tests::between;
 
-    fn choices() -> Vec<(String, String)> {
-        let choices = [("save", "C-x C-s"), ("save-all", "C-x s"), ("page-up", "M-v")];
-        choices.map(|(name, keys)| (name.to_owned(), keys.to_owned())).to_vec()
+    fn hint() -> Hint {
+        let about = "C-x C-s   Writes the file to the disk.".into();
+        Hint { rest: "ve".into(), about, place: 1, count: 14, ..Hint::default() }
+    }
+
+    fn line(hint: &Hint, room: usize) -> String {
+        let mut line = String::new();
+        let mut parts = in_line(hint, room);
+        parts.sort_by_key(|(at, _)| *at);
+        for (at, part) in parts {
+            assert!(cells(&line) <= at, "{room}");
+            line = format!("{line:at$}{part}");
+        }
+        line
     }
 
     #[test]
-    fn choices_fill_one_line_and_no_more() {
-        let line = |room| in_line(&choices(), room).into_iter().map(|(word, _)| word);
-        let line = |room| line(room).collect::<String>();
-        let all = "{save C-x C-s | save-all C-x s | page-up M-v}";
-        assert_eq!(line(cells(all)), all);
-        assert_eq!(line(cells(all) - 1), "{save C-x C-s | save-all C-x s | \u{2026}}");
-        assert_eq!(line(20), "{save C-x C-s | \u{2026}}");
-        assert_eq!(line(14), "{save \u{2026}-s | \u{2026}}");
-        assert_eq!(line(11), "{save\u{2026}}");
-        assert_eq!(line(6), "{sav\u{2026}}");
-        assert_eq!(line(5), "{sa\u{2026}}");
-        for room in 0..60 {
-            assert!(cells(&line(room)) <= room, "{room}");
+    fn a_hint_fills_one_line_and_no_more() {
+        let hint = hint();
+        let about = "ve   C-x C-s   Writes the file to the disk.";
+        assert_eq!(line(&hint, 70), format!("{about:47} 1 of 14, TAB shows all"));
+        assert_eq!(line(&hint, 60), format!("{about:52} 1 of 14"));
+        assert_eq!(line(&hint, 24), "ve   C-x C-s \u{2026}   1 of 14");
+        assert_eq!(line(&hint, 12), "ve   1 of 14");
+        assert_eq!(line(&hint, 2), "ve");
+        assert_eq!(line(&hint, 1), "\u{2026}");
+        let with_pane = Hint { has_pane: true, ..hint.clone() };
+        assert_eq!(line(&with_pane, 70), format!("{about:62} 1 of 14"));
+        assert_eq!(line(&Hint { count: 1, ..hint.clone() }, 70), about);
+        for room in 0..80 {
+            assert!(cells(&line(&hint, room)) <= room, "{room}");
         }
-        assert_eq!(in_line(&choices(), 60)[1], ("save".into(), Look::Bold));
-        assert_eq!(in_line(&[], 60), []);
     }
 
     #[test]
-    fn a_long_path_is_cut_and_does_not_hide_the_other_choices() {
-        let paths = ["/a/long/way/one/mod.rs", "/a/long/way/two/mod.rs"];
-        let choices = paths.map(|path| ("mod.rs".to_owned(), path.to_owned()));
-        let line = |choices, room| in_line(choices, room).into_iter().map(|(word, _)| word);
-        let line = |choices, room| line(choices, room).collect::<String>();
-        let (two, one) = (&choices[..], &choices[..1]);
-        assert_eq!(line(two, 24), "{mod.rs \u{2026}one/mod.rs | \u{2026}}");
-        assert_eq!(line(one, 24), "{mod.rs \u{2026}way/one/mod.rs}");
-        assert_eq!(line(one, 8), "{mod.r\u{2026}}");
-        for room in 0..60 {
-            assert!(cells(&line(two, room)) <= room && cells(&line(one, room)) <= room, "{room}");
-        }
+    fn a_long_path_keeps_its_end() {
+        let about = "/a/long/way/one/mod.rs".into();
+        let hint = Hint { rest: ".rs".into(), about, is_path: true, count: 1, ..Hint::default() };
+        assert_eq!(line(&hint, 17), ".rs   \u{2026}one/mod.rs");
     }
 
     /// The pane with all choices of a prompt.
@@ -824,7 +798,7 @@ pub mod tests {
             mode: completions,
         };
         let mut screen = Screen { documentation: Some(pane), ..screen() };
-        screen.choices.rotate_left(1);
+        screen.hint = Some(Hint { rest: "ve-all".into(), place: 2, has_pane: true, ..hint() });
         screen
     }
 
@@ -876,7 +850,7 @@ pub mod tests {
             mode: mode(),
             bottom: "M-x sa".into(),
             bottom_cursor: Some(6),
-            choices: choices(),
+            hint: Some(hint()),
             ..Screen::default()
         }
     }
@@ -923,7 +897,7 @@ pub mod tests {
             mode: ModeLine { is_active: false, ..mode() },
             bottom: String::new(),
             bottom_cursor: None,
-            choices: Vec::new(),
+            hint: None,
             ..screen()
         }
     }
@@ -1017,7 +991,7 @@ pub mod tests {
             rows: rows(1),
             bottom: String::new(),
             bottom_cursor: None,
-            choices: Vec::new(),
+            hint: None,
             ..screen()
         };
         let moves = Moves { text: Some(1), ..Moves::default() };
@@ -1047,7 +1021,7 @@ pub mod tests {
 
     fn fading(new: Screen) -> [Screen; 2] {
         let moves = Moves { list: Some(1), ..Moves::default() };
-        let old = Screen { list: None, choices: Vec::new(), ..new.clone() };
+        let old = Screen { list: None, hint: None, ..new.clone() };
         [old, Screen { moves, ..new }]
     }
 

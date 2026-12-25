@@ -68,6 +68,21 @@ pub enum Pane {
     Documentation(DocumentationPane),
 }
 
+/// What RET takes in a prompt. It stands behind the text of the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hint {
+    /// The letters that are not written yet, or the whole name if it starts in another way.
+    pub rest: String,
+    /// The keys and the description of a command, or the path of a file.
+    pub about: String,
+    pub is_path: bool,
+    /// Its place among all choices, from one.
+    pub place: usize,
+    pub count: usize,
+    /// Whether a pane shows all choices.
+    pub has_pane: bool,
+}
+
 /// All that the window draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
@@ -84,8 +99,7 @@ pub struct Screen {
     /// The pane that was there before, as long as it can slide away.
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
-    /// What the prompt offers, each with a detail such as its keys. The first one is what RET takes.
-    pub choices: Vec<(String, String)>,
+    pub hint: Option<Hint>,
     pub moves: Moves,
 }
 
