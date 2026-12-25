@@ -1258,7 +1258,10 @@ impl Editor {
         let old_line = file.document.text().place(old).line;
         let change = file.document.change(change, joins);
         let new_line = file.document.text().place(change.map(old, Side::After)).line;
-        file.view.top = (file.view.top + new_line).saturating_sub(old_line);
+        // A document that fits into the view stays whole.
+        if file.view.top > 0 || file.document.text().line_count() > file.view.rows {
+            file.view.top = (file.view.top + new_line).saturating_sub(old_line);
+        }
         self.changed_in(index, [change])
     }
 
@@ -1276,15 +1279,15 @@ impl Editor {
     }
 }
 
-/// The keys that the editor handles itself while the terminal has the keyboard focus.
-const KEPT: [Key; 3] = [
-    Key { control: true, ..Key::character('x') },
-    Key { alt: true, ..Key::character('x') },
 /// Replaces each tab in the input of a prompt with spaces, for the minibuffer.
 fn spaced(input: &str) -> String {
     input.replace('\t', "    ")
 }
 
+/// The keys that the editor handles itself while the terminal has the keyboard focus.
+const KEPT: [Key; 3] = [
+    Key { control: true, ..Key::character('x') },
+    Key { alt: true, ..Key::character('x') },
     Key { control: true, shift: true, ..Key::character('v') },
 ];
 

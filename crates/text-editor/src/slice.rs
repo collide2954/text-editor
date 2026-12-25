@@ -345,9 +345,7 @@ fn a_language_server_helps_with_names() {
         session.press("C-n");
     }
     session.press("TAB");
-    session.wait("import", |screen| screen.rows[0].line > 1);
-    session.editor.scroll(-9);
-    assert!(has_line(&session.screen(), "use std::collections::HashMap;"));
+    session.wait("import", |screen| has_line(screen, "use std::collections::HashMap;"));
 
     session.write("::<u8,u8>::new( );");
     session.press("C-x C-s");

@@ -365,3 +365,17 @@ fn the_cursor_keeps_its_place_in_a_long_file() {
         assert!((900..=901).contains(&number), "{place:?}");
     }
 }
+
+#[test]
+fn an_added_import_leaves_the_start_of_a_short_file_in_sight() {
+    let mut session = Session::with("one\ntwo\nthree");
+    session.editor.set_size(20, 40);
+    session.press("M->");
+    session.editor.screen(20, 40);
+    session.press("x C-x C-s");
+    let format = session.calls.last().unwrap().id;
+    let change = Change::new(vec![Edit::new(4..4, "import\n\n")]).unwrap();
+    session.reply(format, Ok(Answer::Change(change)));
+    let screen = session.editor.screen(20, 40);
+    assert_eq!((screen.rows[0].line, screen.rows.len()), (1, 5));
+}
