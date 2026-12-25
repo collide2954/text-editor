@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use text_editor_text::{Change, Document, Edit, Motion, Selection, Selections, Text};
+use text_editor_text::{Change, Document, Edit, Lock, Motion, Selection, Selections, Text};
 
 fn document(text: &str, selections: &[(usize, usize)]) -> Document {
     let mut document = Document::new(Text::from(text));
@@ -229,4 +229,98 @@ fn a_load_never_leaves_a_cursor_outside_the_text() {
     let mut document = document("one two", &[(7, 7)]);
     document.load(Text::from("one"), &Change::default());
     assert_eq!(heads(&document), [3]);
+}
+
+#[test]
+fn a_locked_document_refuses_each_edit_but_not_a_load() {
+    let edits: [fn(&mut Document) -> Change; 8] = [
+        |document| document.insert("x"),
+        Document::delete_backward,
+        Document::delete_forward,
+        Document::delete_word_backward,
+        Document::delete_word_forward,
+        |document| document.cut().1,
+        |document| document.kill_line().1,
+        |document| document.change(&Change::new(vec![Edit::new(0..1, "x")]).unwrap(), None),
+    ];
+    let mut document = document("one\ntwo", &[(1, 1), (4, 6)]);
+    let selections = document.selections().clone();
+    document.set_lock(Lock::All);
+    for edit in edits {
+        assert!(edit(&mut document).is_empty());
+        assert_eq!(document.text().to_string(), "one\ntwo");
+        assert_eq!(*document.selections(), selections);
+    }
+    document.load(Text::from("new"), &Change::default());
+    assert_eq!(document.text().to_string(), "new");
+    assert!(document.insert("x").is_empty());
+    document.set_lock(Lock::Open);
+    assert!(!document.insert("x").is_empty());
+}
+
+#[test]
+fn locked_lines_refuse_each_edit_of_a_line_break() {
+    type Case = (fn(&mut Document) -> Change, [usize; 3]);
+    let cases: [Case; 7] = [
+        (Document::delete_backward, [1, 4, 9]),
+        (Document::delete_forward, [1, 7, 9]),
+        (|document| document.kill_line().1, [1, 7, 9]),
+        (|document| document.cut().1, [1, 5, 9]),
+        (|document| document.insert("a\nb"), [1, 5, 9]),
+        (|document| document.insert("\n"), [1, 5, 9]),
+        (
+            |document| document.change(&Change::new(vec![Edit::new(2..5, "\n")]).unwrap(), None),
+            [1, 5, 9],
+        ),
+    ];
+    for (edit, [first, second, third]) in cases {
+        let cursors = [(first, first), (second, second), (third, third)];
+        for cursors in [&cursors[1..2], &cursors[..]] {
+            let mut document = document("one\ntwo\nthree", cursors);
+            document.set_lock(Lock::Lines);
+            assert!(edit(&mut document).is_empty());
+            assert_eq!(document.text().to_string(), "one\ntwo\nthree");
+        }
+    }
+}
+
+#[test]
+fn locked_lines_can_change_and_undo() {
+    let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
+    document.set_lock(Lock::Lines);
+    document.insert("!");
+    assert_eq!(document.text().to_string(), "one!\ntwo!");
+    document.undo();
+    assert_eq!(document.text().to_string(), "one\ntwo");
+    document.redo();
+    assert_eq!(document.text().to_string(), "one!\ntwo!");
+}
+
+proptest! {
+    #[test]
+    fn locked_lines_keep_their_number(
+        steps in prop::collection::vec(
+            (0..9, "[a-z \n]{0,3}", prop::collection::vec((0_usize..16, 0_usize..16), 1..4)),
+            0..20,
+        ),
+    ) {
+        let mut document = document("one\ntwo\n\nthree", &[(0, 0)]);
+        document.set_lock(Lock::Lines);
+        for (edit, text, selections) in steps {
+            let list = selections.into_iter().map(|(anchor, head)| Selection { anchor, head });
+            document.select(&Selections::new(list.collect()));
+            match edit {
+                0 => drop(document.delete_backward()),
+                1 => drop(document.delete_forward()),
+                2 => drop(document.delete_word_backward()),
+                3 => drop(document.delete_word_forward()),
+                4 => drop(document.cut()),
+                5 => drop(document.kill_line()),
+                6 => drop(document.undo()),
+                7 => drop(document.redo()),
+                _ => drop(document.insert(&text)),
+            }
+            prop_assert_eq!(document.text().line_count(), 4);
+        }
+    }
 }

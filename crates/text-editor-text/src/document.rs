@@ -17,6 +17,16 @@ pub enum Motion {
     End,
 }
 
+/// The changes that a document refuses as a whole. Undo and a load always work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lock {
+    #[default]
+    Open,
+    /// Each change that adds or removes a line break.
+    Lines,
+    All,
+}
+
 /// A text with its selections and its history.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -24,6 +34,7 @@ pub struct Document {
     selections: Selections,
     history: History,
     columns: Vec<usize>,
+    lock: Lock,
 }
 
 impl Document {
@@ -43,6 +54,10 @@ impl Document {
         self.selections = selections.within(self.text.len());
         self.columns.clear();
         self.history.end_step();
+    }
+
+    pub const fn set_lock(&mut self, lock: Lock) {
+        self.lock = lock;
     }
 
     pub fn insert(&mut self, text: &str) -> Change {
@@ -204,13 +219,24 @@ impl Document {
     }
 
     fn apply_with(&mut self, change: Change, after: Selections) -> Change {
-        if change.is_empty() {
+        if change.is_empty() || self.refuses(&change) {
             return Change::default();
         }
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
         let before = std::mem::replace(&mut self.selections, after);
         self.history.record(change.clone(), inverse, before, self.selections.clone());
         change
+    }
+
+    fn refuses(&self, change: &Change) -> bool {
+        let line = |position| self.text.place(position).line;
+        match self.lock {
+            Lock::Open => false,
+            Lock::Lines => change.edits().iter().any(|edit| {
+                edit.text.contains('\n') || line(edit.range.start) != line(edit.range.end)
+            }),
+            Lock::All => true,
+        }
     }
 
     fn cut_edits(&self) -> Vec<Edit> {
