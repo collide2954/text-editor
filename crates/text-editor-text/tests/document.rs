@@ -304,7 +304,7 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
         let cursors = [(first, first), (second, second), (third, third)];
         for cursors in [&cursors[1..2], &cursors[..]] {
             let mut document = document("one\ntwo\nthree", cursors);
-            document.set_lock(Lock::Lines);
+            document.set_lock(Lock::Lines { from: 0 });
             assert!(edit(&mut document).is_empty());
             assert_eq!(document.text().to_string(), "one\ntwo\nthree");
         }
@@ -313,7 +313,7 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
 
 #[test]
 fn a_refused_cut_or_kill_returns_no_text() {
-    for lock in [Lock::Lines, Lock::All] {
+    for lock in [Lock::Lines { from: 0 }, Lock::All] {
         let mut document = document("one\ntwo", &[(3, 3)]);
         document.set_lock(lock);
         assert_eq!(document.cut(), (String::new(), Change::default()));
@@ -324,13 +324,24 @@ fn a_refused_cut_or_kill_returns_no_text() {
 #[test]
 fn locked_lines_can_change_and_undo() {
     let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
-    document.set_lock(Lock::Lines);
+    document.set_lock(Lock::Lines { from: 0 });
     document.insert("!");
     assert_eq!(document.text().to_string(), "one!\ntwo!");
     document.undo();
     assert_eq!(document.text().to_string(), "one\ntwo");
     document.redo();
     assert_eq!(document.text().to_string(), "one!\ntwo!");
+}
+
+#[test]
+fn lines_before_the_first_free_one_stay() {
+    let mut document = document("one\ntwo", &[(1, 1)]);
+    document.set_lock(Lock::Lines { from: 1 });
+    assert!(document.insert("x").is_empty());
+    document.select(&Selections::new(vec![Selection::cursor(4)]));
+    assert!(document.delete_backward().is_empty());
+    assert!(!document.insert("x").is_empty());
+    assert_eq!(document.text().to_string(), "one\nxtwo");
 }
 
 proptest! {
@@ -342,7 +353,7 @@ proptest! {
         ),
     ) {
         let mut document = document("one\ntwo\n\nthree", &[(0, 0)]);
-        document.set_lock(Lock::Lines);
+        document.set_lock(Lock::Lines { from: 0 });
         for (edit, text, selections) in steps {
             let list = selections.into_iter().map(|(anchor, head)| Selection { anchor, head });
             document.select(&Selections::new(list.collect()));

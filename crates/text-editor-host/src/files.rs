@@ -114,7 +114,7 @@ impl Files {
 }
 
 /// Puts the home folder in the place of a `~` that starts a path, as a shell does.
-fn from_home(path: &str) -> PathBuf {
+pub fn from_home(path: &str) -> PathBuf {
     let rest = Path::new(path).strip_prefix("~").ok();
     rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
 }
@@ -165,6 +165,25 @@ fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
         return Err(Problem::System("The file is too large for the editor".into()));
     }
     Ok(bytes)
+}
+
+/// The first part of a text file, which is all of it when it is not long.
+pub fn start(path: &Path) -> std::result::Result<String, Problem> {
+    const MOST: u64 = 256 * 1024;
+    // A read of something else can wait forever.
+    if !fs::metadata(path).map_err(system)?.is_file() {
+        return Err(Problem::NotText);
+    }
+    let mut bytes = Vec::new();
+    let mut file = fs::File::open(path).map_err(system)?.take(MOST);
+    file.read_to_end(&mut bytes).map_err(system)?;
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+        && file.limit() == 0
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    decode(bytes).map(|(text, _)| text)
 }
 
 /// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.

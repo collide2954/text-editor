@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
+pub mod listing;
+
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
 use text_editor_window::{Command, Editor, Effect, Key};
 

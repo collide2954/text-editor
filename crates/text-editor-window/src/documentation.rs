@@ -4,7 +4,7 @@ use crate::screen::length;
 /// A text to read in the pane below the file.
 #[derive(Clone, Debug, Default)]
 pub struct Documentation {
-    name: &'static str,
+    name: String,
     language: &'static str,
     text: String,
     width: usize,
@@ -29,18 +29,28 @@ impl Documentation {
     /// All that is known about a name.
     pub fn help(title: &str, text: &str) -> Self {
         let text = format!("{title}\n\n{text}").trim().replace('\t', "    ");
-        Self { name: "*help*", language: "Help", text, ..Self::default() }
+        Self { name: "*help*".into(), language: "Help", text, ..Self::default() }
     }
 
     /// The choices of a prompt.
     pub fn completions(text: String) -> Self {
-        Self { name: "*Completions*", language: "Completions", text, ..Self::default() }
+        Self { name: "*Completions*".into(), language: "Completions", text, ..Self::default() }
+    }
+
+    /// A look at a file.
+    pub fn preview(name: &str, text: &str) -> Self {
+        let text = text.replace('\t', "    ");
+        Self { name: name.into(), language: "Preview", text, ..Self::default() }
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.name, &self.text) == (&other.name, &other.text)
     }
 
     pub fn mode(&self) -> ModeLine {
         ModeLine {
             signs: mode::signs(false, true, false),
-            name: self.name.into(),
+            name: self.name.clone(),
             language: self.language.into(),
             ..ModeLine::default()
         }

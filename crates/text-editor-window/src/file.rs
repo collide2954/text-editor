@@ -5,8 +5,11 @@ use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
+use crate::diff::smallest;
 use crate::differences::Differences;
+use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
+use crate::path;
 use crate::screen::{Row, View};
 
 /// How many changes stay for answers that arrive late.
@@ -57,8 +60,12 @@ impl Meeting {
 #[derive(Debug, Default)]
 pub struct File {
     host: Option<Host>,
+    /// The text is a listing of a folder, and not a file.
+    pub listing: Option<Box<Listing>>,
     pub document: Document,
     pub view: View,
+    /// The cells of the window.
+    width: usize,
     /// The next screen shows the place of the cursor.
     pub follows: bool,
     pub colors: Colors,
@@ -92,22 +99,51 @@ impl File {
         }
     }
 
+    /// Takes the place of the file after a move, and the text that the host has read there. The
+    /// change leads from that text to the present one, and is what the host does not have yet.
+    pub fn move_to(&mut self, file: FileId, path: String, text: &str) -> Change {
+        let now = self.document.text().to_string();
+        self.host = Some(Host { file, path });
+        self.colors = Colors::new(Text::from(text));
+        self.faults.clear();
+        self.differences = Differences::default();
+        self.changes.clear();
+        (self.revision, self.saved, self.saving) = (0, 0, None);
+        let all = 0..self.colors.text().len();
+        let change = Change::new(vec![Edit::new(all, now)]).unwrap_or_default();
+        let change = smallest(&change, self.colors.text(), self.cursor()).unwrap_or_default();
+        if !change.is_empty() {
+            self.follow(&change);
+        }
+        change
+    }
+
     pub fn id(&self) -> Option<FileId> {
         self.host.as_ref().map(|host| host.file)
     }
 
+    /// The path of the file or of the listed folder.
     pub fn path(&self) -> &str {
-        self.host.as_ref().map_or("", |host| &host.path)
+        match (&self.host, &self.listing) {
+            (Some(host), _) => &host.path,
+            (None, Some(listing)) => listing.path(),
+            (None, None) => "",
+        }
+    }
+
+    /// Whether it is neither a file nor a listing.
+    pub const fn is_scratch(&self) -> bool {
+        self.host.is_none() && self.listing.is_none()
     }
 
     /// The last part of the path.
     pub fn name(&self) -> &str {
-        self.path().rsplit(['/', '\\']).next().unwrap_or_default()
+        self.listing.as_ref().map_or_else(|| path::name(self.path()), |listing| listing.name())
     }
 
     /// What the user reads in a list of files.
     pub fn label(&self) -> &str {
-        if self.host.is_some() { self.name() } else { "*scratch*" }
+        if self.is_scratch() { "*scratch*" } else { self.name() }
     }
 
     pub fn not_saved(&self) -> String {
@@ -118,7 +154,7 @@ impl File {
     }
 
     pub const fn is_modified(&self) -> bool {
-        self.revision != self.saved
+        self.revision != self.saved && self.listing.is_none()
     }
 
     /// Whether the user saved the file and the host does not know it yet.
@@ -132,10 +168,47 @@ impl File {
 
     /// The rows for some lines of the text.
     pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
+        if let Some(listing) = &self.listing {
+            return listing.rows(&self.view, lines, &self.document, self.width);
+        }
         self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
     }
 
+    /// Takes the size of the window. The first number of cells is beside the numbers of the lines,
+    /// which a listing does not have.
+    pub fn fit(&mut self, rows: usize, cells: usize, width: usize) {
+        let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
+        self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
+        (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
+        self.width = width;
+        if std::mem::take(&mut self.follows) {
+            self.view.follow(&self.document);
+        }
+    }
+
+    /// The position at a row and a cell of the screen.
+    pub fn position(&self, row: usize, cell: usize) -> usize {
+        let line = self.view.top + row;
+        let start = self.listing.as_ref().map_or(0, |listing| listing.start(line, self.width));
+        self.view.position(self.document.text(), row, cell.saturating_sub(start))
+    }
+
     pub fn mode(&self, is_active: bool) -> ModeLine {
+        if let Some(listing) = &self.listing {
+            return ModeLine {
+                signs: mode::signs(false, !listing.is_typed(), !listing.new_names().is_empty()),
+                name: listing.name().to_owned(),
+                part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
+                branch: listing.branch.clone(),
+                language: if listing.is_typed() {
+                    "Editable Dired".into()
+                } else {
+                    format!("Dired by {}", listing.order())
+                },
+                is_active,
+                ..ModeLine::default()
+            };
+        }
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
@@ -195,6 +268,10 @@ impl File {
 
     /// Notes a change of the document, so that all that belongs to the text moves with it.
     pub fn follow(&mut self, change: &Change) {
+        if let Some(listing) = &mut self.listing {
+            listing.type_names(&self.document.text().to_string());
+            return;
+        }
         self.revision += 1;
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);

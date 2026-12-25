@@ -20,13 +20,13 @@ impl Editor {
     }
 
     pub(super) fn with_path(&self, path: &str) -> Option<usize> {
-        self.files.iter().position(|file| file.id().is_some() && file.path() == path)
+        self.files.iter().position(|file| !file.is_scratch() && file.path() == path)
     }
 
     pub fn open(&mut self, path: &str) -> Vec<Effect> {
         if let Some(index) = self.with_path(path) {
             self.show(index);
-            return Vec::new();
+            return self.refresh();
         }
         vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
     }
@@ -48,7 +48,7 @@ impl Editor {
     pub(super) fn show(&mut self, mut index: usize) {
         let old = self.current;
         let view = self.file().view;
-        if index != old && self.file().id().is_none() && !self.file().is_modified() {
+        if index != old && self.file().is_scratch() && !self.file().is_modified() {
             self.files.remove(old);
             index -= usize::from(index > old);
         }
@@ -97,12 +97,13 @@ impl Editor {
         let input = input.to_lowercase();
         let own = match self.cover {
             _ if !self.in_pane => Buffer::File(self.current),
+            Some(Cover::Preview) => Buffer::File(self.current),
             None => Buffer::Terminal,
             Some(Cover::Help) => Buffer::Help,
             Some(Cover::Completions) => Buffer::Completions,
         };
         let others = [
-            (Buffer::File(self.current), self.file().id().is_some() || self.is_modified()),
+            (Buffer::File(self.current), !self.file().is_scratch() || self.is_modified()),
             (Buffer::Terminal, self.terminal.is_some()),
             (Buffer::Help, self.help.is_some()),
             (Buffer::Completions, self.completions.is_some()),
@@ -144,6 +145,7 @@ impl Editor {
             Buffer::File(index) => {
                 self.in_pane = false;
                 self.show(index);
+                return self.refresh();
             }
             Buffer::Terminal => return self.open_terminal(),
             Buffer::Help => self.read_in(Cover::Help),
@@ -155,15 +157,17 @@ impl Editor {
     /// Shows the file that was opened during a prompt.
     pub(super) fn show_late(&mut self) {
         if self.prompt.is_none()
-            && let Some(index) = self.late.take().and_then(|file| self.index(file))
+            && let Some(index) = self.late.take().and_then(|path| self.with_path(&path))
         {
             self.show(index);
         }
     }
 
     pub(super) fn close(&mut self, file: Option<FileId>) -> Vec<Effect> {
-        let old = self.files.iter().position(|other| other.id() == file);
-        let is_there = |old: &usize| file.is_some() || self.files[*old].is_modified();
+        // What is no file is only closed where the user is.
+        let old = file.map_or(Some(self.current), |file| self.index(file));
+        let is_there =
+            |old: &usize| !self.files[*old].is_scratch() || self.files[*old].is_modified();
         let Some(old) = old.filter(is_there) else {
             self.message = "No file is open".into();
             return Vec::new();

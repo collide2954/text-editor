@@ -5,10 +5,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Event, FileId, Problem, Reply};
+use text_editor_protocol::{Answer, Event, FileId, Problem, Reply, Standing};
 
 use crate::compare::Comparer;
 use crate::files::decode;
+use crate::later::Later;
 
 /// The most bytes of a staged text that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
@@ -29,6 +30,7 @@ enum Job {
     Act(u64, PathBuf, Action),
     Look(FileId, PathBuf),
     Forget(FileId),
+    Standings(PathBuf, Later),
 }
 
 /// Runs Git on a thread of its own, one command after the other. A hook can take long.
@@ -68,6 +70,11 @@ impl Git {
     pub fn forget(&self, file: FileId) {
         let _ = self.jobs.send(Job::Forget(file));
     }
+
+    /// Tells how Git sees all that is in a folder, once the other work is done.
+    pub fn standings(&self, folder: PathBuf, later: Later) {
+        let _ = self.jobs.send(Job::Standings(folder, later));
+    }
 }
 
 struct Watch<Tell> {
@@ -103,6 +110,12 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     self.open.remove(&file);
                     self.looks.remove(&file);
                     self.staged.remove(&file);
+                }
+                Ok(Job::Standings(folder, later)) => {
+                    let standings = standings(&folder);
+                    let branch = standings.is_ok().then(|| branch(&folder)).flatten();
+                    let standings = standings.unwrap_or_default();
+                    later.answer(Ok(Answer::Standings { branch, standings }));
                 }
                 Err(TryRecvError::Empty) => self.look_into_a_folder(),
                 Err(TryRecvError::Disconnected) => return,
@@ -168,6 +181,26 @@ fn content(folder: &Path, number: &str) -> Option<String> {
     let text = output(folder, |git| only_look(git).args(["cat-file", "blob", number])).ok()?;
     let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
     Some(text)
+}
+
+/// How Git sees all that is in a folder. The look writes nothing and starts no hook.
+fn standings(folder: &Path) -> Result<Vec<Standing>, String> {
+    let prefix = git(folder, |git| git.args(["rev-parse", "--show-prefix"]))?;
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
+    let list = git(folder, |git| {
+        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "status"]);
+        git.args(["--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal"]);
+        git.args(["--ignored=traditional", "--", "."])
+    })?;
+    let standing = |entry: &str| {
+        let mut signs = entry.chars();
+        let signs = [signs.next()?, signs.next()?];
+        let path = entry.get(3..)?;
+        // The folder itself can be in a new or ignored one.
+        let path = path.strip_prefix(prefix).unwrap_or_default().trim_end_matches('/');
+        Some(Standing { path: path.to_owned(), signs })
+    };
+    Ok(list.split('\0').filter_map(standing).collect())
 }
 
 /// The current branch, or the start of the current commit if it is on none.

@@ -1,0 +1,275 @@
+use std::ops::Range;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use text_editor_protocol::{Item, ItemKind};
+use text_editor_text::Document;
+
+use super::{End, FLAG, Line, Listing, Piece, Tone, shown};
+use crate::colors::Colors;
+use crate::differences::Differences;
+use crate::screen::{Row, View, cut, cut_start, length};
+
+/// The cell where the names begin, after the mark.
+const NAME: usize = 2;
+const GAP: usize = 2;
+const SIGNS: usize = 2;
+const SIZE: usize = 5;
+const DATE: usize = 12;
+/// The cells that a name gets before the date goes.
+const SHORTEST: usize = 20;
+/// Half a year in seconds. After it, `ls` shows the year in place of the time.
+const RECENT: i64 = 31_556_952 / 2;
+
+impl Listing {
+    /// The cells that the names get in a window with this many.
+    pub fn room(&self, width: usize) -> usize {
+        let layout = self.layout(width);
+        layout.name_end - layout.name
+    }
+
+    fn layout(&self, width: usize) -> Layout {
+        let around = |line: &Line| line.indent() + usize::from(line.is_folder());
+        let own = self.lines.iter().map(|line| around(line) + length(&line.item.name));
+        let typed = self.typed.iter().flatten().zip(&self.lines);
+        let typed = typed.map(|(name, line)| around(line) + length(name));
+        let longest = own.chain(typed).max().unwrap_or_default();
+        let has_signs = self.branch.is_some();
+        let signs = if has_signs { SIGNS + 1 } else { 0 };
+        if self.is_long {
+            let widest = |part: fn(&Item) -> usize| {
+                self.lines.iter().map(|line| part(&line.item)).max().unwrap_or_default()
+            };
+            let links = widest(|item| length(&item.links.to_string()));
+            let owner = widest(|item| length(&item.owner));
+            let group = widest(|item| length(&item.group));
+            let size = widest(|item| length(&item.size.to_string()));
+            let mode = NAME + 11;
+            let owner_start = mode + links + 1;
+            let group_start = owner_start + if owner == 0 { 0 } else { owner + 1 };
+            let size_end = group_start + if group == 0 { 0 } else { group + 1 } + size;
+            let signs_start = size_end + 1 + DATE + 1;
+            let name = signs_start + signs;
+            return Layout {
+                name,
+                name_end: width.max(name + 1),
+                links_end: mode + links,
+                owner: owner_start,
+                group: group_start,
+                size_end,
+                date: Some(size_end + 1),
+                signs: signs_start,
+                has_signs,
+                rest: name,
+            };
+        }
+        let details = |date| GAP + signs + SIZE + if date { GAP + DATE } else { 0 };
+        let fits = |date| NAME + longest.min(SHORTEST) + details(date) <= width;
+        let has_date = fits(true);
+        let most = width.saturating_sub(NAME + if fits(false) { details(has_date) } else { 0 });
+        let name_end = NAME + longest.clamp(1, most.max(1));
+        let signs_start = name_end + GAP;
+        let size_end = signs_start + signs + SIZE;
+        let date = has_date.then_some(size_end + GAP);
+        Layout {
+            name: NAME,
+            name_end,
+            signs: signs_start,
+            has_signs,
+            size_end,
+            date,
+            rest: date.map_or(size_end, |date| date + DATE) + GAP,
+            ..Layout::default()
+        }
+    }
+
+    /// The cell where the text of a line starts.
+    pub fn start(&self, line: usize, width: usize) -> usize {
+        self.line(line).map_or(NAME, |line| self.layout(width).name + line.indent())
+    }
+
+    /// The rows for some lines of the text in a window with this many cells.
+    pub fn rows(
+        &self,
+        view: &View,
+        lines: Range<usize>,
+        document: &Document,
+        width: usize,
+    ) -> Vec<Row> {
+        let layout = self.layout(width);
+        let rows = view.rows(lines, document, &Colors::default(), &[], &Differences::default());
+        let decorate = |mut row: Row| {
+            let number = row.line - 1;
+            let start = self.line(number).map_or(NAME, |line| layout.name + line.indent());
+            row.pieces = if let Some(line) = self.line(number) {
+                self.pieces(line, &row.text(), &layout, width)
+            } else {
+                let path = document.text().line(number).unwrap_or_default();
+                let text = cut_start(&path, width.saturating_sub(NAME));
+                vec![Piece { cell: NAME, text, tone: Tone::Plain }]
+            };
+            row.parts.clear();
+            row.fringe.is_cut = [false; 2];
+            let last = width.saturating_sub(1);
+            row.cursors = row.cursors.iter().map(|cell| (cell + start).min(last)).collect();
+            let moved = |cells: &Range<usize>| cells.start + start..(cells.end + start).min(width);
+            row.selected = row.selected.iter().map(moved).collect();
+            row
+        };
+        rows.into_iter().map(decorate).collect()
+    }
+
+    fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {
+        let Line { item, signs, .. } = line;
+        let mut pieces = Vec::new();
+        let mut put = |cell: usize, text: String, tone| {
+            let text = cut(&text, width.saturating_sub(cell));
+            if !text.trim().is_empty() {
+                pieces.push(Piece { cell, text, tone });
+            }
+        };
+        let right = |end: usize, text: String, put: &mut dyn FnMut(usize, String, Tone)| {
+            put(end.saturating_sub(length(&text)), text, Tone::Quiet);
+        };
+        let own = shown(&item.name);
+        let becomes = self.plan.as_ref().and_then(|plan| plan.ends.get(&line.path));
+        let name = if becomes.is_some() { &own } else { name };
+        let mark = self.marks.get(&line.path);
+        let is_new = self.typed.is_some() && *name != own;
+        let tone = match mark {
+            Some(&FLAG) => Tone::Danger,
+            Some(_) => Tone::Changed,
+            None if is_new => Tone::Changed,
+            None if line.is_ignored() => Tone::Quiet,
+            None if line.is_folder() => Tone::Folder,
+            None => Tone::Plain,
+        };
+        if let Some(mark) = mark {
+            put(0, mark.to_string(), tone);
+        }
+        let start = layout.name + line.indent();
+        let slash = usize::from(line.is_folder());
+        let name = cut(name, layout.name_end.saturating_sub(start + slash));
+        let end = start + length(&name);
+        put(start, name, tone);
+        if slash > 0 {
+            put(end, "/".into(), tone);
+        }
+        let end = end + slash + 1;
+        if let Some(becomes) = becomes {
+            let (text, tone) = match becomes {
+                End::At(place) => (shown(place), Tone::Changed),
+                End::InBin => ("recycle bin".into(), Tone::Danger),
+            };
+            put(if self.is_long { end } else { layout.signs }, format!("\u{2192} {text}"), tone);
+        } else if let ItemKind::Link { target, .. } = &item.kind {
+            let cell = if self.is_long { end } else { layout.rest };
+            put(cell, format!("-> {}", shown(target)), Tone::Quiet);
+        }
+        let has_details = becomes.is_none() || self.is_long;
+        if self.is_long {
+            put(NAME, item.mode.clone(), Tone::Quiet);
+            right(layout.links_end, item.links.to_string(), &mut put);
+            put(layout.owner, item.owner.clone(), Tone::Quiet);
+            put(layout.group, item.group.clone(), Tone::Quiet);
+            right(layout.size_end, item.size.to_string(), &mut put);
+        } else if has_details && !line.is_folder() {
+            right(layout.size_end, short(item.size), &mut put);
+        }
+        if let (Some(cell), Some(changed)) = (layout.date, item.changed.filter(|_| has_details)) {
+            put(cell, date(changed, self.now, &TimeZone::system()), Tone::Quiet);
+        }
+        if layout.has_signs && has_details && !line.is_ignored() {
+            for (index, sign) in signs.iter().enumerate() {
+                put(layout.signs + index, sign.to_string(), sign_tone(*sign));
+            }
+        }
+        pieces.sort_by_key(|piece| piece.cell);
+        pieces
+    }
+}
+
+/// The cells where the parts of all lines stand.
+#[derive(Clone, Copy, Debug, Default)]
+struct Layout {
+    name: usize,
+    name_end: usize,
+    links_end: usize,
+    owner: usize,
+    group: usize,
+    size_end: usize,
+    date: Option<usize>,
+    signs: usize,
+    has_signs: bool,
+    /// The cell after all parts of a short line.
+    rest: usize,
+}
+
+const fn sign_tone(sign: char) -> Tone {
+    match sign {
+        '?' | 'A' => Tone::New,
+        'D' | 'U' => Tone::Danger,
+        _ => Tone::Changed,
+    }
+}
+
+/// A number of bytes in at most five letters, as `ls -h` writes it.
+fn short(size: u64) -> String {
+    if size < 1024 {
+        return size.to_string();
+    }
+    let mut tenths = u128::from(size) * 10;
+    let mut unit = "";
+    for next in ["k", "M", "G", "T", "P", "E"] {
+        if tenths < 10_240 {
+            break;
+        }
+        tenths = (tenths + 512) / 1024;
+        unit = next;
+    }
+    if tenths < 100 {
+        format!("{}.{}{unit}", tenths / 10, tenths % 10)
+    } else {
+        format!("{}{unit}", (tenths + 5) / 10)
+    }
+}
+
+/// A time as `ls -l` writes it: with the hour when it was in the last half year, or with the year.
+fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
+    let Ok(time) = Timestamp::from_second(seconds) else { return String::new() };
+    let is_recent = (now - RECENT..=now).contains(&seconds);
+    let form = if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" };
+    zone.to_datetime(time).strftime(form).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_short() {
+        for (size, text) in [
+            (0, "0"),
+            (1023, "1023"),
+            (1024, "1.0k"),
+            (10_188, "9.9k"),
+            (10_239, "10k"),
+            (1_048_000, "1023k"),
+            (1_048_576, "1.0M"),
+            (5_000_000_000, "4.7G"),
+            (u64::MAX, "16E"),
+        ] {
+            assert_eq!(short(size), text, "{size}");
+        }
+    }
+
+    #[test]
+    fn a_date_has_the_time_or_the_year() {
+        let now = 1_800_000_000;
+        let date = |seconds| date(seconds, now, &TimeZone::UTC);
+        assert_eq!(date(now), "Jan 15 08:00");
+        assert_eq!(date(now - 10 * 86_400), "Jan  5 08:00");
+        assert_eq!(date(now - 200 * 86_400), "Jun 29  2026");
+        assert_eq!(date(now + 60), "Jan 15  2027");
+    }
+}

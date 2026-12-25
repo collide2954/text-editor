@@ -4,10 +4,10 @@ An editor in Rust that keeps the keys, the minibuffer and the self-explaining he
 extension language. Languages are plugins in WebAssembly. Each one stands alone, with its own version
 and its own download.
 
-It is at an early stage. It opens files on this computer. It has several cursors, an undo tree, Rust
-colors, staging and commits, and a terminal. A language server gives the errors, the names that can go
-on, definitions, documentation, new names and the usual form of a file. Search, panes, settings and SSH
-are still missing.
+It is at an early stage. It opens files on this computer, and it lists folders like `dired`. It has
+several cursors, an undo tree, Rust colors, staging and commits, and a terminal. A language server gives
+the errors, the names that can go on, definitions, documentation, new names and the usual form of a
+file. Search, panes, settings and SSH are still missing.
 
 | Crate | Work |
 |:--|:--|
@@ -16,7 +16,7 @@ are still missing.
 | `text-editor-text` | The text, its cursors and an undo tree |
 | `text-editor-protocol` | The messages between the window and the host |
 | `text-editor-plugin` | What a plugin says about itself, and the package that brings it |
-| `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
+| `text-editor-host` | The program beside the files, which copies and moves them and runs Git, language servers and shells |
 
 ## Build
 
@@ -68,6 +68,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | Key | Work |
 |:--|:--|
 | `TAB`, `C-n`, `C-p` | In the list of names, take one or move. `TAB` then goes to the next argument |
+| `C-x d`, `C-x C-j` | List a folder, or the one of the file |
 | `C-x b` | Go to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
 | `C-x s` | Save every changed file |
@@ -79,6 +80,36 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+## Folders
+
+Without a path, the editor starts with the listing of the folder where it starts. A listing takes the
+present pane and has the keys of `dired`:
+
+| Key | Work |
+|:--|:--|
+| `RET`, `^`, `q` | Open the file or the folder, go to the folder above, or go back to the last file |
+| `i`, `TAB` | Open the folder in place, or close it |
+| `C-o` | Show the file at the cursor in the pane below, or stop that. The pane follows the cursor |
+| `g`, `s` | Read the folder again, or sort by name, by date or by size |
+| `(`, `C-x M-o` | Show the full line of `ls -l`, or hide what Git ignores |
+| `m`, `u`, `DEL` | Mark the file, remove its mark, or remove the one above |
+| `U`, `t`, `* /` | Remove all marks, turn them around, or mark all folders |
+| `C`, `R`, `D` | Copy, move or rename, or delete the marked files, or else the one at the cursor |
+| `d`, `x` | Mark the file with `D`, or delete the files with that mark |
+| `+` | Make a folder |
+| `C-x C-q` | Change the names as text. `C-c C-c` shows the changes and a second one makes them. `C-c C-k` stops |
+| `C-/` | Take back the marks and the new names, and then the last work in this listing |
+
+Before a file changes, its line shows where it goes, and the last line of the window asks. No work
+replaces a file that is already there. Copies run beside your other work.
+
+Deleted files go to the recycle bin of the system, and one `C-/` brings all of them back. Where there is
+no recycle bin, the editor deletes nothing and says so. A move to another disk copies the file and puts
+the original into the recycle bin.
+
+The letters after a name are those of `git status`, and what Git ignores is gray. The pane of `C-o` does
+not open the file, so it cannot change it and starts no language server.
 
 ## Window
 

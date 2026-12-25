@@ -25,6 +25,8 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
+    Dired "dired" "Lists a folder, in which keys open, mark, copy and rename files."
+    DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
     SwitchFile "switch-file" "Goes to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Writes the file to the disk, in its usual form if its language has one."
@@ -74,12 +76,41 @@ commands! {
     Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
+    DiredOpen "dired-open" "Opens the file or the folder at the cursor."
+    DiredUp "dired-up" "Lists the folder above, with the cursor on this one."
+    DiredUnfold "dired-unfold" "Opens the folder at the cursor in place, or closes it."
+    DiredRefresh "dired-refresh" "Reads the folder again."
+    DiredSort "dired-sort" "Sorts by name, by date or by size, in turn."
+    DiredDetails "dired-details" "Shows the full line of ls -l, or the short one."
+    DiredHideIgnored "dired-hide-ignored" "Hides what Git ignores, or shows it."
+    DiredQuit "dired-quit" "Leaves the listing for the last file."
+    DiredPreview "dired-preview" "Shows the file at the cursor in the other pane, or stops that."
+    DiredMark "dired-mark" "Marks the file at the cursor, or each selected one."
+    DiredUnmark "dired-unmark" "Removes the mark of the file at the cursor, or of each selected one."
+    DiredUnmarkBackward "dired-unmark-backward" "Goes to the file above and removes its mark."
+    DiredUnmarkAll "dired-unmark-all" "Removes all marks."
+    DiredToggleMarks "dired-toggle-marks" "Marks what has no mark, and removes the other marks."
+    DiredMarkFolders "dired-mark-folders" "Marks all folders."
+    DiredFlag "dired-flag-deletion" "Gives the file at the cursor the mark D, for dired-delete-flagged."
+    DiredDeleteFlagged "dired-delete-flagged" "Moves the files with the mark D to the recycle bin."
+    DiredDelete "dired-delete" "Moves the marked files, or the one at the cursor, to the recycle bin."
+    DiredCopy "dired-copy" "Copies the marked files, or the one at the cursor."
+    DiredMove "dired-move" "Moves the marked files, or gives the one at the cursor a new name."
+    DiredMakeFolder "dired-make-folder" "Makes a folder."
+    DiredEditNames "dired-edit-names" "Starts to change the names as text."
+    DiredFinishNames "dired-finish-names" "Shows what the new names change, and the second time does it."
+    DiredStopNames "dired-stop-names" "Stops the change of names and brings the old ones back."
 }
 
 impl Command {
     /// Whether the command goes to a far place in the text.
     pub const fn is_scroll(self) -> bool {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
+    }
+
+    /// Whether the command works only in a listing of `dired`. Those commands are the last ones.
+    pub const fn needs_listing(self) -> bool {
+        self as usize >= Self::DiredOpen as usize
     }
 
     pub const fn is_deletion(self) -> bool {
@@ -94,6 +125,8 @@ impl Command {
         !matches!(
             self,
             Self::OpenFile
+                | Self::Dired
+                | Self::DiredJump
                 | Self::SwitchFile
                 | Self::CloseFile
                 | Self::Save
@@ -114,8 +147,56 @@ impl Command {
     }
 }
 
+/// The keys in a listing of `dired`. The other keys do there what they do in a file.
+pub const LISTING_KEYS: &[(&str, Command)] = &[
+    ("n", Command::Down),
+    ("SPC", Command::Down),
+    ("p", Command::Up),
+    ("RET", Command::DiredOpen),
+    ("f", Command::DiredOpen),
+    ("e", Command::DiredOpen),
+    ("^", Command::DiredUp),
+    ("TAB", Command::DiredUnfold),
+    ("i", Command::DiredUnfold),
+    ("g", Command::DiredRefresh),
+    ("s", Command::DiredSort),
+    ("(", Command::DiredDetails),
+    ("C-x M-o", Command::DiredHideIgnored),
+    ("C-o", Command::DiredPreview),
+    ("q", Command::DiredQuit),
+    ("m", Command::DiredMark),
+    ("* m", Command::DiredMark),
+    ("u", Command::DiredUnmark),
+    ("* u", Command::DiredUnmark),
+    ("DEL", Command::DiredUnmarkBackward),
+    ("* DEL", Command::DiredUnmarkBackward),
+    ("U", Command::DiredUnmarkAll),
+    ("* !", Command::DiredUnmarkAll),
+    ("t", Command::DiredToggleMarks),
+    ("* t", Command::DiredToggleMarks),
+    ("* /", Command::DiredMarkFolders),
+    ("d", Command::DiredFlag),
+    ("x", Command::DiredDeleteFlagged),
+    ("D", Command::DiredDelete),
+    ("C", Command::DiredCopy),
+    ("R", Command::DiredMove),
+    ("+", Command::DiredMakeFolder),
+    ("C-x C-q", Command::DiredEditNames),
+];
+
+/// The keys in a listing while its names change as text.
+pub const NAME_KEYS: &[(&str, Command)] = &[
+    ("C-c C-c", Command::DiredFinishNames),
+    ("C-x C-s", Command::DiredFinishNames),
+    ("C-c C-k", Command::DiredStopNames),
+    ("RET", Command::Down),
+    ("TAB", Command::Down),
+];
+
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),
+    ("C-x d", Command::Dired),
+    ("C-x C-j", Command::DiredJump),
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
@@ -180,3 +261,17 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-/", Command::Undo),
     ("C-S-z", Command::Redo),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_commands_of_a_listing_come_last() {
+        for command in Command::ALL {
+            let is_of_listing =
+                command.name().starts_with("dired-") && *command != Command::DiredJump;
+            assert_eq!(command.needs_listing(), is_of_listing, "{command:?}");
+        }
+    }
+}

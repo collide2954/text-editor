@@ -22,8 +22,10 @@ pub enum Motion {
 pub enum Lock {
     #[default]
     Open,
-    /// Each change that adds or removes a line break.
-    Lines,
+    /// Each change that adds or removes a line break, and each one before this line.
+    Lines {
+        from: usize,
+    },
     All,
 }
 
@@ -236,8 +238,9 @@ impl Document {
         let line = |position| self.text.place(position).line;
         match self.lock {
             Lock::Open => false,
-            Lock::Lines => change.edits().iter().any(|edit| {
-                edit.text.contains('\n') || line(edit.range.start) != line(edit.range.end)
+            Lock::Lines { from } => change.edits().iter().any(|edit| {
+                let first = line(edit.range.start);
+                edit.text.contains('\n') || first != line(edit.range.end) || first < from
             }),
             Lock::All => true,
         }

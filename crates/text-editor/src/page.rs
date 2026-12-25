@@ -11,7 +11,7 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
-    Screen, TerminalPane, cells, cut, cut_start, rest,
+    Screen, TerminalPane, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -83,6 +83,16 @@ impl Grays {
                 let gray = 8 + 10 * (index - 232);
                 Color::from_rgb8(gray, gray, gray)
             }
+        }
+    }
+
+    const fn tone(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Plain | Tone::Folder => self.text,
+            Tone::Quiet => self.quiet,
+            Tone::New => self.string,
+            Tone::Changed => self.kind,
+            Tone::Danger => self.error,
         }
     }
 
@@ -189,6 +199,11 @@ impl<'a> Page<'a> {
         (place * self.scale).round() / self.scale
     }
 
+    /// Where the cells of a row start. A listing has nothing beside its rows.
+    fn row_start(&self, advance: f32) -> f32 {
+        if self.screen.is_listing { EDGE } else { gutter(advance) }
+    }
+
     fn documentation(&self) -> Option<&'a DocumentationPane> {
         let leaving = match &self.screen.leaving {
             Some(Pane::Documentation(pane)) => Some(pane),
@@ -243,7 +258,7 @@ impl<'a> Page<'a> {
             let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
             let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
             let cell = cell.copied().unwrap_or_default();
-            (gutter(advance) + float(cell) * advance, float(row) * LINE)
+            (self.row_start(advance) + float(cell) * advance, float(row) * LINE)
         };
         // The toolkit tells a place only when it changes, and an input method that opens later has
         // not heard it. The other width counts as a change and rounds to the same one.
@@ -271,8 +286,8 @@ struct State {
 }
 
 impl State {
-    fn cell_at(&self, at: Point) -> (usize, usize) {
-        let cell = (at.x - gutter(self.advance)) / self.advance;
+    fn cell_at(&self, at: Point, start: f32) -> (usize, usize) {
+        let cell = (at.x - start) / self.advance;
         (whole(at.y / LINE), whole(cell.round()))
     }
 
@@ -407,7 +422,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at);
+                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
                 let (pane, _) = self.pane();
                 if at.y > bounds.height - 2.0 * BAR - pane {
                     if pane > 0.0 && at.y < bounds.height - BAR {
@@ -422,7 +437,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let (pane, _) = self.pane();
                 if at.y <= bounds.height - 2.0 * BAR - pane {
-                    shell.publish(Input::ClickMiddle(Some(state.cell_at(at))));
+                    let cell = state.cell_at(at, self.row_start(state.advance));
+                    shell.publish(Input::ClickMiddle(Some(cell)));
                 } else if pane > 0.0 && at.y < bounds.height - BAR
                     || self.screen.bottom_cursor.is_some()
                 {
@@ -431,7 +447,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_down => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at);
+                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
                 let row = row.min(state.size.0.saturating_sub(1));
                 shell.publish(Input::Click { row, cell, extend: true });
             }
@@ -597,7 +613,8 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance, gutter) = (self.grays, brush.advance, gutter(brush.advance));
+        let (grays, advance) = (self.grays, brush.advance);
+        let start = self.row_start(advance);
         let (_, pane_is_active) = self.pane();
         let has_keys = !pane_is_active && self.screen.bottom_cursor.is_none();
         let cursor_color = if has_keys { grays.text } else { grays.quiet };
@@ -605,23 +622,30 @@ impl Page<'_> {
             brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
         }
         for range in &row.selected {
-            let x = gutter + float(range.start) * advance;
+            let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
         }
-        let number = format!("{:>NUMBER$}", row.line);
-        brush.write(&number, FRINGE, y, grays.quiet);
-        self.draw_fringe(brush, row.fringe, y);
+        if !self.screen.is_listing {
+            let number = format!("{:>NUMBER$}", row.line);
+            brush.write(&number, FRINGE, y, grays.quiet);
+            self.draw_fringe(brush, row.fringe, y);
+        }
+        for piece in &row.pieces {
+            let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
+            let x = start + float(piece.cell) * advance;
+            brush.write_in(font, &piece.text, x, y, grays.tone(piece.tone));
+        }
         for part in &row.parts {
-            let x = gutter + float(part.cell) * advance;
+            let x = start + float(part.cell) * advance;
             brush.write(&part.text, x, y, grays.code(part.kind));
         }
         for mark in &row.faults {
             let color = if mark.is_error { grays.error } else { grays.warning };
-            let x = gutter + float(mark.cells.start) * advance;
+            let x = start + float(mark.cells.start) * advance;
             brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
         }
         for cursor in &row.cursors {
-            brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
+            brush.fill(start + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
         }
     }
 
@@ -843,7 +867,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Grid, Mark, Moves, Part, Run};
+    use text_editor_window::{Grid, Mark, Moves, Part, Piece, Run};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1079,6 +1103,71 @@ pub mod tests {
         screen
     }
 
+    /// A folder with each tone, a mark, and a file on its way to the recycle bin.
+    fn with_listing() -> Screen {
+        let quiet = |cell, text: &str| (cell, text.to_owned(), Tone::Quiet);
+        let row = |line, pieces: Vec<(usize, String, Tone)>| Row {
+            line,
+            pieces: pieces
+                .into_iter()
+                .map(|(cell, text, tone)| Piece { cell, text, tone })
+                .collect(),
+            ..Row::default()
+        };
+        let own = |cell, text: &str, tone| (cell, text.to_owned(), tone);
+        let mut rows = vec![
+            row(1, vec![own(2, "/home/work:", Tone::Plain)]),
+            row(
+                2,
+                vec![
+                    own(2, "src", Tone::Folder),
+                    own(5, "/", Tone::Folder),
+                    own(13, "M", Tone::Changed),
+                    quiet(22, "Sep  9 12:00"),
+                ],
+            ),
+            row(3, vec![quiet(2, "target"), quiet(8, "/"), quiet(22, "Sep  9 12:00")]),
+            row(
+                4,
+                vec![
+                    own(0, "*", Tone::Changed),
+                    own(2, "a.rs", Tone::Changed),
+                    own(12, "??", Tone::New),
+                    quiet(17, "700"),
+                    quiet(22, "Sep 12  2001"),
+                ],
+            ),
+            row(
+                5,
+                vec![
+                    own(0, "D", Tone::Danger),
+                    own(2, "b.rs", Tone::Danger),
+                    own(12, "\u{2192} recycle bin", Tone::Danger),
+                ],
+            ),
+        ];
+        rows[3].is_current = true;
+        rows[3].cursors = vec![2];
+        let mode = ModeLine {
+            signs: "U:%%-".into(),
+            name: "work".into(),
+            place: None,
+            language: "Dired by name".into(),
+            errors: 0,
+            ..mode()
+        };
+        let bottom = "Move b.rs to the recycle bin? (y/n) ".to_owned();
+        Screen {
+            rows,
+            is_listing: true,
+            mode,
+            bottom_cursor: Some(bottom.len()),
+            bottom,
+            hint: None,
+            ..screen()
+        }
+    }
+
     /// An accepted entry with its first argument selected.
     fn with_place() -> Screen {
         let mut screen = with_list();
@@ -1163,6 +1252,7 @@ pub mod tests {
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
+            ("dired", with_listing(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
@@ -1373,6 +1463,18 @@ pub mod tests {
         // The last line takes a paste only as a prompt.
         assert_eq!(below(&screen(), 190.0), [Input::ClickMiddle(None)]);
         assert_eq!(below(&with_terminal(), 190.0), []);
+    }
+
+    #[test]
+    fn the_cells_of_a_listing_start_at_the_edge() {
+        let click = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let at = Point::new(EDGE, 30.0);
+        let inputs =
+            |screen: &Screen, x: f32| reported(screen, Point::new(at.x + x, at.y), [click.clone()]);
+        let cell = |cell| [Input::Click { row: 1, cell, extend: false }];
+        assert_eq!(inputs(&with_listing(), 0.0), cell(0));
+        assert_ne!(inputs(&with_listing(), 60.0), cell(0));
+        assert_eq!(inputs(&screen(), 60.0), cell(0));
     }
 
     #[test]

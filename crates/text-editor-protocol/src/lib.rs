@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -124,6 +124,65 @@ pub enum Call {
     Format {
         file: FileId,
     },
+    /// Asks what is in a folder. `Open` does the same for the path of a folder.
+    List {
+        path: String,
+    },
+    /// Asks for the start of a text file, or for what is in a folder. The file does not open, so no
+    /// language server hears of it.
+    Read {
+        path: String,
+    },
+    /// Asks how Git sees what is in a folder and in the folders below it.
+    Standings {
+        folder: String,
+    },
+    /// Asks for the steps of a work on files, or for what is in its way. This changes nothing.
+    Plan {
+        work: Work,
+    },
+    /// Does the steps of a plan, while other calls go on.
+    Work {
+        steps: Vec<Step>,
+    },
+    /// Takes a whole work back by its number.
+    TakeBack {
+        work: u64,
+    },
+}
+
+/// Work on files and folders. The host never replaces a file with it, and never deletes one for good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Work {
+    /// Copies into a folder that is there, or one path to a new name.
+    Copy {
+        paths: Vec<String>,
+        to: String,
+    },
+    Move {
+        paths: Vec<String>,
+        to: String,
+    },
+    /// Gives each path a new name in its folder. Two of them can change places.
+    Rename {
+        names: Vec<(String, String)>,
+    },
+    /// Puts the paths into the recycle bin.
+    Delete {
+        paths: Vec<String>,
+    },
+    MakeFolder {
+        path: String,
+    },
+}
+
+/// One change of a work, with full paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Copy { from: String, to: String },
+    Move { from: String, to: String },
+    Delete { path: String },
+    MakeFolder { path: String },
 }
 
 /// One version of a plugin, with the SHA-256 of its package.
@@ -241,6 +300,53 @@ pub struct FileChange {
     pub change: Change,
 }
 
+/// A folder and all that is in it, in no order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// The full path, without links.
+    pub path: String,
+    pub items: Vec<Item>,
+}
+
+/// A file or a folder in its folder, as `ls -l` tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub name: String,
+    pub kind: ItemKind,
+    /// The rights, such as `-rw-r--r--`.
+    pub mode: String,
+    pub links: u64,
+    /// On Windows, the owner and the group are empty.
+    pub owner: String,
+    pub group: String,
+    /// The number of bytes.
+    pub size: u64,
+    /// The time of the last change, in seconds since 1970.
+    pub changed: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemKind {
+    File,
+    Folder,
+    Link {
+        target: String,
+        is_folder: bool,
+    },
+    /// Something else, such as a device.
+    Other,
+}
+
+/// How Git sees a file, or a folder with all that is in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The path from the listed folder, with `/` between its parts. It is empty for the folder itself.
+    pub path: String,
+    /// The two letters of `git status --short`: first what is staged, then what is not. `??` is
+    /// new, and `!!` is ignored.
+    pub signs: [char; 2],
+}
+
 /// What a terminal shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
@@ -344,6 +450,21 @@ pub enum Answer {
     },
     Change(Change),
     Changes(Vec<FileChange>),
+    Folder(Folder),
+    /// The branch, and only what differs from the last commit. Without a repository, both are
+    /// empty.
+    Standings {
+        branch: Option<String>,
+        standings: Vec<Standing>,
+    },
+    /// The start of a text.
+    Text(String),
+    Plan(Vec<Step>),
+    /// A work has ended. It can have a problem, and then a part of it is done.
+    Worked {
+        work: u64,
+        problem: Option<String>,
+    },
     Done,
 }
 

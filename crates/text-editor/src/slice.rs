@@ -14,12 +14,12 @@ use iced::Size;
 use tempfile::TempDir;
 use text_editor_plugin::pack_folder;
 use text_editor_window::{
-    Connection, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Screen,
+    Connection, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Row, Screen,
 };
 
 use crate::options::Options;
 use crate::page::{
-    DARK,
+    DARK, Grays, LIGHT,
     tests::{simulator, theme},
 };
 
@@ -75,6 +75,15 @@ impl Project {
     }
 
     fn open(&self, file: &str) -> Session {
+        let mut session = self.start(file);
+        session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
+        session.wait("question", |screen| screen.bottom.contains("wants to run"));
+        session.press("C-c y");
+        session
+    }
+
+    /// Opens a file or a folder without a wait for it.
+    fn start(&self, file: &str) -> Session {
         let data = tempfile::tempdir().unwrap();
         let package = data.path().join("rust.tar.gz");
         fs::write(&package, pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap();
@@ -84,11 +93,11 @@ impl Project {
         let (plugins, active) = Plugins::start(data.path(), Some(&package), move |news| {
             let _ = own_sender.send(Heard::Plugins(news));
         });
-        let folder = data.path().join("host");
+        let (folder, bin) = (data.path().join("host"), data.path().join("bin"));
         let connection = Connection::start(
             move || {
                 let mut command = options.host_command()?;
-                command.env("TEXT_EDITOR_DATA", folder);
+                command.env("TEXT_EDITOR_DATA", folder).env("TEXT_EDITOR_BIN", bin);
                 Ok(command)
             },
             move |news| {
@@ -102,20 +111,26 @@ impl Project {
         session.editor.set_size(30, 96);
         let effects = session.editor.open(self.0.path().join(file).to_str().unwrap());
         session.perform(effects);
-        session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
-        session.wait("question", |screen| screen.bottom.contains("wants to run"));
-        session.press("C-c y");
         session
     }
 }
 
 /// Draws a screen into the folder for pictures, if there is one.
 fn draw(screen: &Screen, name: &str) {
-    let mut window = simulator(screen, DARK, Size::new(830.0, 648.0));
-    let picture = window.snapshot(&theme(DARK)).unwrap();
+    draw_in(screen, name, DARK);
+}
+
+fn draw_in(screen: &Screen, name: &str, grays: Grays) {
+    let mut window = simulator(screen, grays, Size::new(830.0, 648.0));
+    let picture = window.snapshot(&theme(grays)).unwrap();
     if let Ok(folder) = env::var("TEXT_EDITOR_PICTURES") {
         picture.matches_image(format!("{folder}/{name}.png")).unwrap();
     }
+}
+
+fn draw_both(screen: &Screen, name: &str) {
+    draw_in(screen, &format!("{name}-dark"), DARK);
+    draw_in(screen, &format!("{name}-light"), LIGHT);
 }
 
 impl Session {
@@ -330,4 +345,103 @@ fn a_language_server_helps_with_names() {
     let screen = session.wait("usual form", |screen| screen.bottom.starts_with("Saved"));
     assert!(has_line(&screen, "    let _map = HashMap::<u8, u8>::new();"), "{screen:#?}");
     draw(&screen, "slice-form");
+}
+
+/// The row of a listing with a name.
+fn row_of(screen: &Screen, name: &str) -> Option<usize> {
+    let has_name = |row: &Row| row.pieces.iter().any(|piece| piece.text == name);
+    screen.rows.iter().position(has_name)
+}
+
+#[test]
+#[ignore = "it needs a built host"]
+fn a_folder_is_listed_and_changed() {
+    let project = Project::new();
+    let path = |name: &str| project.0.path().join(name);
+    for folder in ["docs", "target/debug", "assets"] {
+        fs::create_dir_all(path(folder)).unwrap();
+    }
+    fs::write(path(".gitignore"), "/target\n").unwrap();
+    for number in [1, 2, 10] {
+        fs::write(path(&format!("docs/chapter {number}.md")), "text\n".repeat(number * 99))
+            .unwrap();
+    }
+    fs::write(path("target/debug/slice"), "").unwrap();
+    fs::write(path("assets/logo.svg"), "x".repeat(18_432)).unwrap();
+    fs::write(path("notes.txt"), "a note\n").unwrap();
+    project.run("git add -A");
+    project.run("git commit --quiet --message Files");
+    fs::write(path("notes.txt"), "another note\n").unwrap();
+    fs::write(path("docs/chapter 2.md"), "new\n").unwrap();
+    fs::write(path("README.md"), "read\n").unwrap();
+
+    let mut session = project.start("");
+    let screen = session.wait("listing", |screen| {
+        screen.is_listing && screen.mode.branch.is_some() && row_of(screen, "notes.txt").is_some()
+    });
+    draw_both(&screen, "dired");
+    let docs = row_of(&screen, "docs").unwrap();
+    for _ in 1..docs {
+        session.press("n");
+    }
+    session.press("i");
+    let screen =
+        session.wait("folder in place", |screen| row_of(screen, "chapter 10.md").is_some());
+    draw_both(&screen, "dired-in-place");
+    session.press("(");
+    draw_both(&session.screen(), "dired-long");
+
+    session.press("(");
+    go_to(&mut session, "chapter 10.md");
+    session.press("C-o");
+    let has_text =
+        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.lines.len() > 1);
+    draw_both(&session.wait("preview", has_text), "dired-preview");
+    session.press("C-o");
+
+    go_to(&mut session, "docs");
+    session.press("m");
+    go_to(&mut session, "notes.txt");
+    session.press("m C");
+    session.write("assets");
+    session.press("RET");
+    let screen = session.wait("plan of a copy", |screen| screen.bottom.contains("(y/n)"));
+    draw_both(&screen, "dired-copy");
+    session.press("y");
+    session.wait("copy", |screen| screen.bottom == "Copied 2 files");
+    assert_eq!(fs::read_to_string(path("assets/docs/chapter 2.md")).unwrap(), "new\n");
+
+    go_to(&mut session, "notes.txt");
+    session.press("D");
+    let screen = session.wait("plan of a deletion", |screen| screen.bottom.contains("(y/n)"));
+    draw_both(&screen, "dired-delete");
+    session.press("y");
+    session.wait("deletion", |screen| row_of(screen, "notes.txt").is_none());
+    assert!(!path("notes.txt").exists());
+    session.press("C-/");
+    session.wait("undo", |screen| row_of(screen, "notes.txt").is_some());
+    assert_eq!(fs::read_to_string(path("notes.txt")).unwrap(), "another note\n");
+
+    go_to(&mut session, "README.md");
+    session.press("C-x C-q");
+    session.write("OLD-");
+    draw_both(&session.screen(), "dired-names");
+    session.press("C-c C-c");
+    let screen = session.wait("plan of names", |screen| screen.bottom.starts_with("C-c C-c re"));
+    draw_both(&screen, "dired-new-names");
+    session.press("C-c C-c");
+    let screen = session.wait("new names", |screen| {
+        !screen.mode.language.starts_with("Editable") && row_of(screen, "OLD-README.md").is_some()
+    });
+    assert_eq!(screen.bottom, "Renamed README.md");
+    assert!(path("OLD-README.md").exists() && !path("README.md").exists());
+}
+
+/// Puts the cursor of a listing on a file.
+fn go_to(session: &mut Session, name: &str) {
+    session.press("M-<");
+    let row = row_of(&session.screen(), name).unwrap();
+    for _ in 0..row {
+        session.press("n");
+    }
 }

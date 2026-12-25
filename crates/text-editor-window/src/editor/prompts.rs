@@ -1,8 +1,9 @@
 use text_editor_protocol::FileId;
 
 use super::files::Buffer;
+use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
-use crate::command::{Command, DEFAULT_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
@@ -11,6 +12,7 @@ use crate::screen::{Hint, Pane, cut, length};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     OpenFile,
+    ListFolder,
     SwitchFile,
     RunCommand,
     Commit {
@@ -33,6 +35,19 @@ pub enum Purpose {
         program: Option<String>,
     },
     QuitAnyway,
+    /// Where files go.
+    Target {
+        kind: Kind,
+        paths: Vec<String>,
+    },
+    MakeFolder,
+    /// The work is not known until the host has a plan, and no letter counts before.
+    Work {
+        task: Option<Task>,
+    },
+    TakeBack {
+        work: u64,
+    },
 }
 
 impl Purpose {
@@ -43,6 +58,8 @@ impl Purpose {
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
+                | Self::Work { .. }
+                | Self::TakeBack { .. }
         )
     }
 }
@@ -139,7 +156,8 @@ impl Editor {
         match purpose {
             Purpose::RunCommand => {
                 let choice = |command: Command| {
-                    let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
+                    let mut keys = DEFAULT_KEYS.iter().chain(LISTING_KEYS);
+                    let keys = keys.find(|(_, bound)| *bound == command);
                     Choice {
                         name: command.name().into(),
                         detail: keys.map_or("", |(keys, _)| keys).into(),
@@ -384,23 +402,30 @@ impl Editor {
                 return self.save_and_close(*file);
             }
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
+            (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
+            (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
             (Some('n'), Purpose::EndTerminal { program: None }) => {}
             (Some('n'), _) => {
                 self.stay(Some(&prompt.purpose));
                 return Vec::new();
             }
+            (_, Purpose::Work { .. }) => self.read_plan(key),
             _ => {}
         }
         self.prompt = Some(prompt);
         Vec::new()
     }
 
-    /// Keeps a file that was to close after a save open.
+    /// Leaves all as it was before a question. A file that was to close after a save stays open.
     fn stay(&mut self, purpose: Option<&Purpose>) {
-        if let Some(Purpose::Overwrite { file }) = purpose
-            && let Some(index) = self.index(*file)
-        {
-            self.files[index].closes = false;
+        match purpose {
+            Some(Purpose::Overwrite { file }) => {
+                if let Some(index) = self.index(*file) {
+                    self.files[index].closes = false;
+                }
+            }
+            Some(Purpose::Work { task: Some(task) }) => drop(self.take_plan(task)),
+            _ => {}
         }
     }
 
@@ -418,12 +443,15 @@ impl Editor {
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
+            (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::OpenFile, None) => {
                 self.in_pane = false;
                 self.open(&input)
             }
             (Purpose::Commit { file }, None) => self.commit(file, &input),
+            (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
+            (Purpose::MakeFolder, None) => self.make_folder(&input),
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),
             (Purpose::InstallPlugin, None) => self.install_unknown(&input),
             (purpose, None) => {

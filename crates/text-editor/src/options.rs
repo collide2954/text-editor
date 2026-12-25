@@ -39,6 +39,11 @@ impl Options {
         Ok(options)
     }
 
+    /// What the first screen shows. Without a path, it is the folder where the editor starts.
+    pub fn first(&self) -> &str {
+        self.path.as_deref().unwrap_or(".")
+    }
+
     /// The command that starts the host.
     pub fn host_command(self) -> io::Result<Command> {
         let beside = || -> io::Result<PathBuf> {
@@ -66,6 +71,12 @@ mod tests {
         assert_eq!(options.plugin.as_deref(), Some(Path::new("b.tar.gz")));
         assert!(options.no_format);
         assert_eq!(options.path.as_deref(), Some("src/main.rs"));
+    }
+
+    #[test]
+    fn the_first_screen_is_the_path_or_the_folder_of_the_start() {
+        assert_eq!(read("--no-format a.rs").unwrap().first(), "a.rs");
+        assert_eq!(read("--no-format").unwrap().first(), ".");
     }
 
     #[test]
