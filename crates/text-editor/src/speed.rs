@@ -200,7 +200,12 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
                     let _ = app.update(Message::Input(Input::Key(key)));
                 }
             }
-            println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.mode);
+            println!(
+                "{}, {} lines in the window, {}",
+                app.title(),
+                app.size.map_or(0, |(rows, _)| rows),
+                app.screen.mode
+            );
             // Text without highlighting is drawn faster, so the measured latency would be too low.
             if !has_colors(&app.screen) {
                 eprintln!("The file is not highlighted. Install its plugin, or use --plugin");

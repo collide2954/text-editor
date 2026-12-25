@@ -135,7 +135,8 @@ struct App {
     alarms: Alarms<Message>,
     resting: Option<Here>,
     screen: Screen,
-    size: (usize, usize),
+    /// The rows and cells of the text area, or `None` until the window has its size.
+    size: Option<(usize, usize)>,
     grays: &'static Grays,
     scale: f32,
 }
@@ -174,7 +175,7 @@ impl App {
             }),
             resting: None,
             screen: Screen::default(),
-            size: (1, 1),
+            size: None,
             grays: mode.map_or(DARK, grays),
             scale: 1.0,
         };
@@ -251,7 +252,7 @@ impl App {
                 self.editor.select_in_pane(row, cell);
             }
             Message::Input(Input::Size { rows, cells, width }) => {
-                self.size = (rows, cells);
+                self.size = Some((rows, cells));
                 effects = self.editor.set_size(rows, width);
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
@@ -281,7 +282,10 @@ impl App {
                 self.alarms.set(REST, Message::Rested(here));
             }
         }
-        self.screen = self.editor.screen(self.size.0, self.size.1);
+        // A smaller size than the real one would scroll the first lines of a listing out of view.
+        if let Some((rows, cells)) = self.size {
+            self.screen = self.editor.screen(rows, cells);
+        }
         task
     }
 
