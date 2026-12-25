@@ -8,13 +8,16 @@ mod prompts;
 mod questions;
 mod rename;
 mod save;
+mod work;
 
 use std::collections::{HashMap, VecDeque};
 
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, Step,
+};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
 use crate::completion::{List, Places};
 use crate::documentation::Documentation;
 use crate::file::{File, Kept};
@@ -33,6 +36,7 @@ pub use prompts::Prompt;
 use prompts::Purpose;
 use rename::Renaming;
 use save::Together;
+use work::{Past, Task};
 
 /// What the window has to do for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +75,19 @@ enum Cover {
 #[derive(Clone, Debug)]
 enum Opening {
     Show,
-    Definition { here: Here, position: usize },
-    Rename { path: String, change: Change, old: String },
+    Definition {
+        here: Here,
+        position: usize,
+    },
+    Rename {
+        path: String,
+        change: Change,
+        old: String,
+    },
+    /// An open file has moved here.
+    Moved {
+        file: FileId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +116,14 @@ enum Waiting {
     Folder(Reading),
     Standings {
         listing: String,
+    },
+    Plan(Task),
+    Work {
+        task: Task,
+        steps: Vec<Step>,
+    },
+    TakeBack {
+        work: u64,
     },
     Save {
         file: FileId,
@@ -138,6 +161,8 @@ pub struct Editor {
     keys: HashMap<Vec<Key>, Command>,
     /// The keys that go first in a listing.
     listing_keys: HashMap<Vec<Key>, Command>,
+    /// The keys that go first in a listing with names that change.
+    name_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
@@ -171,6 +196,8 @@ pub struct Editor {
     /// The choices of the last prompt that showed them all.
     completions: Option<Documentation>,
     cover: Option<Cover>,
+    /// The work on files that is done, with the last one at the end.
+    past: Vec<Past>,
     /// The keys go to the pane below the file.
     in_pane: bool,
     look: Look,
@@ -199,6 +226,7 @@ impl Default for Editor {
             message: String::new(),
             keys: read(DEFAULT_KEYS),
             listing_keys: read(LISTING_KEYS),
+            name_keys: read(NAME_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -223,6 +251,7 @@ impl Default for Editor {
             help: None,
             completions: None,
             cover: None,
+            past: Vec::new(),
             in_pane: false,
             look: Look::Done,
             leaving: None,
@@ -474,12 +503,12 @@ impl Editor {
             return self.type_in(code);
         }
         self.pending.push(key);
-        if self.in_listing() {
-            if let Some(&command) = self.listing_keys.get(&self.pending) {
+        if let Some(own) = self.own_keys() {
+            if let Some(&command) = own.get(&self.pending) {
                 self.pending.clear();
                 return self.run(command);
             }
-            if self.listing_keys.keys().any(|keys| keys.starts_with(&self.pending)) {
+            if own.keys().any(|keys| keys.starts_with(&self.pending)) {
                 return Vec::new();
             }
         }
@@ -560,6 +589,10 @@ impl Editor {
             (Some(Waiting::Import { file, revision, step }), result) => {
                 return self.receive_import(file, revision, step, result);
             }
+            (
+                Some(Waiting::Open(Opening::Moved { file: old })),
+                Ok(Answer::Opened { file, path, text }),
+            ) => return self.receive_moved(old, file, path, &text),
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, mut effects) = self.add(file, path, &text);
                 match opening {
@@ -571,6 +604,7 @@ impl Editor {
                     Opening::Rename { change, old, .. } => {
                         effects.extend(self.name_opened(index, &change, &old));
                     }
+                    Opening::Moved { .. } => {}
                 }
                 return effects;
             }
@@ -583,6 +617,13 @@ impl Editor {
             }
             (Some(Waiting::Standings { listing }), result) => {
                 self.receive_standings(&listing, result);
+            }
+            (Some(Waiting::Plan(task)), result) => return self.receive_plan(task, result),
+            (Some(Waiting::Work { task, steps }), result) => {
+                return self.receive_work(task, steps, result);
+            }
+            (Some(Waiting::TakeBack { work }), result) => {
+                return self.receive_undo(work, result);
             }
             (Some(Waiting::Changes { old, revisions }), result) => {
                 return self.receive_changes(&old, &revisions, result);
@@ -796,6 +837,7 @@ impl Editor {
 
     pub fn disconnect(&mut self, reason: &str) {
         self.last_saves.clear();
+        self.waiting.retain(|_, waiting| !waiting.is_work());
         reason.clone_into(&mut self.message);
     }
 
@@ -878,7 +920,8 @@ impl Editor {
             Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
-            Command::Quit => match self.unsaved() {
+            Command::Undo if self.in_listing() => return self.undo_in_listing(),
+            Command::Quit => match self.unsaved().or_else(|| self.running_work()) {
                 Some(unsaved) => {
                     self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
                 }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use text_editor_protocol::{Answer, Call, Folder, ItemKind, Problem};
 use text_editor_text::{Change, Lock, Place, Selection, Selections, Text};
 
@@ -5,7 +7,8 @@ use super::prompts::Purpose;
 use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::file::File;
-use crate::listing::{Line, Listing};
+use crate::key::Key;
+use crate::listing::{FLAG, Line, Listing, MARK};
 use crate::path;
 
 /// What happens with a folder after the host has read it.
@@ -19,9 +22,15 @@ pub enum Reading {
 }
 
 impl Editor {
-    /// Whether the keys go to a listing.
+    /// Whether the keys go to a listing, and not into its names.
     pub(super) fn in_listing(&self) -> bool {
-        !self.in_pane && self.file().listing.is_some()
+        !self.in_pane && self.file().listing.as_ref().is_some_and(|listing| !listing.is_typed())
+    }
+
+    /// The keys that go before those of a file.
+    pub(super) fn own_keys(&self) -> Option<&HashMap<Vec<Key>, Command>> {
+        let listing = self.file().listing.as_ref().filter(|_| !self.in_pane)?;
+        Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
 
     /// The folder where the user is.
@@ -105,7 +114,7 @@ impl Editor {
             self.files.len() - 1
         });
         let file = &mut self.files[index];
-        if old.is_some() {
+        if old.is_some() && !file.is_typed() {
             file.change_listing(|listing| listing.receive(folder.path, folder.items));
         }
         if let Some(on) = on {
@@ -141,10 +150,18 @@ impl Editor {
 
     /// Reads the shown listing again, if there is one.
     pub(super) fn refresh(&mut self) -> Vec<Effect> {
-        let Some(listing) = &self.file().listing else { return Vec::new() };
-        let path = listing.path().to_owned();
+        self.refresh_at(self.current)
+    }
+
+    /// Reads a listing again. While its names change, nothing else in it does.
+    pub(super) fn refresh_at(&mut self, index: usize) -> Vec<Effect> {
+        let file = &self.files[index];
+        if file.listing.is_none() || file.is_typed() {
+            return Vec::new();
+        }
+        let path = file.path().to_owned();
         let mut effects = vec![self.read_folder(&path, path.clone())];
-        effects.extend(self.read_again(self.current, false));
+        effects.extend(self.read_again(index, false));
         effects
     }
 
@@ -154,15 +171,15 @@ impl Editor {
         }
     }
 
-    /// Changes the listing with a path, if it is still there.
+    /// Changes the listing with a path, if it is still there and its names do not change.
     fn renew(&mut self, path: &str, change: impl FnOnce(&mut Listing)) {
-        if let Some(index) = self.with_path(path) {
+        if let Some(index) = self.with_path(path).filter(|&index| !self.files[index].is_typed()) {
             self.files[index].change_listing(change);
         }
     }
 
     /// The file at the cursor.
-    fn here_in_listing(&mut self) -> Option<Line> {
+    pub(super) fn here_in_listing(&mut self) -> Option<Line> {
         let line = self.file().line_here().cloned();
         if line.is_none() {
             self.message = "No file is on this line".into();
@@ -176,7 +193,34 @@ impl Editor {
             self.message = "This command works in a listing of dired".into();
             return Vec::new();
         }
+        let is_for_names = matches!(command, Command::DiredFinishNames | Command::DiredStopNames);
+        if is_for_names != self.file().is_typed() {
+            let message =
+                if is_for_names { "C-x C-q starts the change of names" } else { FIRST_NAMES };
+            message.clone_into(&mut self.message);
+            return Vec::new();
+        }
         match command {
+            Command::DiredMark => self.mark_here(Some(MARK)),
+            Command::DiredFlag => self.mark_here(Some(FLAG)),
+            Command::DiredUnmark => self.mark_here(None),
+            Command::DiredUnmarkBackward => {
+                let line = self.file().line_number().saturating_sub(1);
+                self.file_mut().put_cursor(line);
+                self.change_shown(|listing| listing.mark(line..line + 1, None));
+            }
+            Command::DiredUnmarkAll => self.change_shown(Listing::unmark_all),
+            Command::DiredToggleMarks => self.change_shown(Listing::toggle_marks),
+            Command::DiredMarkFolders => self.change_shown(Listing::mark_folders),
+            Command::DiredEditNames => {
+                self.marking = false;
+                self.file_mut().edit_names();
+                self.message = "C-c C-c shows the new names, C-c C-k stops".into();
+            }
+            Command::DiredStopNames => {
+                self.file_mut().stop_names();
+                return self.refresh();
+            }
             Command::DiredOpen => return self.open_here(),
             Command::DiredUnfold => return self.unfold_here(),
             Command::DiredUp => return self.list_around(),
@@ -193,9 +237,32 @@ impl Editor {
                 let state = if is_hidden { "hidden" } else { "shown" };
                 self.message = format!("What Git ignores is {state}");
             }
-            _ => {}
+            _ => return self.work(command),
         }
         Vec::new()
+    }
+
+    /// Marks the file at the cursor and goes to the next one, or marks all selected ones.
+    fn mark_here(&mut self, mark: Option<char>) {
+        self.marking = false;
+        let file = self.file();
+        let selection = file.document.selections().primary();
+        let text = file.document.text();
+        let (first, last) =
+            (text.place(selection.range().start), text.place(selection.range().end));
+        let next = if selection.is_empty() {
+            if self.here_in_listing().is_none() {
+                return;
+            }
+            first.line + 1
+        } else {
+            text.place(selection.head).line
+        };
+        // A selection up to the start of a line does not have the line.
+        let is_out = last.line > first.line && last.column == 0;
+        let lines = first.line..last.line + usize::from(!is_out);
+        self.change_shown(|listing| listing.mark(lines, mark));
+        self.file_mut().put_cursor(next);
     }
 
     fn change_shown(&mut self, change: impl FnOnce(&mut Listing)) {
@@ -234,6 +301,8 @@ impl Editor {
     }
 }
 
+const FIRST_NAMES: &str = "First end the change of names with C-c C-c or C-c C-k";
+
 impl File {
     /// A listing of a folder, with the cursor on its first file.
     pub fn of_folder(folder: Folder) -> Self {
@@ -245,14 +314,47 @@ impl File {
         file
     }
 
-    /// Changes the listing. The cursor stays on its file, or else on its line.
+    /// Whether the names of the listing change as text.
+    pub fn is_typed(&self) -> bool {
+        self.listing.as_ref().is_some_and(|listing| listing.is_typed())
+    }
+
+    /// Lets the user change the names as text.
+    fn edit_names(&mut self) {
+        let text = self.document.text().clone();
+        if let Some(listing) = &mut self.listing {
+            listing.type_names(&text.to_string());
+            self.document.load(text, &Change::default());
+            self.document.set_lock(Lock::Lines { from: 1 });
+        }
+    }
+
+    /// Brings the old names back.
+    fn stop_names(&mut self) {
+        self.keep_names();
+        self.change_listing(|_| {});
+    }
+
+    /// Ends the change of names, and leaves the new ones in the text until the host has read the
+    /// folder again.
+    pub fn keep_names(&mut self) {
+        if let Some(listing) = &mut self.listing {
+            listing.stop_names();
+            self.document.set_lock(Lock::All);
+        }
+    }
+
+    /// Changes the listing. The cursor stays on its file, or else on its line, unless it has a goal.
     pub fn change_listing(&mut self, change: impl FnOnce(&mut Listing)) {
-        let text = self.document.text();
-        let line = text.place(self.cursor()).line;
+        let line = self.line_number();
         let Some(listing) = &mut self.listing else { return };
         let here = listing.line(line).map(|line| line.path.clone());
         change(listing);
-        let new = here.and_then(|path| listing.find(&path)).unwrap_or(line);
+        let goal = listing.goal.as_ref().and_then(|goal| listing.find(goal));
+        if goal.is_some() {
+            listing.goal = None;
+        }
+        let new = goal.or_else(|| here.and_then(|path| listing.find(&path))).unwrap_or(line);
         if self.write_listing() || new != line {
             self.put_cursor(new);
         }
@@ -285,9 +387,13 @@ impl File {
         }
     }
 
+    /// The line of the text with the cursor.
+    fn line_number(&self) -> usize {
+        self.document.text().place(self.cursor()).line
+    }
+
     /// The file of the listing at the cursor.
-    fn line_here(&self) -> Option<&Line> {
-        let line = self.document.text().place(self.cursor()).line;
-        self.listing.as_ref()?.line(line)
+    pub fn line_here(&self) -> Option<&Line> {
+        self.listing.as_ref()?.line(self.line_number())
     }
 }

@@ -1,29 +1,15 @@
 //! A folder with its files in lines, as the `dired` of Emacs shows it.
 
+mod drawing;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
-use text_editor_protocol::{Folder, Item, ItemKind, Standing};
-use text_editor_text::Document;
+use text_editor_protocol::{Folder, Item, ItemKind, Standing, Step};
 
-use crate::colors::Colors;
-use crate::differences::Differences;
 use crate::path;
-use crate::screen::{Row, View, cut, cut_start, length};
-
-/// The cell where the names begin, after the mark.
-const NAME: usize = 2;
-const GAP: usize = 2;
-const SIGNS: usize = 2;
-const SIZE: usize = 5;
-const DATE: usize = 12;
-/// The cells that a name gets before the date goes.
-const SHORTEST: usize = 20;
-/// Half a year in seconds. After it, `ls` shows the year in place of the time.
-const RECENT: i64 = 31_556_952 / 2;
 
 /// How a part of a listing looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,15 +62,28 @@ impl Line {
     fn indent(&self) -> usize {
         2 * self.depth
     }
-
-    /// The cells of the name with the sign of a folder.
-    fn length(&self) -> usize {
-        self.indent() + length(&self.item.name) + usize::from(self.is_folder())
-    }
 }
 
 const NEW: [char; 2] = ['?', '?'];
 const IGNORED: [char; 2] = ['!', '!'];
+
+/// The mark of a file that work is for, and the one of a file to delete.
+pub const MARK: char = '*';
+pub const FLAG: char = 'D';
+
+/// Work on files that waits for a yes.
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    steps: Vec<Step>,
+    /// What each path becomes.
+    ends: BTreeMap<String, End>,
+}
+
+#[derive(Clone, Debug)]
+enum End {
+    At(String),
+    InBin,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Listing {
@@ -101,6 +100,14 @@ pub struct Listing {
     hides_ignored: bool,
     is_long: bool,
     now: i64,
+    marks: BTreeMap<String, char>,
+    /// The marks before each change of them, with the last ones at the end.
+    older_marks: Vec<BTreeMap<String, char>>,
+    plan: Option<Plan>,
+    /// The names in the text while the user changes them, one for each line.
+    typed: Option<Vec<String>>,
+    /// The cursor goes to this path as soon as it is there.
+    pub goal: Option<String>,
 }
 
 impl Listing {
@@ -181,6 +188,131 @@ impl Listing {
         self.is_long ^= true;
     }
 
+    /// Gives some lines of the text a mark, or takes it away.
+    pub fn mark(&mut self, lines: Range<usize>, mark: Option<char>) {
+        let lines = lines.filter_map(|line| self.line(line));
+        let paths: Vec<_> = lines.map(|line| line.path.clone()).collect();
+        self.change_marks(|marks| {
+            for path in paths {
+                match mark {
+                    Some(mark) => marks.insert(path, mark),
+                    None => marks.remove(&path),
+                };
+            }
+        });
+    }
+
+    pub fn mark_folders(&mut self) {
+        let folders = self.lines.iter().filter(|line| line.is_folder());
+        let folders: Vec<_> = folders.map(|line| (line.path.clone(), MARK)).collect();
+        self.change_marks(|marks| marks.extend(folders));
+    }
+
+    /// Marks each line without a mark, and takes the other marks away. A file to delete stays one.
+    pub fn toggle_marks(&mut self) {
+        let paths: Vec<_> = self.lines.iter().map(|line| line.path.clone()).collect();
+        self.change_marks(|marks| {
+            for path in paths {
+                match marks.get(&path) {
+                    Some(&MARK) => drop(marks.remove(&path)),
+                    Some(_) => {}
+                    None => drop(marks.insert(path, MARK)),
+                }
+            }
+        });
+    }
+
+    pub fn unmark_all(&mut self) {
+        self.change_marks(BTreeMap::clear);
+    }
+
+    fn change_marks(&mut self, change: impl FnOnce(&mut BTreeMap<String, char>)) {
+        let old = self.marks.clone();
+        change(&mut self.marks);
+        if self.marks != old {
+            self.older_marks.push(old);
+        }
+    }
+
+    /// Brings the marks before the last change of them back, and says whether there was one.
+    pub fn take_marks_back(&mut self) -> bool {
+        while let Some(older) = self.older_marks.pop() {
+            let old = std::mem::replace(&mut self.marks, older);
+            self.forget_marks_of_others();
+            if self.marks != old {
+                return true;
+            }
+        }
+        !std::mem::take(&mut self.marks).is_empty()
+    }
+
+    /// Removes the marks after the work on their files.
+    pub fn end_marks(&mut self) {
+        self.marks.clear();
+        self.older_marks.clear();
+    }
+
+    /// Only what the user sees can have a mark.
+    fn forget_marks_of_others(&mut self) {
+        if !self.marks.is_empty() {
+            let shown: BTreeSet<_> = self.lines.iter().map(|line| &line.path).collect();
+            self.marks.retain(|path, _| shown.contains(path));
+        }
+    }
+
+    /// The paths with a mark, in the order of the lines.
+    pub fn marked(&self, mark: char) -> Vec<String> {
+        let lines = self.lines.iter().filter(|line| self.marks.get(&line.path) == Some(&mark));
+        lines.map(|line| line.path.clone()).collect()
+    }
+
+    /// Shows what some steps would change.
+    pub fn show_plan(&mut self, steps: Vec<Step>) {
+        let end = |step: &Step| {
+            let place = |to: &String| {
+                let near = path::inside(&self.path, to).filter(|near| !near.is_empty());
+                End::At(near.unwrap_or(to).to_owned())
+            };
+            match step {
+                Step::Copy { from, to } | Step::Move { from, to } => {
+                    Some((from.clone(), place(to)))
+                }
+                Step::Delete { path } => Some((path.clone(), End::InBin)),
+                Step::MakeFolder { .. } => None,
+            }
+        };
+        let ends = steps.iter().filter_map(end).collect();
+        self.plan = Some(Plan { steps, ends });
+    }
+
+    /// Ends the look at a plan and returns its steps.
+    pub fn take_plan(&mut self) -> Option<Vec<Step>> {
+        self.plan.take().map(|plan| plan.steps)
+    }
+
+    /// Lets the names change in the text.
+    pub fn type_names(&mut self, text: &str) {
+        self.plan = None;
+        self.typed = Some(text.lines().skip(1).map(str::to_owned).collect());
+    }
+
+    pub fn stop_names(&mut self) {
+        self.plan = None;
+        self.typed = None;
+    }
+
+    pub const fn is_typed(&self) -> bool {
+        self.typed.is_some()
+    }
+
+    /// Each path with the new name that the user has written for it.
+    pub fn new_names(&self) -> Vec<(String, String)> {
+        let typed = self.typed.iter().flatten();
+        let pairs = self.lines.iter().zip(typed);
+        let new = pairs.filter(|(line, name)| shown(&line.item.name) != **name);
+        new.map(|(line, name)| (line.path.clone(), name.clone())).collect()
+    }
+
     /// What a line of the text shows. The first one has the path of the folder.
     pub fn line(&self, line: usize) -> Option<&Line> {
         self.lines.get(line.checked_sub(1)?)
@@ -206,6 +338,7 @@ impl Listing {
         let mut lines = Vec::new();
         self.add(&mut lines, &self.path, "", 0);
         self.lines = lines;
+        self.forget_marks_of_others();
     }
 
     /// Adds what is in a folder. The place of the folder is the path from the listed one.
@@ -272,173 +405,6 @@ impl Listing {
         }
         found
     }
-
-    /// The cells that the names get in a window with this many.
-    pub fn room(&self, width: usize) -> usize {
-        let layout = self.layout(width);
-        layout.name_end - layout.name
-    }
-
-    fn layout(&self, width: usize) -> Layout {
-        let longest = self.lines.iter().map(Line::length).max().unwrap_or_default();
-        let has_signs = self.branch.is_some();
-        let signs = if has_signs { SIGNS + 1 } else { 0 };
-        if self.is_long {
-            let widest = |part: fn(&Item) -> usize| {
-                self.lines.iter().map(|line| part(&line.item)).max().unwrap_or_default()
-            };
-            let links = widest(|item| length(&item.links.to_string()));
-            let owner = widest(|item| length(&item.owner));
-            let group = widest(|item| length(&item.group));
-            let size = widest(|item| length(&item.size.to_string()));
-            let mode = NAME + 11;
-            let owner_start = mode + links + 1;
-            let group_start = owner_start + if owner == 0 { 0 } else { owner + 1 };
-            let size_end = group_start + if group == 0 { 0 } else { group + 1 } + size;
-            let signs_start = size_end + 1 + DATE + 1;
-            let name = signs_start + signs;
-            return Layout {
-                name,
-                name_end: width.max(name + 1),
-                links_end: mode + links,
-                owner: owner_start,
-                group: group_start,
-                size_end,
-                date: Some(size_end + 1),
-                signs: signs_start,
-                has_signs,
-                rest: name,
-            };
-        }
-        let details = |date| GAP + signs + SIZE + if date { GAP + DATE } else { 0 };
-        let fits = |date| NAME + longest.min(SHORTEST) + details(date) <= width;
-        let has_date = fits(true);
-        let most = width.saturating_sub(NAME + if fits(false) { details(has_date) } else { 0 });
-        let name_end = NAME + longest.clamp(1, most.max(1));
-        let signs_start = name_end + GAP;
-        let size_end = signs_start + signs + SIZE;
-        let date = has_date.then_some(size_end + GAP);
-        Layout {
-            name: NAME,
-            name_end,
-            signs: signs_start,
-            has_signs,
-            size_end,
-            date,
-            rest: date.map_or(size_end, |date| date + DATE) + GAP,
-            ..Layout::default()
-        }
-    }
-
-    /// The cell where the text of a line starts.
-    pub fn start(&self, line: usize, width: usize) -> usize {
-        self.line(line).map_or(NAME, |line| self.layout(width).name + line.indent())
-    }
-
-    /// The rows for some lines of the text in a window with this many cells.
-    pub fn rows(
-        &self,
-        view: &View,
-        lines: Range<usize>,
-        document: &Document,
-        width: usize,
-    ) -> Vec<Row> {
-        let layout = self.layout(width);
-        let rows = view.rows(lines, document, &Colors::default(), &[], &Differences::default());
-        let decorate = |mut row: Row| {
-            let number = row.line - 1;
-            let start = self.line(number).map_or(NAME, |line| layout.name + line.indent());
-            row.pieces = if let Some(line) = self.line(number) {
-                self.pieces(line, &row.text(), &layout, width)
-            } else {
-                let path = document.text().line(number).unwrap_or_default();
-                let text = cut_start(&path, width.saturating_sub(NAME));
-                vec![Piece { cell: NAME, text, tone: Tone::Plain }]
-            };
-            row.parts.clear();
-            row.fringe.is_cut = [false; 2];
-            let last = width.saturating_sub(1);
-            row.cursors = row.cursors.iter().map(|cell| (cell + start).min(last)).collect();
-            let moved = |cells: &Range<usize>| cells.start + start..(cells.end + start).min(width);
-            row.selected = row.selected.iter().map(moved).collect();
-            row
-        };
-        rows.into_iter().map(decorate).collect()
-    }
-
-    fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {
-        let Line { item, signs, .. } = line;
-        let mut pieces = Vec::new();
-        let mut put = |cell: usize, text: String, tone| {
-            let text = cut(&text, width.saturating_sub(cell));
-            if !text.trim().is_empty() {
-                pieces.push(Piece { cell, text, tone });
-            }
-        };
-        let right = |end: usize, text: String, put: &mut dyn FnMut(usize, String, Tone)| {
-            put(end.saturating_sub(length(&text)), text, Tone::Quiet);
-        };
-        let tone = match (line.is_ignored(), line.is_folder()) {
-            (true, _) => Tone::Quiet,
-            (_, true) => Tone::Folder,
-            _ => Tone::Plain,
-        };
-        let start = layout.name + line.indent();
-        let slash = usize::from(line.is_folder());
-        let name = cut(name, layout.name_end.saturating_sub(start + slash));
-        let end = start + length(&name);
-        if self.is_long {
-            put(NAME, item.mode.clone(), Tone::Quiet);
-            right(layout.links_end, item.links.to_string(), &mut put);
-            put(layout.owner, item.owner.clone(), Tone::Quiet);
-            put(layout.group, item.group.clone(), Tone::Quiet);
-            right(layout.size_end, item.size.to_string(), &mut put);
-        } else if !line.is_folder() {
-            right(layout.size_end, short(item.size), &mut put);
-        }
-        if let (Some(cell), Some(changed)) = (layout.date, item.changed) {
-            put(cell, date(changed, self.now, &TimeZone::system()), Tone::Quiet);
-        }
-        if layout.has_signs && !line.is_ignored() {
-            for (index, sign) in signs.iter().enumerate() {
-                put(layout.signs + index, sign.to_string(), sign_tone(*sign));
-            }
-        }
-        put(start, name, tone);
-        if slash > 0 {
-            put(end, "/".into(), tone);
-        }
-        if let ItemKind::Link { target, .. } = &item.kind {
-            let cell = if self.is_long { end + slash + 1 } else { layout.rest };
-            put(cell, format!("-> {}", shown(target)), Tone::Quiet);
-        }
-        pieces.sort_by_key(|piece| piece.cell);
-        pieces
-    }
-}
-
-/// The cells where the parts of all lines stand.
-#[derive(Clone, Copy, Debug, Default)]
-struct Layout {
-    name: usize,
-    name_end: usize,
-    links_end: usize,
-    owner: usize,
-    group: usize,
-    size_end: usize,
-    date: Option<usize>,
-    signs: usize,
-    has_signs: bool,
-    /// The cell after all parts of a short line.
-    rest: usize,
-}
-
-const fn sign_tone(sign: char) -> Tone {
-    match sign {
-        '?' | 'A' => Tone::New,
-        'D' | 'U' => Tone::Danger,
-        _ => Tone::Changed,
-    }
 }
 
 /// A name in one line.
@@ -475,35 +441,6 @@ fn digits<'a>(text: &mut &'a str) -> &'a str {
     number.trim_start_matches('0')
 }
 
-/// A number of bytes in at most five letters, as `ls -h` writes it.
-fn short(size: u64) -> String {
-    if size < 1024 {
-        return size.to_string();
-    }
-    let mut tenths = u128::from(size) * 10;
-    let mut unit = "";
-    for next in ["k", "M", "G", "T", "P", "E"] {
-        if tenths < 10_240 {
-            break;
-        }
-        tenths = (tenths + 512) / 1024;
-        unit = next;
-    }
-    if tenths < 100 {
-        format!("{}.{}{unit}", tenths / 10, tenths % 10)
-    } else {
-        format!("{}{unit}", (tenths + 5) / 10)
-    }
-}
-
-/// A time as `ls -l` writes it: with the hour when it was in the last half year, or with the year.
-fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
-    let Ok(time) = Timestamp::from_second(seconds) else { return String::new() };
-    let is_recent = (now - RECENT..=now).contains(&seconds);
-    let form = if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" };
-    zone.to_datetime(time).strftime(form).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,32 +450,5 @@ mod tests {
         let mut names = ["b10", "B9", "a", ".x", "b09", "b9a", "10", "9", "\u{c4}", "b"];
         names.sort_by(|one, other| by_name(one, other));
         assert_eq!(names, [".x", "9", "10", "a", "b", "B9", "b09", "b9a", "b10", "\u{c4}"]);
-    }
-
-    #[test]
-    fn a_size_is_short() {
-        for (size, text) in [
-            (0, "0"),
-            (1023, "1023"),
-            (1024, "1.0k"),
-            (10_188, "9.9k"),
-            (10_239, "10k"),
-            (1_048_000, "1023k"),
-            (1_048_576, "1.0M"),
-            (5_000_000_000, "4.7G"),
-            (u64::MAX, "16E"),
-        ] {
-            assert_eq!(short(size), text, "{size}");
-        }
-    }
-
-    #[test]
-    fn a_date_has_the_time_or_the_year() {
-        let now = 1_800_000_000;
-        let date = |seconds| date(seconds, now, &TimeZone::UTC);
-        assert_eq!(date(now), "Jan 15 08:00");
-        assert_eq!(date(now - 10 * 86_400), "Jan  5 08:00");
-        assert_eq!(date(now - 200 * 86_400), "Jun 29  2026");
-        assert_eq!(date(now + 60), "Jan 15  2027");
     }
 }

@@ -5,6 +5,7 @@ use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
+use crate::diff::smallest;
 use crate::differences::Differences;
 use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
@@ -98,6 +99,25 @@ impl File {
         }
     }
 
+    /// Takes the place of the file after a move, and the text that the host has read there. The
+    /// change leads from that text to the present one, and is what the host does not have yet.
+    pub fn move_to(&mut self, file: FileId, path: String, text: &str) -> Change {
+        let now = self.document.text().to_string();
+        self.host = Some(Host { file, path });
+        self.colors = Colors::new(Text::from(text));
+        self.faults.clear();
+        self.differences = Differences::default();
+        self.changes.clear();
+        (self.revision, self.saved, self.saving) = (0, 0, None);
+        let all = 0..self.colors.text().len();
+        let change = Change::new(vec![Edit::new(all, now)]).unwrap_or_default();
+        let change = smallest(&change, self.colors.text(), self.cursor()).unwrap_or_default();
+        if !change.is_empty() {
+            self.follow(&change);
+        }
+        change
+    }
+
     pub fn id(&self) -> Option<FileId> {
         self.host.as_ref().map(|host| host.file)
     }
@@ -176,11 +196,15 @@ impl File {
     pub fn mode(&self, is_active: bool) -> ModeLine {
         if let Some(listing) = &self.listing {
             return ModeLine {
-                signs: mode::signs(false, true, false),
+                signs: mode::signs(false, !listing.is_typed(), !listing.new_names().is_empty()),
                 name: listing.name().to_owned(),
                 part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
                 branch: listing.branch.clone(),
-                language: format!("Dired by {}", listing.order()),
+                language: if listing.is_typed() {
+                    "Editable Dired".into()
+                } else {
+                    format!("Dired by {}", listing.order())
+                },
                 is_active,
                 ..ModeLine::default()
             };
@@ -244,6 +268,10 @@ impl File {
 
     /// Notes a change of the document, so that all that belongs to the text moves with it.
     pub fn follow(&mut self, change: &Change) {
+        if let Some(listing) = &mut self.listing {
+            listing.type_names(&self.document.text().to_string());
+            return;
+        }
         self.revision += 1;
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);

@@ -93,11 +93,11 @@ impl Project {
         let (plugins, active) = Plugins::start(data.path(), Some(&package), move |news| {
             let _ = own_sender.send(Heard::Plugins(news));
         });
-        let folder = data.path().join("host");
+        let (folder, bin) = (data.path().join("host"), data.path().join("bin"));
         let connection = Connection::start(
             move || {
                 let mut command = options.host_command()?;
-                command.env("TEXT_EDITOR_DATA", folder);
+                command.env("TEXT_EDITOR_DATA", folder).env("TEXT_EDITOR_BIN", bin);
                 Ok(command)
             },
             move |news| {
@@ -390,4 +390,49 @@ fn a_folder_is_listed_and_changed() {
     draw_both(&screen, "dired-in-place");
     session.press("(");
     draw_both(&session.screen(), "dired-long");
+
+    session.press("( m");
+    go_to(&mut session, "notes.txt");
+    session.press("m C");
+    session.write("assets");
+    session.press("RET");
+    let screen = session.wait("plan of a copy", |screen| screen.bottom.contains("(y/n)"));
+    draw_both(&screen, "dired-copy");
+    session.press("y");
+    session.wait("copy", |screen| screen.bottom == "Copied 2 files");
+    assert_eq!(fs::read_to_string(path("assets/docs/chapter 2.md")).unwrap(), "new\n");
+
+    go_to(&mut session, "notes.txt");
+    session.press("D");
+    let screen = session.wait("plan of a deletion", |screen| screen.bottom.contains("(y/n)"));
+    draw_both(&screen, "dired-delete");
+    session.press("y");
+    session.wait("deletion", |screen| row_of(screen, "notes.txt").is_none());
+    assert!(!path("notes.txt").exists());
+    session.press("C-/");
+    session.wait("undo", |screen| row_of(screen, "notes.txt").is_some());
+    assert_eq!(fs::read_to_string(path("notes.txt")).unwrap(), "another note\n");
+
+    go_to(&mut session, "README.md");
+    session.press("C-x C-q");
+    session.write("OLD-");
+    draw_both(&session.screen(), "dired-names");
+    session.press("C-c C-c");
+    let screen = session.wait("plan of names", |screen| screen.bottom.starts_with("C-c C-c re"));
+    draw_both(&screen, "dired-new-names");
+    session.press("C-c C-c");
+    let screen = session.wait("new names", |screen| {
+        !screen.mode.language.starts_with("Editable") && row_of(screen, "OLD-README.md").is_some()
+    });
+    assert_eq!(screen.bottom, "Renamed README.md");
+    assert!(path("OLD-README.md").exists() && !path("README.md").exists());
+}
+
+/// Puts the cursor of a listing on a file.
+fn go_to(session: &mut Session, name: &str) {
+    session.press("M-<");
+    let row = row_of(&session.screen(), name).unwrap();
+    for _ in 0..row {
+        session.press("n");
+    }
 }

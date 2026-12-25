@@ -4,34 +4,11 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Answer, Call, FileId, Folder, Item, ItemKind, Problem, Standing};
-use text_editor_window::{Row, Tone};
-
-/// Noon on 9 September 2001, which is the same day in most places.
-const OLD: i64 = 1_000_036_800;
-
-fn item(name: &str, kind: ItemKind, size: u64, days: i64) -> Item {
-    let mode = if kind == ItemKind::Folder { "drwxr-xr-x" } else { "-rw-r--r--" };
-    let changed = Some(OLD + days * 86_400);
-    let (owner, group) = ("me".into(), "us".into());
-    Item { name: name.into(), kind, mode: mode.into(), links: 1, owner, group, size, changed }
-}
-
-fn file(name: &str, size: u64, days: i64) -> Item {
-    item(name, ItemKind::File, size, days)
-}
-
-fn folder(name: &str) -> Item {
-    item(name, ItemKind::Folder, 0, 0)
-}
-
-fn listed(path: &str, items: Vec<Item>) -> Answer {
-    Answer::Folder(Folder { path: path.into(), items })
-}
-
-fn items() -> Vec<Item> {
-    vec![file("b10.rs", 2048, 2), folder("src"), file("b9.rs", 5, 1), file("a.rs", 700, 3)]
-}
+use session::listing::{
+    file, folder, here, item, items, line, lines, listed, listing, names, show,
+};
+use text_editor_protocol::{Answer, Call, FileId, ItemKind, Problem, Standing};
+use text_editor_window::Tone;
 
 fn standing(path: &str, signs: &str) -> Standing {
     let signs: Vec<_> = signs.chars().collect();
@@ -42,45 +19,6 @@ fn standing(path: &str, signs: &str) -> Standing {
 fn tell_git(session: &mut Session, standings: Vec<Standing>) {
     let call = session.last(|call| matches!(call, Call::Standings { .. }));
     session.reply(call, Ok(Answer::Standings { branch: Some("main".into()), standings }));
-}
-
-/// The listing of `/home/work`.
-fn listing() -> Session {
-    let mut session = Session::new();
-    show(&mut session, "/home/work", items());
-    session
-}
-
-fn show(session: &mut Session, path: &str, items: Vec<Item>) {
-    let effects = session.editor.open(path);
-    session.take(effects);
-    session.answer(Ok(listed(path, items)));
-}
-
-/// A row as one text, with its parts in their cells.
-fn line(row: &Row) -> String {
-    let mut line = String::new();
-    for piece in &row.pieces {
-        assert!(line.chars().count() <= piece.cell, "{row:?}");
-        line = format!("{line:0$}{1}", piece.cell, piece.text);
-    }
-    line
-}
-
-fn lines(session: &mut Session) -> Vec<String> {
-    session.editor.screen(20, 60).rows.iter().map(line).collect()
-}
-
-/// The names in the listing with their indentation.
-fn names(session: &mut Session) -> Vec<String> {
-    session.text().lines().skip(1).map(str::to_owned).collect()
-}
-
-/// The line of the text with the cursor.
-fn here(session: &Session) -> String {
-    let document = session.editor.document();
-    let line = document.text().place(document.selections().primary().head).line;
-    document.text().line(line).unwrap()
 }
 
 #[test]

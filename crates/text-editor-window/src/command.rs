@@ -84,6 +84,21 @@ commands! {
     DiredDetails "dired-details" "Shows the full line of ls -l, or the short one."
     DiredHideIgnored "dired-hide-ignored" "Hides what Git ignores, or shows it."
     DiredQuit "dired-quit" "Leaves the listing for the last file."
+    DiredMark "dired-mark" "Marks the file at the cursor, or each selected one."
+    DiredUnmark "dired-unmark" "Removes the mark of the file at the cursor, or of each selected one."
+    DiredUnmarkBackward "dired-unmark-backward" "Goes to the file above and removes its mark."
+    DiredUnmarkAll "dired-unmark-all" "Removes all marks."
+    DiredToggleMarks "dired-toggle-marks" "Marks what has no mark, and removes the other marks."
+    DiredMarkFolders "dired-mark-folders" "Marks all folders."
+    DiredFlag "dired-flag-deletion" "Gives the file at the cursor the mark D, for dired-delete-flagged."
+    DiredDeleteFlagged "dired-delete-flagged" "Moves the files with the mark D to the recycle bin."
+    DiredDelete "dired-delete" "Moves the marked files, or the one at the cursor, to the recycle bin."
+    DiredCopy "dired-copy" "Copies the marked files, or the one at the cursor."
+    DiredMove "dired-move" "Moves the marked files, or gives the one at the cursor a new name."
+    DiredMakeFolder "dired-make-folder" "Makes a folder."
+    DiredEditNames "dired-edit-names" "Starts to change the names as text."
+    DiredFinishNames "dired-finish-names" "Shows what the new names change, and the second time does it."
+    DiredStopNames "dired-stop-names" "Stops the change of names and brings the old ones back."
 }
 
 impl Command {
@@ -92,19 +107,9 @@ impl Command {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
     }
 
-    /// Whether the command works only in a listing of `dired`.
+    /// Whether the command works only in a listing of `dired`. Those commands are the last ones.
     pub const fn needs_listing(self) -> bool {
-        matches!(
-            self,
-            Self::DiredOpen
-                | Self::DiredUp
-                | Self::DiredUnfold
-                | Self::DiredRefresh
-                | Self::DiredSort
-                | Self::DiredDetails
-                | Self::DiredHideIgnored
-                | Self::DiredQuit
-        )
+        self as usize >= Self::DiredOpen as usize
     }
 
     pub const fn is_deletion(self) -> bool {
@@ -157,6 +162,33 @@ pub const LISTING_KEYS: &[(&str, Command)] = &[
     ("(", Command::DiredDetails),
     ("C-x M-o", Command::DiredHideIgnored),
     ("q", Command::DiredQuit),
+    ("m", Command::DiredMark),
+    ("* m", Command::DiredMark),
+    ("u", Command::DiredUnmark),
+    ("* u", Command::DiredUnmark),
+    ("DEL", Command::DiredUnmarkBackward),
+    ("* DEL", Command::DiredUnmarkBackward),
+    ("U", Command::DiredUnmarkAll),
+    ("* !", Command::DiredUnmarkAll),
+    ("t", Command::DiredToggleMarks),
+    ("* t", Command::DiredToggleMarks),
+    ("* /", Command::DiredMarkFolders),
+    ("d", Command::DiredFlag),
+    ("x", Command::DiredDeleteFlagged),
+    ("D", Command::DiredDelete),
+    ("C", Command::DiredCopy),
+    ("R", Command::DiredMove),
+    ("+", Command::DiredMakeFolder),
+    ("C-x C-q", Command::DiredEditNames),
+];
+
+/// The keys in a listing while its names change as text.
+pub const NAME_KEYS: &[(&str, Command)] = &[
+    ("C-c C-c", Command::DiredFinishNames),
+    ("C-x C-s", Command::DiredFinishNames),
+    ("C-c C-k", Command::DiredStopNames),
+    ("RET", Command::Down),
+    ("TAB", Command::Down),
 ];
 
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
@@ -227,3 +259,17 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-/", Command::Undo),
     ("C-S-z", Command::Redo),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_commands_of_a_listing_come_last() {
+        for command in Command::ALL {
+            let is_of_listing =
+                command.name().starts_with("dired-") && *command != Command::DiredJump;
+            assert_eq!(command.needs_listing(), is_of_listing, "{command:?}");
+        }
+    }
+}

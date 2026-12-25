@@ -30,6 +30,19 @@ pub fn join(folder: &str, name: &str) -> String {
     format!("{folder}{separator}{name}")
 }
 
+/// The part of a path after a folder around it. It is empty for the folder itself.
+pub fn inside<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+    let rest = path.strip_prefix(folder)?;
+    let is_part = rest.is_empty() || folder.ends_with(separates(folder));
+    if is_part { Some(rest) } else { rest.strip_prefix(separates(path)) }
+}
+
+/// The path of a file after something, which can be a folder around it, has got another path.
+pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = inside(from, path)?;
+    Some(if rest.is_empty() { to.to_owned() } else { join(to, rest) })
+}
+
 /// Whether a path does not begin at the present folder.
 fn is_full(path: &str) -> bool {
     path.starts_with(['/', '\\', '~']) || path.get(1..2) == Some(":")
@@ -63,6 +76,15 @@ mod tests {
                 assert_eq!(join(around, own), path);
             }
         }
+    }
+
+    #[test]
+    fn a_path_moves_with_its_folder() {
+        assert_eq!(moved("/a/b", "/a/b", "/c"), Some("/c".into()));
+        assert_eq!(moved("/a/b/c", "/a", "/x/y"), Some("/x/y/b/c".into()));
+        assert_eq!(moved(r"C:\a\b", r"C:\a", r"C:\x"), Some(r"C:\x\b".into()));
+        assert_eq!(moved("/ab", "/a", "/x"), None);
+        assert_eq!(inside("/", "/a"), Some("a"));
     }
 
     #[test]
