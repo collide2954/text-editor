@@ -3,6 +3,7 @@
 
 mod session;
 
+use proptest::prelude::*;
 use session::Session;
 use text_editor_telegram_protocol::{
     Answer, Call, Chat, ChatId, ChatKind, Content, Event, FromTelegram, Message, MessageId,
@@ -393,4 +394,133 @@ fn the_end_of_the_program_has_a_reason() {
     assert_eq!(telegram.message(), "The program for Telegram has ended");
     telegram.press("C-x k d");
     assert_eq!(telegram.name(), "*chats*");
+}
+
+/// One thing that can happen while a chat is open.
+#[derive(Clone, Debug)]
+enum Step {
+    Key(&'static str),
+    Hear(i32, String),
+    Delete(i32),
+    Outdated,
+    Answer,
+    Unread(u32),
+    Size(usize, usize),
+    Focus(bool),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let keys = [
+        "a",
+        "SPC",
+        "RET",
+        "S-RET",
+        "DEL",
+        "C-w",
+        "C-y",
+        "C-/",
+        "C-SPC",
+        "up",
+        "down",
+        "left",
+        "C-v",
+        "M-v",
+        "M-<",
+        "M->",
+        "C-S-up",
+        "C-x h",
+        "C-k",
+        "C-x b RET",
+        "C-g",
+    ];
+    prop_oneof![
+        6 => prop::sample::select(keys.to_vec()).prop_map(Step::Key),
+        2 => (1..60, "[a-z\u{6f22}\u{e9} \n]{0,90}").prop_map(|(id, text)| Step::Hear(id, text)),
+        1 => (1..60).prop_map(Step::Delete),
+        1 => Just(Step::Outdated),
+        3 => Just(Step::Answer),
+        1 => (0_u32..40).prop_map(Step::Unread),
+        1 => (1_usize..30, 1_usize..90).prop_map(|(rows, width)| Step::Size(rows, width)),
+        1 => any::<bool>().prop_map(Step::Focus),
+    ]
+}
+
+/// The answer that Telegram gives to a call.
+fn reply(request: &Request) -> Option<FromTelegram> {
+    let answer = match &request.call {
+        Call::Read { before, .. } => {
+            let end = before.map_or(40, |before| before.0 - 1);
+            let start = (end - 15).max(1);
+            Answer::Messages { messages: messages(start..=end), is_start: start == 1 }
+        }
+        Call::Send { text, .. } => Answer::Sent(Some(message(70, "", text))),
+        _ => return None,
+    };
+    Some(FromTelegram::Reply(Reply { id: request.id, result: Ok(answer) }))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn a_chat_stays_whole_whatever_happens(steps in prop::collection::vec(step(), 1..60)) {
+        let mut telegram = Telegram::with(3, 25..=40);
+        let (mut rows, mut width) = (12, 60);
+        for step in steps {
+            let editor = &mut telegram.session.editor;
+            let effects = match step {
+                Step::Key(keys) => {
+                    telegram.press(keys);
+                    Vec::new()
+                }
+                Step::Hear(id, text) => {
+                    let message = message(id, if id % 5 == 0 { "" } else { "Ben" }, &text);
+                    let event = Event::Message { chat: ANNA, message };
+                    editor.hear_telegram(FromTelegram::Event(event))
+                }
+                Step::Delete(id) => {
+                    let event = Event::Deleted { chat: ANNA, messages: vec![MessageId(id)] };
+                    editor.hear_telegram(FromTelegram::Event(event))
+                }
+                Step::Outdated => {
+                    editor.hear_telegram(FromTelegram::Event(Event::Outdated { chat: ANNA }))
+                }
+                Step::Unread(count) => {
+                    editor.hear_telegram(FromTelegram::Event(Event::Chats(chats(count))))
+                }
+                Step::Answer => {
+                    let answers: Vec<_> =
+                        telegram.requests().into_iter().filter_map(reply).collect();
+                    telegram.session.effects.clear();
+                    let editor = &mut telegram.session.editor;
+                    answers.into_iter().flat_map(|answer| editor.hear_telegram(answer)).collect()
+                }
+                Step::Size(new_rows, new_width) => {
+                    (rows, width) = (new_rows, new_width);
+                    editor.set_size(rows, width)
+                }
+                Step::Focus(has_focus) => {
+                    editor.set_focus(has_focus);
+                    Vec::new()
+                }
+            };
+            telegram.session.take(effects);
+            let screen = telegram.session.editor.screen(rows, width.saturating_sub(6).max(1));
+            let effects = telegram.session.editor.after_screen();
+            telegram.session.take(effects);
+            prop_assert!(screen.rows.len() <= rows);
+            if telegram.name() != "Anna" {
+                continue;
+            }
+            for row in &screen.rows {
+                let last = row.cursors.iter().max();
+                prop_assert!(last.is_none_or(|cell| *cell < width), "{row:?} in {width}");
+            }
+            // The place of the user is after all messages, and no key can write before it.
+            let text = telegram.session.text();
+            let head = telegram.session.editor.document().selections().primary().head;
+            prop_assert!(head <= text.chars().count());
+            prop_assert!(text.contains('\n'), "the messages are gone: {text:?}");
+        }
+    }
 }
