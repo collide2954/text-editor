@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Difference, Fault, FileId, Language};
+use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
@@ -89,6 +89,8 @@ pub struct File {
     pub branch: Option<String>,
     /// The language of the file, as defined by its plugin.
     pub language: Option<Language>,
+    /// The program of the language server, and the server or the reason why it is off.
+    pub service: Option<(String, Service)>,
     changes: VecDeque<Change>,
 }
 
@@ -113,6 +115,7 @@ impl File {
         self.differences = Differences::default();
         // The host sends the language only if a plugin supports the new name.
         self.language = None;
+        self.service = None;
         self.changes.clear();
         (self.revision, self.saving) = (0, None);
         let change = difference(self.colors.text(), now, self.cursor());
@@ -258,6 +261,7 @@ impl File {
             branch: self.branch.clone(),
             language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
+            server: None,
             is_active,
         }
     }

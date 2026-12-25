@@ -233,7 +233,7 @@ impl<'a> Page<'a> {
 
     fn documentation(&self) -> Option<&'a DocumentationPane> {
         let leaving = match &self.screen.leaving {
-            Some(Pane::Documentation(pane)) => Some(pane),
+            Some(Pane::Documentation(pane)) => Some(&**pane),
             _ => None,
         };
         self.screen.documentation.as_ref().or(leaving)
@@ -905,14 +905,18 @@ impl Page<'_> {
             if mode.is_active { (grays.bar, grays.text) } else { (grays.line, grays.quiet) };
         brush.fill(0.0, y, brush.bounds.width, BAR, bar);
         brush.fill(0.0, y + BAR - 1.0, brush.bounds.width, 1.0, grays.divider);
+        let server = mode.server.as_ref();
+        let server_color =
+            if server.is_some_and(|mark| mark.is_off) { grays.warning } else { text };
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
             (FONT, mode.details(), text),
             (FONT, mode.errors().unwrap_or_default(), grays.error),
+            (FONT, server.map_or_default(|mark| mark.text.clone()), server_color),
         ];
         let mut x = EDGE;
-        for (font, part, color) in parts {
+        for (font, part, color) in parts.into_iter().filter(|(_, part, _)| !part.is_empty()) {
             brush.write_in(font, &part, x, y + INSET, color);
             x += float(cells(&part) + 2) * brush.advance;
         }
@@ -1081,7 +1085,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run};
+    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1221,8 +1225,19 @@ pub mod tests {
             branch: Some("main".into()),
             language: "Rust".into(),
             errors: 1,
+            server: None,
             is_active: true,
         }
+    }
+
+    /// Two panes, one with a server that is loading and one with a server that is off.
+    fn with_servers() -> Screen {
+        let mark = |text: &str, is_off| Some(ServerMark { text: text.into(), is_off });
+        let mut screen = with_documentation();
+        screen.mode.server = mark("[rust-analyzer: not trusted]", true);
+        let pane = screen.documentation.as_mut().unwrap();
+        pane.mode = ModeLine { server: mark("[rust-analyzer: loading]", false), ..mode() };
+        screen
     }
 
     /// A prompt whose input matches nothing.
@@ -1597,6 +1612,7 @@ pub mod tests {
             ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
+            ("servers", with_servers(), 760.0, 240.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }

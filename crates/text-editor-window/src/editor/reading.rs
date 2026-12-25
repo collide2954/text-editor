@@ -124,7 +124,9 @@ impl Editor {
         }
         let is_output = self.cover == Some(Cover::Output);
         let pane = self.covering().map(|covering| covering.pane(true));
-        self.leaving = pane.filter(|_| self.terminal.is_none()).map(Pane::Documentation);
+        self.leaving = pane
+            .filter(|_| self.terminal.is_none())
+            .map(|pane| Pane::Documentation(Box::new(pane)));
         self.cover = None;
         self.in_pane &= is_output && self.terminal.is_some();
         if is_output {

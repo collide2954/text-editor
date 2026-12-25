@@ -1,5 +1,9 @@
 use std::fmt;
 
+use text_editor_protocol::{ServerState, Service};
+
+use crate::path;
+
 /// The mode line below a pane, which shows the state of its buffer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModeLine {
@@ -13,8 +17,38 @@ pub struct ModeLine {
     pub branch: Option<String>,
     pub language: String,
     pub errors: usize,
+    pub server: Option<ServerMark>,
     /// Whether the pane has the keyboard focus.
     pub is_active: bool,
+}
+
+/// The language server in the mode line, such as `[rust-analyzer: loading]`. A server that is ready
+/// is shown without a state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerMark {
+    pub text: String,
+    pub is_off: bool,
+}
+
+impl ServerMark {
+    /// Creates the mark for the server of a file. `state` is `None` if the service is not a server,
+    /// or if the host has ended.
+    pub fn new(program: &str, service: Service, state: Option<ServerState>) -> Self {
+        let (word, is_off) = match (service, state) {
+            (Service::NotAllowed, _) => ("not allowed", true),
+            (Service::NotTrusted, _) => ("not trusted", true),
+            (Service::Off, _) | (Service::Server(_), None | Some(ServerState::Ended)) => {
+                ("not running", true)
+            }
+            (Service::Server(_), Some(ServerState::Starting)) => ("starting", false),
+            (Service::Server(_), Some(ServerState::Loading)) => ("loading", false),
+            (Service::Server(_), Some(ServerState::Ready)) => ("", false),
+        };
+        let program = path::name(program);
+        let text =
+            if word.is_empty() { format!("[{program}]") } else { format!("[{program}: {word}]") };
+        Self { text, is_off }
+    }
 }
 
 impl ModeLine {
@@ -40,7 +74,8 @@ impl ModeLine {
 impl fmt::Display for ModeLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}  {}  {}", self.signs, self.name, self.details())?;
-        self.errors().map_or(Ok(()), |errors| write!(f, "  {errors}"))
+        self.errors().map_or(Ok(()), |errors| write!(f, "  {errors}"))?;
+        self.server.as_ref().map_or(Ok(()), |server| write!(f, "  {}", server.text))
     }
 }
 

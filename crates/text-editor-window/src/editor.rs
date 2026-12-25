@@ -24,7 +24,8 @@ mod work;
 use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, Step, TerminalId,
+    Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId, ServerState,
+    Service, Step, TerminalId,
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
@@ -34,6 +35,7 @@ use crate::documentation::DocumentationPane;
 use crate::file::{File, Kept};
 use crate::key::{Key, Name};
 use crate::link::Link;
+use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
 use crate::question::Question;
@@ -246,6 +248,8 @@ pub struct Editor {
     after_yes: Option<(Question, Blocked)>,
     /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
+    /// The last known states of the language servers.
+    servers: HashMap<ServerId, ServerState>,
     /// The IDs of the plugins that are being downloaded.
     downloading: Vec<String>,
     /// Path of the file or the folder that was opened during a prompt. It is shown after the prompt
@@ -312,6 +316,7 @@ impl Default for Editor {
             refused: Vec::new(),
             after_yes: None,
             plugins: None,
+            servers: HashMap::new(),
             downloading: Vec::new(),
             late: None,
             last_search: None,
@@ -482,7 +487,7 @@ impl Editor {
             below: rows(lines.end..lines.end + around),
             rows: rows(lines),
             is_listing: file.listing.is_some(),
-            mode: file.mode(!is_active),
+            mode: ModeLine { server: self.server_mark(), ..file.mode(!is_active) },
             bottom_cursor: self
                 .prompt
                 .as_ref()
@@ -841,6 +846,18 @@ impl Editor {
         effects
     }
 
+    /// Returns the language server of the current file for the mode line.
+    fn server_mark(&self) -> Option<ServerMark> {
+        let (program, service) = self.file().service.as_ref()?;
+        let state = match service {
+            Service::Server(id) if self.ended.is_none() => {
+                Some(self.servers.get(id).copied().unwrap_or(ServerState::Starting))
+            }
+            _ => None,
+        };
+        Some(ServerMark::new(program, *service, state))
+    }
+
     /// Handles an event, which the host sends without a request.
     pub fn hear(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = Vec::new();
@@ -874,9 +891,17 @@ impl Editor {
             }
             Event::Language { file, language } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].language = language;
+                    let file = &mut self.files[index];
+                    file.service.take_if(|_| language.is_none());
+                    file.language = language;
                 }
             }
+            Event::Service { file, program, service } => {
+                if let Some(index) = self.index(file) {
+                    self.files[index].service = Some((program, service));
+                }
+            }
+            Event::ServerState { server, state } => drop(self.servers.insert(server, state)),
             Event::Asks { plugin, name, program } => {
                 self.raise(Question::Run { plugin, name, program });
             }

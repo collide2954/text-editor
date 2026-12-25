@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -17,6 +17,10 @@ pub struct FileId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TerminalId(pub u32);
+
+/// A run of a language server. A restarted server has a new ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ServerId(pub u32);
 
 /// A folder with files that can contain code. The host starts a program that can run this code only
 /// after the user has trusted the folder.
@@ -328,6 +332,18 @@ pub enum Event {
         file: FileId,
         language: Option<Language>,
     },
+    /// The program of the language server for a file, and the server or the reason why it is off.
+    /// The host sends this only if the plugin of the file has a language server.
+    Service {
+        file: FileId,
+        program: String,
+        service: Service,
+    },
+    /// The state of a language server after each change. A new server is starting.
+    ServerState {
+        server: ServerId,
+        state: ServerState,
+    },
     /// The language server of a plugin cannot start until the user allows its program.
     Asks {
         plugin: String,
@@ -349,6 +365,29 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+/// The language server for a file, or the reason why it is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Service {
+    Server(ServerId),
+    /// The user has not allowed the program.
+    NotAllowed,
+    /// The user does not trust the project.
+    NotTrusted,
+    /// The server ended too often and stays off.
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServerState {
+    /// The server has not responded to `initialize` yet.
+    Starting,
+    /// The server is reading the project, so its results are incomplete.
+    Loading,
+    Ready,
+    /// The program is missing, or ended unexpectedly.
+    Ended,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

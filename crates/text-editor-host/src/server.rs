@@ -18,7 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
+use text_editor_plugin::ServerProgram;
+use text_editor_protocol::{
+    Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState, Spot,
+};
 use text_editor_text::{Change, Edit, Side, Text};
 
 use crate::files::{self, system};
@@ -96,6 +99,7 @@ impl Question {
 
 /// A running language server. Dropping this value stops it.
 pub struct Server {
+    pub id: ServerId,
     jobs: Sender<Job>,
     outlet: Outlet,
     /// Receives the path of each file that a response refers to, unless it is open in this server.
@@ -106,7 +110,7 @@ pub struct Server {
 
 impl Server {
     /// Starts the program in the project folder, on a separate thread.
-    pub fn start(program: String, language: String, root: PathBuf, tell: Tell) -> Self {
+    pub fn start(id: ServerId, server: ServerProgram, root: PathBuf, tell: Tell) -> Self {
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
         let tell = move |event| own.tell(event);
@@ -116,13 +120,15 @@ impl Server {
         let has_ended = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&has_ended);
         thread::spawn(move || {
-            let result = run(&program, language, &root, heard, waiting, found, &tell);
+            let ServerProgram { program, language, .. } = server;
+            let result = run(&program, (id, language), &root, heard, waiting, found, &tell);
             if let Err(End { was_ready, error }) = result {
                 ended.store(was_ready, Ordering::Release);
                 tell(Event::Notice(format!("{program} is not running: {error}")));
+                tell(Event::ServerState { server: id, state: ServerState::Ended });
             }
         });
-        Self { jobs, outlet, finds, found: BTreeSet::new(), has_ended }
+        Self { id, jobs, outlet, finds, found: BTreeSet::new(), has_ended }
     }
 
     /// Whether the server ended unexpectedly after it was ready. A program that is missing or fails
@@ -174,7 +180,7 @@ impl From<io::Error> for End {
 
 fn run(
     program: &str,
-    language: String,
+    (id, language): (ServerId, String),
     root: &Path,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
@@ -192,9 +198,9 @@ fn run(
     };
     let complaint = last_complaint(errors);
     listen(output, heard);
-    let mut client = Client::new(feed(input), language, found, tell);
+    let mut client = Client::new(feed(input), id, language, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
-    let was_ready = client.is_ready;
+    let was_ready = client.state != ServerState::Starting;
     drop(client);
     let _ = child.kill();
     child.wait()?;
@@ -326,17 +332,23 @@ struct Client<'a, Input, Tell> {
     lists: BTreeMap<FileId, Vec<List>>,
     /// The ID of the last request. `initialize` has the ID 0.
     last: u64,
-    /// The server has responded to `initialize`. It does not accept other messages before that.
-    is_ready: bool,
+    id: ServerId,
+    /// The server does not accept messages while it is starting. While it is loading the project,
+    /// its results are incomplete.
+    state: ServerState,
     has: Abilities,
-    /// The server is still loading the project, so its results are incomplete.
-    is_busy: bool,
     /// The last problem in the server status, or an empty string.
     trouble: String,
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
-    const fn new(input: Input, language: String, found: Sender<PathBuf>, tell: &'a Tell) -> Self {
+    const fn new(
+        input: Input,
+        id: ServerId,
+        language: String,
+        found: Sender<PathBuf>,
+        tell: &'a Tell,
+    ) -> Self {
         Self {
             input,
             language,
@@ -348,9 +360,9 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             waiting: BTreeMap::new(),
             lists: BTreeMap::new(),
             last: 0,
-            is_ready: false,
+            id,
+            state: ServerState::Starting,
             has: Abilities { more: false, imports: false },
-            is_busy: false,
             trouble: String::new(),
         }
     }
@@ -422,7 +434,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Err(RecvTimeoutError::Disconnected) | Ok(Job::Stop) => return Ok(()),
                 Ok(Job::Heard(message)) => self.hear(&message.map_err(io::Error::other)?)?,
                 // Dropping the request answers it with `Problem::NoServer`.
-                Ok(Job::Ask(..)) if !self.is_ready => {}
+                Ok(Job::Ask(..)) if self.state == ServerState::Starting => {}
                 Ok(job) => held.push_back(job),
             }
         }
@@ -430,7 +442,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn takes_jobs(&self) -> bool {
         let mut questions = self.waiting.values().map(|waiting| &waiting.question);
-        self.is_ready && !questions.any(|question| matches!(question, Question::Import { .. }))
+        self.state != ServerState::Starting
+            && !questions.any(|question| matches!(question, Question::Import { .. }))
     }
 
     fn pass(&mut self, job: Job) -> io::Result<()> {
@@ -518,7 +531,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Describe(position) => ("hover", at(position)),
             // While the project loads, a rename can miss files. The user cannot see that, and an
             // incomplete rename breaks the program.
-            Question::Rename(..) if self.is_busy => return Ok(()),
+            Question::Rename(..) if self.state == ServerState::Loading => return Ok(()),
             Question::Rename(position, name) => {
                 let mut parameters = at(position);
                 parameters["newName"] = name.as_str().into();
@@ -615,7 +628,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn take_answer(&mut self, message: &Value) -> io::Result<()> {
         let id = message["id"].as_u64();
-        if id == Some(0) && !self.is_ready {
+        if id == Some(0) && self.state == ServerState::Starting {
             let capabilities = &message["result"]["capabilities"];
             if capabilities["positionEncoding"] == "utf-32" {
                 self.unit = Unit::Character;
@@ -624,7 +637,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 more: capabilities["completionProvider"]["resolveProvider"] == true,
                 imports: imports::has(capabilities),
             };
-            self.is_ready = true;
+            self.change_state(ServerState::Ready);
             return self.notify("initialized", json!({}));
         }
         let waiting = id.and_then(|id| Some((id, self.waiting.remove(&id)?)));
@@ -640,7 +653,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         // The text is unchanged, because an edit cancels the request. So the server has loaded more
         // of the project in the meantime, and the same request can succeed now.
         if is_dropped(&message["error"])
-            && !self.is_busy
+            && self.state != ServerState::Loading
             && !matches!(waiting.question, Question::Import { .. })
         {
             return self.ask(waiting.file, waiting.question, waiting.later);
@@ -658,8 +671,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Value::Null => self.read(id, &waiting, &message["result"]),
             error => Err(problem(error)),
         };
-        let result =
-            if self.is_busy && has_nothing(&result) { Err(Problem::NoServer) } else { result };
+        let result = if self.state == ServerState::Loading && has_nothing(&result) {
+            Err(Problem::NoServer)
+        } else {
+            result
+        };
         waiting.later.answer(result);
         Ok(())
     }
@@ -787,8 +803,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             (Some("textDocument/publishDiagnostics"), _) => self.faults(parameters),
             (Some("experimental/serverStatus"), _) => {
                 self.note_trouble(parameters);
-                self.is_busy = parameters["quiescent"] == false;
-                if self.is_busy {
+                let is_loading = parameters["quiescent"] == false;
+                self.change_state(if is_loading {
+                    ServerState::Loading
+                } else {
+                    ServerState::Ready
+                });
+                if is_loading {
                     let is_rename =
                         |waiting: &Waiting| matches!(waiting.question, Question::Rename(..));
                     return self.drop_questions(&Problem::NoServer, is_rename);
@@ -812,6 +833,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn change_state(&mut self, state: ServerState) {
+        if self.state != state {
+            self.state = state;
+            (self.tell)(Event::ServerState { server: self.id, state });
+        }
     }
 
     /// Sends a notice for each new problem in the server status, because the results of the server
@@ -938,9 +966,16 @@ mod tests {
     use super::*;
 
     const ID: FileId = FileId(3);
+    const SERVER: ServerId = ServerId(5);
 
-    /// Gives jobs to a client, and returns what it wrote and told.
+    /// Gives jobs to a client, and returns what it wrote and told, without the states.
     fn talk(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
+        let (messages, mut events) = talk_with_states(jobs);
+        events.retain(|event| !matches!(event, Event::ServerState { .. }));
+        (messages, events)
+    }
+
+    fn talk_with_states(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
         let (sender, waiting) = channel();
         for job in jobs {
             sender.send(job).unwrap();
@@ -949,7 +984,7 @@ mod tests {
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
         let mut written = Vec::new();
-        let mut client = Client::new(&mut written, "rust".into(), channel().0, &tell);
+        let mut client = Client::new(&mut written, SERVER, "rust".into(), channel().0, &tell);
         client.greet(Path::new("/work")).unwrap();
         client.work(waiting).unwrap();
         drop(client);
@@ -961,6 +996,11 @@ mod tests {
 
     fn open(text: &str) -> Job {
         Job::Open(ID, "/work/a b.rs".into(), Text::from(text), 0)
+    }
+
+    fn server(program: &str) -> ServerProgram {
+        let language = "rust".into();
+        ServerProgram { program: program.into(), language, roots: Vec::new() }
     }
 
     fn ready() -> Job {
@@ -1053,10 +1093,10 @@ mod tests {
         }
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
-        let mut client = Client::new(Vec::new(), "rust".into(), channel().0, &tell);
+        let mut client = Client::new(Vec::new(), SERVER, "rust".into(), channel().0, &tell);
         assert!(client.work(jobs).is_err());
         let expected = Event::Faults { file: ID, edits: 1, faults: Vec::new() };
-        assert_eq!(told.try_iter().collect::<Vec<_>>(), [expected]);
+        assert_eq!(told.try_iter().last(), Some(expected));
     }
 
     #[test]
@@ -1504,7 +1544,7 @@ mod tests {
         let (sender, replies) = channel();
         let program = program.to_str().unwrap().to_owned();
         let tell: Tell = Arc::new(|_| {});
-        let server = Server::start(program, "rust".into(), folder.path().into(), tell);
+        let server = Server::start(SERVER, server(&program), folder.path().into(), tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1553,6 +1593,17 @@ mod tests {
     fn status(quiescent: bool) -> Job {
         let parameters = json!({ "health": "ok", "quiescent": quiescent });
         Job::Heard(Ok(json!({ "method": "experimental/serverStatus", "params": parameters })))
+    }
+
+    #[test]
+    fn each_new_state_of_the_server_is_told() {
+        let repeated = [status(false), status(false), status(true), status(true), status(false)];
+        let jobs = [open("a"), ready()].into_iter().chain(repeated);
+        let (_, events) = talk_with_states(jobs.collect());
+        let states =
+            [ServerState::Ready, ServerState::Loading, ServerState::Ready, ServerState::Loading];
+        assert_eq!(events, states.map(|state| Event::ServerState { server: SERVER, state }));
+        assert_eq!(talk_with_states(vec![open("a")]).1, []);
     }
 
     #[test]
@@ -1614,10 +1665,12 @@ mod tests {
     #[test]
     fn a_server_that_is_missing_is_reported() {
         let (events, told) = channel();
-        let missing = "text-editor-server-that-is-not-there".to_owned();
+        let missing = server("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let _server = Server::start(missing, "rust".into(), std::env::temp_dir(), tell);
+        let _server = Server::start(SERVER, missing, std::env::temp_dir(), tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("is not running"), "{notice}");
+        let ended = Event::ServerState { server: SERVER, state: ServerState::Ended };
+        assert_eq!(told.recv(), Ok(ended));
     }
 }

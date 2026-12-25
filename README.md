@@ -174,12 +174,21 @@ read-only and does not start a language server.
 The mode line below each pane is the one of Emacs:
 
 ```text
-U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error
+U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error  [rust-analyzer]
 ```
 
 The first field is `U`, or `U(DOS)` for Windows line endings. `**` marks unsaved changes, `--` a file
 without them, and `%%` a read-only file. After that come the file name, the scroll position, the line and
-the column (both count from 1), the branch, the language, and the number of errors.
+the column (both count from 1), the branch, the language, the number of errors, and the language server.
+
+| Language server | State |
+|:--|:--|
+| `[rust-analyzer]` | Ready |
+| `[rust-analyzer: starting]` | Started, but not ready for requests |
+| `[rust-analyzer: loading]` | Reading the project, so its results are incomplete |
+| `[rust-analyzer: not running]` | Missing, or ended unexpectedly |
+| `[rust-analyzer: not allowed]` | Off until you allow the program |
+| `[rust-analyzer: not trusted]` | Off until you trust the project, for example with `trust-folder` |
 
 On the left, `!` marks a line with an error or a warning. The minibuffer shows the one at the cursor, and
 the number of the others on the line. `‹` and `›` mark a line that continues past the left or the right

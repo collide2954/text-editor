@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use text_editor_plugin::{ServerProgram, sha256};
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Language, PluginVersion, Problem, Project,
+    Answer, Call, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
 use text_editor_text::{Change, Text};
 
@@ -72,6 +72,8 @@ pub struct Plugins {
     trusted: Trusted,
     painters: BTreeMap<String, Painter>,
     servers: BTreeMap<Key, Server>,
+    /// The ID of the last server.
+    last: ServerId,
     restarts: BTreeMap<Key, Restarts>,
     /// All open files, because a plugin for them can be installed later.
     files: BTreeMap<FileId, File>,
@@ -88,6 +90,7 @@ impl Plugins {
             trusted: Trusted::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
+            last: ServerId(0),
             restarts: BTreeMap::new(),
             files: BTreeMap::new(),
         }
@@ -337,7 +340,9 @@ impl Plugins {
         }
         self.tell_language(id);
         self.color(id);
-        if !self.ask_first(id) {
+        if self.ask_first(id) {
+            self.tell_service(id);
+        } else {
             self.serve(id);
         }
     }
@@ -351,6 +356,22 @@ impl Plugins {
             indent: plugin.indent.clone(),
         });
         (self.tell)(Event::Language { file: id, language });
+    }
+
+    /// Reports the language server of a file to the window, or the reason why it is off.
+    fn tell_service(&self, id: FileId) {
+        let Some(key) = self.files.get(&id).and_then(|file| file.key.as_ref()) else { return };
+        let Some(ServerProgram { program, .. }) = &self.all[&key.0].server else { return };
+        let service = if let Some(server) = self.servers.get(key) {
+            Service::Server(server.id)
+        } else if !self.is_allowed(key) {
+            Service::NotAllowed
+        } else if self.obstacle(key).is_some() {
+            Service::NotTrusted
+        } else {
+            Service::Off
+        };
+        (self.tell)(Event::Service { file: id, program: program.clone(), service });
     }
 
     /// Asks the user whether the language server of a file may run, unless its program is already
@@ -451,7 +472,8 @@ impl Plugins {
         if !self.servers.contains_key(&key)
             && let Some(event) = self.obstacle(&key)
         {
-            return (self.tell)(event);
+            (self.tell)(event);
+            return self.tell_service(id);
         }
         let is_off = self.restarts.get(&key).is_some_and(|restarts| restarts.is_off);
         if !is_off && !self.servers.contains_key(&key) {
@@ -467,13 +489,15 @@ impl Plugins {
             });
         }
         self.end_unused(&key);
+        self.tell_service(id);
     }
 
     /// Starts a language server, which receives the open files of all other servers.
     fn start(&mut self, key: &Key) {
         let Some(server) = self.all[&key.0].server.clone() else { return };
         let tell = Arc::clone(&self.tell);
-        let new = Server::start(server.program, server.language, key.1.clone(), tell);
+        self.last.0 += 1;
+        let new = Server::start(self.last, server, key.1.clone(), tell);
         let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| other != key);
         for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
             new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
@@ -505,6 +529,7 @@ impl Plugins {
         for (id, file) in own {
             let (path, text) = (file.path.clone(), file.text.clone());
             self.servers[&key].send(server::Job::Open(*id, path, text, file.edits));
+            self.tell_service(*id);
         }
     }
 
@@ -537,7 +562,7 @@ mod tests {
     use std::fs;
 
     #[cfg(unix)]
-    use text_editor_protocol::{FromHost, Spot};
+    use text_editor_protocol::{FromHost, ServerState, Spot};
 
     use super::*;
     use crate::plugin::tests::{hanging, rust};
@@ -904,6 +929,77 @@ done
         assert_eq!(questions(&told), []);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_window_knows_the_server_of_each_file() {
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut projects = Projects::without_trust(failing_server, move |event| {
+            let _ = sender.send(event);
+        });
+        let program = projects.folder.path().join("server").to_str().unwrap().to_owned();
+        let services = || -> Vec<_> {
+            let services = told.try_iter().filter_map(|event| match event {
+                Event::Service { file, program: own, service } => {
+                    assert_eq!(own, program);
+                    Some((file.0, service))
+                }
+                _ => None,
+            });
+            services.collect()
+        };
+        projects.open(0, "a/lib.rs");
+        assert_eq!(services(), [(0, Service::NotTrusted)]);
+        projects.trust("a", true).unwrap();
+        assert_eq!(services(), [(0, Service::Server(ServerId(1)))]);
+        projects.open(1, "b/lib.rs");
+        assert_eq!(services(), [(1, Service::NotTrusted)]);
+        projects.trust("", true).unwrap();
+        assert_eq!(services(), [(1, Service::Server(ServerId(2)))]);
+        let mut other = rust();
+        other.grammar = None;
+        other.server.as_mut().unwrap().program.clone_from(&program);
+        other.server.as_mut().unwrap().language = "other".into();
+        projects.plugins.replace("rust", Some(other));
+        let new = [(0, Service::Server(ServerId(3))), (1, Service::Server(ServerId(4)))];
+        assert_eq!(services(), new);
+        let mut other = rust();
+        other.grammar = None;
+        projects.plugins.replace("rust", Some(other));
+        assert!(told.try_iter().any(|event| {
+            matches!(event, Event::Service { program, service: Service::NotAllowed, .. }
+                if program == "rust-analyzer")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restarted_server_is_a_new_one_for_its_files() {
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut projects = Projects::with(failing_server, move |event| {
+            let _ = sender.send(event);
+        });
+        fs::write(projects.folder.path().join("a/b.rs"), "cd").unwrap();
+        let wait = |wanted: &Event| {
+            while told.recv_timeout(Duration::from_secs(60)).unwrap() != *wanted {}
+        };
+        let state = |id, state| Event::ServerState { server: ServerId(id), state };
+        projects.open(0, "a/lib.rs");
+        projects.open(1, "a/b.rs");
+        for id in 1..=4 {
+            wait(&state(id, ServerState::Ready));
+            projects.save(0);
+            wait(&state(id, ServerState::Ended));
+            projects.save(0);
+        }
+        // The server stays off, also for a file that is opened later.
+        projects.close(0);
+        projects.close(1);
+        projects.open(2, "b/lib.rs");
+        projects.open(3, "a/lib.rs");
+        let program = projects.folder.path().join("server").to_str().unwrap().to_owned();
+        wait(&Event::Service { file: FileId(3), program, service: Service::Off });
+    }
+
     /// Rust Analyzer loads the projects in the folders below a loose file, and runs their build
     /// scripts.
     #[cfg(unix)]
@@ -918,8 +1014,11 @@ done
         projects.trust("", false).unwrap();
         assert!(projects.plugins.servers.is_empty());
         projects.open(1, "loose.rs");
-        let last = told.try_iter().last().unwrap();
-        assert!(matches!(&last, Event::Notice(text) if text.contains("trust-folder")), "{last:?}");
+        let notices = told.try_iter().filter_map(|event| match event {
+            Event::Notice(text) => Some(text),
+            _ => None,
+        });
+        assert!(notices.last().unwrap().contains("trust-folder"));
         assert!(projects.plugins.servers.is_empty());
         projects.trust("", true).unwrap();
         assert_ne!(projects.find(0), Err(Problem::NoServer));

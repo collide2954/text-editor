@@ -85,7 +85,7 @@ impl Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pane {
     Terminal(TerminalPane),
-    Documentation(DocumentationPane),
+    Documentation(Box<DocumentationPane>),
 }
 
 /// The completion that `RET` accepts in a prompt, shown after the input.
