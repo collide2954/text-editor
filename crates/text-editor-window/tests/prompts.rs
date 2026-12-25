@@ -276,3 +276,42 @@ fn the_kept_choices_have_their_whole_descriptions() {
     session.editor.set_size(20, 80);
     assert_eq!(completions(&mut session).lines[0], above);
 }
+
+#[test]
+fn git_is_asked_whenever_the_keys_go_from_the_terminal_to_a_file() {
+    let looks = |session: &Session| {
+        session.calls.iter().filter(|request| request.call == Call::Look).count()
+    };
+    for way in ["click", "end", "C-x o", "C-x b b RET", "C-x C-f / b . r s RET", "C-h . q"] {
+        let mut session = session();
+        session.open(FileId(1), "/b.rs", "");
+        session.press("C-x b RET C-x t");
+        session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+        session.press("l s RET");
+        assert_eq!(looks(&session), 0, "{way}");
+        match way {
+            "click" => {
+                let effects = session.editor.click(0, 0, false);
+                session.take(effects);
+            }
+            "end" => {
+                let effects = session.editor.hear(Event::Ended { terminal: TERMINAL });
+                session.take(effects);
+            }
+            "C-h . q" => {
+                session.press("C-x o C-h .");
+                let title = "fn one()".into();
+                session.answer(Ok(Answer::Description { title, text: String::new() }));
+                session.press("C-x b * t e r RET");
+                session.calls.clear();
+                session.press("C-x b * h RET");
+                assert_eq!(looks(&session), 0);
+                session.press("q");
+            }
+            keys => session.press(keys),
+        }
+        assert_eq!(looks(&session), 1, "{way}");
+        session.press("x");
+        assert_eq!(looks(&session), 1, "{way}");
+    }
+}

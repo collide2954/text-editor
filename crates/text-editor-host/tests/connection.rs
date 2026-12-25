@@ -38,7 +38,9 @@ fn settle(editor: &mut Editor, connection: &Connection, news: &Receiver<News>, a
         let reply = loop {
             match news.recv_timeout(LONG).unwrap() {
                 News::Reply(reply) => break reply,
-                News::Event(event) => editor.hear(event),
+                News::Event(event) => {
+                    editor.hear(event);
+                }
                 News::Closed(reason) => panic!("{reason}"),
             }
         };
@@ -92,7 +94,7 @@ fn an_open_file_gets_the_colors_of_a_new_plugin() {
         if effects.is_empty() {
             match news.recv_timeout(LONG).unwrap() {
                 News::Reply(reply) => effects = editor.receive(reply),
-                News::Event(event) => editor.hear(event),
+                News::Event(event) => effects = editor.hear(event),
                 News::Closed(reason) => panic!("{reason}"),
             }
         }

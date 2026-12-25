@@ -197,7 +197,10 @@ impl Session {
                 let effects = self.editor.receive(reply);
                 self.perform(effects);
             }
-            Ok(Heard::Host(News::Event(event))) => self.editor.hear(event),
+            Ok(Heard::Host(News::Event(event))) => {
+                let effects = self.editor.hear(event);
+                self.perform(effects);
+            }
             Ok(Heard::Host(News::Closed(reason))) => panic!("{reason}"),
             Ok(Heard::Plugins(news)) => {
                 let effects = self.editor.hear_plugins(news);

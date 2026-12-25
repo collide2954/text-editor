@@ -47,6 +47,15 @@ pub enum Effect {
     Remember(Command),
 }
 
+/// Whether the host has to look at the files once the keys go to one, because the user can have
+/// worked with Git in the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Look {
+    #[default]
+    Done,
+    Due,
+}
+
 /// A text to read that covers the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cover {
@@ -154,6 +163,7 @@ pub struct Editor {
     cover: Option<Cover>,
     /// The keys go to the pane below the file.
     in_pane: bool,
+    look: Look,
     /// The last pane, until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
@@ -200,6 +210,7 @@ impl Default for Editor {
             completions: None,
             cover: None,
             in_pane: false,
+            look: Look::Done,
             leaving: None,
             tracker: Tracker::default(),
             size: (24, 80),
@@ -345,7 +356,7 @@ impl Editor {
     }
 
     /// Puts the cursor at a row and a cell of the screen.
-    pub fn click(&mut self, row: usize, cell: usize, extend: bool) {
+    pub fn click(&mut self, row: usize, cell: usize, extend: bool) -> Vec<Effect> {
         let file = self.file();
         let head = file.view.position(file.document.text(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
@@ -356,6 +367,22 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
+        self.look_after_terminal()
+    }
+
+    /// Looks again when the keys have gone from the terminal to a file, whatever the way.
+    fn look_after_terminal(&mut self) -> Vec<Effect> {
+        self.note_terminal();
+        if self.in_pane || std::mem::take(&mut self.look) == Look::Done {
+            return Vec::new();
+        }
+        self.look()
+    }
+
+    const fn note_terminal(&mut self) {
+        if self.in_pane && self.cover.is_none() {
+            self.look = Look::Due;
+        }
     }
 
     /// Asks for what another program can have done, when the user comes back to the window.
@@ -372,6 +399,7 @@ impl Editor {
         }
         self.close_list();
         self.in_pane = self.has_pane();
+        self.note_terminal();
     }
 
     const fn has_pane(&self) -> bool {
@@ -379,8 +407,9 @@ impl Editor {
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
-        let effects = self.press_one(key);
+        let mut effects = self.press_one(key);
         self.leave_places();
+        effects.extend(self.look_after_terminal());
         effects
     }
 
@@ -466,6 +495,12 @@ impl Editor {
     }
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
+        let mut effects = self.receive_one(reply);
+        effects.extend(self.look_after_terminal());
+        effects
+    }
+
+    fn receive_one(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
             (Some(Waiting::Entries { revision }), result) => {
                 return self.receive_entries(reply.id, revision, result);
@@ -532,7 +567,7 @@ impl Editor {
     }
 
     /// Takes what the host tells by itself.
-    pub fn hear(&mut self, event: Event) {
+    pub fn hear(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Colors { file, edits, first, removed, lines } => {
                 if let Some(index) = self.index(file) {
@@ -582,6 +617,7 @@ impl Editor {
             }
             Event::Notice(notice) => self.message = notice,
         }
+        self.look_after_terminal()
     }
 
     fn close_terminal(&mut self) {
@@ -775,14 +811,7 @@ impl Editor {
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::OpenTerminal => return self.open_terminal(),
-            Command::OtherPane => {
-                let was_in_terminal = self.in_pane && !self.in_documentation();
-                self.in_pane = !self.in_pane && self.has_pane();
-                // The user can have worked with Git there.
-                if was_in_terminal {
-                    return self.look();
-                }
-            }
+            Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {
                 Some(unsaved) => {
                     self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);

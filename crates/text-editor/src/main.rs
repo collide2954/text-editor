@@ -196,7 +196,7 @@ impl App {
         match message {
             Message::Input(Input::Key(key)) => effects = self.editor.press(key),
             Message::Input(Input::Click { row, cell, extend }) => {
-                self.editor.click(row, cell, extend);
+                effects = self.editor.click(row, cell, extend);
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
             Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
@@ -206,7 +206,7 @@ impl App {
                 effects = self.editor.set_size(rows, width);
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
-            Message::News(News::Event(event)) => self.editor.hear(event),
+            Message::News(News::Event(event)) => effects = self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
