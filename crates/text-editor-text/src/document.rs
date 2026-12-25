@@ -17,6 +17,16 @@ pub enum Motion {
     End,
 }
 
+/// The changes that a document refuses as a whole. Undo and a load always work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lock {
+    #[default]
+    Open,
+    /// Each change that adds or removes a line break.
+    Lines,
+    All,
+}
+
 /// A text with its selections and its history.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -24,6 +34,7 @@ pub struct Document {
     selections: Selections,
     history: History,
     columns: Vec<usize>,
+    lock: Lock,
 }
 
 impl Document {
@@ -45,6 +56,10 @@ impl Document {
         self.history.end_step();
     }
 
+    pub const fn set_lock(&mut self, lock: Lock) {
+        self.lock = lock;
+    }
+
     pub fn insert(&mut self, text: &str) -> Change {
         self.columns.clear();
         self.replace(|_, selection| Edit::new(selection.range(), text))
@@ -62,6 +77,17 @@ impl Document {
         let change = self.apply_with(change.clone(), selections);
         self.history.end_step();
         change
+    }
+
+    /// Puts a new text in place of the old one and forgets the history. The change leads from the old
+    /// text to the new one, so that the selections stay on their text. But a cursor stays before text
+    /// that is inserted exactly at it.
+    pub fn load(&mut self, text: Text, change: &Change) {
+        self.selections =
+            self.selections.map(|selection| selection.after(change)).within(text.len());
+        self.text = text;
+        self.columns.clear();
+        self.history = History::default();
     }
 
     /// The number of the last step of the history.
@@ -91,30 +117,20 @@ impl Document {
     }
 
     pub fn copy(&self) -> String {
-        self.cut_edits().iter().map(|edit| self.text.slice(edit.range.clone())).collect()
+        self.covered(&self.cut_edits())
     }
 
     pub fn cut(&mut self) -> (String, Change) {
-        self.end_step();
-        let text = self.copy();
-        let edits = self.cut_edits();
-        let change = self.apply(edits);
-        self.end_step();
-        (text, change)
+        self.take(self.cut_edits())
     }
 
     pub fn kill_line(&mut self) -> (String, Change) {
-        self.end_step();
         let edits = self.selections.iter().map(|selection| {
             let end = self.text.line_end(self.text.place(selection.head).line);
             let end = if end == selection.head { (end + 1).min(self.text.len()) } else { end };
             Edit::new(selection.head..end, "")
         });
-        let edits = without_overlap(edits.collect());
-        let text = edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect();
-        let change = self.apply(edits);
-        self.end_step();
-        (text, change)
+        self.take(without_overlap(edits.collect()))
     }
 
     pub fn end_step(&mut self) {
@@ -182,6 +198,19 @@ impl Document {
         })
     }
 
+    /// Removes parts of the text and returns them, or no text if the change is refused.
+    fn take(&mut self, edits: Vec<Edit>) -> (String, Change) {
+        self.end_step();
+        let text = self.covered(&edits);
+        let change = self.apply(edits);
+        self.end_step();
+        (if change.is_empty() { String::new() } else { text }, change)
+    }
+
+    fn covered(&self, edits: &[Edit]) -> String {
+        edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect()
+    }
+
     fn replace(&mut self, edit: impl Fn(&Text, Selection) -> Edit) -> Change {
         let edits = self.selections.iter().map(|selection| edit(&self.text, selection)).collect();
         self.apply(without_overlap(edits))
@@ -194,13 +223,24 @@ impl Document {
     }
 
     fn apply_with(&mut self, change: Change, after: Selections) -> Change {
-        if change.is_empty() {
+        if change.is_empty() || self.refuses(&change) {
             return Change::default();
         }
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
         let before = std::mem::replace(&mut self.selections, after);
         self.history.record(change.clone(), inverse, before, self.selections.clone());
         change
+    }
+
+    fn refuses(&self, change: &Change) -> bool {
+        let line = |position| self.text.place(position).line;
+        match self.lock {
+            Lock::Open => false,
+            Lock::Lines => change.edits().iter().any(|edit| {
+                edit.text.contains('\n') || line(edit.range.start) != line(edit.range.end)
+            }),
+            Lock::All => true,
+        }
     }
 
     fn cut_edits(&self) -> Vec<Edit> {
