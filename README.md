@@ -78,6 +78,7 @@ editing, these are the main ones:
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
+| `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition, or go back |
@@ -88,6 +89,15 @@ editing, these are the main ones:
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
 | `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+The pane below the file shows the terminal, `*help*`, `*Completions*` or a preview. The last three are
+read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in a file, and `q` closes
+them.
+
+`C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
+mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
+but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
+the file.
 
 ## Folders
 
