@@ -16,6 +16,8 @@ use crate::screen::{Pane, View};
 pub enum Cover {
     Help,
     Completions,
+    /// The description of the question about a project. It opens without the keyboard focus.
+    Trust,
     Preview,
     /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.
     Output,
@@ -27,6 +29,8 @@ pub struct Covers {
     pub help: Option<Documentation>,
     /// The `*Completions*` buffer, from the last prompt that opened it.
     pub completions: Option<Documentation>,
+    /// The `*trust*` buffer, until the question is answered.
+    pub trust: Option<Documentation>,
     pub preview: Option<Preview>,
     pub output: Output,
 }
@@ -36,6 +40,7 @@ impl Covers {
         match cover {
             Cover::Help => self.help.as_ref(),
             Cover::Completions => self.completions.as_ref(),
+            Cover::Trust => self.trust.as_ref(),
             Cover::Preview => self.preview.as_ref().map(|preview| &preview.text),
             Cover::Output => self.output.text.as_ref(),
         }
@@ -45,6 +50,7 @@ impl Covers {
         match cover {
             Cover::Help => self.help.as_mut(),
             Cover::Completions => self.completions.as_mut(),
+            Cover::Trust => self.trust.as_mut(),
             Cover::Preview => self.preview.as_mut().map(|preview| &mut preview.text),
             Cover::Output => self.output.text.as_mut(),
         }
@@ -134,7 +140,7 @@ impl Editor {
         match cover {
             Some(Cover::Help) => self.covers.help = None,
             Some(Cover::Completions) => self.covers.completions = None,
-            Some(Cover::Preview | Cover::Output) | None => {}
+            Some(Cover::Trust | Cover::Preview | Cover::Output) | None => {}
         }
     }
 

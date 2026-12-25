@@ -17,9 +17,19 @@ pub enum Question {
     Update { release: Release, name: String, old: String },
 }
 
+/// Returns the path of a folder without line breaks and characters for the text direction, which
+/// could make another path of it on the screen.
+pub fn shown(folder: &str) -> String {
+    let moves = |character: char| {
+        character.is_control()
+            || matches!(character, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    folder.replace(moves, "\u{fffd}")
+}
+
 /// Returns the last part of the path of a project, or the whole path of a root folder.
-fn name(Project { folder, .. }: &Project) -> &str {
-    Some(path::name(folder)).filter(|name| !name.is_empty()).unwrap_or(folder)
+fn name(Project { folder, .. }: &Project) -> String {
+    shown(Some(path::name(folder)).filter(|name| !name.is_empty()).unwrap_or(folder))
 }
 
 impl Question {
@@ -59,7 +69,7 @@ impl Question {
                 format!("The {name} plugin is not allowed to run {program}")
             }
             Self::Trust { project, .. } => {
-                format!("The folder {} is not trusted", name(project))
+                format!("The folder {} is not trusted. Run trust-folder to trust it", name(project))
             }
             Self::Install { name, .. } => {
                 format!("The {name} plugin is not installed. Run install-plugin to install it")

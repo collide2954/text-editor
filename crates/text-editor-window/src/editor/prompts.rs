@@ -63,6 +63,7 @@ pub enum Purpose {
         paths: Vec<String>,
     },
     MakeFolder,
+    TrustFolder,
     /// A line in a file, or in a document without an ID, such as a listing or the one in the pane.
     Line {
         file: Option<FileId>,
@@ -582,6 +583,7 @@ impl Editor {
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),
+            (Purpose::TrustFolder, None) => self.trust_typed(&input),
             (Purpose::Line { file }, None) => {
                 self.go_to_line(file, &input);
                 Vec::new()

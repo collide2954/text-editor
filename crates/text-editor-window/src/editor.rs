@@ -18,6 +18,7 @@ mod save;
 mod save_as;
 mod search;
 mod testing;
+mod trust;
 mod work;
 
 use std::collections::{HashMap, VecDeque};
@@ -185,6 +186,11 @@ enum Waiting {
     Link(Place),
     /// The response lists the plugin packages that are missing on the host.
     Plugins,
+    Trust {
+        has_subfolders: bool,
+        /// The user has typed the folder, and did not answer a question about it.
+        is_typed: bool,
+    },
     /// The response is ignored, unless it is an error.
     Nothing,
     /// The call has timed out, and any response is ignored.
@@ -547,6 +553,7 @@ impl Editor {
     /// the keyboard focus has moved from the terminal to a file for any reason, and updates the
     /// preview to the file at the cursor.
     fn look_after_panes(&mut self) -> Vec<Effect> {
+        self.follow_trust();
         self.show_waiting();
         self.note_terminal();
         let mut effects = Vec::new();
@@ -774,6 +781,9 @@ impl Editor {
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { file, name }), result) => {
                 self.receive_stage(file, name, result);
+            }
+            (Some(Waiting::Trust { has_subfolders, is_typed }), Ok(Answer::Path(folder))) => {
+                return self.receive_trust(folder, has_subfolders, is_typed);
             }
             (Some(Waiting::Commit { file, message }), result) => {
                 self.receive_commit(file, message, result);
@@ -1093,6 +1103,7 @@ impl Editor {
             Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
+            Command::TrustFolder => return self.ask_for_trusted_folder(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::ReadTerminal => return self.read_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),

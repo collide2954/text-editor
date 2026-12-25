@@ -77,7 +77,7 @@ editing, these are the main ones:
 | `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
 | `C-k` | Cut to the end of the line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
-| `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
+| `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
 | `C-x C-w` | Save under another name, and continue in the new file. In `*scratch*`, `C-x C-s` does the same |
@@ -101,9 +101,9 @@ A prompt in the minibuffer has the same keys for movement and editing as a file,
 `M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
 or a path from `~`, replaces the folder.
 
-The pane below the file shows the terminal, `*help*`, `*Completions*` or a preview. The last three are
-read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in a file, and `q` closes
-them.
+The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*` or a preview. All of them
+except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in
+a file, and `q` closes them.
 
 `C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
 mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
@@ -165,8 +165,9 @@ Deleted files go to the recycle bin of the system, and one `C-/` restores all of
 a recycle bin, the editor deletes nothing and shows a message. A move to another disk copies the file and
 moves the original to the recycle bin.
 
-The letters after a file name are the status codes of `git status`. Ignored files are gray. The preview
-of `C-o` does not open the file, so it is read-only and does not start a language server.
+The letters after a file name are the status codes of `git status`. Ignored files are gray. The code of a
+submodule does not show changes in its files. The preview of `C-o` does not open the file, so it is
+read-only and does not start a language server.
 
 ## Window
 
@@ -256,6 +257,26 @@ arguments that run every test in the folder of the file.
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file
 extension of a plugin.
+
+## Trust
+
+A project can contain code that runs without a command from you. A language server can run the build
+scripts and macros of a project, and Git can run its hooks and filters. The editor asks once for each
+project, before the first language server, test, staged file or commit. Until you answer yes, you can read
+and edit the files, which have colors. A listing of a folder and the bars for the differences never run
+code from a project.
+
+The minibuffer shows the name of the project, and the pane `*trust*` its full path. If you refuse, that
+lasts until you close the editor, or until you run a test, stage a file or commit.
+
+A project starts at the nearest folder with a `.git`. Without one, it is the folder with the build file,
+such as `Cargo.toml`, and a yes includes the subfolders. For a file without a project, a yes applies only
+to its folder. The same is true for a repository in your home folder, because a yes would otherwise
+include every download.
+
+`M-x trust-folder` trusts a folder with all of its subfolders, such as the one with all of your projects.
+The host stores the folders in `~/.local/share/text-editor/trusted`. To remove the trust in a folder,
+delete its line and restart the editor.
 
 ## Use
 

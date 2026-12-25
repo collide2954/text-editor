@@ -234,7 +234,7 @@ fn run(path: &Path, action: Action, trusted: &Trusted) -> Result<Answer, Problem
     let project = repository(Path::new(top.strip_suffix('\n').unwrap_or(&top)));
     let project = project.map_err(crate::files::system)?;
     if !trusted.covers(&project) {
-        return Err(Problem::NotTrusted { project, program: "git".into() });
+        return Err(Problem::NotTrusted { project, program: "Git".into() });
     }
     match action {
         Action::Stage => {

@@ -12,6 +12,7 @@ pub enum Buffer {
     Terminal,
     Help,
     Completions,
+    Trust,
 }
 
 impl Editor {
@@ -118,12 +119,14 @@ impl Editor {
             None | Some(Cover::Output) => Buffer::Terminal,
             Some(Cover::Help) => Buffer::Help,
             Some(Cover::Completions) => Buffer::Completions,
+            Some(Cover::Trust) => Buffer::Trust,
         };
         let others = [
             (Buffer::File(self.current), !self.file().is_scratch() || self.is_modified()),
             (Buffer::Terminal, self.terminal.is_some()),
             (Buffer::Help, self.covers.help.is_some()),
             (Buffer::Completions, self.covers.completions.is_some()),
+            (Buffer::Trust, self.covers.trust.is_some()),
         ];
         let others = others.into_iter().filter(|(buffer, is_there)| *is_there && *buffer != own);
         found.extend(
@@ -144,6 +147,7 @@ impl Editor {
             Buffer::Terminal => "*terminal*",
             Buffer::Help => "*help*",
             Buffer::Completions => "*Completions*",
+            Buffer::Trust => "*trust*",
         }
     }
 
@@ -154,6 +158,7 @@ impl Editor {
             Buffer::Terminal => "The terminal below the file",
             Buffer::Help => "The last documentation shown",
             Buffer::Completions => "The last list of completions",
+            Buffer::Trust => "The folder that needs an answer",
         }
     }
 
@@ -167,6 +172,7 @@ impl Editor {
             Buffer::Terminal => return self.open_terminal(),
             Buffer::Help => self.read_in(Cover::Help),
             Buffer::Completions => self.read_in(Cover::Completions),
+            Buffer::Trust => self.read_in(Cover::Trust),
         }
         Vec::new()
     }

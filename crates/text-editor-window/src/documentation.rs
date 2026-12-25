@@ -1,11 +1,13 @@
 use std::ops::Range;
 
+use text_editor_protocol::Project;
 use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
 use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
+use crate::question::shown;
 use crate::screen::{Row, View, width};
 
 /// The width of a view of wrapped lines, which never scrolls sideways.
@@ -88,6 +90,22 @@ impl Documentation {
     pub fn help(title: &str, text: &str) -> Self {
         let text = format!("{title}\n\n{text}");
         Self::new("*help*", "Help", Wrap::Words, text.trim())
+    }
+
+    /// Creates the `*trust*` buffer, which describes the question about a project.
+    pub fn trust(Project { folder, has_subfolders }: &Project, program: &str) -> Self {
+        let place = if *has_subfolders {
+            "in this project and all of its subfolders"
+        } else {
+            "in this folder, but not in its subfolders"
+        };
+        let text = format!(
+            "{}\n\n{program} can run code from the files {place}. A yes also applies to all other \
+             language servers, to tests, and to the hooks and filters of Git.\n\nAfter a no, you can \
+             still read and edit the files.",
+            shown(folder)
+        );
+        Self::new("*trust*", "Trust", Wrap::Words, &text)
     }
 
     /// Creates the `*Completions*` buffer with the completions of a prompt.

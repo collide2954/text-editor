@@ -32,7 +32,7 @@ impl Editor {
     }
 
     /// Runs the action that a question has blocked.
-    fn unblock(&mut self, question: &Question) -> Vec<Effect> {
+    pub(super) fn unblock(&mut self, question: &Question) -> Vec<Effect> {
         let blocked = self.after_yes.take_if(|(own, _)| own.is_same(question));
         match blocked.map(|(_, action)| action) {
             Some(Blocked::Command(command)) => self.run(command),
@@ -76,16 +76,18 @@ impl Editor {
 
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
         let Some(question) = self.take_question() else { return Vec::new() };
-        let call = match question.clone() {
-            Question::Run { plugin, program, .. } => Call::Allow { plugin, program },
-            Question::Trust { project, .. } => Call::Trust { project },
+        let mut effects = Vec::new();
+        match question.clone() {
+            Question::Run { plugin, program, .. } => {
+                effects.push(self.send(Call::Allow { plugin, program }, Waiting::Nothing));
+            }
+            Question::Trust { project, .. } => effects.push(self.trust(project, false)),
             Question::Install { id, .. } => return self.install(id),
             Question::Update { release, name, .. } => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
                 return vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))];
             }
-        };
-        let mut effects = vec![self.send(call, Waiting::Nothing)];
+        }
         effects.extend(self.unblock(&question));
         effects
     }

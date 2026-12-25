@@ -315,7 +315,7 @@ fn a_repository_runs_its_programs_only_with_trust() {
     let top = dunce::canonicalize(session.folder.path()).unwrap();
     let ran = ["filter.txt", "hook.txt"].map(|name| top.join(name));
     let project = Project { folder: top.to_str().unwrap().into(), has_subfolders: true };
-    let refused = Err(Problem::NotTrusted { project: project.clone(), program: "git".into() });
+    let refused = Err(Problem::NotTrusted { project: project.clone(), program: "Git".into() });
     let commit = || Call::Commit { file: FILE, message: "Two".into() };
     // The trust in a folder of loose files does not include a repository.
     let loose = Project { has_subfolders: false, ..project.clone() };

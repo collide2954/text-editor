@@ -34,7 +34,10 @@ impl Editor {
     /// Writes the current folder into the prompt, unless the user has typed a path in the meantime.
     pub(super) fn receive_current_folder(&mut self, folder: &Folder) {
         if let Some(prompt) = &mut self.prompt
-            && matches!(prompt.purpose, Purpose::SaveAs { file: None } | Purpose::OpenFile)
+            && matches!(
+                prompt.purpose,
+                Purpose::SaveAs { file: None } | Purpose::OpenFile | Purpose::TrustFolder
+            )
             && prompt.input.is_empty()
         {
             prompt.input = path::join(&folder.path, "");

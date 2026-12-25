@@ -76,13 +76,20 @@ impl Project {
     }
 
     fn open(&self, file: &str) -> Session {
+        let (mut session, _) = self.open_without_trust(file);
+        session.press("C-c y");
+        session
+    }
+
+    /// Opens a file up to the question about its project, and returns the screen with it.
+    fn open_without_trust(&self, file: &str) -> (Session, Screen) {
         let mut session = self.start(file);
         session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
         session.wait("question", |screen| screen.bottom.contains("plugin to run"));
         session.press("C-c y");
-        session.wait("trust", |screen| screen.bottom.starts_with("Trust the project"));
-        session.press("C-c y");
-        session
+        let is_asked = |screen: &Screen| screen.bottom.starts_with("Trust the project");
+        let screen = session.wait("trust", is_asked);
+        (session, screen)
     }
 
     /// Opens a file or a folder without a wait for it.
@@ -237,7 +244,9 @@ fn terminal_text(screen: &Screen) -> String {
 #[ignore = "it needs a built host and rust-analyzer"]
 fn a_rust_file_goes_from_an_error_to_a_commit() {
     let project = Project::new();
-    let mut session = project.open("src/main.rs");
+    let (mut session, screen) = project.open_without_trust("src/main.rs");
+    draw_both(&screen, "slice-trust");
+    session.press("C-c y");
     session.wait("colors", |screen| {
         let mut parts = screen.rows[0].parts.iter();
         parts.any(|part| part.text == "fn" && part.kind == Some(Kind::Keyword))

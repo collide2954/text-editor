@@ -71,6 +71,7 @@ commands! {
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
     UpdatePlugins "update-plugins" "Checks GitHub for new plugin versions, and asks before each update."
     RestorePlugin "restore-plugin" "Restores the previous version of a plugin."
+    TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -260,6 +261,7 @@ impl Command {
                 | Self::InstallPlugin
                 | Self::UpdatePlugins
                 | Self::RestorePlugin
+                | Self::TrustFolder
         )
     }
 }
