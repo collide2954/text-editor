@@ -3835,6 +3835,7 @@ dependencies = [
  "iced",
  "iced_test",
  "iced_wgpu",
+ "mundy",
  "proptest",
  "tempfile",
  "text-editor-plugin",

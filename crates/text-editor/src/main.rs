@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
-mod animations;
+mod desktop;
 mod keyboard;
 mod motion;
 mod options;
@@ -19,16 +19,17 @@ use std::time::Duration;
 
 use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
+#[cfg(windows)]
+use iced::system;
 use iced::theme::Mode;
-use iced::{
-    Element, Event, Font, Subscription, Task, Theme, clipboard, event, system, theme, window,
-};
+use iced::{Element, Event, Font, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
     Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
     data_folder,
 };
 
 use alarm::Alarms;
+use desktop::Setting;
 use options::{Options, USAGE};
 use page::{DARK, FONT, Grays, Input, LIGHT, Page};
 
@@ -76,6 +77,7 @@ fn start(options: Options, data: PathBuf) -> ExitCode {
     .window(window)
     .title(App::title)
     .subscription(App::subscription)
+    .theme(App::theme)
     .style(App::style);
     match FONTS.into_iter().fold(application, iced::Application::font).run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -94,9 +96,7 @@ enum Message {
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
-    Mode(Mode),
-    /// Whether the system setting allows animations.
-    Animations(bool),
+    Desktop(Setting),
     Opened(window::Id),
     /// The pixels of the screen for each pixel of the window.
     Scale(f32),
@@ -117,6 +117,10 @@ struct App {
     scale: f32,
 }
 
+fn grays(mode: Mode) -> Grays {
+    if mode == Mode::Light { LIGHT } else { DARK }
+}
+
 impl App {
     fn new(options: &Options, data: &Path) -> (Self, Task<Message>) {
         let (sender, news) = unbounded();
@@ -133,9 +137,9 @@ impl App {
         });
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
-        let animations = sender.clone();
-        animations::watch(move |is_on| {
-            let _ = animations.unbounded_send(Message::Animations(is_on));
+        let desktop = sender.clone();
+        let mode = desktop::watch(move |setting| {
+            let _ = desktop.unbounded_send(Message::Desktop(setting));
         });
         let mut app = Self {
             editor: Editor::default(),
@@ -148,7 +152,7 @@ impl App {
             resting: None,
             screen: Screen::default(),
             size: (1, 1),
-            grays: DARK,
+            grays: mode.map_or(DARK, grays),
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
@@ -161,7 +165,8 @@ impl App {
             Task::run(news, Message::News),
             Task::run(plugin_news, Message::Plugins),
             Task::stream(alarms),
-            system::theme().map(Message::Mode),
+            #[cfg(windows)]
+            system::theme().map(Setting::Mode).map(Message::Desktop),
         ];
         (app, Task::batch(tasks))
     }
@@ -176,7 +181,8 @@ impl App {
     #[expect(clippy::unused_self, reason = "the toolkit hands over the program")]
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            system::theme_changes().map(Message::Mode),
+            #[cfg(windows)]
+            system::theme_changes().map(Setting::Mode).map(Message::Desktop),
             window::close_requests().map(|_| Message::CloseRequested),
             window::open_events().map(Message::Opened),
             event::listen_with(|event, _, _| match event {
@@ -185,6 +191,13 @@ impl App {
                 _ => None,
             }),
         ])
+    }
+
+    /// The colors of the title bar, which the program draws itself on GNOME. Windows draws its own,
+    /// and says nothing about a change of its mode to a program with a theme.
+    fn theme(&self) -> Option<Theme> {
+        let theme = if self.grays.is_light() { Theme::Light } else { Theme::Dark };
+        cfg!(target_os = "linux").then_some(theme)
     }
 
     const fn style(&self, _: &Theme) -> theme::Style {
@@ -212,10 +225,8 @@ impl App {
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
             Message::Pasted(text) => effects = self.editor.paste(&text.unwrap_or_default()),
-            Message::Mode(mode) => {
-                self.grays = if mode == Mode::Light { LIGHT } else { DARK };
-            }
-            Message::Animations(is_on) => self.editor.set_motion(is_on),
+            Message::Desktop(Setting::Mode(mode)) => self.grays = grays(mode),
+            Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),

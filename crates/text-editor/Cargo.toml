@@ -20,6 +20,9 @@ iced_wgpu = { workspace = true, optional = true }
 text-editor-protocol = { workspace = true, optional = true }
 text-editor-window.workspace = true
 
+[target.'cfg(not(windows))'.dependencies]
+mundy.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["UI_ViewManagement"] }
 

@@ -61,6 +61,10 @@ const HUES: [[Color; 2]; 8] = [
 ];
 
 impl Grays {
+    pub const fn is_light(&self) -> bool {
+        self.page.r > 0.5
+    }
+
     fn hue(&self, hue: Hue) -> Color {
         // The 6 steps of each part of the colors from 16 on.
         let step = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
@@ -68,10 +72,7 @@ impl Grays {
             Hue::Text => self.text,
             Hue::Page => self.page,
             Hue::Rgb(red, green, blue) => Color::from_rgb8(red, green, blue),
-            Hue::Index(index @ 0..16) => {
-                let is_light = self.page.r > 0.5;
-                HUES[usize::from(index % 8)][usize::from(is_light)]
-            }
+            Hue::Index(index @ 0..16) => HUES[usize::from(index % 8)][usize::from(self.is_light())],
             Hue::Index(index @ 16..232) => {
                 let index = index - 16;
                 Color::from_rgb8(step(index / 36), step(index / 6 % 6), step(index % 6))
