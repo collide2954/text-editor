@@ -152,7 +152,7 @@ pub const LIGHT: &Grays = &Grays {
     bar: color!(0xeb_eb_ed),
     divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
-    warning: color!(0x9c_6e_03),
+    warning: color!(0x90_54_00),
     keyword: color!(0xa8_3c_00),
     kind: color!(0x1a_5f_b4),
     function: color!(0x0b_6e_75),
@@ -1599,6 +1599,18 @@ pub mod tests {
             ("search", with_matches(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
+        }
+    }
+
+    #[test]
+    fn each_color_of_a_mode_line_can_be_read() {
+        for grays in [DARK, LIGHT] {
+            for (back, text) in [(grays.bar, grays.text), (grays.line, grays.quiet)] {
+                for color in [text, grays.error, grays.warning] {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
         }
     }
 
