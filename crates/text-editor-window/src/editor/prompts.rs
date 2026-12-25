@@ -31,6 +31,16 @@ pub enum Purpose {
     Revert {
         file: FileId,
     },
+    /// The new path of a file, or of `*scratch*` without an ID.
+    SaveAs {
+        file: Option<FileId>,
+    },
+    /// Overwrites another file with `save-as`. `path` is `None` until the host responds, and until
+    /// then no answer is accepted.
+    OverwriteOther {
+        file: Option<FileId>,
+        path: Option<String>,
+    },
     CloseChanged {
         file: Option<FileId>,
     },
@@ -59,12 +69,23 @@ impl Purpose {
         matches!(
             self,
             Self::Overwrite { .. }
+                | Self::OverwriteOther { .. }
                 | Self::Revert { .. }
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
+        )
+    }
+
+    /// Whether this is a question that the host has yet to complete.
+    pub(super) const fn waits(&self) -> bool {
+        matches!(
+            self,
+            Self::OverwriteOther { path: None, .. }
+                | Self::EndTerminal { program: None }
+                | Self::Work { task: None }
         )
     }
 }
@@ -405,6 +426,9 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
+            (Some('y'), Purpose::OverwriteOther { file, path: Some(path) }) => {
+                return self.save_as(*file, path.clone(), true);
+            }
             (Some('y'), Purpose::Revert { file }) => return self.revert(*file),
             (Some('y'), Purpose::QuitAnyway) => return self.quit(),
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
@@ -414,7 +438,10 @@ impl Editor {
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
             (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
             (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
-            (Some('n'), Purpose::EndTerminal { program: None }) => {}
+            (
+                Some('n'),
+                Purpose::EndTerminal { program: None } | Purpose::OverwriteOther { path: None, .. },
+            ) => {}
             (Some('n'), _) => {
                 self.stay(Some(&prompt.purpose));
                 return Vec::new();
@@ -460,6 +487,7 @@ impl Editor {
                 self.in_pane = false;
                 self.open(&input)
             }
+            (Purpose::SaveAs { file }, None) => self.save_as_typed(file, &input),
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),

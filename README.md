@@ -77,6 +77,7 @@ editing, these are the main ones:
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
+| `C-x C-w` | Save under another name, and continue in the new file. In `*scratch*`, `C-x C-s` does the same |
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |

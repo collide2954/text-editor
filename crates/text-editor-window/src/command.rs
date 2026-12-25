@@ -30,6 +30,7 @@ commands! {
     SwitchFile "switch-file" "Switches to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Formats the file, if its language has a formatter, and saves it."
+    SaveAs "save-as" "Saves the text under another name, and continues in the new file."
     SaveAll "save-all" "Saves every changed file."
     Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
     Quit "quit" "Closes the editor. It asks first if a file has unsaved changes."
@@ -135,6 +136,7 @@ impl Command {
                 | Self::SwitchFile
                 | Self::CloseFile
                 | Self::Save
+                | Self::SaveAs
                 | Self::SaveAll
                 | Self::Revert
                 | Self::Quit
@@ -209,6 +211,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
+    ("C-x C-w", Command::SaveAs),
     ("C-x s", Command::SaveAll),
     ("C-x C-c", Command::Quit),
     ("M-x", Command::RunCommand),

@@ -351,15 +351,28 @@ impl Editor {
         let Some(index) = self.index(old) else {
             return vec![self.send(Call::Close { file: new }, Waiting::Nothing)];
         };
+        self.move_file(index, new, path, text)
+    }
+
+    /// Changes a buffer to a file that the host has opened with the content `text`, sends what the
+    /// host lacks, and closes the old file on the host.
+    pub(super) fn move_file(
+        &mut self,
+        index: usize,
+        new: FileId,
+        path: String,
+        text: &str,
+    ) -> Vec<Effect> {
+        let old = self.files[index].id();
         let change = self.files[index].move_to(new, path, text);
-        for (file, _) in self.back.iter_mut().filter(|(file, _)| *file == old) {
+        for (file, _) in self.back.iter_mut().filter(|(file, _)| Some(*file) == old) {
             *file = new;
         }
         let mut effects = Vec::new();
         if !change.is_empty() {
             effects.push(self.send(Call::Edit { file: new, change }, Waiting::Nothing));
         }
-        effects.push(self.send(Call::Close { file: old }, Waiting::Nothing));
+        effects.extend(old.map(|old| self.send(Call::Close { file: old }, Waiting::Nothing)));
         effects
     }
 

@@ -111,6 +111,8 @@ impl File {
         self.colors = Colors::new(Text::from(text));
         self.faults.clear();
         self.differences = Differences::default();
+        // The host sends the language only if a plugin supports the new name.
+        self.language = None;
         self.changes.clear();
         (self.revision, self.saved, self.saving) = (0, 0, None);
         let change = difference(self.colors.text(), now, self.cursor());

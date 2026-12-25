@@ -11,6 +11,7 @@ mod prompts;
 mod questions;
 mod rename;
 mod save;
+mod save_as;
 mod testing;
 mod work;
 
@@ -139,6 +140,14 @@ enum Waiting {
         file: FileId,
         revision: u64,
     },
+    /// `file` is `None` for `*scratch*`. `path` is the one that the host received.
+    SaveAs {
+        file: Option<FileId>,
+        path: String,
+        revision: u64,
+    },
+    /// The current folder of the host, for the prompt of `save-as`.
+    CurrentFolder,
     /// The content of a file on the disk.
     Reload {
         file: FileId,
@@ -671,6 +680,12 @@ impl Editor {
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }
+            (Some(Waiting::SaveAs { file, path, revision }), result) => {
+                return self.receive_save_as(file, path, revision, result);
+            }
+            (Some(Waiting::CurrentFolder), Ok(Answer::Folder(folder))) => {
+                self.receive_current_folder(&folder);
+            }
             (Some(Waiting::Reload { file, revision, reverts }), result) => {
                 return self.receive_reload(file, revision, reverts, result);
             }
@@ -916,6 +931,7 @@ impl Editor {
         }
         self.ended = Some(reason.to_owned());
         self.waiting.retain(|_, waiting| !waiting.is_work());
+        self.prompt.take_if(|prompt| prompt.purpose.waits());
         reason.clone_into(&mut self.message);
     }
 
@@ -981,10 +997,13 @@ impl Editor {
             }
             Command::CloseFile => return self.close(self.file().id()),
             Command::RunCommand => self.ask("M-x ".into(), Purpose::RunCommand),
-            Command::Save => match self.file().id() {
-                Some(file) => return self.save(file),
-                None => self.message = "No file is open".into(),
-            },
+            Command::Save => {
+                return match self.file().id() {
+                    Some(file) => self.save(file),
+                    None => self.ask_for_path(),
+                };
+            }
+            Command::SaveAs => return self.ask_for_path(),
             Command::Revert => return self.ask_to_revert(),
             Command::SaveAll => return self.save_all(),
             Command::StageFile => return self.stage(),

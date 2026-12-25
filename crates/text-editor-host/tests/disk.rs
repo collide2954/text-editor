@@ -314,6 +314,22 @@ fn a_window_follows_the_disk_and_saves_afterwards() {
     assert_eq!(window.on_disk("a.txt"), "zero\nxmineone\ntwo\n");
 }
 
+#[test]
+fn a_window_saves_under_another_name() {
+    let mut window = Window::open("one");
+    window.press("x C-x C-w");
+    window.write("new/b.txt");
+    window.press("RET");
+    window.wait(|editor| editor.name() == "b.txt");
+    assert_eq!(
+        (window.on_disk("a.txt"), window.on_disk("new/b.txt")),
+        ("one".into(), "xone".into())
+    );
+    window.press("y C-x C-s");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("new/b.txt"), "xyone");
+}
+
 /// The host refuses an edit that the window did not send, which has the same effect as a mistake in
 /// the position of a real one.
 #[test]
@@ -329,4 +345,19 @@ fn a_refused_edit_does_not_change_what_is_saved() {
     window.press("c C-x C-s");
     window.wait(|editor| !editor.is_modified());
     assert_eq!(window.on_disk("a.txt"), "abcone");
+}
+
+#[test]
+fn a_scratch_text_is_saved_beside_the_other_files_of_the_host() {
+    let mut window = Window::open("one");
+    window.press("C-x k h i C-x C-s");
+    window.wait(|editor| editor.prompt().is_some_and(|prompt| !prompt.input.is_empty()));
+    let here = dunce::canonicalize(".").unwrap();
+    let input = format!("{}{}", here.display(), std::path::MAIN_SEPARATOR);
+    assert_eq!(window.editor.prompt().unwrap().input, input);
+    let path = window.session.path("b.txt");
+    window.write(path.to_str().unwrap());
+    window.press("RET");
+    window.wait(|editor| editor.name() == "b.txt");
+    assert_eq!(window.on_disk("b.txt"), "hi");
 }
