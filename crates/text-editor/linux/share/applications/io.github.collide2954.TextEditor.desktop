@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=text-editor
+GenericName=Text Editor
+Comment=Edits code with the keys of Emacs
+Exec=text-editor %f
+Icon=io.github.collide2954.TextEditor
+Terminal=false
+Categories=Development;TextEditor;
+Keywords=code;emacs;rust;
+MimeType=text/plain;text/rust;
+StartupWMClass=io.github.collide2954.TextEditor

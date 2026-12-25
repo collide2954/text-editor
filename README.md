@@ -28,6 +28,16 @@ cargo test --workspace
 cargo build --release
 ```
 
+On Linux, these commands put the editor, its launcher and its icon into the home folder:
+
+```sh
+install -D --target-directory ~/.local/bin target/release/text-editor target/release/text-editor-host
+cp --recursive crates/text-editor/linux/share ~/.local
+update-desktop-database ~/.local/share/applications
+```
+
+The last one lets the file manager offer the editor for text files.
+
 After `cargo install cargo-watch --locked`, these commands build the editor again after each change of
 the source:
 

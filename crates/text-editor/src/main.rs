@@ -33,6 +33,10 @@ use desktop::Setting;
 use options::{Options, USAGE};
 use page::{DARK, FONT, Grays, Input, LIGHT, Page};
 
+/// The name of the launcher and of the icon, by which a desktop finds them for the window.
+#[cfg(target_os = "linux")]
+const ID: &str = "io.github.collide2954.TextEditor";
+
 /// How long a save waits for the usual form of a file.
 const LIMIT: Duration = Duration::from_millis(2500);
 /// How long the cursor rests on a name before its type shows.
@@ -67,7 +71,15 @@ fn main() -> ExitCode {
 #[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own start"))]
 fn start(options: Options, data: PathBuf) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
-    let window = window::Settings { exit_on_close_request: false, ..window::Settings::default() };
+    let window = window::Settings {
+        exit_on_close_request: false,
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: ID.into(),
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    };
     let application = iced::application(
         move || App::new(&options, &data),
         App::update,
@@ -289,5 +301,21 @@ impl App {
         Renderer: text::Renderer<Font = Font> + 'static,
     {
         Element::from(Page::new(&self.screen, self.grays, self.scale)).map(Message::Input)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn the_launcher_and_the_icon_belong_to_the_window() {
+        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("linux/share");
+        let launcher = share.join(format!("applications/{ID}.desktop"));
+        let launcher = fs::read_to_string(launcher).unwrap();
+        assert!(launcher.lines().any(|line| line == format!("Icon={ID}")));
+        assert!(share.join(format!("icons/hicolor/scalable/apps/{ID}.svg")).is_file());
     }
 }
