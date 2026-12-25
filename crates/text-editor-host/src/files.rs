@@ -132,6 +132,11 @@ pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
 }
 
 fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
+    let kind = fs::metadata(path).map_err(system)?.file_type();
+    // A pipe can wait for its other end for ever, and a device can go on without an end.
+    if !kind.is_file() && !kind.is_dir() {
+        return Err(Problem::System("This is a pipe or a device, and not a file".into()));
+    }
     let mut bytes = Vec::new();
     let file = fs::File::open(path).map_err(system)?;
     file.take(LONGEST + 1).read_to_end(&mut bytes).map_err(system)?;

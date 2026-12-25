@@ -175,6 +175,18 @@ fn a_save_keeps_the_rights_and_the_link() {
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pipe_does_not_hold_the_host_up() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let (sender, results) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(ask(vec![HELLO, open(&path)])).unwrap());
+    let results = results.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    assert!(matches!(&results[1], Err(Problem::System(_))));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_look_at_a_file_is_no_write_for_other_programs() {
