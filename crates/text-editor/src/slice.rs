@@ -121,7 +121,7 @@ fn draw(screen: &Screen, name: &str) {
     draw_in(screen, name, DARK);
 }
 
-fn draw_in(screen: &Screen, name: &str, grays: Grays) {
+fn draw_in(screen: &Screen, name: &str, grays: &'static Grays) {
     let mut window = simulator(screen, grays, Size::new(830.0, 648.0));
     let picture = window.snapshot(&theme(grays)).unwrap();
     if let Ok(folder) = env::var("TEXT_EDITOR_PICTURES") {
@@ -356,6 +356,32 @@ fn a_language_server_helps_with_names() {
     draw(&screen, "slice-form");
 }
 
+#[test]
+#[ignore = "it needs a built host"]
+fn a_search_marks_its_matches_in_a_file() {
+    let project = Project::new();
+    fs::write(project.0.path().join("src/main.rs"), include_str!("alarm.rs")).unwrap();
+    let mut session = project.start("src/main.rs");
+    session.wait("colors", |screen| {
+        screen.rows.iter().flat_map(|row| &row.parts).any(|part| part.kind == Some(Kind::Keyword))
+    });
+    session.press("C-s");
+    session.write("alarm");
+    session.press("C-s C-s");
+    let screen = session.screen();
+    assert!(screen.note.starts_with("3 of "), "{}", screen.note);
+    draw_both(&screen, "search");
+    session.press("C-g C-s M-r");
+    session.write(r"\bfn \w+(");
+    let screen = session.screen();
+    assert_eq!(screen.note, "Unclosed group");
+    draw_both(&screen, "search-regex-error");
+    session.press("DEL");
+    let screen = session.screen();
+    assert!(screen.note.starts_with("1 of "), "{}", screen.note);
+    draw_both(&screen, "search-regex");
+}
+
 /// The row of a listing with a name.
 fn row_of(screen: &Screen, name: &str) -> Option<usize> {
     let has_name = |row: &Row| row.pieces.iter().any(|piece| piece.text == name);
@@ -397,6 +423,12 @@ fn a_folder_is_listed_and_changed() {
     let screen =
         session.wait("folder in place", |screen| row_of(screen, "chapter 10.md").is_some());
     draw_both(&screen, "dired-in-place");
+    session.press("C-s");
+    session.write("chapter");
+    let screen = session.screen();
+    assert_eq!(screen.note, "1 of 3");
+    draw_both(&screen, "dired-search");
+    session.press("C-g");
     session.press("(");
     draw_both(&session.screen(), "dired-long");
 

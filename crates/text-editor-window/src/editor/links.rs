@@ -8,6 +8,7 @@ use crate::link::Link;
 impl Editor {
     /// Moves the keyboard focus to the file, after a click on its mode line.
     pub fn click_mode(&mut self) -> Vec<Effect> {
+        self.end_search();
         self.message.clear();
         self.in_pane = false;
         self.look_after_panes()

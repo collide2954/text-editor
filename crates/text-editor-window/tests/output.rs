@@ -4,9 +4,9 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Grid, Hue, Problem, Run, Scrollback, TerminalId,
+    Answer, Call, Event, FileId, Grid, Hue, Problem, Request, Run, Scrollback, TerminalId,
 };
-use text_editor_window::{DocumentationPane, Effect, Screen};
+use text_editor_window::{DocumentationPane, Effect, Found, Screen};
 
 const TERMINAL: TerminalId = TerminalId(0);
 const ROWS: usize = 20;
@@ -360,4 +360,66 @@ fn a_new_command_in_the_terminal_shows_the_shell() {
     let run = Call::Run { terminal: TERMINAL, file: FileId(0), words: vec!["go".into()] };
     assert_eq!(calls(&session).last(), Some(&run));
     assert!(screen(&mut session).terminal.is_some());
+}
+
+/// The rows of the pane with matches: the row, the first and the last cell, and whether it is the
+/// current match.
+fn found(session: &mut Session) -> Vec<(usize, usize, usize, bool)> {
+    let rows = pane(session).rows.into_iter().enumerate();
+    let cells = |row, Found { cells, is_current }| (row, cells.start, cells.end, is_current);
+    rows.flat_map(|(row, line)| line.found.into_iter().map(move |found| cells(row, found)))
+        .collect()
+}
+
+#[test]
+fn a_search_in_the_output_finds_a_word_that_the_pane_splits() {
+    let line = format!("{}needle{}", "-".repeat(37), "-".repeat(10));
+    let mut session = reading(&format!("needle\n{line}\n$"));
+    session.press("C-r n e e d l e");
+    assert_eq!(screen(&mut session).note, "2 of 2");
+    assert_eq!(found(&mut session), [(0, 0, 6, false), (1, 37, 40, true), (2, 0, 3, true)]);
+    // The file above the pane has no marks.
+    assert!(screen(&mut session).rows.iter().all(|row| row.found.is_empty()));
+    session.press("C-r");
+    assert_eq!(screen(&mut session).note, "1 of 2");
+    session.press("RET");
+    assert_eq!(pane(&mut session).mode.place, Some((1, 1)));
+    assert_eq!(found(&mut session), []);
+    session.press("C-SPC C-s d l e C-n");
+    assert_eq!(session.calls, []);
+}
+
+#[test]
+fn a_canceled_search_in_the_output_returns_to_its_start() {
+    let mut session = reading(&numbers(100));
+    let start = (lines(&mut session), pane(&mut session).mode.place);
+    session.press("C-r 1 2");
+    assert_ne!(lines(&mut session), start.0);
+    session.press("C-g");
+    assert_eq!((lines(&mut session), pane(&mut session).mode.place), start);
+    assert_eq!(session.text(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn a_search_in_the_output_ends_with_its_pane_or_its_width() {
+    let mut session = reading(&numbers(100));
+    session.press("C-r 1 2");
+    session.editor.set_size(ROWS, 30);
+    assert_eq!(screen(&mut session).bottom_cursor, None);
+    session.press("C-r 1 2");
+    assert!(screen(&mut session).bottom.starts_with("Search backward: 12"));
+    // The wheel returns to the shell after the last line.
+    session.editor.scroll_pane(200);
+    session.editor.scroll_pane(1);
+    assert_eq!(screen(&mut session).documentation, None);
+    assert_eq!(screen(&mut session).bottom_cursor, None);
+    session.press("a");
+    assert!(matches!(session.calls[..], [Request { call: Call::Type { .. }, .. }]));
+}
+
+#[test]
+fn a_line_of_the_output_has_the_number_of_its_text() {
+    let mut session = reading(&format!("{}\nsecond\nthird", "-".repeat(100)));
+    session.press("M-g g 2 : 3 RET");
+    assert_eq!(pane(&mut session).mode.place, Some((2, 3)));
 }

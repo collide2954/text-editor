@@ -13,6 +13,7 @@ mod quit;
 mod reading;
 mod rename;
 mod save;
+mod search;
 mod testing;
 mod work;
 
@@ -208,6 +209,8 @@ pub struct Editor {
     /// Path of the file or the folder that was opened during a prompt. It is shown after the prompt
     /// closes.
     late: Option<String>,
+    /// The input of the last search, and whether it is a regular expression.
+    last_search: Option<(String, bool)>,
     list: Option<List>,
     asked: Option<Asked>,
     places: Option<Places>,
@@ -268,6 +271,7 @@ impl Default for Editor {
             plugins: None,
             downloading: Vec::new(),
             late: None,
+            last_search: None,
             list: None,
             asked: None,
             places: None,
@@ -335,6 +339,10 @@ impl Editor {
 
     /// Sets the size of the window, and resizes the terminal, which is as wide as the window.
     pub fn set_size(&mut self, rows: usize, cells: usize) -> Vec<Effect> {
+        if self.in_pane && self.size.1 != cells {
+            // The lines of the pane are wrapped again, so the saved positions are not valid.
+            self.end_search();
+        }
         self.size = (rows, cells);
         let (rows, cells) = self.terminal_size();
         let Some(terminal) = &mut self.terminal else { return Vec::new() };
@@ -361,10 +369,17 @@ impl Editor {
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         let (height, is_active) = (height(rows), self.in_pane);
         let width = self.size.1;
-        let documentation = self.completions_pane(height).or_else(|| {
-            let covering = self.covering_mut()?;
+        let completions = self.completions_pane(height);
+        if completions.is_none()
+            && let Some(covering) = self.covering_mut()
+        {
             covering.fit(width, height);
-            Some(covering.pane(is_active))
+        }
+        self.refresh_search();
+        let documentation = completions.or_else(|| {
+            let mut pane = self.covering()?.pane(is_active);
+            self.mark_matches_in_pane(&mut pane.rows);
+            Some(pane)
         });
         let documentation = documentation.map(|pane| match self.cover {
             Some(Cover::Output) if self.terminal.is_some() => {
@@ -396,11 +411,17 @@ impl Editor {
             Some(prompt) => prompt.is_question(),
             None => !self.pending.is_empty() || self.in_documentation(),
         };
+        let note = self.search_note();
+        let rows = |lines| {
+            let mut rows = self.file().rows(lines);
+            self.mark_matches(&mut rows);
+            rows
+        };
         let file = self.file();
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
         let bottom = match &self.prompt {
-            Some(prompt) => format!("{}{}", prompt.label, prompt.input),
+            Some(prompt) => format!("{}{}", prompt.label, prompt.input.replace('\t', "    ")),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
@@ -409,14 +430,15 @@ impl Editor {
             None => self.message.clone(),
         };
         Screen {
-            above: file.rows(lines.start.saturating_sub(around)..lines.start),
-            below: file.rows(lines.end..lines.end + around),
-            rows: file.rows(lines),
+            above: rows(lines.start.saturating_sub(around)..lines.start),
+            below: rows(lines.end..lines.end + around),
+            rows: rows(lines),
             is_listing: file.listing.is_some(),
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
+            note,
             hint,
             leaving: self.leaving.clone(),
             terminal,
@@ -439,6 +461,7 @@ impl Editor {
         let file = self.file();
         let head = file.position(row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
+        self.end_search();
         self.stop_motion();
         self.message.clear();
         self.pressed = None;
@@ -447,6 +470,7 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
+        self.show_waiting();
         self.look_after_panes()
     }
 
@@ -507,6 +531,7 @@ impl Editor {
         if self.prompt.as_ref().is_some_and(Prompt::has_pane) {
             return;
         }
+        self.end_search();
         self.close_list();
         self.in_pane = self.has_pane();
         self.note_terminal();
@@ -518,9 +543,19 @@ impl Editor {
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         let mut effects = self.press_one(key);
+        self.show_waiting();
         self.leave_places();
         effects.extend(self.look_after_panes());
         effects
+    }
+
+    /// Shows the file and the question that waited for a prompt to close. An incomplete key sequence
+    /// belongs to the current file and is completed first.
+    fn show_waiting(&mut self) {
+        if self.pending.is_empty() {
+            self.show_late();
+            self.ask_next();
+        }
     }
 
     fn press_one(&mut self, key: Key) -> Vec<Effect> {
@@ -531,10 +566,7 @@ impl Editor {
         self.file_mut().follows = true;
         *self.focused().follows = true;
         if self.prompt.is_some() {
-            let effects = self.press_in_prompt(key);
-            self.show_late();
-            self.ask_next();
-            return effects;
+            return self.press_in_prompt(key);
         }
         let reads = self.in_documentation() && self.pending.is_empty();
         if reads && key == Key::character('q') {
@@ -1021,6 +1053,10 @@ impl Editor {
                 let all = Selection { anchor: 0, head: document.text().len() };
                 document.select(&Selections::new(vec![all]));
             }
+            Command::GoToLine => self.ask_for_line(),
+            Command::Search | Command::SearchBackward => {
+                self.ask_for_search(command == Command::Search);
+            }
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),
             Command::Rename => self.ask_for_name(),
@@ -1122,8 +1158,8 @@ impl Editor {
         effects
     }
 
-    /// Updates the positions of the completion list, of its pending request and of the tab stops
-    /// after a change.
+    /// Updates the positions of the completion list, of its pending request, of the tab stops and of
+    /// the search after a change.
     fn follow(&mut self, change: &Change) {
         if let Some(list) = &mut self.list {
             list.follow(change);
@@ -1134,6 +1170,7 @@ impl Editor {
         if let Some(places) = &mut self.places {
             places.follow(change);
         }
+        self.follow_in_search(change);
     }
 
     /// Applies a change that was not typed, such as formatting. The line from `View::still_line`

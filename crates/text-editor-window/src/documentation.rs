@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use text_editor_text::{Document, Lock, Motion, Selection, Selections, Text};
+use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
 use crate::colors::Colors;
 use crate::differences::Differences;
@@ -37,6 +37,8 @@ pub struct Documentation {
     width: usize,
     /// The positions in `document` of the line breaks of the wrapping.
     breaks: Vec<usize>,
+    /// The positions in `text` where these line breaks are added.
+    splits: Vec<usize>,
     /// The text with the line breaks of the wrapping, and the selections in it.
     pub document: Document,
     pub view: View,
@@ -151,6 +153,28 @@ impl Documentation {
         self.view.position(self.document.text(), row, cell)
     }
 
+    /// Returns the position in `document` of a line and a column of the text.
+    pub fn position_of(&self, place: Place) -> usize {
+        self.laid(self.text.position(place))
+    }
+
+    /// Returns the matches of a query as ranges in `document`. A match can continue in the next row,
+    /// because the query does not see the line breaks of the wrapping.
+    pub fn find(&self, query: &Query) -> Vec<Range<usize>> {
+        let laid = |found: Range<usize>| self.laid(found.start)..self.laid(found.end - 1) + 1;
+        query.find(&self.text).into_iter().map(laid).collect()
+    }
+
+    /// Adds the matches of a search, as ranges in `document`, to the rows of the pane.
+    pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
+        self.view.mark_found(rows, self.document.text(), matches, current);
+        if self.wrap != Wrap::Never {
+            for found in rows.iter_mut().flat_map(|row| &mut row.found) {
+                found.cells.end = found.cells.end.min(self.width);
+            }
+        }
+    }
+
     /// Returns the selected text, or the lines of the cursors if nothing is selected. It does not
     /// have the line breaks of the wrapping.
     pub fn copy(&self) -> String {
@@ -239,6 +263,7 @@ impl Documentation {
     fn lay_out(&mut self) {
         let selections = self.source_selections();
         self.breaks.clear();
+        self.splits.clear();
         let mut laid = String::new();
         let mut at = 0;
         for (index, line) in self.text.to_string().split('\n').enumerate() {
@@ -249,6 +274,7 @@ impl Documentation {
             let mut starts = self.row_starts(line).into_iter().peekable();
             for (column, character) in line.chars().enumerate() {
                 if starts.next_if_eq(&column).is_some() {
+                    self.splits.push(at - self.breaks.len());
                     self.breaks.push(at);
                     laid.push('\n');
                     at += 1;
@@ -305,8 +331,7 @@ impl Documentation {
 
     /// Converts a position in `text` to one in `document`.
     fn laid(&self, position: usize) -> usize {
-        let breaks = self.breaks.iter().enumerate();
-        position + breaks.take_while(|(index, laid)| **laid - index <= position).count()
+        position + self.splits.partition_point(|split| *split <= position)
     }
 
     fn source_selections(&self) -> Selections {

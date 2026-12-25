@@ -108,6 +108,12 @@ impl Selections {
         Self::with_primary(self.iter().map(move_one).collect(), self.primary)
     }
 
+    /// Returns the selections of the same text after a change that the user did not type.
+    #[must_use]
+    pub fn moved(&self, change: &Change) -> Self {
+        self.map(|selection| selection.after(change))
+    }
+
     pub(crate) fn after(&self, change: &Change) -> Self {
         self.map(|selection| Selection::cursor(change.map(selection.range().end, Side::After)))
     }

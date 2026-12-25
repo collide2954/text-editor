@@ -54,7 +54,7 @@ impl Editor {
 
     pub(super) fn receive_documentation(&mut self, here: Here, result: Result<Answer, Problem>) {
         match result {
-            _ if self.here() != Some(here) => {}
+            _ if self.here() != Some(here) || self.is_searching() => {}
             Ok(Answer::Description { title, text }) if !(title.is_empty() && text.is_empty()) => {
                 self.covers.help = Some(Documentation::help(&title, &text));
                 self.read_in(Cover::Help);

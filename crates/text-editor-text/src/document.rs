@@ -72,7 +72,7 @@ impl Document {
     /// their text. The change is added to the undo step `joins` if that is still the current step
     /// without later ones, and otherwise becomes a separate step.
     pub fn change(&mut self, change: &Change, joins: Option<usize>) -> Change {
-        let selections = self.selections.map(|selection| selection.after(change));
+        let selections = self.selections.moved(change);
         self.columns.clear();
         self.history.end_step();
         if let Some(step) = joins {
@@ -87,8 +87,7 @@ impl Document {
     /// the new text, and moves the selections with their text. A cursor at an insertion point
     /// stays before the inserted text.
     pub fn load(&mut self, text: Text, change: &Change) {
-        self.selections =
-            self.selections.map(|selection| selection.after(change)).within(text.len());
+        self.selections = self.selections.moved(change).within(text.len());
         self.text = text;
         self.columns.clear();
         self.history = History::default();

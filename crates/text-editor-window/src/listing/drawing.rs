@@ -119,6 +119,18 @@ impl Listing {
         rows.into_iter().map(decorate).collect()
     }
 
+    /// Shifts the matches of a search from the first cell of the names to their cells in a window of
+    /// this width.
+    pub fn shift_found(&self, rows: &mut [Row], width: usize) {
+        let layout = self.layout(width);
+        for row in rows {
+            let start = self.line(row.line - 1).map_or(NAME, |line| layout.name + line.indent());
+            for found in &mut row.found {
+                found.cells = found.cells.start + start..(found.cells.end + start).min(width);
+            }
+        }
+    }
+
     fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {
         let Line { item, signs, .. } = line;
         let mut pieces = Vec::new();

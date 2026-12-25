@@ -104,6 +104,9 @@ impl Editor {
     /// Closes the pane with the document. `*help*` and `*Completions*` are kept as buffers. The
     /// output of the terminal returns to the shell, which keeps the keyboard focus.
     pub(super) fn close_documentation(&mut self) {
+        if self.in_documentation() {
+            self.end_search();
+        }
         let is_output = self.cover == Some(Cover::Output);
         let pane = self.covering().map(|covering| covering.pane(true));
         self.leaving = pane.filter(|_| self.terminal.is_none()).map(Pane::Documentation);

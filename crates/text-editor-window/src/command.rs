@@ -46,6 +46,9 @@ commands! {
     PageDown "page-down" "Moves down by one page."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
+    GoToLine "go-to-line" "Jumps to a line, or to a line and a column as in 120:8."
+    Search "search" "Searches forward while you type. In the prompt, it moves to the next match."
+    SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
     GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
@@ -194,6 +197,9 @@ impl Command {
                 | Self::CursorAbove
                 | Self::CursorBelow
                 | Self::Copy
+                | Self::Search
+                | Self::SearchBackward
+                | Self::GoToLine
         )
     }
 
@@ -313,6 +319,10 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-home", Command::StartOfFile),
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
+    ("M-g g", Command::GoToLine),
+    ("M-g M-g", Command::GoToLine),
+    ("C-s", Command::Search),
+    ("C-r", Command::SearchBackward),
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
     ("C-h .", Command::Describe),

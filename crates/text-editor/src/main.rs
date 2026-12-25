@@ -129,11 +129,11 @@ struct App {
     resting: Option<Here>,
     screen: Screen,
     size: (usize, usize),
-    grays: Grays,
+    grays: &'static Grays,
     scale: f32,
 }
 
-fn grays(mode: Mode) -> Grays {
+fn grays(mode: Mode) -> &'static Grays {
     if mode == Mode::Light { LIGHT } else { DARK }
 }
 
