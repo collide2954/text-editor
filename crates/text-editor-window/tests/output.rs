@@ -492,3 +492,16 @@ fn a_search_backward_for_the_word_at_the_cursor_finds_it_after_a_split() {
     let shown = screen(&mut session);
     assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search backward: two", "2 of 2"));
 }
+
+#[test]
+fn a_file_that_waited_for_a_search_appears_after_the_wheel_closes_the_output() {
+    let mut session = reading("one two three");
+    session.press("C-x o C-x C-f b RET");
+    let open = session.calls.last().unwrap().id;
+    session.press("C-x o C-s t");
+    let path = "/b.rs".into();
+    session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
+    assert_eq!(session.editor.name(), "a.rs");
+    session.editor.scroll_pane(1);
+    assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"));
+}
