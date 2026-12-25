@@ -5,9 +5,18 @@ use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Here, Opening, Revisions, Waiting, explain};
 use crate::file::Meeting;
 
-/// The progress of a rename across files.
+/// A change to one or more files that the language server computes.
+#[derive(Clone, Debug)]
+pub enum Rewrite {
+    /// A rename, with the old name.
+    Name(String),
+    /// A code action, with its title.
+    Action(String),
+}
+
+/// The progress of a change across files.
 #[derive(Debug, Default)]
-pub struct Renaming {
+pub struct Rewriting {
     files: usize,
     /// The number of `files` that already had unsaved changes.
     unsaved: usize,
@@ -33,13 +42,14 @@ impl Editor {
         let position = self.files[index].moved(here.position, here.revision, Side::After);
         let Some(position) = position else { return Vec::new() };
         let call = Call::Rename { file: here.file, position, name: new };
-        let waiting = Waiting::Changes { old, revisions: self.revisions() };
+        let rewrite = Rewrite::Name(old);
+        let waiting = Waiting::Changes { rewrite, revisions: self.revisions() };
         vec![self.send(call, waiting)]
     }
 
     pub(super) fn receive_changes(
         &mut self,
-        old: &str,
+        rewrite: &Rewrite,
         revisions: &Revisions,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
@@ -55,60 +65,82 @@ impl Editor {
         for FileChange { path, change } in changes {
             if let Some(index) = self.with_path(&path) {
                 let revision = self.revision_of(index, revisions);
-                effects.extend(self.put_name(index, &change, revision, old));
+                effects.extend(self.rewrite(index, &change, revision, rewrite));
             } else {
-                self.renaming.opening += 1;
-                let opening = Opening::Rename { path: path.clone(), change, old: old.into() };
+                self.rewriting.opening += 1;
+                let rewrite = rewrite.clone();
+                let opening = Opening::Rewrite { path: path.clone(), change, rewrite };
                 effects.push(self.send(Call::Open { path }, Waiting::Open(opening)));
             }
         }
-        self.tell_names();
+        self.tell_rewrite(rewrite);
         effects
     }
 
-    /// Applies a rename to a file that was opened for it.
-    pub(super) fn name_opened(&mut self, index: usize, change: &Change, old: &str) -> Vec<Effect> {
-        self.renaming.opening = self.renaming.opening.saturating_sub(1);
-        let effects = self.put_name(index, change, 0, old);
-        self.tell_names();
+    /// Applies a change to a file that was opened for it.
+    pub(super) fn rewrite_opened(
+        &mut self,
+        index: usize,
+        change: &Change,
+        rewrite: &Rewrite,
+    ) -> Vec<Effect> {
+        self.rewriting.opening = self.rewriting.opening.saturating_sub(1);
+        let effects = self.rewrite(index, change, 0, rewrite);
+        self.tell_rewrite(rewrite);
         effects
     }
 
-    pub(super) fn name_missed(&mut self, path: &str) {
-        self.renaming.opening = self.renaming.opening.saturating_sub(1);
-        self.renaming.missed.push(path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned());
-        self.tell_names();
+    pub(super) fn rewrite_missed(&mut self, path: &str, rewrite: &Rewrite) {
+        self.rewriting.opening = self.rewriting.opening.saturating_sub(1);
+        self.rewriting.missed.push(path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned());
+        self.tell_rewrite(rewrite);
     }
 
-    /// Applies a rename to a file, if the old name is still at each position.
-    fn put_name(&mut self, index: usize, change: &Change, revision: u64, old: &str) -> Vec<Effect> {
+    /// Applies a change to a file. For a rename, the old name must still be at each position.
+    fn rewrite(
+        &mut self,
+        index: usize,
+        change: &Change,
+        revision: u64,
+        rewrite: &Rewrite,
+    ) -> Vec<Effect> {
         let file = &self.files[index];
         let text = file.document.text();
         let change = file.today(change, revision, Meeting::Apart).filter(|change| {
             let mut ranges = change.edits().iter().map(|edit| edit.range.clone());
-            ranges.all(|range| range.is_empty() || text.slice(range).contains(old))
+            match rewrite {
+                Rewrite::Name(old) => {
+                    ranges.all(|range| range.is_empty() || text.slice(range).contains(old))
+                }
+                Rewrite::Action(_) => true,
+            }
         });
         let Some(change) = change else {
-            self.renaming.missed.push(file.name().to_owned());
+            self.rewriting.missed.push(file.name().to_owned());
             return Vec::new();
         };
-        self.renaming.files += 1;
-        self.renaming.unsaved += usize::from(file.is_modified());
+        self.rewriting.files += 1;
+        self.rewriting.unsaved += usize::from(file.is_modified());
         self.change(index, &change, None)
     }
 
-    /// Shows the result of a rename after the host has opened every file.
-    fn tell_names(&mut self) {
-        if self.renaming.opening > 0 {
+    /// Shows the result of a change after the host has opened every file.
+    fn tell_rewrite(&mut self, rewrite: &Rewrite) {
+        if self.rewriting.opening > 0 {
             return;
         }
-        let Renaming { files, unsaved, missed, .. } = std::mem::take(&mut self.renaming);
-        let done = match files {
-            0 => "Nothing was renamed".into(),
-            1 => "Renamed in 1 file".into(),
-            _ => format!("Renamed in {files} files"),
+        let Rewriting { files, unsaved, missed, .. } = std::mem::take(&mut self.rewriting);
+        let done = match (rewrite, files) {
+            (Rewrite::Name(_), 0) => "Nothing was renamed".into(),
+            (Rewrite::Name(_), 1) => "Renamed in 1 file".into(),
+            (Rewrite::Name(_), _) => format!("Renamed in {files} files"),
+            (Rewrite::Action(_), 0) => "Nothing was changed".into(),
+            (Rewrite::Action(title), 1) => format!("Applied: {title}"),
+            (Rewrite::Action(title), _) => format!("Applied in {files} files: {title}"),
         };
         let before = match unsaved {
+            // An action in the current file is as visible as typing.
+            _ if matches!(rewrite, Rewrite::Action(_)) && files < 2 => String::new(),
             0 => String::new(),
             _ => format!(", {unsaved} with earlier unsaved changes"),
         };

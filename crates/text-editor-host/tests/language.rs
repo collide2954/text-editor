@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use text_editor_protocol::{
-    Answer, Call, Entry, Event, FileId, Problem, Reply, Request, ServerId, ServerState, Service,
-    Spot,
+    Answer, Call, Entry, Event, FileChange, FileId, Problem, Reply, Request, ServerId, ServerState,
+    Service, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
@@ -307,6 +307,42 @@ fn a_rename_changes_each_file_that_has_the_name() {
         panic!("a file was renamed")
     };
     assert!(reason.contains("needs a file operation"), "{reason}");
+}
+
+/// Asks for the code actions at the start of `part`, and returns the change of the one whose title
+/// contains `title`.
+fn act(session: &mut Session, text: &str, part: &str, title: &str) -> FileChange {
+    let start = after(text, part) - part.chars().count();
+    let ask = Call::Actions { file: MAIN, range: start..start };
+    let index = |answer: &Answer| {
+        let Answer::Actions { list, actions } = answer else { return None };
+        Some((*list, actions.iter().position(|action| action.title.contains(title))?))
+    };
+    let answer = session.ask_until(&ask, |answer| index(answer).is_some());
+    let (list, action) = index(&answer).unwrap();
+    let Ok(Answer::Changes(changes)) = session.ask(Call::Act { file: MAIN, list, action }) else {
+        panic!("no changes")
+    };
+    let [change] = changes.try_into().unwrap();
+    change
+}
+
+#[test]
+fn an_action_imports_a_name_and_another_adds_the_arms_of_a_match() {
+    let text = "// é 🦀\nenum A {\n    One,\n    Two(u8),\n}\n\nfn main() {\n    \
+                let map = HashMap::<u8, u8>::new();\n    match A::Two(1) {}\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let imports = act(&mut session, text, "HashMap", "Import `std::collections::HashMap`");
+    assert_eq!(imports.path, session.path("src/main.rs"));
+    let mut new = Text::from(text);
+    imports.change.apply(&mut new).unwrap();
+    assert!(new.to_string().contains("use std::collections::HashMap;\n"), "{new}");
+    let arms = act(&mut session, text, "match", "match arms");
+    let mut new = Text::from(text);
+    arms.change.apply(&mut new).unwrap();
+    let new = new.to_string();
+    assert!(new.contains("A::One => ") && new.contains("A::Two(_) => "), "{new}");
 }
 
 #[test]

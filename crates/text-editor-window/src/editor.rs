@@ -1,3 +1,4 @@
+mod actions;
 mod completion;
 mod definition;
 mod description;
@@ -50,7 +51,7 @@ pub use prompts::Prompt;
 use prompts::Purpose;
 use questions::Blocked;
 use reading::{Cover, Covers, Focused};
-use rename::Renaming;
+use rename::{Rewrite, Rewriting};
 use save::Together;
 use work::{Past, Task};
 
@@ -89,10 +90,11 @@ enum Opening {
         position: usize,
     },
     Link(Place),
-    Rename {
+    /// The file belongs to a change of several files.
+    Rewrite {
         path: String,
         change: Change,
-        old: String,
+        rewrite: Rewrite,
     },
     /// The opened path is the new path of `file`, which was moved or renamed.
     Moved {
@@ -119,8 +121,10 @@ enum Waiting {
     /// The type of a name, for the minibuffer.
     Title(Here),
     Documentation(Here),
+    /// The code actions for the text at a position.
+    Actions(Here),
     Changes {
-        old: String,
+        rewrite: Rewrite,
         revisions: Revisions,
     },
     Folder(Reading),
@@ -234,7 +238,7 @@ pub struct Editor {
     /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
     kills: Kills,
-    renaming: Renaming,
+    rewriting: Rewriting,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
@@ -312,7 +316,7 @@ impl Default for Editor {
             together: Together::default(),
             last_saves: Vec::new(),
             kills: Kills::default(),
-            renaming: Renaming::default(),
+            rewriting: Rewriting::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
             recent: Vec::new(),
@@ -743,7 +747,9 @@ impl Editor {
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 return self.receive_opened(opening, file, path, &text);
             }
-            (Some(Waiting::Open(Opening::Rename { path, .. })), _) => self.name_missed(&path),
+            (Some(Waiting::Open(Opening::Rewrite { path, rewrite, .. })), _) => {
+                self.rewrite_missed(&path, &rewrite);
+            }
             (Some(Waiting::Open(Opening::Show)), Ok(Answer::Folder(folder))) => {
                 return self.show_folder(folder, None);
             }
@@ -761,8 +767,9 @@ impl Editor {
             (Some(Waiting::TakeBack { work }), result) => {
                 return self.receive_undo(work, result);
             }
-            (Some(Waiting::Changes { old, revisions }), result) => {
-                return self.receive_changes(&old, &revisions, result);
+            (Some(Waiting::Actions(here)), result) => self.receive_actions(here, result),
+            (Some(Waiting::Changes { rewrite, revisions }), result) => {
+                return self.receive_changes(&rewrite, &revisions, result);
             }
             (Some(Waiting::Spots { here, revisions }), result) => {
                 return self.receive_spots(here, &revisions, result);
@@ -801,17 +808,8 @@ impl Editor {
             (Some(Waiting::Commit { file, message }), result) => {
                 self.receive_commit(file, message, result);
             }
-            (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal: id })) => {
-                let Some(terminal) = &mut self.terminal else { return Vec::new() };
-                terminal.id = Some(id);
-                let has_early = !terminal.early.is_empty();
-                let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
-                let command = terminal.command.take();
-                let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
-                let calls = has_early.then_some(early).into_iter().chain(run);
-                let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
-                effects.extend(calls.map(|call| self.send(call, Waiting::Nothing)));
-                return effects;
+            (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal })) => {
+                return self.receive_terminal(terminal);
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
             (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
@@ -831,6 +829,20 @@ impl Editor {
         Vec::new()
     }
 
+    /// Sends the keys and the command that waited for the terminal.
+    fn receive_terminal(&mut self, id: TerminalId) -> Vec<Effect> {
+        let Some(terminal) = &mut self.terminal else { return Vec::new() };
+        terminal.id = Some(id);
+        let has_early = !terminal.early.is_empty();
+        let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
+        let command = terminal.command.take();
+        let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
+        let calls = has_early.then_some(early).into_iter().chain(run);
+        let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
+        effects.extend(calls.map(|call| self.send(call, Waiting::Nothing)));
+        effects
+    }
+
     fn receive_opened(
         &mut self,
         opening: Opening,
@@ -846,8 +858,8 @@ impl Editor {
             Opening::Show => self.show(index),
             Opening::Definition { here, position } => self.jump(here, index, position, 0),
             Opening::Link(place) => self.go_to_place(index, place),
-            Opening::Rename { change, old, .. } => {
-                effects.extend(self.name_opened(index, &change, &old));
+            Opening::Rewrite { change, rewrite, .. } => {
+                effects.extend(self.rewrite_opened(index, &change, &rewrite));
             }
             Opening::Moved { .. } => {}
         }
@@ -1169,6 +1181,7 @@ impl Editor {
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),
             Command::Rename => self.ask_for_name(),
+            Command::Actions => return self.ask_for_actions(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),

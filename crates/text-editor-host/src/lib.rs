@@ -245,6 +245,8 @@ impl Host {
             | Call::Define { file, .. }
             | Call::Describe { file, .. }
             | Call::Rename { file, .. }
+            | Call::Actions { file, .. }
+            | Call::Act { file, .. }
             | Call::Test { file, .. }
             | Call::Format { file, .. } => {
                 self.files.check_sync(*file)?;
@@ -331,6 +333,8 @@ impl Host {
             Call::Define { position, .. } => Question::Define(position),
             Call::Describe { position, .. } => Question::Describe(position),
             Call::Rename { position, name, .. } => Question::Rename(position, name),
+            Call::Actions { range, .. } => Question::Actions(range),
+            Call::Act { list, action, .. } => Question::Act { list, action },
             Call::Test { position, .. } => return self.plugins.test(file, position, later),
             Call::Format { imports: true, .. } => Question::Organize,
             Call::Format { .. } => Question::Format,

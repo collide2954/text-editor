@@ -1,5 +1,6 @@
 //! An LSP client that runs one language server.
 
+mod actions;
 mod address;
 mod completion;
 mod description;
@@ -9,6 +10,7 @@ mod snippet;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,6 +78,13 @@ pub enum Question {
     Define(usize),
     Describe(usize),
     Rename(usize, String),
+    /// The code actions for a range.
+    Actions(Range<usize>),
+    /// The edits of a code action from the last list.
+    Act {
+        list: u64,
+        action: usize,
+    },
     /// Organizes the imports, or requests formatting if they are already correct.
     Organize,
     Format,
@@ -93,7 +102,7 @@ impl Question {
 
     /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
-        matches!(self, Self::Define(_) | Self::Rename(..))
+        matches!(self, Self::Define(_) | Self::Rename(..) | Self::Act { .. })
     }
 }
 
@@ -278,6 +287,8 @@ struct Open {
     path: PathBuf,
     /// The last versions of the document, oldest first, each with its number of edits.
     texts: Vec<(u64, Text)>,
+    /// The last diagnostics as the server sent them, for the version with this number of edits.
+    reports: (u64, Vec<Value>),
 }
 
 impl Open {
@@ -291,6 +302,14 @@ struct List {
     number: u64,
     edits: u64,
     position: usize,
+    items: Vec<Value>,
+}
+
+/// The LSP items of the last list of code actions that was sent to the window. Every edit removes
+/// it, because the items refer to the text before the edit.
+struct Actions {
+    number: u64,
+    file: FileId,
     items: Vec<Value>,
 }
 
@@ -317,6 +336,8 @@ struct Abilities {
     more: bool,
     /// The server supports the code action `source.organizeImports`.
     imports: bool,
+    /// The server supports `codeAction/resolve`.
+    resolves_actions: bool,
 }
 
 struct Client<'a, Input, Tell> {
@@ -330,6 +351,7 @@ struct Client<'a, Input, Tell> {
     unit: Unit,
     waiting: BTreeMap<u64, Waiting>,
     lists: BTreeMap<FileId, Vec<List>>,
+    actions: Option<Actions>,
     /// The ID of the last request. `initialize` has the ID 0.
     last: u64,
     id: ServerId,
@@ -359,10 +381,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             unit: Unit::Utf16,
             waiting: BTreeMap::new(),
             lists: BTreeMap::new(),
+            actions: None,
             last: 0,
             id,
             state: ServerState::Starting,
-            has: Abilities { more: false, imports: false },
+            has: Abilities { more: false, imports: false, resolves_actions: false },
             trouble: String::new(),
         }
     }
@@ -394,7 +417,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     } },
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
-                    "codeAction": imports::support(),
+                    "codeAction": actions::support(),
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -456,7 +479,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     "version": edits,
                     "text": text.to_string(),
                 });
-                self.files.insert(id, Open { uri, path, texts: vec![(edits, text)] });
+                let texts = vec![(edits, text)];
+                self.files.insert(id, Open { uri, path, texts, reports: (0, Vec::new()) });
                 self.notify("textDocument/didOpen", json!({ "textDocument": document }))
             }
             Job::OpenElsewhere(id, path, text) => {
@@ -464,6 +488,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Ok(())
             }
             Job::Edit(id, change) => {
+                self.actions = None;
                 if let Some((_, text)) = self.others.get_mut(&id) {
                     change.apply(text).map_err(io::Error::other)?;
                     return self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id));
@@ -494,6 +519,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Job::Save(id) => self.name("textDocument/didSave", id),
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
+                self.actions = None;
                 self.files.remove(&id);
                 self.others.remove(&id);
                 self.lists.remove(&id);
@@ -506,6 +532,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn replace(&mut self, id: FileId, text: Text, edits: u64) -> io::Result<()> {
         self.lists.remove(&id);
+        self.actions = None;
         if let Some((_, old)) = self.others.get_mut(&id) {
             *old = text;
         } else if let Some(file) = self.files.get_mut(&id) {
@@ -537,6 +564,16 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 parameters["newName"] = name.as_str().into();
                 ("rename", parameters)
             }
+            Question::Actions(range) => {
+                let place = |position| self.unit.write(&text, position);
+                let context = json!({ "diagnostics": self.reports(file, range), "triggerKind": 1 });
+                let range = json!({ "start": place(range.start), "end": place(range.end) });
+                (
+                    "codeAction",
+                    json!({ "textDocument": document, "range": range, "context": context }),
+                )
+            }
+            Question::Act { list, action } => return self.act(id, *list, *action, later),
             Question::Organize if !self.has.imports => {
                 return self.ask(id, Question::Format, later);
             }
@@ -588,6 +625,35 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.request("textDocument/completion", &parameters, waiting)
     }
 
+    /// Returns the diagnostics of the current text that touch a range.
+    fn reports<'b>(&self, file: &'b Open, range: &Range<usize>) -> Vec<&'b Value> {
+        let (edits, text) = file.newest();
+        let touches = |report: &&Value| {
+            let own = self.unit.range(&text, &report["range"]);
+            own.is_some_and(|own| own.start <= range.end && range.start <= own.end)
+        };
+        let (version, reports) = &file.reports;
+        reports.iter().filter(|_| *version == edits).filter(touches).collect()
+    }
+
+    /// Requests the edits of a code action, unless the list already had them.
+    fn act(&mut self, id: FileId, number: u64, action: usize, later: Later) -> io::Result<()> {
+        let list = self.actions.as_ref().filter(|list| (list.number, list.file) == (number, id));
+        let Some(item) = list.and_then(|list| list.items.get(action)).cloned() else {
+            later.answer(Err(Problem::Outdated));
+            return Ok(());
+        };
+        let question = Question::Act { list: number, action };
+        let until = later.asked + question.limit();
+        let waiting = Waiting { file: id, question, sought: None, later, until };
+        if self.has.resolves_actions && !item["edit"].is_object() {
+            return self.request("codeAction/resolve", &item, waiting);
+        }
+        let result = self.read(0, &waiting, &item);
+        waiting.later.answer(result);
+        Ok(())
+    }
+
     fn resolve(&mut self, item: &Value, waiting: Waiting) -> io::Result<()> {
         if self.has.more {
             return self.request("completionItem/resolve", item, waiting);
@@ -636,6 +702,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             self.has = Abilities {
                 more: capabilities["completionProvider"]["resolveProvider"] == true,
                 imports: imports::has(capabilities),
+                resolves_actions: actions::can_resolve(capabilities),
             };
             self.change_state(ServerState::Ready);
             return self.notify("initialized", json!({}));
@@ -704,6 +771,17 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Ok(Answer::Description { title, text })
             }
             Question::Rename(..) => self.changes(result).map(Answer::Changes),
+            Question::Actions(_) => {
+                let actions = actions::read(result, self.has.resolves_actions);
+                let (actions, items) = actions.into_iter().unzip();
+                self.actions = Some(Actions { number: id, file: waiting.file, items });
+                Ok(Answer::Actions { list: id, actions })
+            }
+            Question::Act { .. } if !result["edit"].is_object() => {
+                let reason = "This action runs a command of the server, which is not supported yet";
+                Err(Problem::System(reason.into()))
+            }
+            Question::Act { .. } => self.changes(&result["edit"]).map(Answer::Changes),
             Question::Organize | Question::Format => {
                 self.unit.change(&text, result).map(Answer::Change)
             }
@@ -750,7 +828,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let mut files = Vec::new();
         for change in result["documentChanges"].as_array().into_iter().flatten() {
             if change["kind"].is_string() {
-                let reason = "This rename needs a file operation, which is not supported yet";
+                let reason = "This change needs a file operation, which is not supported yet";
                 return Err(Problem::System(reason.into()));
             }
             files.push((change["textDocument"]["uri"].as_str(), &change["edits"]));
@@ -855,16 +933,17 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.trouble = trouble;
     }
 
-    fn faults(&self, parameters: &Value) {
+    fn faults(&mut self, parameters: &Value) {
         let Some(path) = parameters["uri"].as_str().and_then(address::file) else { return };
-        let Some((id, file)) = self.files.iter().find(|(_, file)| address::same(&file.path, &path))
-        else {
+        let mut files = self.files.iter_mut();
+        let Some((id, file)) = files.find(|(_, file)| address::same(&file.path, &path)) else {
             return;
         };
         let version = parameters["version"].as_u64();
         let known = file.texts.iter().find(|(edits, _)| Some(*edits) == version).cloned();
         let (edits, text) = known.unwrap_or_else(|| file.newest());
         let faults = parameters["diagnostics"].as_array().into_iter().flatten();
+        file.reports = (edits, faults.clone().cloned().collect());
         let faults = faults.filter(|fault| fault["severity"].as_u64().unwrap_or(1) <= 2);
         let faults = faults.filter_map(|fault| {
             let range = self.unit.range(&text, &fault["range"])?;
@@ -919,6 +998,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
+        Ok(Answer::Actions { actions, .. }) => actions.is_empty(),
         Err(problem) => *problem == Problem::Outdated,
         Ok(_) => false,
     }
@@ -961,7 +1041,7 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
-    use text_editor_protocol::{FromHost, Reply};
+    use text_editor_protocol::{Action, ActionKind, FromHost, Reply};
 
     use super::*;
 
@@ -1431,6 +1511,90 @@ mod tests {
         assert_eq!(results, expected.map(Err));
         let (_, results) = consult("a", |ask| vec![ask(describe())]);
         assert_eq!(results, [Err(Problem::NoServer)]);
+    }
+
+    /// The greeting of a server that adds the edits of a code action later.
+    fn resolving() -> Job {
+        let capabilities = json!({ "codeActionProvider": { "resolveProvider": true } });
+        Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
+    }
+
+    /// The edits of a code action that adds a text at the start of the file.
+    fn adding(text: &str) -> Value {
+        json!({ "documentChanges": [{ "textDocument": { "uri": OWN }, "edits": [adds(text)] }] })
+    }
+
+    fn added(text: &str) -> Answer {
+        let change = Change::new(vec![Edit::new(0..0, text)]).unwrap();
+        Answer::Changes(vec![FileChange { path: "/work/a b.rs".into(), change }])
+    }
+
+    #[test]
+    fn the_fixes_of_an_error_come_first_and_get_their_edits_later() {
+        let report = |start: u64, end: u64| {
+            json!({ "range": { "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": end } }, "message": "no" })
+        };
+        let reports =
+            json!({ "uri": OWN, "diagnostics": [report(0, 1), report(3, 4), report(5, 6)] });
+        let reports = json!({ "method": "textDocument/publishDiagnostics", "params": reports });
+        let fix = json!({ "title": "Import it\nnow", "kind": "quickfix", "data": 5 });
+        let actions = json!([
+            { "title": "Extract", "kind": "refactor.extract.function", "data": 1 },
+            { "title": "Only a command", "command": { "command": "x" } },
+            { "title": "An old command", "command": "x" },
+            { "title": "Off", "kind": "quickfix", "data": 1, "disabled": { "reason": "no" } },
+            fix,
+            { "title": "Best", "kind": "quickfix", "isPreferred": true, "edit": adding("b") },
+        ]);
+        let act = |action| Question::Act { list: 1, action };
+        let (messages, results) = consult_after(resolving(), "🦀ab cd", |ask| {
+            vec![
+                Job::Heard(Ok(reports)),
+                ask(Question::Actions(2..3)),
+                answer(1, actions),
+                ask(act(1)),
+                answer(2, json!({ "title": "Import it", "edit": adding("use a;\n") })),
+                ask(act(0)),
+                ask(act(9)),
+                ask(act(2)),
+                answer(3, json!({ "title": "Extract", "command": { "command": "x" } })),
+            ]
+        });
+        let expected = ["textDocument/codeAction", "codeAction/resolve", "codeAction/resolve"];
+        assert_eq!(methods(&messages), expected);
+        let parameters = &messages[0]["params"];
+        assert_eq!(parameters["context"]["diagnostics"], json!([report(3, 4)]));
+        assert_eq!(parameters["range"]["start"], json!({ "line": 0, "character": 3 }));
+        assert_eq!(messages[1]["params"], fix);
+        let action = |title: &str, kind| Action { title: title.into(), kind };
+        let actions = vec![
+            action("Best", ActionKind::Fix),
+            action("Import it", ActionKind::Fix),
+            action("Extract", ActionKind::Extract),
+        ];
+        assert_eq!(results[0], Ok(Answer::Actions { list: 1, actions }));
+        assert_eq!(results[1..3], [Ok(added("use a;\n")), Ok(added("b"))]);
+        assert_eq!(results[3], Err(Problem::Outdated));
+        assert!(matches!(&results[4], Err(Problem::System(_))), "{results:?}");
+    }
+
+    #[test]
+    fn an_edit_makes_the_list_of_actions_void() {
+        let act = || Question::Act { list: 1, action: 0 };
+        let (messages, results) = consult("a", |ask| {
+            vec![
+                ask(Question::Actions(0..0)),
+                answer(1, json!([{ "title": "A", "edit": adding("b") }, { "title": "B" }])),
+                ask(act()),
+                edit(0, "b"),
+                ask(act()),
+            ]
+        });
+        assert_eq!(methods(&messages), ["textDocument/codeAction", "textDocument/didChange"]);
+        let action = Action { title: "A".into(), kind: ActionKind::Refactor };
+        assert_eq!(results[0], Ok(Answer::Actions { list: 1, actions: vec![action] }));
+        assert_eq!(results[1..], [Ok(added("b")), Err(Problem::Outdated)]);
     }
 
     /// The greeting of a server that corrects imports.

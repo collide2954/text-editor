@@ -9,11 +9,12 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
-    Answer, Call, Entry, Event, FileChange, FileId, Language, Problem, Request, Spot,
+    Action, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language, Problem, Request,
+    Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 37] = [
+const KEYS: [&str; 39] = [
     "a",
     "b",
     "a",
@@ -44,6 +45,8 @@ const KEYS: [&str; 37] = [
     "M-.",
     "M-,",
     "C-c r c RET",
+    "C-c a",
+    "RET",
     "C-h .",
     "q",
     "C-x s",
@@ -160,7 +163,11 @@ impl Host {
             Call::Describe { .. } => {
                 Answer::Description { title: "a".into(), text: choice.new.clone() }
             }
-            Call::Rename { .. } => {
+            Call::Actions { .. } => {
+                let action = |title: &str| Action { title: title.into(), kind: ActionKind::Fix };
+                Answer::Actions { list: 1, actions: vec![action("a"), action("b")] }
+            }
+            Call::Rename { .. } | Call::Act { .. } => {
                 let change =
                     |path: &str| FileChange { path: path.into(), change: change(&text_of(path)) };
                 Answer::Changes(vec![change(path), change("/a.rs")])

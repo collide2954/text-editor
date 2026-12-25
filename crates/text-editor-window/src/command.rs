@@ -57,6 +57,7 @@ commands! {
     GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
+    Actions "code-actions" "Lists the fixes and refactorings for the cursor or the selection, and applies one."
     NextFault "next-error" "Moves to the next error or warning."
     Commit "git-commit" "Commits the staged changes."
     StageFile "git-stage" "Stages the saved file."
@@ -126,6 +127,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("beginning-of-line", Command::StartOfLine),
     ("comment-dwim", Command::Comment),
     ("comment-line", Command::Comment),
+    ("eglot-code-actions", Command::Actions),
     ("eglot-rename", Command::Rename),
     ("eldoc-doc-buffer", Command::Describe),
     ("end-of-buffer", Command::EndOfFile),
@@ -364,6 +366,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-,", Command::GoBack),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
+    ("C-c a", Command::Actions),
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),

@@ -91,6 +91,7 @@ editing, these are the main ones:
 | `M-.`, `M-,` | Go to the definition, or go back |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
+| `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. `RET` applies the selected one |
 | `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error or warning |
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |

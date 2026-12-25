@@ -1,5 +1,5 @@
 use text_editor_plugin::is_id;
-use text_editor_protocol::FileId;
+use text_editor_protocol::{Action, ActionKind, FileId};
 use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::files::Buffer;
@@ -27,6 +27,12 @@ pub enum Purpose {
     Rename {
         here: Here,
         old: String,
+    },
+    /// A choice from a list of code actions. `list` is its number on the host.
+    Act {
+        here: Here,
+        list: u64,
+        actions: Vec<Action>,
     },
     InstallPlugin,
     RestorePlugin,
@@ -127,6 +133,11 @@ impl Prompt {
         Self { label, input, after: 0, purpose, chosen: 0, top: None }
     }
 
+    /// Opens the prompt with its completions in the `*Completions*` pane.
+    pub(super) fn with_pane(self) -> Self {
+        Self { top: Some(0), ..self }
+    }
+
     /// Returns the input before the cursor.
     pub(super) fn before(&self) -> &str {
         let after = self.input.chars().rev().take(self.after).map(char::len_utf8).sum::<usize>();
@@ -187,7 +198,8 @@ impl Prompt {
             Purpose::RunCommand
             | Purpose::SwitchFile
             | Purpose::RestorePlugin
-            | Purpose::SelectTheme => true,
+            | Purpose::SelectTheme
+            | Purpose::Act { .. } => true,
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
         }
@@ -207,6 +219,12 @@ enum Goal {
     Plugin(String),
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
+    /// A code action, by its index in a list of the host.
+    Action {
+        here: Here,
+        list: u64,
+        action: usize,
+    },
 }
 
 /// A completion in a prompt.
@@ -310,6 +328,16 @@ impl Editor {
                     goal: Goal::Theme(theme.map(|theme| theme.id.clone())),
                 };
                 self.themes_for(input).into_iter().map(choice).collect()
+            }
+            Purpose::Act { here, list, actions } => {
+                let choice = |(index, action): (usize, &Action)| Choice {
+                    name: action.title.clone(),
+                    detail: kind(action.kind).into(),
+                    help: String::new(),
+                    goal: Goal::Action { here: *here, list: *list, action: index },
+                };
+                let fits = |(_, action): &(usize, &Action)| has_words(&action.title, input);
+                actions.iter().enumerate().filter(fits).map(choice).collect()
             }
             _ => Vec::new(),
         }
@@ -422,7 +450,7 @@ impl Editor {
             // The input can be a longer name from Emacs.
             Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            Goal::Plugin(_) | Goal::Theme(_) => String::new(),
+            Goal::Plugin(_) | Goal::Theme(_) | Goal::Action { .. } => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -583,7 +611,8 @@ impl Editor {
 
     fn finish_prompt(&mut self) -> Vec<Effect> {
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
-        let goal = self.offered().into_iter().nth(chosen).map(|choice| choice.goal);
+        let choice = self.offered().into_iter().nth(chosen);
+        let (name, goal) = choice.map(|choice| (choice.name, choice.goal)).unzip();
         let Some(Prompt { input, purpose, .. }) = self.prompt.take() else { return Vec::new() };
         match (purpose, goal) {
             (_, Some(Goal::Command(command))) => {
@@ -596,6 +625,9 @@ impl Editor {
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
+            (_, Some(Goal::Action { here, list, action })) => {
+                vec![self.act(here, list, action, name.unwrap_or_default())]
+            }
             (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::OpenFile, None) => {
@@ -618,6 +650,7 @@ impl Editor {
                     Purpose::RunCommand => "command",
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
+                    Purpose::Act { .. } => "action",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");
@@ -625,6 +658,23 @@ impl Editor {
             }
         }
     }
+}
+
+const fn kind(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Fix => "fix",
+        ActionKind::Rewrite => "rewrite",
+        ActionKind::Extract => "extract",
+        ActionKind::Inline => "inline",
+        ActionKind::Refactor => "refactor",
+        ActionKind::Source => "file",
+    }
+}
+
+/// Whether a text contains each word of an input, in lowercase or uppercase.
+fn has_words(text: &str, input: &str) -> bool {
+    let text = text.to_lowercase();
+    input.to_lowercase().split_whitespace().all(|word| text.contains(word))
 }
 
 /// Returns the cell where the details start in a list of completions, and each detail with its
@@ -636,7 +686,7 @@ fn described(choices: &[Choice]) -> (usize, Vec<String>) {
     let (name, detail) = (longest(|choice| &choice.name), longest(|choice| &choice.detail));
     let about = |choice: &Choice| {
         let gap = if detail == 0 { 0 } else { detail + 2 - length(&choice.detail) };
-        format!("{}{:gap$}{}", choice.detail, "", choice.help)
+        format!("{}{:gap$}{}", choice.detail, "", choice.help).trim_end().to_owned()
     };
     (name + 2, choices.iter().map(about).collect())
 }

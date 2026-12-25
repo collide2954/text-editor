@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -186,6 +186,18 @@ pub enum Call {
         file: FileId,
         position: usize,
         name: String,
+    },
+    /// Requests the code actions for a range, such as the fixes of its errors and refactorings.
+    Actions {
+        file: FileId,
+        range: Range<usize>,
+    },
+    /// Requests the edits of a code action from the last list. The list is outdated after an edit of
+    /// any file.
+    Act {
+        file: FileId,
+        list: u64,
+        action: usize,
     },
     /// Requests the command that runs the test at a position. Without a position, the command runs
     /// every test in the folder of the file.
@@ -424,6 +436,27 @@ pub struct Entry {
     pub stops: Vec<Range<usize>>,
 }
 
+/// A code action, which changes one or more files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub title: String,
+    pub kind: ActionKind,
+}
+
+/// The kind of a code action, in the order of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ActionKind {
+    /// Fixes an error or a warning.
+    Fix,
+    Rewrite,
+    Extract,
+    Inline,
+    /// Another refactoring.
+    Refactor,
+    /// Changes the whole file, such as its imports.
+    Source,
+}
+
 /// A position in a file, which does not have to be open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spot {
@@ -606,6 +639,10 @@ pub enum Answer {
     /// The edits that correct the imports of a file.
     Imports(Change),
     Changes(Vec<FileChange>),
+    Actions {
+        list: u64,
+        actions: Vec<Action>,
+    },
     Folder(Folder),
     /// The current branch, and the files that differ from the last commit, including untracked and
     /// ignored ones. Without a repository, both are empty.

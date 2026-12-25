@@ -2,13 +2,7 @@
 
 use serde_json::{Value, json};
 
-const KIND: &str = "source.organizeImports";
-
-/// Returns the client capabilities for code actions. Without them, a server does not list the kinds
-/// that it supports.
-pub fn support() -> Value {
-    json!({ "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [KIND] } } })
-}
+pub const KIND: &str = "source.organizeImports";
 
 /// Whether the server capabilities include this code action.
 pub fn has(capabilities: &Value) -> bool {
