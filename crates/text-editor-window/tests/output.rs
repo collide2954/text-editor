@@ -449,3 +449,16 @@ fn a_change_of_the_file_does_not_move_the_start_of_a_search_in_the_output() {
     session.press("C-g");
     assert_eq!(pane(&mut session).mode.place, Some((1, 4)));
 }
+
+#[test]
+fn a_search_in_the_output_goes_on_when_the_file_above_closes() {
+    let mut session = reading("one two three");
+    session.press("C-x o x C-x k s");
+    let format = session.calls.last().unwrap().id;
+    session.press("C-x o M-< C-s t");
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Ok(Answer::Done));
+    session.press("h r e e");
+    let shown = screen(&mut session);
+    assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search: three", "1 of 1"));
+}
