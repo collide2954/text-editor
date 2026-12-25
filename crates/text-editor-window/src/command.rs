@@ -31,6 +31,7 @@ commands! {
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Formats the file, if its language has a formatter, and saves it."
     SaveAll "save-all" "Saves every changed file."
+    Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
     Quit "quit" "Closes the editor. It asks first if a file has unsaved changes."
     RunCommand "run-command" "Runs a command by its name."
     Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
@@ -135,6 +136,7 @@ impl Command {
                 | Self::CloseFile
                 | Self::Save
                 | Self::SaveAll
+                | Self::Revert
                 | Self::Quit
                 | Self::RunCommand
                 | Self::Cancel

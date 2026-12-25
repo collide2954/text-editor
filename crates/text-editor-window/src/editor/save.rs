@@ -136,6 +136,10 @@ impl Editor {
 
     pub(super) fn write(&mut self, id: FileId, overwrite: bool) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        if overwrite {
+            // The user prefers this text to the one on the disk.
+            self.stop_reload(id);
+        }
         let file = &mut self.files[index];
         if let Some(reason) = &self.ended {
             file.closes = false;
@@ -154,6 +158,10 @@ impl Editor {
         revision: u64,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
+        // The whole text is already on its way to the host, so another save works.
+        if matches!(result, Err(Problem::OutOfSync { .. })) {
+            return self.write(id, false);
+        }
         let is_saved = result.is_ok();
         let Some(index) = self.index(id) else {
             if let Err(problem) = result {
@@ -176,6 +184,15 @@ impl Editor {
                     self.count(id, is_saved);
                     return self.close(Some(id));
                 }
+                // The host reported this change just before or after it wrote the file.
+                if file.changed_on_disk && !file.is_modified() {
+                    self.count(id, is_saved);
+                    return self.follow_disk(index);
+                }
+            }
+            Err(Problem::ChangedOnDisk) if !file.is_modified() => {
+                self.count(id, is_saved);
+                return self.follow_disk(index);
             }
             Err(Problem::ChangedOnDisk) => {
                 // A prompt would capture the keys that the user is typing.

@@ -27,6 +27,10 @@ pub enum Purpose {
     Overwrite {
         file: FileId,
     },
+    /// Discards the unsaved changes of a file and loads it from the disk.
+    Revert {
+        file: FileId,
+    },
     CloseChanged {
         file: Option<FileId>,
     },
@@ -55,6 +59,7 @@ impl Purpose {
         matches!(
             self,
             Self::Overwrite { .. }
+                | Self::Revert { .. }
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
@@ -400,6 +405,7 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
+            (Some('y'), Purpose::Revert { file }) => return self.revert(*file),
             (Some('y'), Purpose::QuitAnyway) => return self.quit(),
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
             (Some('s'), Purpose::CloseChanged { file: Some(file) }) => {

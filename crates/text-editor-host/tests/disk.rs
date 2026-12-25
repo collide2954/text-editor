@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request};
 use text_editor_text::{Change, Edit};
-use text_editor_window::{Connection, News};
+use text_editor_window::{Connection, Editor, Effect, Key, News};
 
 const LONG: Duration = Duration::from_secs(20);
 /// Long enough for two checks of the watcher.
@@ -228,4 +228,105 @@ fn the_host_ends_while_it_watches_files() {
     let start = Instant::now();
     while !is_end(&news.recv_timeout(LONG).unwrap()) {}
     assert!(start.elapsed() < LONG);
+}
+
+/// A window that is connected to the host of a session.
+struct Window {
+    session: Session,
+    editor: Editor,
+}
+
+impl Window {
+    fn open(text: &str) -> Self {
+        let session = Session::open(text);
+        let mut editor = Editor::default();
+        editor.set_formats(false);
+        let mut window = Self { session, editor };
+        let path = window.session.path("a.txt");
+        let effects = window.editor.open(path.to_str().unwrap());
+        window.send(effects);
+        window.wait(|editor| editor.name() == "a.txt");
+        window
+    }
+
+    fn send(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            if let Effect::Send(request) = effect {
+                self.session.connection.send(request);
+            }
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let effects = self.editor.press(key.parse().unwrap());
+            self.send(effects);
+        }
+    }
+
+    fn write(&mut self, text: &str) {
+        for character in text.chars() {
+            let effects = self.editor.press(Key::character(character));
+            self.send(effects);
+        }
+    }
+
+    fn wait(&mut self, is_done: impl Fn(&Editor) -> bool) {
+        let start = Instant::now();
+        while !is_done(&self.editor) {
+            assert!(start.elapsed() < LONG, "{}: {}", self.text(), self.editor.message());
+            let effects = match self.session.news.recv_timeout(LONG).unwrap() {
+                News::Reply(reply) => self.editor.receive(reply),
+                News::Event(event) => self.editor.hear(event),
+                News::Closed(reason) => panic!("{reason}"),
+            };
+            self.send(effects);
+        }
+    }
+
+    fn text(&self) -> String {
+        self.editor.document().text().to_string()
+    }
+
+    fn on_disk(&self, name: &str) -> String {
+        fs::read_to_string(self.session.path(name)).unwrap()
+    }
+}
+
+#[test]
+fn a_window_follows_the_disk_and_saves_afterwards() {
+    let mut window = Window::open("one\ntwo\n");
+    window.session.write("a.txt", "zero\none\ntwo\n");
+    window.wait(|editor| editor.message() == "Reloaded a.txt");
+    assert_eq!(window.text(), "zero\none\ntwo\n");
+    window.press("x C-x C-s");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("a.txt"), "zero\nxone\ntwo\n");
+    window.write("mine");
+    window.session.write("a.txt", "theirs");
+    window.wait(|editor| editor.message().starts_with("a.txt changed on disk"));
+    window.press("C-x C-s n");
+    assert_eq!(window.on_disk("a.txt"), "theirs");
+    window.press("C-x C-s");
+    window.wait(|editor| editor.message().contains("Save it again"));
+    window.press("C-x C-s y");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("a.txt"), "zero\nxmineone\ntwo\n");
+}
+
+/// The host refuses an edit that the window did not send, which has the same effect as a mistake in
+/// the position of a real one.
+#[test]
+fn a_refused_edit_does_not_change_what_is_saved() {
+    let mut window = Window::open("one");
+    let id = 1_000_000;
+    let change = Change::new(vec![Edit::new(50..60, "")]).unwrap();
+    let call = Call::Edit { file: FileId(1), change };
+    window.session.connection.send(Request { id, call });
+    window.press("a b C-x C-s");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("a.txt"), "abone");
+    window.press("c C-x C-s");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("a.txt"), "abcone");
 }

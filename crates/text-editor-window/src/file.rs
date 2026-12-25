@@ -77,8 +77,10 @@ pub struct File {
     /// The revision that was last saved.
     pub saved: u64,
     pub saving: Option<Saving>,
-    /// Whether the last save failed because another program had changed the file.
+    /// Whether another program has changed the file, and the changes here are not saved.
     pub changed_on_disk: bool,
+    /// The ID of the last call that replaced the whole text on the host.
+    pub replaced: u64,
     /// Whether the file closes after the current save.
     pub closes: bool,
     /// The value of a counter when the file was last shown. A larger value is more recent.
@@ -111,13 +113,17 @@ impl File {
         self.differences = Differences::default();
         self.changes.clear();
         (self.revision, self.saved, self.saving) = (0, 0, None);
-        let all = 0..self.colors.text().len();
-        let change = Change::new(vec![Edit::new(all, now)]).unwrap_or_default();
-        let change = smallest(&change, self.colors.text(), self.cursor()).unwrap_or_default();
+        let change = difference(self.colors.text(), now, self.cursor());
         if !change.is_empty() {
             self.follow(&change);
         }
         change
+    }
+
+    /// Returns the change from the document to a new text, with small edits, so that the cursor and
+    /// the view keep their positions in the text.
+    pub fn change_to(&self, text: &str) -> Change {
+        difference(self.document.text(), text, self.cursor())
     }
 
     pub fn id(&self) -> Option<FileId> {
@@ -351,6 +357,11 @@ impl File {
         let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
         next.map(|fault| Selection::cursor(fault.start))
     }
+}
+
+fn difference(old: &Text, new: impl Into<String>, cursor: usize) -> Change {
+    let change = Change::new(vec![Edit::new(0..old.len(), new)]).unwrap_or_default();
+    smallest(&change, old, cursor).unwrap_or_default()
 }
 
 /// Whether a character can be part of a name.

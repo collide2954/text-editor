@@ -89,6 +89,11 @@ editing, these are the main ones:
 | `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
+When another program changes an open file, the editor loads the new version, as one undo step. A file with
+unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
+the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
+deleted file stays open, and a save creates the file again.
+
 ## Folders
 
 Without a path, the editor starts with a listing of the current folder. A listing opens in the current

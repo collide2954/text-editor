@@ -2,6 +2,7 @@ mod completion;
 mod definition;
 mod description;
 mod dired;
+mod disk;
 mod files;
 mod links;
 mod plugins;
@@ -137,6 +138,13 @@ enum Waiting {
     Save {
         file: FileId,
         revision: u64,
+    },
+    /// The content of a file on the disk.
+    Reload {
+        file: FileId,
+        revision: u64,
+        /// The user has confirmed that the content replaces unsaved changes.
+        reverts: bool,
     },
     Format {
         file: FileId,
@@ -627,20 +635,7 @@ impl Editor {
                 Ok(Answer::Opened { file, path, text }),
             ) => return self.receive_moved(old, file, path, &text),
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
-                let (index, mut effects) = self.add(file, path, &text);
-                match opening {
-                    Opening::Show if self.prompt.is_some() => {
-                        self.late = Some(self.files[index].path().to_owned());
-                    }
-                    Opening::Show => self.show(index),
-                    Opening::Definition { here, position } => self.jump(here, index, position, 0),
-                    Opening::Link(place) => self.go_to_place(index, place),
-                    Opening::Rename { change, old, .. } => {
-                        effects.extend(self.name_opened(index, &change, &old));
-                    }
-                    Opening::Moved { .. } => {}
-                }
-                return effects;
+                return self.receive_opened(opening, file, path, &text);
             }
             (Some(Waiting::Open(Opening::Rename { path, .. })), _) => self.name_missed(&path),
             (Some(Waiting::Open(Opening::Show)), Ok(Answer::Folder(folder))) => {
@@ -676,6 +671,9 @@ impl Editor {
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }
+            (Some(Waiting::Reload { file, revision, reverts }), result) => {
+                return self.receive_reload(file, revision, reverts, result);
+            }
             (Some(Waiting::Format { file, revision, text, step }), result) => {
                 return self.receive_format(file, revision, &text, step, result);
             }
@@ -704,14 +702,40 @@ impl Editor {
                 self.close_terminal();
                 self.message = explain(&problem);
             }
+            // Only an edit gets this response without a waiting call.
+            (None, Err(Problem::OutOfSync { file })) => return self.replace_text(reply.id, file),
             (_, Err(problem)) => self.message = explain(&problem),
             (_, Ok(_)) => {}
         }
         Vec::new()
     }
 
+    fn receive_opened(
+        &mut self,
+        opening: Opening,
+        file: FileId,
+        path: String,
+        text: &str,
+    ) -> Vec<Effect> {
+        let (index, mut effects) = self.add(file, path, text);
+        match opening {
+            Opening::Show if self.prompt.is_some() => {
+                self.late = Some(self.files[index].path().to_owned());
+            }
+            Opening::Show => self.show(index),
+            Opening::Definition { here, position } => self.jump(here, index, position, 0),
+            Opening::Link(place) => self.go_to_place(index, place),
+            Opening::Rename { change, old, .. } => {
+                effects.extend(self.name_opened(index, &change, &old));
+            }
+            Opening::Moved { .. } => {}
+        }
+        effects
+    }
+
     /// Handles an event, which the host sends without a request.
     pub fn hear(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = Vec::new();
         match event {
             Event::Colors { file, edits, first, removed, lines } => {
                 if let Some(index) = self.index(file) {
@@ -728,6 +752,7 @@ impl Editor {
                     self.files[index].kept = Kept { has_windows_line_ends, is_read_only };
                 }
             }
+            Event::DiskChanged { file, is_gone } => effects = self.hear_disk(file, is_gone),
             Event::Branch { file, branch } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].branch = branch;
@@ -761,10 +786,10 @@ impl Editor {
                     self.close_terminal();
                 }
             }
-            Event::DiskChanged { .. } => {}
             Event::Notice(notice) => self.message = notice,
         }
-        self.look_after_panes()
+        effects.extend(self.look_after_panes());
+        effects
     }
 
     fn close_terminal(&mut self) {
@@ -960,6 +985,7 @@ impl Editor {
                 Some(file) => return self.save(file),
                 None => self.message = "No file is open".into(),
             },
+            Command::Revert => return self.ask_to_revert(),
             Command::SaveAll => return self.save_all(),
             Command::StageFile => return self.stage(),
             Command::Commit => {
