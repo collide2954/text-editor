@@ -16,6 +16,11 @@ pub fn keys(
     if let Some(text) = typed.filter(|_| control == alt) {
         return text.chars().map(Key::character).collect();
     }
+    // Only the last key of a compose sequence brings its text.
+    let is_sign = !matches!(key, Pressed::Named(named) if *named != Named::Space);
+    if is_sign && text.is_none() && !control && !alt {
+        return Vec::new();
+    }
     let (name, shift) = if let Pressed::Named(named) = key {
         let Some(name) = name(*named) else { return Vec::new() };
         (name, modifiers.shift())
@@ -71,6 +76,20 @@ mod tests {
     fn letters_are_typed() {
         assert_eq!(press("a", "A", Code::KeyA, Modifiers::SHIFT, "A"), "A");
         assert_eq!(press("q", "@", Code::KeyQ, Modifiers::CTRL | Modifiers::ALT, "@"), "@");
+    }
+
+    #[test]
+    fn a_compose_sequence_types_only_its_result() {
+        let press = |key: &str, text| {
+            let key = Pressed::Character(key.into());
+            let physical = Physical::Code(Code::KeyE);
+            keys(&key, &Pressed::Unidentified, physical, Modifiers::empty(), text)
+        };
+        assert_eq!(press("'", None), []);
+        assert_eq!(press("e", Some("\u{e9}")), [Key::character('\u{e9}')]);
+        let space = Pressed::Named(Named::Space);
+        let physical = Physical::Code(Code::Space);
+        assert_eq!(keys(&space, &space, physical, Modifiers::empty(), None), []);
     }
 
     #[test]
