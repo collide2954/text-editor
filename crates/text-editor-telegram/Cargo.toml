@@ -11,12 +11,18 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 keyring-core.workspace = true
 postcard.workspace = true
 serde.workspace = true
+text-editor-telegram-protocol.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 zbus-secret-service-keyring-store.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
