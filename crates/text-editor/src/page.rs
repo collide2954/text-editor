@@ -841,7 +841,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Grid, Mark, Moves, Part, Run};
+    use text_editor_window::{Grid, Mark, Moves, Part, Piece, Run};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1077,6 +1077,71 @@ pub mod tests {
         screen
     }
 
+    /// A folder with each tone, a mark, and a file on its way to the recycle bin.
+    fn with_listing() -> Screen {
+        let quiet = |cell, text: &str| (cell, text.to_owned(), Tone::Quiet);
+        let row = |line, pieces: Vec<(usize, String, Tone)>| Row {
+            line,
+            pieces: pieces
+                .into_iter()
+                .map(|(cell, text, tone)| Piece { cell, text, tone })
+                .collect(),
+            ..Row::default()
+        };
+        let own = |cell, text: &str, tone| (cell, text.to_owned(), tone);
+        let mut rows = vec![
+            row(1, vec![own(2, "/home/work:", Tone::Plain)]),
+            row(
+                2,
+                vec![
+                    own(2, "src", Tone::Folder),
+                    own(5, "/", Tone::Folder),
+                    own(13, "M", Tone::Changed),
+                    quiet(22, "Sep  9 12:00"),
+                ],
+            ),
+            row(3, vec![quiet(2, "target"), quiet(8, "/"), quiet(22, "Sep  9 12:00")]),
+            row(
+                4,
+                vec![
+                    own(0, "*", Tone::Changed),
+                    own(2, "a.rs", Tone::Changed),
+                    own(12, "??", Tone::New),
+                    quiet(17, "700"),
+                    quiet(22, "Sep 12  2001"),
+                ],
+            ),
+            row(
+                5,
+                vec![
+                    own(0, "D", Tone::Danger),
+                    own(2, "b.rs", Tone::Danger),
+                    own(12, "\u{2192} recycle bin", Tone::Danger),
+                ],
+            ),
+        ];
+        rows[3].is_current = true;
+        rows[3].cursors = vec![2];
+        let mode = ModeLine {
+            signs: "U:%%-".into(),
+            name: "work".into(),
+            place: None,
+            language: "Dired by name".into(),
+            errors: 0,
+            ..mode()
+        };
+        let bottom = "Move b.rs to the recycle bin? (y/n) ".to_owned();
+        Screen {
+            rows,
+            is_listing: true,
+            mode,
+            bottom_cursor: Some(bottom.len()),
+            bottom,
+            hint: None,
+            ..screen()
+        }
+    }
+
     /// An accepted entry with its first argument selected.
     fn with_place() -> Screen {
         let mut screen = with_list();
@@ -1161,6 +1226,7 @@ pub mod tests {
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
+            ("dired", with_listing(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
@@ -1340,6 +1406,18 @@ pub mod tests {
         // The last line takes a paste only as a prompt.
         assert_eq!(below(&screen(), 190.0), [Input::ClickMiddle(None)]);
         assert_eq!(below(&with_terminal(), 190.0), []);
+    }
+
+    #[test]
+    fn the_cells_of_a_listing_start_at_the_edge() {
+        let click = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let at = Point::new(EDGE, 30.0);
+        let inputs =
+            |screen: &Screen, x: f32| reported(screen, Point::new(at.x + x, at.y), [click.clone()]);
+        let cell = |cell| [Input::Click { row: 1, cell, extend: false }];
+        assert_eq!(inputs(&with_listing(), 0.0), cell(0));
+        assert_ne!(inputs(&with_listing(), 60.0), cell(0));
+        assert_eq!(inputs(&screen(), 60.0), cell(0));
     }
 
     #[test]
