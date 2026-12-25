@@ -702,7 +702,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 message: fault["message"].as_str()?.to_owned(),
             })
         });
-        (self.tell)(Event::Faults { file: *id, edits, faults: faults.collect() });
+        (self.tell)(Event::Faults { file: *id, server: 0, edits, faults: faults.collect() });
     }
 
     fn name(&mut self, method: &str, file: FileId) -> io::Result<()> {
@@ -864,7 +864,7 @@ mod tests {
             talk(vec![open("🦀b"), ready(), Job::Edit(ID, change), Job::Heard(Ok(message))]);
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
-        assert_eq!(events, [Event::Faults { file: ID, edits: 0, faults }]);
+        assert_eq!(events, [Event::Faults { file: ID, server: 0, edits: 0, faults }]);
     }
 
     #[test]

@@ -240,7 +240,12 @@ impl Plugins {
         if let Some(file) = self.files.get_mut(&id)
             && file.key.take().is_some()
         {
-            (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
+            (self.tell)(Event::Faults {
+                file: id,
+                server: 0,
+                edits: file.edits,
+                faults: Vec::new(),
+            });
             (self.tell)(Event::Language { file: id, name: None });
         }
     }

@@ -107,7 +107,7 @@ fn a_line_with_an_error_or_a_cut_has_a_mark() {
     let mut editor = editor("one two\n\nthree");
     let fault = |start, end, is_error| Fault { start, end, is_error, message: "bad".into() };
     let faults = vec![fault(0, 12, true), fault(1, 2, false), fault(9, 12, false)];
-    editor.hear(Event::Faults { file: FileId(0), edits: 0, faults });
+    editor.hear(Event::Faults { file: FileId(0), server: 0, edits: 0, faults });
     let mut marks = |keys| {
         press(&mut editor, keys);
         let rows = editor.screen(5, 5).rows;
@@ -188,11 +188,11 @@ fn the_mode_line_shows_what_the_host_tells() {
     };
     editor.hear(kept(true, false));
     let fault = |start| Fault { start, end: 3, is_error: start < 2, message: "bad".into() };
-    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(2)] });
+    editor.hear(Event::Faults { file, server: 0, edits: 0, faults: vec![fault(0), fault(2)] });
     let shown = "U(DOS)---  a.rs  All  (1,1)  Git:main  (Rust)  1 error";
     assert_eq!(mode(&mut editor), shown);
     editor.hear(kept(false, true));
-    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(1)] });
+    editor.hear(Event::Faults { file, server: 0, edits: 0, faults: vec![fault(0), fault(1)] });
     assert_eq!(mode(&mut editor), "U:%%-  a.rs  All  (1,1)  Git:main  (Rust)  2 errors");
     press(&mut editor, "x");
     assert!(mode(&mut editor).starts_with("U:%*-"));

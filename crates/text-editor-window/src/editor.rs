@@ -604,9 +604,9 @@ impl Editor {
                     self.files[index].colors.receive(edits, first, removed, lines);
                 }
             }
-            Event::Faults { file, edits, faults } => {
+            Event::Faults { file, server, edits, faults } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].receive_faults(edits, faults);
+                    self.files[index].receive_faults(server, edits, faults);
                 }
             }
             Event::Kept { file, has_windows_line_ends, is_read_only } => {

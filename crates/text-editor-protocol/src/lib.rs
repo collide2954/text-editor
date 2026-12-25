@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -153,9 +153,12 @@ pub enum Event {
         removed: usize,
         lines: Vec<Vec<Span>>,
     },
-    /// What is wrong in the text after this many edits.
+    /// What one of the language servers of a file finds wrong in the text after this many edits. It
+    /// takes the place of what the same server told before.
     Faults {
         file: FileId,
+        /// The place of the server in the list of its plugin.
+        server: u32,
         edits: u64,
         faults: Vec<Fault>,
     },

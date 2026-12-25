@@ -78,7 +78,7 @@ fn a_single_file_has_no_other_one() {
 fn what_the_host_tells_goes_to_its_file() {
     let mut session = two_files();
     let fault = Fault { start: 0, end: 3, is_error: true, message: "bad".into() };
-    session.editor.hear(Event::Faults { file: A, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: A, server: 0, edits: 0, faults: vec![fault] });
     let lines = vec![vec![Span { start: 0, end: 3, kind: Kind::Keyword }]];
     session.editor.hear(Event::Colors { file: A, edits: 0, first: 0, removed: 0, lines });
     assert_eq!(session.editor.screen(9, 40).mode.errors, 0);

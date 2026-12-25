@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
@@ -62,7 +62,10 @@ pub struct File {
     /// The next screen shows the place of the cursor.
     pub follows: bool,
     pub colors: Colors,
-    pub faults: Vec<Fault>,
+    /// What is wrong, in the order of the text.
+    faults: Vec<Fault>,
+    /// All that each language server has told.
+    told: BTreeMap<u32, Vec<Fault>>,
     differences: Differences,
     /// The number of changes so far.
     pub revision: u64,
@@ -199,6 +202,7 @@ impl File {
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);
         move_faults(&mut self.faults, change);
+        self.told.values_mut().for_each(|faults| move_faults(faults, change));
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
@@ -242,15 +246,15 @@ impl File {
         }
     }
 
-    /// Takes the faults of the text after some number of changes.
-    pub fn receive_faults(&mut self, revision: u64, mut faults: Vec<Fault>) {
+    /// Takes the faults that a server found in the text after some number of changes.
+    pub fn receive_faults(&mut self, server: u32, revision: u64, mut faults: Vec<Fault>) {
         let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
         let old = self.changes.len().saturating_sub(newer);
         for change in self.changes.range(old..) {
             move_faults(&mut faults, change);
         }
-        faults.sort_by_key(|fault| (fault.start, !fault.is_error));
-        self.faults = faults;
+        self.told.insert(server, faults);
+        self.faults = worst(&self.told);
     }
 
     /// What is wrong on the line of the cursor.
@@ -274,6 +278,22 @@ impl File {
 /// Whether a character can be part of a name.
 pub fn is_part(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
+}
+
+/// The faults of all servers. Two servers often mean the same with other words, so each part of the
+/// text has only the faults of one of them: of one with an error, and else of the first one.
+fn worst(told: &BTreeMap<u32, Vec<Fault>>) -> Vec<Fault> {
+    let of_server = |(server, faults): (&u32, &Vec<Fault>)| {
+        let server = *server;
+        faults.clone().into_iter().map(move |fault| (server, fault))
+    };
+    let mut faults: Vec<(u32, Fault)> = told.iter().flat_map(of_server).collect();
+    faults.sort_by_key(|(_, fault)| (fault.start, !fault.is_error));
+    let mut chosen = BTreeMap::new();
+    faults.retain(|(server, fault)| {
+        chosen.entry((fault.start, fault.end)).or_insert(*server) == server
+    });
+    faults.into_iter().map(|(_, fault)| fault).collect()
 }
 
 fn move_faults(faults: &mut [Fault], change: &Change) {

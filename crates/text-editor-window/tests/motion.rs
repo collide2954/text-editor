@@ -79,7 +79,7 @@ fn a_jump_glides_in_its_file_but_not_to_another() {
     assert!(press(&mut session, "M-,").moves.text > there);
 
     let fault = Fault { start: 150, end: 151, is_error: true, message: "bad".into() };
-    session.editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: FILE, server: 0, edits: 0, faults: vec![fault] });
     assert!(press(&mut session, "M-g n").moves.text.is_some());
 
     session.press("M-.");

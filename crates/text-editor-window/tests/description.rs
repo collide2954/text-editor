@@ -77,7 +77,7 @@ fn only_a_name_is_described_and_only_when_the_line_is_free() {
     session.press("right");
     assert!(rest(&mut session));
     let fault = Fault { start: 0, end: 1, is_error: true, message: "bad".into() };
-    session.editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: FILE, server: 0, edits: 0, faults: vec![fault] });
     assert!(!rest(&mut session));
 }
 
