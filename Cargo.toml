@@ -43,6 +43,7 @@ text-editor-plugin = { path = "crates/text-editor-plugin" }
 text-editor-protocol = { path = "crates/text-editor-protocol" }
 text-editor-text = { path = "crates/text-editor-text" }
 text-editor-window = { path = "crates/text-editor-window" }
+tokio = { version = "1.55.0", default-features = false }
 toml = "0.9.8"
 tree-sitter = { version = "0.27.3", features = ["wasm"] }
 unicode-segmentation = "1.12.0"
@@ -51,6 +52,10 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 uuid = { version = "1.18.0", features = ["v4"] }
 wasmparser = "0.254.2"
 windows = "0.62.2"
+zeromq = { version = "0.7.0", default-features = false, features = [
+    "tcp-transport",
+    "tokio-runtime",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
