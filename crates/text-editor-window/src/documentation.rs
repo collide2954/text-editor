@@ -380,7 +380,8 @@ impl Documentation {
         self.document.select(&selections);
     }
 
-    fn source_selections(&self) -> Selections {
+    /// Returns the selections as ranges of `text`.
+    pub fn source_selections(&self) -> Selections {
         self.document.selections().map(|Selection { anchor, head }| Selection {
             anchor: self.source(anchor),
             head: self.source(head),

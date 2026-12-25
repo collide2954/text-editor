@@ -496,3 +496,12 @@ fn the_search_adds_a_whole_word_that_the_pane_splits() {
     session.press("M-< C-s n e C-w");
     assert_eq!(session.editor.prompt().unwrap().input, "needle");
 }
+
+#[test]
+fn a_drag_over_the_edge_of_a_wrapped_line_without_a_character_selects_nothing() {
+    let mut session = reading(&"0123456789".repeat(5));
+    let effects = session.editor.click_pane(Some((0, 40)));
+    session.take(effects);
+    session.editor.select_in_pane(1, 0);
+    assert_eq!(session.editor.release(), []);
+}

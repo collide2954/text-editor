@@ -510,7 +510,7 @@ impl Editor {
     /// selection, it opens the link where the button was pressed.
     pub fn release(&mut self) -> Vec<Effect> {
         let pressed = self.pressed.take();
-        if self.focused().document.selections().iter().all(Selection::is_empty) {
+        if !self.has_selection() {
             return pressed.map_or_default(|link| self.follow_link(link));
         }
         vec![Effect::OfferSelection(self.copied())]
