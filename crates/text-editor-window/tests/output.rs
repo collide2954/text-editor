@@ -423,3 +423,18 @@ fn a_line_of_the_output_has_the_number_of_its_text() {
     session.press("M-g g 2 : 3 RET");
     assert_eq!(pane(&mut session).mode.place, Some((2, 3)));
 }
+
+#[test]
+fn a_search_in_the_output_extends_the_selection_of_its_own_mark() {
+    let mut session = reading("one two three");
+    session.press("M-< C-SPC C-s t w o RET M-w");
+    assert_eq!(session.effects, [Effect::Copy("one two".into())]);
+}
+
+#[test]
+fn the_mark_of_the_file_does_not_extend_a_search_in_the_output() {
+    // Without a selection, `M-w` copies the whole output.
+    let mut session = reading("one two three");
+    session.press("C-x o C-SPC C-x o M-< C-s t w o RET M-w");
+    assert_eq!(session.effects, [Effect::Copy("one two three".into())]);
+}
