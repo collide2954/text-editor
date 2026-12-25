@@ -1046,8 +1046,13 @@ impl Editor {
         if command.is_scroll() && !self.in_documentation() {
             self.tracker.glide();
         }
-        let Focused { document, marking, .. } = self.focused();
-        document.move_to(motion, extend || *marking);
+        let reads = self.in_documentation();
+        if let Some(covering) = self.covering_mut().filter(|_| reads) {
+            covering.move_to(motion, extend);
+        } else {
+            let extend = extend || self.marking;
+            self.file_mut().document.move_to(motion, extend);
+        }
         Vec::new()
     }
 

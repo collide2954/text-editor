@@ -175,12 +175,24 @@ impl Documentation {
         }
     }
 
+    /// Moves the cursors, and extends the selections with `extend` or an active mark. The start and
+    /// the end of a line are those of its row, but characters and words ignore the wrapping.
+    pub fn move_to(&mut self, motion: Motion, extend: bool) {
+        let extend = extend || self.marking;
+        match motion {
+            Motion::Left | Motion::Right | Motion::WordLeft | Motion::WordRight => {
+                let mut source = self.source_document();
+                source.move_to(motion, extend);
+                self.select_source(source.selections());
+            }
+            _ => self.document.move_to(motion, extend),
+        }
+    }
+
     /// Returns the selected text, or the lines of the cursors if nothing is selected. It does not
     /// have the line breaks of the wrapping.
     pub fn copy(&self) -> String {
-        let mut document = Document::new(self.text.clone());
-        document.select(&self.source_selections());
-        document.copy()
+        self.source_document().copy()
     }
 
     pub fn pane(&self, is_active: bool) -> DocumentationPane {
@@ -293,11 +305,7 @@ impl Documentation {
             }
         }
         self.document = locked(Text::from(laid.as_str()));
-        let laid = |position| self.laid(position);
-        self.document.select(&selections.map(|Selection { anchor, head }| Selection {
-            anchor: laid(anchor),
-            head: laid(head),
-        }));
+        self.select_source(&selections);
     }
 
     /// Returns the columns of a line where its rows start, except the first one.
@@ -341,6 +349,22 @@ impl Documentation {
     /// Converts a position in `text` to one in `document`.
     fn laid(&self, position: usize) -> usize {
         position + self.splits.partition_point(|split| *split <= position)
+    }
+
+    /// Returns `text` with the selections.
+    fn source_document(&self) -> Document {
+        let mut document = Document::new(self.text.clone());
+        document.select(&self.source_selections());
+        document
+    }
+
+    /// Selects ranges of `text`.
+    fn select_source(&mut self, selections: &Selections) {
+        let selections = selections.map(|Selection { anchor, head }| Selection {
+            anchor: self.laid(anchor),
+            head: self.laid(head),
+        });
+        self.document.select(&selections);
     }
 
     fn source_selections(&self) -> Selections {

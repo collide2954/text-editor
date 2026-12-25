@@ -464,3 +464,28 @@ fn a_click_after_the_end_of_a_line_does_not_open_its_link() {
     click(&mut session, 1, 19);
     assert_eq!(calls(&session), [locate("src/lib.rs")]);
 }
+
+#[test]
+fn a_word_that_the_pane_splits_is_one_word_for_the_movement_keys() {
+    let mut session = reading(&format!("{}needle {}", "-".repeat(37), "-".repeat(50)));
+    let column = |session: &mut Session| pane(session).mode.place.unwrap().1;
+    session.press("M-< M-f");
+    assert_eq!(column(&mut session), 44);
+    session.press("M-b");
+    assert_eq!(column(&mut session), 38);
+}
+
+#[test]
+fn each_key_moves_the_cursor_over_one_character_of_a_wrapped_line() {
+    let mut session = reading(&"0123456789".repeat(5));
+    let column = |session: &mut Session| pane(session).mode.place.unwrap().1;
+    session.press("M-<");
+    for expected in 2..=45 {
+        session.press("C-f");
+        assert_eq!(column(&mut session), expected);
+    }
+    for expected in (1..45).rev() {
+        session.press("C-b");
+        assert_eq!(column(&mut session), expected);
+    }
+}
