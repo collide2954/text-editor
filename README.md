@@ -7,7 +7,7 @@ download.
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go and Rust, Git staging and commits, and a
 terminal. Language servers provide diagnostics, completion, go to definition, documentation, rename and
-formatting. Search, split panes, settings and SSH are still missing.
+formatting. Split panes, settings and SSH are still missing.
 
 | Crate | Contents |
 |:--|:--|
@@ -77,6 +77,8 @@ editing, these are the main ones:
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
+| `C-s`, `C-r` | Search forward or backward |
+| `M-g g` | Go to a line such as `120`, or to a line and a column such as `120:8` |
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
@@ -88,6 +90,23 @@ editing, these are the main ones:
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
 | `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+## Search
+
+A search moves the cursor to the next match while you type. It marks every match and shows their number
+in the minibuffer. An uppercase letter in the input makes it case-sensitive. The prompt has these keys:
+
+| Key | Action |
+|:--|:--|
+| `C-s`, `C-r` | Go to the next or the previous match. If the input is empty, repeat the last search |
+| `C-w` | Add the rest of the word at the cursor to the input |
+| `M-r` | Switch between plain text and a regular expression |
+| `RET` | End the search at the match. `M-,` then returns to its start |
+| `C-g`, `ESC` | End the search and return to its start |
+
+The key of any other command, such as `C-n`, ends the search at the match and then runs the command. After
+`C-SPC`, a search extends the selection. It works in files and folders, but not in the terminal and
+`*help*` yet.
 
 ## Folders
 
