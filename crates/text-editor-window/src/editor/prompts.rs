@@ -35,6 +35,10 @@ pub enum Purpose {
         program: Option<String>,
     },
     QuitAnyway,
+    /// `program` is `None` until the host responds, as in `EndTerminal`.
+    QuitWithProgram {
+        program: Option<String>,
+    },
     /// The destination of a copy or a move.
     Target {
         kind: Kind,
@@ -58,6 +62,7 @@ impl Purpose {
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
+                | Self::QuitWithProgram { .. }
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
         )
@@ -400,7 +405,8 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
-            (Some('y'), Purpose::QuitAnyway) => return self.quit(),
+            (Some('y'), Purpose::QuitAnyway) => return self.ask_about_program(),
+            (Some('y'), Purpose::QuitWithProgram { program: Some(_) }) => return self.quit(),
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
             (Some('s'), Purpose::CloseChanged { file: Some(file) }) => {
                 return self.save_and_close(*file);
@@ -408,7 +414,10 @@ impl Editor {
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
             (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
             (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
-            (Some('n'), Purpose::EndTerminal { program: None }) => {}
+            (
+                Some('n'),
+                Purpose::EndTerminal { program: None } | Purpose::QuitWithProgram { program: None },
+            ) => {}
             (Some('n'), _) => {
                 self.stay(Some(&prompt.purpose));
                 return Vec::new();

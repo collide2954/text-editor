@@ -8,6 +8,7 @@ mod plugins;
 mod preview;
 mod prompts;
 mod questions;
+mod quit;
 mod rename;
 mod save;
 mod testing;
@@ -151,6 +152,8 @@ enum Waiting {
     Commit,
     Terminal,
     Program,
+    /// The program in the terminal, before the editor quits.
+    LastProgram,
     Test {
         file: FileId,
         command: Command,
@@ -697,6 +700,7 @@ impl Editor {
                 return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
             (Some(Waiting::Test { file, command }), result) => {
                 return self.receive_test(file, command, result);
             }
@@ -975,12 +979,7 @@ impl Editor {
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Undo if self.in_listing() => return self.undo_in_listing(),
-            Command::Quit => match self.unsaved().or_else(|| self.running_work()) {
-                Some(unsaved) => {
-                    self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
-                }
-                None => return vec![Effect::Quit],
-            },
+            Command::Quit => return self.ask_to_quit(),
             Command::Cancel => {
                 self.marking = false;
                 self.places = None;

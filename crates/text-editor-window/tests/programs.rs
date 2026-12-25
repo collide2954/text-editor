@@ -165,6 +165,93 @@ fn a_shell_that_ends_at_once_leaves_no_pane() {
     assert_eq!(session.editor.document().text().to_string(), "xtext");
 }
 
+impl Session {
+    /// Presses keys, and returns whether the editor quits and the program that it asks for.
+    fn quit_with(&mut self, keys: &str) -> (bool, Option<u64>) {
+        let press = |key: &str| self.editor.press(key.parse().unwrap());
+        let effects: Vec<_> = keys.split(' ').flat_map(press).collect();
+        let quits = effects.contains(&Effect::Quit);
+        let asked = effects.iter().find_map(|effect| match effect {
+            Effect::Send(request) if request.call == Call::Program { terminal: TERMINAL } => {
+                Some(request.id)
+            }
+            _ => None,
+        });
+        assert!(asked.is_none_or(|call| effects.contains(&Effect::Limit(call))));
+        (quits, asked)
+    }
+
+    fn program(&mut self, call: u64, name: Option<&str>) -> Vec<Effect> {
+        let result = Ok(Answer::Program(name.map(str::to_owned)));
+        self.editor.receive(Reply { id: call, result })
+    }
+
+    fn label(&self) -> &str {
+        self.editor.prompt().map_or("no prompt", |prompt| &prompt.label)
+    }
+}
+
+const RUNS: &str = "cargo runs in the terminal. Quit anyway? (y/n) ";
+
+#[test]
+fn quitting_asks_about_the_program_in_the_terminal() {
+    let mut session = Session::with_terminal();
+    let (quits, asked) = session.quit_with("C-x C-c");
+    assert!(!quits);
+    // Until the host answers, no key reaches the program or answers the question.
+    assert_eq!(session.quit_with("y"), (false, None));
+    assert_eq!(session.program(asked.unwrap(), Some("cargo")), []);
+    assert_eq!(session.label(), RUNS);
+    assert_eq!(session.quit_with("n"), (false, None));
+    assert_eq!(session.label(), "no prompt");
+    let (_, asked) = session.quit_with("C-x C-c");
+    session.program(asked.unwrap(), Some("cargo"));
+    assert_eq!(session.quit_with("y"), (true, None));
+}
+
+#[test]
+fn quitting_with_an_idle_shell_asks_nothing() {
+    let mut session = Session::with_terminal();
+    let (_, asked) = session.quit_with("C-x C-c");
+    assert_eq!(session.program(asked.unwrap(), None), [Effect::Quit]);
+    let (_, asked) = session.quit_with("C-x C-c C-g");
+    assert_eq!(session.program(asked.unwrap(), None), []);
+    let (_, asked) = session.quit_with("C-x C-c C-g");
+    assert_eq!(session.editor.give_up(asked.unwrap()), []);
+}
+
+#[test]
+fn quitting_asks_about_the_files_before_the_program() {
+    let mut session = Session::with_terminal();
+    session.press("C-x o x");
+    assert_eq!(session.quit_with("C-x C-c"), (false, None));
+    assert_eq!(session.label(), "a.rs is not saved. Quit anyway? (y/n) ");
+    let (quits, asked) = session.quit_with("y");
+    assert!(!quits);
+    session.program(asked.unwrap(), Some("cargo"));
+    assert_eq!(session.label(), RUNS);
+    assert_eq!(session.quit_with("y"), (true, None));
+}
+
+#[test]
+fn quitting_does_not_wait_for_a_host_that_does_not_answer() {
+    let mut session = Session::with_terminal();
+    let (_, asked) = session.quit_with("C-x C-c");
+    assert_eq!(session.editor.give_up(asked.unwrap()), [Effect::Quit]);
+    assert_eq!(session.program(asked.unwrap(), Some("cargo")), []);
+    let (_, asked) = session.quit_with("C-x C-c");
+    let failed = Reply { id: asked.unwrap(), result: Err(Problem::UnknownTerminal) };
+    assert_eq!(session.editor.receive(failed), [Effect::Quit]);
+    let (_, asked) = session.quit_with("C-x C-c");
+    session.program(asked.unwrap(), Some("cargo"));
+    // The question stays after a late timeout.
+    assert_eq!(session.editor.give_up(asked.unwrap()), []);
+    assert_eq!(session.label(), RUNS);
+    session.press("n");
+    session.editor.disconnect("The host process exited");
+    assert_eq!(session.quit_with("C-x C-c"), (true, None));
+}
+
 #[test]
 fn a_new_size_reaches_the_terminal() {
     let mut session = Session::with_terminal();
