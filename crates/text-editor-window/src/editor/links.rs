@@ -56,7 +56,7 @@ impl Editor {
         let anchor = if extend { covering.document.selections().primary().anchor } else { head };
         covering.document.select(&Selections::new(vec![Selection { anchor, head }]));
         covering.marking = false;
-        self.pressed = covering.link_at(head).filter(|_| anchor == head);
+        self.pressed = covering.link_in_pane(row, cell).filter(|_| anchor == head);
     }
 
     /// Opens the link at the cursor in the output of the terminal, or else the first one in the

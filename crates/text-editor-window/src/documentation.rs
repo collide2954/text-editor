@@ -31,8 +31,8 @@ pub struct Documentation {
     /// The text without the line breaks of the wrapping.
     text: Text,
     wrap: Wrap,
-    /// Whether the text can contain links to a line of a file.
-    has_links: bool,
+    /// The links to a line of a file. Their `cells` are positions in `text`.
+    links: Vec<Link>,
     /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
     width: usize,
     /// The positions in `document` of the line breaks of the wrapping.
@@ -105,7 +105,7 @@ impl Documentation {
     pub fn output(text: &str) -> Self {
         let mut output = Self::new("*terminal*", "Terminal text", Wrap::Characters, text);
         output.document.move_to(Motion::End, false);
-        Self { has_links: true, ..output }
+        Self { links: links_in(text), ..output }
     }
 
     fn new(name: &str, language: &'static str, wrap: Wrap, text: &str) -> Self {
@@ -167,8 +167,7 @@ impl Documentation {
     /// Returns the matches of a query as ranges in `document`. A match can continue in the next row,
     /// because the query does not see the line breaks of the wrapping.
     pub fn find(&self, query: &Query) -> Vec<Range<usize>> {
-        let laid = |found: Range<usize>| self.laid(found.start)..self.laid(found.end - 1) + 1;
-        query.find(&self.text).into_iter().map(laid).collect()
+        query.find(&self.text).iter().map(|found| self.laid_range(found)).collect()
     }
 
     /// Returns the rest of the word at a position in `document`, without the line breaks of the
@@ -188,12 +187,23 @@ impl Documentation {
         }
     }
 
+    /// Moves the cursors. The start and the end of a line are those of its row, but characters and
+    /// words ignore the wrapping.
+    pub fn move_to(&mut self, motion: Motion, extend: bool) {
+        match motion {
+            Motion::Left | Motion::Right | Motion::WordLeft | Motion::WordRight => {
+                let mut source = self.source_document();
+                source.move_to(motion, extend);
+                self.select_source(source.selections());
+            }
+            _ => self.document.move_to(motion, extend),
+        }
+    }
+
     /// Returns the selected text, or the lines of the cursors if nothing is selected. It does not
     /// have the line breaks of the wrapping.
     pub fn copy(&self) -> String {
-        let mut document = Document::new(self.text.clone());
-        document.select(&self.source_selections());
-        document.copy()
+        self.source_document().copy()
     }
 
     pub fn pane(&self, is_active: bool) -> DocumentationPane {
@@ -214,9 +224,7 @@ impl Documentation {
         let (view, document) = (&self.view, &self.document);
         let differences = Differences::default();
         let mut rows = view.rows(view.lines(), document, &Colors::default(), &[], &differences);
-        if self.has_links {
-            self.mark_links(&mut rows);
-        }
+        self.mark_links(&mut rows);
         if self.wrap != Wrap::Never {
             // Spaces after the last word of a row can go beyond the edge of the pane.
             for row in &mut rows {
@@ -234,42 +242,43 @@ impl Documentation {
     /// Adds the cells of the links to the rows. A link can continue in the next row.
     fn mark_links(&self, rows: &mut [Row]) {
         let shown = self.document.text();
-        // The rows of a wrapped line have the same links.
-        let mut last = None;
         for row in rows {
             let line = row.line - 1;
-            let source = self.text.place(self.source(shown.line_start(line))).line;
-            let (_, links) = match last.take().filter(|(line, _)| *line == source) {
-                Some(found) => last.insert(found),
-                None => {
-                    last.insert((source, links_in(&self.text.line(source).unwrap_or_default())))
-                }
-            };
-            let start = self.text.line_start(source);
-            for Range { start: first, end } in links.iter().map(|link| link.cells.clone()) {
-                let cells = self.laid(start + first)..self.laid(start + end - 1) + 1;
-                row.links.extend(self.view.covered(shown, line, &cells));
-            }
+            let end = self.source(shown.line_end(line));
+            let links = self.links_after(self.source(shown.line_start(line)));
+            let links = links.iter().take_while(|link| link.cells.start < end);
+            let cells = |link: &Link| self.view.covered(shown, line, &self.laid_range(&link.cells));
+            row.links.extend(links.filter_map(cells));
         }
     }
 
+    /// Returns the link at a row and a cell of the pane. The cell directly after a link belongs to it,
+    /// because a click on the right half of a character has the next cell.
+    pub fn link_in_pane(&self, row: usize, cell: usize) -> Option<Link> {
+        let rows = self.rows();
+        let mut links = rows.get(row)?.links.iter();
+        links.find(|cells| (cells.start..=cells.end).contains(&cell))?;
+        self.link_at(self.position(row, cell))
+    }
+
     /// Returns the link at a position in `document`, or directly before it.
-    pub fn link_at(&self, position: usize) -> Option<Link> {
-        let (column, mut links) = self.links_around(position)?;
-        links.find(|link| link.cells.contains(&column) || link.cells.end == column)
+    fn link_at(&self, position: usize) -> Option<Link> {
+        let at = self.source(position);
+        self.links_after(at).first().filter(|link| link.cells.start <= at).cloned()
     }
 
     /// Returns the link at the cursor, or else the first one in the line of the cursor.
     pub fn link_here(&self) -> Option<Link> {
         let head = self.document.selections().primary().head;
-        self.link_at(head).or_else(|| self.links_around(head)?.1.next())
+        let line = self.text.place(self.source(head)).line;
+        let first = self.links_after(self.text.line_start(line)).first();
+        let first = first.filter(|link| link.cells.start < self.text.line_end(line));
+        self.link_at(head).or_else(|| first.cloned())
     }
 
-    /// Returns the column of a position in its line of `text`, and the links in this line.
-    fn links_around(&self, position: usize) -> Option<(usize, impl Iterator<Item = Link>)> {
-        let place = self.text.place(self.source(position));
-        let line = self.text.line(place.line).filter(|_| self.has_links)?;
-        Some((place.column, links_in(&line).into_iter()))
+    /// Returns the links that end at a position in `text` or after it.
+    fn links_after(&self, position: usize) -> &[Link] {
+        &self.links[self.links.partition_point(|link| link.cells.end < position)..]
     }
 
     /// Updates `document` and `breaks` after a change of the width.
@@ -297,11 +306,7 @@ impl Documentation {
             }
         }
         self.document = locked(Text::from(laid.as_str()));
-        let laid = |position| self.laid(position);
-        self.document.select(&selections.map(|Selection { anchor, head }| Selection {
-            anchor: laid(anchor),
-            head: laid(head),
-        }));
+        self.select_source(&selections);
     }
 
     /// Returns the columns of a line where its rows start, except the first one.
@@ -347,7 +352,29 @@ impl Documentation {
         position + self.splits.partition_point(|split| *split <= position)
     }
 
-    fn source_selections(&self) -> Selections {
+    /// Converts a range in `text` that is not empty to one in `document`.
+    fn laid_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.laid(range.start)..self.laid(range.end - 1) + 1
+    }
+
+    /// Returns `text` with the selections.
+    fn source_document(&self) -> Document {
+        let mut document = Document::new(self.text.clone());
+        document.select(&self.source_selections());
+        document
+    }
+
+    /// Selects ranges of `text`.
+    fn select_source(&mut self, selections: &Selections) {
+        let selections = selections.map(|Selection { anchor, head }| Selection {
+            anchor: self.laid(anchor),
+            head: self.laid(head),
+        });
+        self.document.select(&selections);
+    }
+
+    /// Returns the selections as ranges of `text`.
+    pub fn source_selections(&self) -> Selections {
         self.document.selections().map(|Selection { anchor, head }| Selection {
             anchor: self.source(anchor),
             head: self.source(head),

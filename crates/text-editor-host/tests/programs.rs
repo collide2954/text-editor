@@ -3,7 +3,7 @@
 mod shared;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -288,18 +288,25 @@ fn a_new_shell_shows_its_first_command_once() {
     shows_its_first_command_once(Session::open(&folder.path().join("new.txt")));
 }
 
-/// A slow start, such as one that loads a version manager, and a shell that never reads single
-/// keys.
+/// Writes a shell that needs some seconds before it reads keys, such as one that loads a version
+/// manager.
+#[cfg(unix)]
+fn slow_shell(folder: &Path, seconds: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = folder.join("slow");
+    let start = "exec bash --norc --noprofile -i";
+    fs::write(&shell, format!("#!/bin/sh\nsleep {seconds}\n{start}\n")).unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+/// `/bin/sh` never reads single keys.
 #[test]
 #[cfg(unix)]
 fn a_slow_or_a_simple_shell_shows_its_first_command_once() {
-    use std::os::unix::fs::PermissionsExt;
     let folder = tempfile::tempdir().unwrap();
-    let slow = folder.path().join("slow");
-    fs::write(&slow, "#!/bin/sh\nsleep 3\nexec bash --norc --noprofile -i\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
-    for shell in [&slow, Path::new("/bin/sh")] {
-        shows_its_first_command_once(Session::with_shell(&folder.path().join("new.txt"), shell));
+    for shell in [slow_shell(folder.path(), 3), "/bin/sh".into()] {
+        shows_its_first_command_once(Session::with_shell(&folder.path().join("new.txt"), &shell));
     }
 }
 
@@ -308,6 +315,48 @@ fn shows_its_first_command_once(mut session: Session) {
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
     let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
     assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
+    session.wait_for("git-core");
+    assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
+}
+
+/// Opens a new file, and starts a shell that needs a second before it reads keys.
+#[cfg(unix)]
+fn with_slow_shell(folder: &Path) -> Session {
+    let mut session = Session::with_shell(&folder.join("new.txt"), &slow_shell(folder, 1));
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
+    session
+}
+
+/// Such as the keys of a user who runs a test and then switches to the terminal.
+#[cfg(unix)]
+#[test]
+fn keys_typed_while_a_new_shell_starts_do_not_change_its_first_command() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = with_slow_shell(folder.path());
+    let terminal = TerminalId(0);
+    let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
+    session.send(Call::Run { terminal, file: FILE, words });
+    session.send(Call::Type { terminal, bytes: "x".into() });
+    // The shell shows the folder of Git, or that it has not found the command.
+    while !["git-core", "found"].iter().any(|text| shown(&session.shown).contains(text)) {
+        session.next_news();
+    }
+    assert!(!shown(&session.shown).contains("found"), "{}", shown(&session.shown));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_shell_refuses_a_second_command_until_it_runs_the_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = with_slow_shell(folder.path());
+    let run = |words: &[&str]| {
+        let words = words.iter().map(|&word| word.to_owned()).collect();
+        Call::Run { terminal: TerminalId(0), file: FILE, words }
+    };
+    session.send(run(&["git", "--exec-path"]));
+    let starting = Problem::System("The terminal is still starting".into());
+    assert_eq!(session.ask(run(&["cat"])), Err(starting));
+    // `cat` would repeat the first command.
     session.wait_for("git-core");
     assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
 }

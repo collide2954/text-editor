@@ -376,16 +376,20 @@ impl Editor {
             self.show_waiting();
         }
         self.size = (rows, cells);
+        self.resize_terminal().into_iter().collect()
+    }
+
+    /// Sends the size of the terminal to the host, if the host has another one. A terminal that is
+    /// still starting is resized after it has received its ID.
+    fn resize_terminal(&mut self) -> Option<Effect> {
         let (rows, cells) = self.terminal_size();
-        let Some(terminal) = &mut self.terminal else { return Vec::new() };
-        let old = (terminal.rows, terminal.cells);
-        (terminal.rows, terminal.cells) = (rows, cells);
-        match terminal.id {
-            Some(terminal) if old != (rows, cells) => {
-                vec![self.send(Call::Resize { terminal, rows, cells }, Waiting::Nothing)]
-            }
-            _ => Vec::new(),
+        let terminal = self.terminal.as_mut()?;
+        let id = terminal.id?;
+        if (terminal.rows, terminal.cells) == (rows, cells) {
+            return None;
         }
+        (terminal.rows, terminal.cells) = (rows, cells);
+        Some(self.send(Call::Resize { terminal: id, rows, cells }, Waiting::Nothing))
     }
 
     fn terminal_size(&self) -> (u16, u16) {
@@ -513,7 +517,7 @@ impl Editor {
     /// selection, it opens the link where the button was pressed.
     pub fn release(&mut self) -> Vec<Effect> {
         let pressed = self.pressed.take();
-        if self.focused().document.selections().iter().all(Selection::is_empty) {
+        if !self.has_selection() {
             return pressed.map_or_default(|link| self.follow_link(link));
         }
         vec![Effect::OfferSelection(self.copied())]
@@ -774,7 +778,9 @@ impl Editor {
                 let command = terminal.command.take();
                 let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
                 let calls = has_early.then_some(early).into_iter().chain(run);
-                return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
+                let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
+                effects.extend(calls.map(|call| self.send(call, Waiting::Nothing)));
+                return effects;
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
             (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
@@ -1047,7 +1053,13 @@ impl Editor {
                 None => return self.run_other(command),
             },
         };
-        document.move_to(motion, extend || *marking);
+        let extend = extend || *marking;
+        let reads = self.in_documentation();
+        if let Some(covering) = self.covering_mut().filter(|_| reads) {
+            covering.move_to(motion, extend);
+        } else {
+            self.focused().document.move_to(motion, extend);
+        }
         Vec::new()
     }
 

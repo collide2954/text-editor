@@ -1,6 +1,6 @@
 //! The read-only documents in the pane below the file.
 
-use text_editor_text::Document;
+use text_editor_text::{Document, Selection};
 
 use super::output::Output;
 use super::preview::Preview;
@@ -88,6 +88,15 @@ impl Editor {
     pub(super) fn copied(&self) -> String {
         let reading = self.covering().filter(|_| self.in_documentation());
         reading.map_or_else(|| self.document().copy(), Documentation::copy)
+    }
+
+    /// Whether the document with the keyboard focus has selected text. A line break of the wrapping
+    /// is not text.
+    pub(super) fn has_selection(&self) -> bool {
+        let reading = self.covering().filter(|_| self.in_documentation());
+        let file = || self.document().selections().clone();
+        let selections = reading.map_or_else(file, Documentation::source_selections);
+        !selections.iter().all(Selection::is_empty)
     }
 
     pub(super) fn read_in(&mut self, cover: Cover) {

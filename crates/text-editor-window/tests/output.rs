@@ -514,3 +514,55 @@ fn a_line_number_for_the_output_does_not_move_the_cursor_of_the_file() {
     session.press("RET");
     assert_eq!(session.editor.document().selections().primary().head, 0);
 }
+
+#[test]
+fn a_click_after_the_end_of_a_line_does_not_open_its_link() {
+    let mut session = reading("error: wrong\n  --> src/lib.rs:3:5\n$ a.go:1");
+    for (row, cell) in [(6, 3), (2, 20), (1, 30)] {
+        click(&mut session, row, cell);
+        assert_eq!(calls(&session), [], "{row} {cell}");
+    }
+    click(&mut session, 1, 19);
+    assert_eq!(calls(&session), [locate("src/lib.rs")]);
+}
+
+#[test]
+fn a_word_that_the_pane_splits_is_one_word_for_the_movement_keys() {
+    let mut session = reading(&format!("{}needle {}", "-".repeat(37), "-".repeat(50)));
+    let column = |session: &mut Session| pane(session).mode.place.unwrap().1;
+    session.press("M-< M-f");
+    assert_eq!(column(&mut session), 44);
+    session.press("M-b");
+    assert_eq!(column(&mut session), 38);
+}
+
+#[test]
+fn each_key_moves_the_cursor_over_one_character_of_a_wrapped_line() {
+    let mut session = reading(&"0123456789".repeat(5));
+    let column = |session: &mut Session| pane(session).mode.place.unwrap().1;
+    session.press("M-<");
+    for expected in 2..=45 {
+        session.press("C-f");
+        assert_eq!(column(&mut session), expected);
+    }
+    for expected in (1..45).rev() {
+        session.press("C-b");
+        assert_eq!(column(&mut session), expected);
+    }
+}
+
+#[test]
+fn the_search_adds_a_whole_word_that_the_pane_splits() {
+    let mut session = reading(&format!("{}needle {}", "-".repeat(37), "-".repeat(50)));
+    session.press("M-< C-s n e C-w");
+    assert_eq!(session.editor.prompt().unwrap().input, "needle");
+}
+
+#[test]
+fn a_drag_over_the_edge_of_a_wrapped_line_without_a_character_selects_nothing() {
+    let mut session = reading(&"0123456789".repeat(5));
+    let effects = session.editor.click_pane(Some((0, 40)));
+    session.take(effects);
+    session.editor.select_in_pane(1, 0);
+    assert_eq!(session.editor.release(), []);
+}

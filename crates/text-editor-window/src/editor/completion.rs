@@ -144,6 +144,7 @@ impl Editor {
         }
         self.stop_motion();
         self.message.clear();
+        self.file_mut().follows = true;
         let effects = self.accept();
         self.leave_places();
         effects

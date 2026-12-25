@@ -170,7 +170,8 @@ impl Terminal {
         let _ = self.input.send(bytes);
     }
 
-    /// Runs a command in a folder, unless another program is running.
+    /// Runs a command in a folder, unless another program is running or an earlier command waits for
+    /// the shell to start.
     pub fn run(&self, folder: PathBuf, words: Vec<String>, later: Later) {
         let is_first = self.is_new.replace(false);
         let _ = self.jobs.send(Job::Run(Command { folder, words, is_first }, later));
@@ -225,7 +226,7 @@ impl Shell<'_> {
         let line = command_line(folder, &command.words).map_err(|word| {
             Problem::System(format!("Could not run the command: {word:?} cannot be quoted"))
         })?;
-        Ok(format!("{}{line}\r", if command.is_first { "" } else { EMPTY }))
+        Ok(format!("{EMPTY}{line}\r"))
     }
 
     /// Whether `folder` is the working directory of the shell. Returns `false` if the system does
@@ -350,6 +351,10 @@ fn show(
                 Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
                 Job::Text(later) => {
                     later.answer(Ok(Answer::Text(end_of(&text(&term), LONGEST_TEXT).to_owned())));
+                }
+                Job::Run(_, later) if early.is_some() => {
+                    let problem = "The terminal is still starting";
+                    later.answer(Err(Problem::System(problem.into())));
                 }
                 Job::Run(command, later) if command.is_first => early = Some((command, later)),
                 Job::Run(command, later) => run(&command, later),
