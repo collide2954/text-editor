@@ -76,6 +76,8 @@ fn talk(
         }
     };
     drop(output);
+    // One that nobody understands does not end by itself.
+    let _ = host.kill();
     host.wait()?;
     Ok(reason)
 }

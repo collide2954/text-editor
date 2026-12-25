@@ -119,3 +119,24 @@ fn a_host_that_is_not_there_is_reported() {
     let News::Closed(reason) = news.recv_timeout(LONG).unwrap() else { panic!("a reply") };
     assert!(reason.starts_with("The host did not start"), "{reason}");
 }
+
+/// The host could go on for ever, and nobody would know why nothing happens.
+#[cfg(unix)]
+#[test]
+fn a_host_that_nobody_understands_is_ended_and_reported() {
+    let (sender, news) = channel();
+    let _connection = Connection::start(
+        || {
+            let mut host = Command::new("sh");
+            host.args(["-c", "printf '\\377\\377\\377\\377'; exec sleep 60"]);
+            Ok(host)
+        },
+        move |news| {
+            let _ = sender.send(news);
+        },
+    );
+    let Ok(News::Closed(reason)) = news.recv_timeout(Duration::from_secs(20)) else {
+        panic!("the end is not told")
+    };
+    assert_eq!(reason, "The connection to the host broke: the message is too long");
+}
