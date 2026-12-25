@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -11,6 +12,10 @@ use crate::files::decode;
 
 /// The most bytes of a staged text that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
+
+/// What Git tells its editor about the repository and the author of a commit.
+const OF_ONE_COMMIT: [&str; 5] =
+    ["GIT_DIR", "GIT_WORK_TREE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"];
 
 /// What Git does with a file and its repository.
 #[derive(Debug)]
@@ -207,6 +212,12 @@ fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<
     command.env("GIT_TERMINAL_PROMPT", "0");
     // Git gives it to an editor for the message of a commit, and it fits only that repository.
     command.env_remove("GIT_INDEX_FILE");
+    // Only the programs that Git starts have this. Elsewhere, the others are a wish of the user.
+    if env::var_os("GIT_EXEC_PATH").is_some() {
+        for name in OF_ONE_COMMIT {
+            command.env_remove(name);
+        }
+    }
     let output = fill(crate::server::quiet(&mut command)).output();
     let output = output.map_err(|error| format!("Git does not run: {error}"))?;
     if output.status.success() {

@@ -22,9 +22,10 @@ struct Session {
     next: u64,
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+fn git(folder: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(folder).args(arguments).output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// A repository with one committed file.
@@ -243,6 +244,28 @@ fn the_index_of_another_repository_stays() {
     session.send(Call::Stage { file: FILE });
     assert_eq!(session.differences(1), []);
     assert!(fs::read(&index).unwrap() == old);
+}
+
+/// In a linked folder of a repository, Git tells its editor the repository and the author too.
+#[test]
+fn a_commit_goes_to_the_repository_of_its_file() {
+    let other = repository("other\n");
+    let own = Command::new("git").arg("--exec-path").output().unwrap().stdout;
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_EXEC_PATH", String::from_utf8(own).unwrap().trim());
+    host.env("GIT_DIR", other.path().join(".git")).env("GIT_AUTHOR_NAME", "Other");
+    let mut session = Session::open_with(repository("one\n"), host);
+    session.insert(0, "x");
+    session.send(Call::Save { file: FILE, overwrite: true });
+    assert_eq!(session.differences(1), [Difference { lines: 0..1, removed: 1 }]);
+    session.send(Call::Stage { file: FILE });
+    assert_eq!(session.differences(1), []);
+    session.send(Call::Commit { file: FILE, message: "Two".into() });
+    let is_answer = |news| matches!(news, News::Reply(reply) if reply.id == session.next - 1);
+    while !is_answer(session.news.recv_timeout(LONG).unwrap()) {}
+    let last = ["log", "-1", "--format=%an %s"];
+    assert_eq!(git(session.folder.path(), &last), "Test Two");
+    assert_eq!(git(other.path(), &last), "Test Start");
 }
 
 #[test]
