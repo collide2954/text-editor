@@ -1,6 +1,7 @@
 //! The development tasks of the repository, listed in `USAGE`.
 
 mod grammar;
+mod icons;
 mod plugin;
 mod prose;
 
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "cargo xtask grammars check
 cargo xtask grammars fetch
+cargo xtask icons
 cargo xtask plugin pack ID FOLDER
 cargo xtask plugin fits MANIFEST
 cargo xtask prose [FOLDER]";
@@ -24,6 +26,11 @@ fn main() -> ExitCode {
     let result = match arguments[..] {
         ["grammars", "check"] => grammar::check_all(&plugins).map(matching),
         ["grammars", "fetch"] => grammar::fetch_all(&plugins).map(matching),
+        ["icons"] => {
+            let window = root.join("crates/text-editor");
+            let count = icons::write(&window.join("icons"), &window.join("fonts/Icons.ttf"));
+            count.map(|count| format!("The font has {count} icons"))
+        }
         ["plugin", "pack", id, folder] => plugin::pack(&plugins, id, Path::new(folder)),
         ["plugin", "fits", manifest] => plugin::fits(Path::new(manifest)),
         ["prose"] => prose::check(root, &root.with_file_name("prose-style")),

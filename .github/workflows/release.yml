@@ -33,6 +33,7 @@ jobs:
           cp --recursive crates/text-editor/linux/share text-editor
           cp README.md LICENSE text-editor/share/doc/text-editor
           cp crates/text-editor/fonts/AdwaitaFonts-LICENSE.txt text-editor/share/doc/text-editor/LICENSE-fonts
+          cp crates/text-editor/icons/LICENSE text-editor/share/doc/text-editor/LICENSE-icons
           tar --create --gzip --owner 0 --group 0 --file out/text-editor-linux.tar.gz text-editor
           tar --list --file out/text-editor-linux.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,6 +62,7 @@ jobs:
           if grep --line-number '<year>' out/text-editor/LICENSES-*; then exit 1; fi
           cp target/release/text-editor.exe target/release/text-editor-host.exe README.md LICENSE out/text-editor
           cp crates/text-editor/fonts/AdwaitaFonts-LICENSE.txt out/text-editor/LICENSE-fonts
+          cp crates/text-editor/icons/LICENSE out/text-editor/LICENSE-icons
           cd out
           7z a text-editor-windows.zip text-editor
           rm --recursive text-editor

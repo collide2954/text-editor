@@ -308,3 +308,7 @@ change it.
 ## License
 
 Apache License 2.0
+
+The icons are from the [GNOME icon development kit](https://gitlab.gnome.org/Teams/Design/icon-development-kit),
+which has the CC0 1.0 license. `cargo xtask icons` creates the icon font from the SVG files in
+`crates/text-editor/icons`.
