@@ -182,7 +182,7 @@ fn the_mode_line_shows_what_the_host_tells() {
     let mut editor = editor("one");
     let file = FileId(0);
     editor.hear(Event::Branch { file, branch: Some("main".into()) });
-    let language = Language { name: "Rust".into(), comment: None };
+    let language = Language { name: "Rust".into(), ..Language::default() };
     editor.hear(Event::Language { file, language: Some(language) });
     let kept = |has_windows_line_ends, is_read_only| Event::Kept {
         file,

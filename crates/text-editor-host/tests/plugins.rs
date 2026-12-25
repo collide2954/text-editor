@@ -118,8 +118,10 @@ fn a_new_version_tells_its_comment_sign_for_the_open_files() {
     calls.extend(bring(&bare("1.0.1", Some("//"))));
     calls.push(Call::Plugins { active: Vec::new() });
     let said = talk(data.path(), calls);
-    let rust =
-        |sign: Option<&str>| Some(Language { name: "Rust".into(), comment: sign.map(Into::into) });
+    let rust = |sign: Option<&str>| {
+        let (name, comment) = ("Rust".into(), sign.map(Into::into));
+        Some(Language { name, comment, indent: None })
+    };
     assert_eq!(languages(&said), [rust(None), rust(Some("//")), None]);
 }
 
@@ -131,7 +133,8 @@ fn a_go_file_has_its_language_and_asks_for_gopls() {
     let mut calls = bring(&go()).to_vec();
     calls.push(Call::Open { path: path.to_str().unwrap().into() });
     let said = talk(data.path(), calls);
-    let language = Language { name: "Go".into(), comment: Some("//".into()) };
+    let (name, comment, indent) = ("Go".into(), Some("//".into()), Some("\t".into()));
+    let language = Language { name, comment, indent };
     assert_eq!(languages(&said), [Some(language)]);
     assert_eq!(questions(&said), ["gopls"]);
 }

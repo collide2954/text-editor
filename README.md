@@ -176,14 +176,15 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.1.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.2.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
 The Go and Rust plugins contain a tree-sitter grammar in WebAssembly and the name of a language server,
-`gopls` or `rust-analyzer`, which you install yourself. `comment` is the line comment prefix. A lock file
-has the version, the URL and the SHA-256 of each file from another project. The tests verify the files
-against it, and `cargo xtask grammars fetch` downloads them again.
+`gopls` or `rust-analyzer`, which you install yourself. `comment` is the line comment prefix, and `indent`
+the indentation unit for files without indented lines, either one tab or 1 to 8 spaces. A lock file has
+the version, the URL and the SHA-256 of each file from another project. The tests verify the files against
+it, and `cargo xtask grammars fetch` downloads them again.
 
 A plugin with a grammar can also define test commands. The Go plugin has these:
 

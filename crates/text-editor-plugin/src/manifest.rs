@@ -3,10 +3,11 @@ use serde::Deserialize;
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, and a change that breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 1, 0);
+pub const INTERFACE: Version = Version::new(1, 2, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
+const WIDEST_INDENT: usize = 8;
 
 /// The fields of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -51,6 +52,8 @@ pub struct Manifest {
     pub extensions: Vec<String>,
     /// The line comment prefix, such as `//`.
     pub comment: Option<String>,
+    /// The indentation unit, which is a tab or 1 to 8 spaces.
+    pub indent: Option<String>,
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
     pub tests: Option<TestCommands>,
@@ -102,6 +105,9 @@ impl Manifest {
         if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
             return Err("its comment prefix must be short ASCII without spaces".into());
         }
+        if manifest.indent.as_ref().is_some_and(|unit| !is_indent(unit)) {
+            return Err("its indentation must be one tab or 1 to 8 spaces".into());
+        }
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar name is not a valid identifier".into());
         }
@@ -150,6 +156,11 @@ fn is_sign(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_SIGN && !text.contains(' ')
 }
 
+fn is_indent(text: &str) -> bool {
+    let is_spaces = !text.is_empty() && text.chars().all(|character| character == ' ');
+    text == "\t" || is_spaces && text.len() <= WIDEST_INDENT
+}
+
 fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
 }
@@ -169,13 +180,14 @@ mod tests {
         );
         assert_eq!(manifest.server.unwrap().program, "rust-analyzer");
         assert_eq!(manifest.comment.as_deref(), Some("//"));
+        assert_eq!(manifest.indent.as_deref(), Some("    "));
     }
 
     #[test]
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
-        let newer = format!("future = 1\n{}", RUST.replace("^1.1", "^2.3"));
-        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.1.0";
+        let newer = format!("future = 1\n{}", RUST.replace("^1.2", "^2.3"));
+        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.2.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
@@ -229,6 +241,23 @@ mod tests {
         }
         assert_eq!(with("--").unwrap().comment.as_deref(), Some("--"));
         assert_eq!(Manifest::read(&RUST.replace("comment", "# ")).unwrap().comment, None);
+    }
+
+    #[test]
+    fn an_indentation_is_a_tab_or_some_spaces() {
+        let with = |unit: &str| {
+            let indent = format!("indent = \"{unit}\"");
+            Manifest::read(&RUST.replace("indent = \"    \"", &indent))
+        };
+        for unit in ["", "\\t\\t", "\\t ", "a", "\\n", "\\u00a0", "         "] {
+            let error = with(unit).unwrap_err();
+            assert_eq!(error, "its indentation must be one tab or 1 to 8 spaces", "{unit:?}");
+        }
+        for (unit, expected) in [("\\t", "\t"), (" ", " "), ("        ", "        ")] {
+            assert_eq!(with(unit).unwrap().indent.as_deref(), Some(expected));
+        }
+        let without = RUST.replace("indent = \"    \"\n", "");
+        assert_eq!(Manifest::read(&without).unwrap().indent, None);
     }
 
     #[test]
