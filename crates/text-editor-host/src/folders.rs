@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 use text_editor_protocol::{Folder, Item, ItemKind};
 
 /// Reads a folder. What disappears in the meantime is left out.
-pub fn read(path: &str) -> io::Result<Folder> {
+pub fn read(path: &Path) -> io::Result<Folder> {
     let path = dunce::canonicalize(path)?;
     let people = People::read();
     let entries = fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>()?;

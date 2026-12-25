@@ -1,6 +1,7 @@
 //! The program beside the files.
 
 mod allowed;
+mod bin;
 mod compare;
 mod files;
 mod folders;
@@ -14,6 +15,7 @@ mod plugins;
 mod server;
 mod terminal;
 mod terminals;
+mod work;
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -24,14 +26,17 @@ use text_editor_protocol::{
     Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
 
+use bin::Bin;
 use compare::Comparer;
 pub use files::Files;
+use files::from_home;
 use git::{Action, Git};
 use later::Later;
 use plugins::Plugins;
 use server::Question;
 use terminal::Size;
 use terminals::Terminals;
+use work::Works;
 
 /// Answers the calls of one window until its connection ends. The folder is for the data of the
 /// host.
@@ -65,6 +70,7 @@ pub fn serve(
                 comparer.clone(),
             ),
             comparer,
+            works: Works::new(Bin::of_system()),
             sender: sender.clone(),
             greeted: false,
         };
@@ -83,6 +89,7 @@ struct Host {
     terminals: Terminals,
     git: Git,
     comparer: Comparer,
+    works: Works,
     sender: Sender<FromHost>,
     greeted: bool,
 }
@@ -143,9 +150,27 @@ impl Host {
             }
             Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
             _ if !self.greeted => return Err(Problem::NoHello),
-            Call::Open { path } if !Path::new(path).is_dir() => self.files.open(path)?,
+            Call::Open { path } if !from_home(path).is_dir() => self.files.open(path)?,
             Call::Open { path } | Call::List { path } => {
-                self.list(id, path.clone());
+                let path = from_home(path);
+                self.beside(id, move || {
+                    folders::read(&path).map(Answer::Folder).map_err(files::system)
+                });
+                return Ok(None);
+            }
+            Call::Plan { work } => {
+                let (works, work) = (self.works.clone(), work.clone());
+                self.beside(id, move || works.plan(&work));
+                return Ok(None);
+            }
+            Call::Work { steps } => {
+                let (works, steps) = (self.works.clone(), steps.clone());
+                self.beside(id, move || works.run(&steps));
+                return Ok(None);
+            }
+            Call::TakeBack { work } => {
+                let (works, work) = (self.works.clone(), *work);
+                self.beside(id, move || works.take_back(work));
                 return Ok(None);
             }
             Call::Standings { folder } => {
@@ -217,12 +242,10 @@ impl Host {
         Ok(Some(answer))
     }
 
-    /// Reads a folder on a thread of its own, because a slow disk can take long.
-    fn list(&self, id: u64, path: String) {
+    /// Finds an answer on a thread of its own, because a slow disk can take long.
+    fn beside(&self, id: u64, find: impl FnOnce() -> Result<Answer, Problem> + Send + 'static) {
         let later = Later::new(id, self.sender.clone());
-        thread::spawn(move || {
-            later.answer(folders::read(&path).map(Answer::Folder).map_err(files::system));
-        });
+        thread::spawn(move || later.answer(find()));
     }
 
     /// Asks the language server of a file, which answers later.

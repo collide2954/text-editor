@@ -132,6 +132,52 @@ pub enum Call {
     Standings {
         folder: String,
     },
+    /// Asks for the steps of a work on files, or for what is in its way. This changes nothing.
+    Plan {
+        work: Work,
+    },
+    /// Does the steps of a plan, while other calls go on.
+    Work {
+        steps: Vec<Step>,
+    },
+    /// Takes a whole work back by its number.
+    TakeBack {
+        work: u64,
+    },
+}
+
+/// Work on files and folders. The host never replaces a file with it, and never deletes one for good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Work {
+    /// Copies into a folder that is there, or one path to a new name.
+    Copy {
+        paths: Vec<String>,
+        to: String,
+    },
+    Move {
+        paths: Vec<String>,
+        to: String,
+    },
+    /// Gives each path a new name in its folder. Two of them can change places.
+    Rename {
+        names: Vec<(String, String)>,
+    },
+    /// Puts the paths into the recycle bin.
+    Delete {
+        paths: Vec<String>,
+    },
+    MakeFolder {
+        path: String,
+    },
+}
+
+/// One change of a work, with full paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Copy { from: String, to: String },
+    Move { from: String, to: String },
+    Delete { path: String },
+    MakeFolder { path: String },
 }
 
 /// One version of a plugin, with the SHA-256 of its package.
@@ -405,6 +451,12 @@ pub enum Answer {
     Standings {
         branch: Option<String>,
         standings: Vec<Standing>,
+    },
+    Plan(Vec<Step>),
+    /// A work has ended. It can have a problem, and then a part of it is done.
+    Worked {
+        work: u64,
+        problem: Option<String>,
     },
     Done,
 }

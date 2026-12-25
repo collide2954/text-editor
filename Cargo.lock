@@ -3902,6 +3902,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "dunce",
+ "jiff",
  "portable-pty",
  "proptest",
  "rustix 1.1.7",

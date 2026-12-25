@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use shared::talk;
 use text_editor_protocol::{
-    Answer, Call, Folder, FromHost, Item, ItemKind, Problem, Reply, Standing,
+    Answer, Call, Folder, FromHost, Item, ItemKind, Problem, Reply, Standing, Step, Work,
 };
 
 fn text(path: &Path) -> String {
@@ -184,4 +184,20 @@ fn git_tells_what_differs_in_a_folder_and_below_it() {
 fn a_folder_without_a_repository_has_no_standings() {
     let place = tempfile::tempdir().unwrap();
     assert_eq!(standings(place.path()), (None, Vec::new()));
+}
+
+#[test]
+fn a_work_is_planned_and_then_done() {
+    let place = tempfile::tempdir().unwrap();
+    let path = text(&dunce::canonicalize(place.path()).unwrap().join("new"));
+    let work = Work::MakeFolder { path: path.clone() };
+    let steps = vec![Step::MakeFolder { path: path.clone() }];
+    assert_eq!(ask(Call::Plan { work: work.clone() }), Ok(Answer::Plan(steps.clone())));
+    assert!(!Path::new(&path).exists());
+    let done = Answer::Worked { work: 0, problem: None };
+    assert_eq!(ask(Call::Work { steps }), Ok(done));
+    assert!(Path::new(&path).is_dir());
+    let problem = Problem::System(format!("{path} is there already"));
+    assert_eq!(ask(Call::Plan { work }), Err(problem));
+    assert!(matches!(ask(Call::TakeBack { work: 0 }), Err(Problem::System(_))), "a new host");
 }

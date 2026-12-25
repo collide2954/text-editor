@@ -257,7 +257,7 @@ impl<'a> Page<'a> {
             let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
             let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
             let cell = cell.copied().unwrap_or_default();
-            (gutter(advance) + float(cell) * advance, float(row) * LINE)
+            (self.row_start(advance) + float(cell) * advance, float(row) * LINE)
         };
         // The toolkit tells a place only when it changes, and an input method that opens later has
         // not heard it. The other width counts as a change and rounds to the same one.
