@@ -232,6 +232,11 @@ impl Plugins {
         Ok(root(path, plugin.ok_or(Problem::NoInterpreter)?.roots()))
     }
 
+    /// The environment that the user has chosen for the project of a file.
+    pub fn chosen_environment(&self, file: FileId) -> Option<Environment> {
+        self.environments.chosen(&self.code_root(file).ok()?)
+    }
+
     /// Says which environments there are for a file.
     pub fn environments(&self, file: FileId) -> Result<Answer, Problem> {
         let root = self.code_root(file)?;

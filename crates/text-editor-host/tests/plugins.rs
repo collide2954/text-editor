@@ -5,7 +5,7 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, python, rust, talk, variant, version};
+use shared::{bring, environment, python, rust, talk, variant, version};
 use text_editor_protocol::{Answer, Call, Event, FileId, FromHost, Kind, Problem, Reply, Span};
 use text_editor_text::{Change, Edit};
 
@@ -167,14 +167,6 @@ fn a_package_that_does_not_fit_is_refused() {
         assert!(notices(&said)[0].contains(reason), "{said:?}");
         assert_eq!(colors(&said).0, [[]; 0]);
     }
-}
-
-/// Makes a folder that looks like an environment of Python.
-fn environment(folder: &Path) {
-    let python = folder.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    fs::create_dir_all(python.parent().unwrap()).unwrap();
-    fs::write(python, "").unwrap();
-    fs::write(folder.join("pyvenv.cfg"), "").unwrap();
 }
 
 #[test]

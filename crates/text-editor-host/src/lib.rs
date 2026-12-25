@@ -178,7 +178,10 @@ impl Host {
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
                 let size = Size { rows: *rows, cells: *cells };
-                self.terminals.start(path.as_deref().and_then(Path::parent), size)?
+                // A project can bring programs of its own, so it needs the word of the user.
+                let environment = file.and_then(|file| self.plugins.chosen_environment(file));
+                let folder = path.as_deref().and_then(Path::parent);
+                self.terminals.start(folder, environment.as_ref(), size)?
             }
             Call::Type { terminal, bytes } => {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());

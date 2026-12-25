@@ -1,12 +1,17 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use shared::{bring, environment, python};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
@@ -25,7 +30,8 @@ struct Session {
 impl Session {
     fn open(path: &Path) -> Self {
         let (sender, news) = channel();
-        let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.env("TEXT_EDITOR_DATA", path.with_file_name("data"));
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -127,6 +133,27 @@ fn a_shell_runs_beside_the_file_and_ends() {
     session.send(Call::Resize { terminal, rows: 5, cells: 40 });
     session.send(Call::Type { terminal, bytes: "exit\r".into() });
     while session.next_news() != News::Event(Event::Ended { terminal }) {}
+}
+
+#[test]
+fn a_new_terminal_has_the_programs_of_the_chosen_environment() {
+    let folder = tempfile::tempdir().unwrap();
+    let programs = environment(&folder.path().join("own"));
+    if cfg!(windows) {
+        fs::write(programs.join("greet.cmd"), "@echo a42b").unwrap();
+    } else {
+        fs::write(programs.join("greet"), "echo a$((40+2))b\n").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(programs.join("greet"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let mut session = Session::open(&folder.path().join("a.py"));
+    for call in bring(&python()) {
+        session.ask(call).unwrap();
+    }
+    session.ask(Call::UseEnvironment { file: FILE, folder: Some("own".into()) }).unwrap();
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
+    session.wait_for("a42b");
 }
 
 #[test]

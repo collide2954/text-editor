@@ -57,6 +57,18 @@ impl Environment {
         })
     }
 
+    /// The folders with its programs.
+    pub fn programs(&self) -> Vec<PathBuf> {
+        let folders: &[&str] = match self.kind {
+            _ if cfg!(unix) => &["bin"],
+            Kind::Virtual => &["Scripts"],
+            Kind::Conda => {
+                &["", "Library\\mingw-w64\\bin", "Library\\usr\\bin", "Library\\bin", "Scripts"]
+            }
+        };
+        folders.iter().map(|folder| self.folder.join(folder)).collect()
+    }
+
     /// The variables that tell a program about it. The ones without a value have to go.
     pub fn variables(&self) -> [(&'static str, Option<&OsStr>); 3] {
         let folder = Some(self.folder.as_os_str());

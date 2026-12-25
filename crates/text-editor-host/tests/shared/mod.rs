@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use text_editor_plugin::{Package, pack, pack_folder, sha256};
 use text_editor_protocol::{Call, FromHost, PluginVersion, Request, VERSION, read, write};
@@ -56,4 +56,15 @@ pub fn talk(data: &Path, calls: Vec<Call>) -> Vec<FromHost> {
     text_editor_host::serve(data, &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
     std::iter::from_fn(|| read(&mut reader).unwrap()).collect()
+}
+
+/// Makes a folder that looks like an environment of Python, and returns the one with its programs.
+pub fn environment(folder: &Path) -> PathBuf {
+    let (programs, python) =
+        if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };
+    let programs = folder.join(programs);
+    fs::create_dir_all(&programs).unwrap();
+    fs::write(programs.join(python), "").unwrap();
+    fs::write(folder.join("pyvenv.cfg"), "").unwrap();
+    programs
 }

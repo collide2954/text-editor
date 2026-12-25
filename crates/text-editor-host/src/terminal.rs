@@ -1,3 +1,4 @@
+use std::env;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -13,6 +14,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use text_editor_protocol::{Answer, Event, Grid, Hue, Run, TerminalId};
 
+use crate::environment::Environment;
 use crate::later::Later;
 
 /// The pause between two pictures, so that a flood of output stays below 250 of them a second.
@@ -76,6 +78,7 @@ impl Terminal {
     pub fn start(
         id: TerminalId,
         folder: &Path,
+        environment: Option<&Environment>,
         size: Size,
         tell: impl Fn(Event) + Send + 'static,
     ) -> Result<Self, Failure> {
@@ -84,6 +87,17 @@ impl Terminal {
         command.cwd(folder);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        if let Some(environment) = environment {
+            for (name, value) in environment.variables() {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                }
+            }
+            let path = command.get_env("PATH").unwrap_or_default().to_owned();
+            let folders = environment.programs().into_iter().chain(env::split_paths(&path));
+            command.env("PATH", env::join_paths(folders)?);
+        }
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let shell = child.clone_killer();
