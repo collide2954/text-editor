@@ -1,5 +1,6 @@
 use text_editor_protocol::FileId;
 
+use super::environments::{Found, Offer};
 use super::files::Buffer;
 use super::{CANCEL, Editor, Effect, Here};
 use crate::command::{Command, DEFAULT_KEYS};
@@ -19,6 +20,11 @@ pub enum Purpose {
     Rename {
         here: Here,
         old: String,
+    },
+    /// Nothing is found until the host has answered, but a folder can be written before.
+    ChooseEnvironment {
+        file: FileId,
+        found: Found,
     },
     InstallPlugin,
     RestorePlugin,
@@ -84,6 +90,8 @@ enum Goal {
     Command(Command),
     Buffer(Buffer),
     Plugin(String),
+    /// A folder, or the first environment that the project has.
+    Environment(FileId, Option<String>),
 }
 
 /// Something that a prompt offers.
@@ -163,6 +171,15 @@ impl Editor {
                     }
                 };
                 buffers.iter().map(choice).collect()
+            }
+            Purpose::ChooseEnvironment { file, found } => {
+                let choice = |Offer { name, detail, help, folder }| Choice {
+                    name,
+                    detail: detail.into(),
+                    help: help.into(),
+                    goal: Goal::Environment(*file, folder),
+                };
+                found.offers(input).into_iter().map(choice).collect()
             }
             Purpose::InstallPlugin | Purpose::RestorePlugin => {
                 let choice = |(name, detail): (String, String)| Choice {
@@ -418,7 +435,11 @@ impl Editor {
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
+            (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, None) if input.is_empty() => Vec::new(),
+            (Purpose::ChooseEnvironment { file, .. }, None) => {
+                self.use_environment(file, Some(input))
+            }
             (Purpose::OpenFile, None) => {
                 self.in_pane = false;
                 self.open(&input)

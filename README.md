@@ -146,7 +146,9 @@ text, the window shows only one of them. `options` are settings that a server ge
 
 With `interpreter = "python"` in the manifest, the servers look into the Python environment of the
 project: one of Pixi, or else `.venv`, in the folder of the project or in one above it in the same
-repository. Without one, they take the Python of the path.
+repository. Without one, they take the Python of the path. `M-x choose-environment` offers all that the
+project has, and takes any other folder too. The choice counts first, also after a restart, and new
+terminals start with its programs. The host keeps it in `environments.json` beside the plugins.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
 has a grammar, its own rules for the colors in `highlights.scm`, and two servers: `ty` for types and

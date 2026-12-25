@@ -53,6 +53,7 @@ commands! {
     StageFile "git-stage" "Adds the saved file to the next commit."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
+    ChooseEnvironment "choose-environment" "Chooses the Python environment for the project of the file."
     Accept "answer-yes" "Says yes to the question in the bottom line."
     Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
@@ -103,6 +104,7 @@ impl Command {
                 | Self::Cancel
                 | Self::StageFile
                 | Self::Commit
+                | Self::ChooseEnvironment
                 | Self::OpenTerminal
                 | Self::OtherPane
                 | Self::Accept

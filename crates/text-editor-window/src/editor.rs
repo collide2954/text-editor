@@ -1,6 +1,7 @@
 mod completion;
 mod definition;
 mod description;
+mod environments;
 mod files;
 mod plugins;
 mod prompts;
@@ -109,6 +110,12 @@ enum Waiting {
         name: String,
     },
     Commit,
+    /// The choices of a prompt.
+    Environments {
+        file: FileId,
+    },
+    /// The environment that counts after a choice.
+    Environment,
     Terminal,
     Program,
     /// The packages that the host lacks.
@@ -570,6 +577,10 @@ impl Editor {
             (Some(Waiting::Format { file, revision, text }), result) => {
                 return self.receive_format(file, revision, &text, result);
             }
+            (Some(Waiting::Environments { file }), result) => {
+                self.receive_environments(file, result);
+            }
+            (Some(Waiting::Environment), result) => self.receive_environment(result),
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
@@ -840,6 +851,7 @@ impl Editor {
             Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
+            Command::ChooseEnvironment => return self.ask_for_environment(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {
