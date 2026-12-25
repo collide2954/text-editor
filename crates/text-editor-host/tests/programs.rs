@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -7,12 +9,14 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use shared::{bring, go};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
 use text_editor_window::{Connection, News};
 
-const LONG: Duration = Duration::from_secs(20);
+/// Go builds its library for the first test, which can take minutes on Windows.
+const LONG: Duration = Duration::from_secs(180);
 const FILE: FileId = FileId(0);
 
 struct Session {
@@ -20,19 +24,23 @@ struct Session {
     news: Receiver<News>,
     next: u64,
     shown: Grid,
+    _data: tempfile::TempDir,
 }
 
 impl Session {
     fn open(path: &Path) -> Self {
         let (sender, news) = channel();
-        let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        let data = tempfile::tempdir().unwrap();
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
             move |news| {
                 let _ = sender.send(news);
             },
         );
-        let mut session = Self { connection, news, next: 1, shown: Grid::default() };
+        let shown = Grid::default();
+        let mut session = Self { connection, news, next: 1, shown, _data: data };
         session.ask(Call::Open { path: path.to_str().unwrap().into() }).unwrap();
         session
     }
@@ -256,6 +264,38 @@ fn a_named_file_is_found_from_the_folder_of_the_shell() {
         let call = Call::Locate { terminal, path: name.into() };
         assert_eq!(session.ask(call), expected, "{name}");
     }
+}
+
+/// The runners of GitHub have Go. Other computers can lack it.
+#[test]
+fn go_runs_the_test_at_the_cursor_and_names_its_line() {
+    if Command::new("go").arg("version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "go is missing");
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a_test.go");
+    let text = "package a\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) {}\n\n\
+        func TestWrong(t *testing.T) {\n\tt.Error(\"wrong\")\n}\n";
+    fs::write(folder.path().join("go.mod"), "module example.com/a\n\ngo 1.21\n").unwrap();
+    fs::write(&path, text).unwrap();
+    let mut session = Session::open(&path);
+    for call in bring(&go()) {
+        session.ask(call).unwrap();
+    }
+    session.ask(Call::Allow { plugin: "go".into(), program: "go".into() }).unwrap();
+    let position = Some(text.find("t.Error").unwrap());
+    let Ok(Answer::Command(words)) = session.ask(Call::Test { file: FILE, position }) else {
+        panic!("there is no test")
+    };
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 30, cells: 120 }).unwrap();
+    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
+    session.wait_for("a_test.go:8:");
+    assert!(!shown(&session.shown).contains("TestOther"));
+    let place = session.ask(Call::Locate { terminal, path: "a_test.go".into() });
+    let path = dunce::canonicalize(&path).unwrap();
+    assert_eq!(place, Ok(Answer::Path(path.to_str().unwrap().into())));
 }
 
 #[test]
