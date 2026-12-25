@@ -1,6 +1,8 @@
 //! Open files that other programs change, with a real host.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -33,6 +35,11 @@ impl Session {
         fs::write(folder.path().join("a.txt"), text).unwrap();
         let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         host.env("TEXT_EDITOR_DATA", folder.path().join("data"));
+        // A test can add a program to the folder.
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::env::split_paths(&paths);
+        let paths = std::env::join_paths([folder.path().into()].into_iter().chain(paths)).unwrap();
+        host.env("PATH", paths);
         let (sender, news) = channel();
         let connection = Connection::start(
             || Ok(host),
@@ -360,4 +367,54 @@ fn a_scratch_text_is_saved_beside_the_other_files_of_the_host() {
     window.press("RET");
     window.wait(|editor| editor.name() == "b.txt");
     assert_eq!(window.on_disk("b.txt"), "hi");
+}
+
+/// A language server that writes everything that it receives to the file `log` beside it.
+#[cfg(unix)]
+#[test]
+fn a_language_server_hears_of_a_loaded_version_and_of_a_replaced_text() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut session = Session::open("");
+    let (name, program) = ("text-editor-test-server", session.path("text-editor-test-server"));
+    let answer = r#"{"jsonrpc":"2.0","id":0,"result":{"capabilities":{}}}"#;
+    let log = session.path("log");
+    // The host stops a server that closes its stdout, so `cat` keeps a copy of it.
+    let script = format!(
+        "#!/bin/sh\nprintf 'Content-Length: {}\\r\\n\\r\\n%s' '{answer}'\nexec cat 3>&1 > '{}'\n",
+        answer.len(),
+        log.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    for call in shared::bring(&shared::variant("1.0.0", name, "")) {
+        session.ask(call).unwrap();
+    }
+    session.ask(Call::Allow { plugin: "rust".into(), program: name.into() }).unwrap();
+    session.write("a.rs", "one");
+    let path = session.path("a.rs").to_str().unwrap().to_owned();
+    session.ask(Call::Open { path }).unwrap();
+    let file = FileId(1);
+
+    let wait_for = |part: &str| {
+        let start = Instant::now();
+        while !fs::read_to_string(&log).is_ok_and(|text| text.contains(part)) {
+            assert!(start.elapsed() < LONG, "{part}: {:?}", fs::read_to_string(&log));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("textDocument/didOpen");
+    session.write("a.rs", "one two");
+    assert_eq!(session.change(), (file, false));
+    assert_eq!(session.ask(Call::Reload { file }), Ok(text("one two")));
+    let change = Change::new(vec![Edit::new(3..3, " two")]).unwrap();
+    session.send(Call::Edit { file, change });
+    wait_for("textDocument/didSave");
+    let log_now = fs::read_to_string(&log).unwrap();
+    assert!(log_now.find("textDocument/didChange") < log_now.find("textDocument/didSave"));
+
+    let change = Change::new(vec![Edit::new(50..60, "")]).unwrap();
+    session.send(Call::Edit { file, change });
+    session.send(Call::Replace { file, text: "whole".into(), edits: 2 });
+    wait_for(r#""contentChanges":[{"text":"whole"}]"#);
 }
