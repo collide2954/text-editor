@@ -88,7 +88,7 @@ impl Works {
         let leaving: BTreeSet<_> = steps
             .iter()
             .filter_map(|step| match step {
-                Step::Move { from, .. } => Some(key(from)),
+                Step::Move { from, .. } => Some(Path::new(from)),
                 _ => None,
             })
             .collect();
@@ -110,8 +110,8 @@ impl Works {
             if !names.insert(key(to)) {
                 return Err(format!("Two of them would become {to}"));
             }
-            let stays = from == Some(to) || !leaving.contains(&key(to));
-            if stays && is_there(Path::new(to)) {
+            let holder = holder(Path::new(to));
+            if holder.is_some_and(|path| from == Some(to) || !leaving.contains(&*path)) {
                 return Err(format!("{to} is there already"));
             }
             if let (Some(from), Some(data)) = (from, data) {
@@ -119,7 +119,9 @@ impl Works {
                 if !folder.is_dir() {
                     return Err(format!("There is no folder {}", folder.display()));
                 }
-                if data.is_dir() && folder.starts_with(from) {
+                // The path of the original can lead through a link.
+                let from_real = dunce::canonicalize(from).unwrap_or_else(|_| from.into());
+                if data.is_dir() && folder.starts_with(from_real) {
                     return Err(format!("{from} cannot go into itself"));
                 }
             }
@@ -294,6 +296,29 @@ fn in_order(steps: &[Step]) -> Vec<Step> {
     order
 }
 
+/// The path of what has a name now, as its folder writes it. Where large and small letters are the
+/// same, that can be the name in another case.
+fn holder(path: &Path) -> Option<PathBuf> {
+    if !is_there(path) {
+        return None;
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Some(path.into());
+    };
+    let small = name.to_string_lossy().to_lowercase();
+    let mut other = None;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let found = entry.file_name();
+        if found == name {
+            return Some(path.into());
+        }
+        if found.to_string_lossy().to_lowercase() == small {
+            other = Some(folder.join(found));
+        }
+    }
+    Some(other.unwrap_or_else(|| path.into()))
+}
+
 /// Whether something has this name, which can be a link to nothing.
 pub fn is_there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
@@ -305,6 +330,10 @@ pub fn said(path: &Path, error: &io::Error) -> String {
 
 /// Gives a file or a folder another place on the same disk. It never replaces what is there.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    // The name in another case, which no other file has.
+    if from != to && holder(to).is_some_and(|path| path == from) {
+        return fs::rename(from, to);
+    }
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -316,7 +345,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
             result => return result.map_err(io::Error::from),
         }
     }
-    if key(&text(from)) != key(&text(to)) && is_there(to) {
+    if is_there(to) {
         return Err(ErrorKind::AlreadyExists.into());
     }
     fs::rename(from, to)
@@ -605,6 +634,39 @@ mod tests {
         let work = place.rename(&[("sub", "new"), ("sub/x", "y")]);
         place.there_and_back(&work, &["new/", "new/y=sub/x"]);
         place.there_and_back(&place.rename(&[("sub", "SUB")]), &["SUB/", "SUB/x=sub/x"]);
+    }
+
+    /// Some folders tell large and small letters apart, also on Windows.
+    #[test]
+    fn a_name_in_another_case_does_not_replace_another_file() {
+        let place = Place::new(&["a"]);
+        place.there_and_back(&place.rename(&[("a", "A")]), &["A=a"]);
+        fs::write(place.at("A"), "A").unwrap();
+        if place.tree().len() < 2 {
+            return;
+        }
+        let work = place.rename(&[("a", "A")]);
+        assert_eq!(place.plan(&work), Err("/A is there already".replace('/', SLASH)));
+        assert!(rename(&place.at("a"), &place.at("A")).is_err());
+        assert_eq!(place.tree(), ["A", "a"]);
+        // Both can change at once, where the system takes them for two names.
+        if cfg!(not(windows)) {
+            place.there_and_back(&place.rename(&[("a", "A"), ("A", "a")]), &["A=a", "a=A"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_does_not_go_into_itself_through_a_link() {
+        let place = Place::new(&["sub/", "sub/deep/", "sub/x"]);
+        link(&place.at(""), &place.at("link"), true).unwrap();
+        for to in ["sub", "sub/deep", "link/sub/deep"] {
+            for work in [place.copy(&["link/sub"], to), place.moved(&["link/sub"], to)] {
+                assert_eq!(place.plan(&work), Err("/link/sub cannot go into itself".into()));
+            }
+        }
+        place.run(&place.copy(&["link/sub/x"], "sub/deep"));
+        assert_eq!(fs::read_to_string(place.at("sub/deep/x")).unwrap(), "sub/x");
     }
 
     #[test]
