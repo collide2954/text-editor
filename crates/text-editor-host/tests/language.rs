@@ -279,7 +279,7 @@ fn a_rename_changes_each_file_that_has_the_name() {
     let Err(Problem::System(reason)) = session.ask(rename("mod o", "new")) else {
         panic!("a file was renamed")
     };
-    assert!(reason.contains("belongs to a file"), "{reason}");
+    assert!(reason.contains("needs a file operation"), "{reason}");
 }
 
 #[test]
