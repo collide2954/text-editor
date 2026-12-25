@@ -391,7 +391,16 @@ fn a_folder_is_listed_and_changed() {
     session.press("(");
     draw_both(&session.screen(), "dired-long");
 
-    session.press("( m");
+    session.press("(");
+    go_to(&mut session, "chapter 10.md");
+    session.press("C-o");
+    let has_text =
+        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.lines.len() > 1);
+    draw_both(&session.wait("preview", has_text), "dired-preview");
+    session.press("C-o");
+
+    go_to(&mut session, "docs");
+    session.press("m");
     go_to(&mut session, "notes.txt");
     session.press("m C");
     session.write("assets");

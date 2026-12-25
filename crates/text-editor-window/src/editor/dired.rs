@@ -160,6 +160,7 @@ impl Editor {
             return Vec::new();
         }
         let path = file.path().to_owned();
+        self.preview_again();
         let mut effects = vec![self.read_folder(&path, path.clone())];
         effects.extend(self.read_again(index, false));
         effects
@@ -225,6 +226,7 @@ impl Editor {
             Command::DiredUnfold => return self.unfold_here(),
             Command::DiredUp => return self.list_around(),
             Command::DiredRefresh => return self.refresh(),
+            Command::DiredPreview => self.turn_preview(),
             Command::DiredQuit => match self.others("").first() {
                 Some(&index) => self.show(index),
                 None => self.message = "No other file is open".into(),

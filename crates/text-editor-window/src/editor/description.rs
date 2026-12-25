@@ -71,6 +71,10 @@ impl Editor {
         match self.cover {
             Some(Cover::Help) => self.help.as_mut(),
             Some(Cover::Completions) => self.completions.as_mut(),
+            Some(Cover::Preview) => match &mut self.preview {
+                Some(preview) => Some(&mut preview.text),
+                None => None,
+            },
             None => None,
         }
     }
@@ -98,7 +102,7 @@ impl Editor {
         match cover {
             Some(Cover::Help) => self.help = None,
             Some(Cover::Completions) => self.completions = None,
-            None => {}
+            Some(Cover::Preview) | None => {}
         }
     }
 

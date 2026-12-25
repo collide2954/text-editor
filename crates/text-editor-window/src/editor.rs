@@ -4,6 +4,7 @@ mod description;
 mod dired;
 mod files;
 mod plugins;
+mod preview;
 mod prompts;
 mod questions;
 mod rename;
@@ -32,6 +33,7 @@ pub use definition::Here;
 use definition::Revisions;
 use description::LEAVE;
 use dired::Reading;
+use preview::Preview;
 pub use prompts::Prompt;
 use prompts::Purpose;
 use rename::Renaming;
@@ -69,6 +71,7 @@ enum Look {
 enum Cover {
     Help,
     Completions,
+    Preview,
 }
 
 /// What happens with a file after the host has opened it.
@@ -116,6 +119,9 @@ enum Waiting {
     Folder(Reading),
     Standings {
         listing: String,
+    },
+    Preview {
+        path: String,
     },
     Plan(Task),
     Work {
@@ -195,6 +201,7 @@ pub struct Editor {
     help: Option<Documentation>,
     /// The choices of the last prompt that showed them all.
     completions: Option<Documentation>,
+    preview: Option<Preview>,
     cover: Option<Cover>,
     /// The work on files that is done, with the last one at the end.
     past: Vec<Past>,
@@ -250,6 +257,7 @@ impl Default for Editor {
             terminal: None,
             help: None,
             completions: None,
+            preview: None,
             cover: None,
             past: Vec::new(),
             in_pane: false,
@@ -411,7 +419,7 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
-        self.look_after_terminal()
+        self.look_after_panes()
     }
 
     /// Ends a selection with the mouse.
@@ -437,13 +445,16 @@ impl Editor {
         effects
     }
 
-    /// Looks again when the keys have gone from the terminal to a file, whatever the way.
-    fn look_after_terminal(&mut self) -> Vec<Effect> {
+    /// Looks again when the keys have gone from the terminal to a file, whatever the way, and keeps
+    /// the preview with its file.
+    fn look_after_panes(&mut self) -> Vec<Effect> {
         self.note_terminal();
-        if self.in_pane || std::mem::take(&mut self.look) == Look::Done {
-            return Vec::new();
+        let mut effects = Vec::new();
+        if !self.in_pane && std::mem::take(&mut self.look) == Look::Due {
+            effects = self.look();
         }
-        self.look()
+        effects.extend(self.follow_preview());
+        effects
     }
 
     const fn note_terminal(&mut self) {
@@ -477,7 +488,7 @@ impl Editor {
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         let mut effects = self.press_one(key);
         self.leave_places();
-        effects.extend(self.look_after_terminal());
+        effects.extend(self.look_after_panes());
         effects
     }
 
@@ -577,7 +588,7 @@ impl Editor {
 
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         let mut effects = self.receive_one(reply);
-        effects.extend(self.look_after_terminal());
+        effects.extend(self.look_after_panes());
         effects
     }
 
@@ -618,6 +629,7 @@ impl Editor {
             (Some(Waiting::Standings { listing }), result) => {
                 self.receive_standings(&listing, result);
             }
+            (Some(Waiting::Preview { path }), result) => self.receive_preview(&path, result),
             (Some(Waiting::Plan(task)), result) => return self.receive_plan(task, result),
             (Some(Waiting::Work { task, steps }), result) => {
                 return self.receive_work(task, steps, result);
@@ -721,7 +733,7 @@ impl Editor {
             }
             Event::Notice(notice) => self.message = notice,
         }
-        self.look_after_terminal()
+        self.look_after_panes()
     }
 
     fn close_terminal(&mut self) {

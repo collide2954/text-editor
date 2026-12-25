@@ -97,6 +97,7 @@ impl Editor {
         let input = input.to_lowercase();
         let own = match self.cover {
             _ if !self.in_pane => Buffer::File(self.current),
+            Some(Cover::Preview) => Buffer::File(self.current),
             None => Buffer::Terminal,
             Some(Cover::Help) => Buffer::Help,
             Some(Cover::Completions) => Buffer::Completions,

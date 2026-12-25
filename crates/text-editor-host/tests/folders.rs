@@ -201,3 +201,21 @@ fn a_work_is_planned_and_then_done() {
     assert_eq!(ask(Call::Plan { work }), Err(problem));
     assert!(matches!(ask(Call::TakeBack { work: 0 }), Err(Problem::System(_))), "a new host");
 }
+
+#[test]
+fn the_start_of_a_file_is_read_without_opening_it() {
+    let place = tempfile::tempdir().unwrap();
+    let path = |name: &str| place.path().join(name);
+    let read = |name: &str| ask(Call::Read { path: text(&path(name)) });
+    fs::write(path("a.txt"), "one\r\ntwo\r\n").unwrap();
+    assert_eq!(read("a.txt"), Ok(Answer::Text("one\ntwo\n".into())));
+    fs::write(path("picture"), [0xff, 0xd8]).unwrap();
+    assert_eq!(read("picture"), Err(Problem::NotText));
+    // The end is in the middle of a letter.
+    fs::write(path("long"), format!("x{}", "\u{e9}".repeat(300_000))).unwrap();
+    let Ok(Answer::Text(long)) = read("long") else { panic!("it is a text") };
+    assert!(long.len() > 100_000 && long.len() < 500_000 && long.ends_with('\u{e9}'));
+    assert!(matches!(read("gone"), Err(Problem::System(_))));
+    let inside = folder(Call::Read { path: text(place.path()) });
+    assert_eq!(inside.items.len(), 3);
+}

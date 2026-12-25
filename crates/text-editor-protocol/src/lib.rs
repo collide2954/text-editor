@@ -128,6 +128,11 @@ pub enum Call {
     List {
         path: String,
     },
+    /// Asks for the start of a text file, or for what is in a folder. The file does not open, so no
+    /// language server hears of it.
+    Read {
+        path: String,
+    },
     /// Asks how Git sees what is in a folder and in the folders below it.
     Standings {
         folder: String,
@@ -452,6 +457,8 @@ pub enum Answer {
         branch: Option<String>,
         standings: Vec<Standing>,
     },
+    /// The start of a text.
+    Text(String),
     Plan(Vec<Step>),
     /// A work has ended. It can have a problem, and then a part of it is done.
     Worked {

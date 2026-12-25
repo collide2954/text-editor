@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -126,6 +126,25 @@ fn is_read_only(path: &Path) -> bool {
 pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
     let (text, _) = decode(fs::read(path).map_err(system)?)?;
     Ok(Text::from(text.as_str()))
+}
+
+/// The first part of a text file, which is all of it when it is not long.
+pub fn start(path: &Path) -> std::result::Result<String, Problem> {
+    const MOST: u64 = 256 * 1024;
+    // A read of something else can wait forever.
+    if !fs::metadata(path).map_err(system)?.is_file() {
+        return Err(Problem::NotText);
+    }
+    let mut bytes = Vec::new();
+    let mut file = fs::File::open(path).map_err(system)?.take(MOST);
+    file.read_to_end(&mut bytes).map_err(system)?;
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+        && file.limit() == 0
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    decode(bytes).map(|(text, _)| text)
 }
 
 /// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.

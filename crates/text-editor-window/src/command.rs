@@ -84,6 +84,7 @@ commands! {
     DiredDetails "dired-details" "Shows the full line of ls -l, or the short one."
     DiredHideIgnored "dired-hide-ignored" "Hides what Git ignores, or shows it."
     DiredQuit "dired-quit" "Leaves the listing for the last file."
+    DiredPreview "dired-preview" "Shows the file at the cursor in the other pane, or stops that."
     DiredMark "dired-mark" "Marks the file at the cursor, or each selected one."
     DiredUnmark "dired-unmark" "Removes the mark of the file at the cursor, or of each selected one."
     DiredUnmarkBackward "dired-unmark-backward" "Goes to the file above and removes its mark."
@@ -161,6 +162,7 @@ pub const LISTING_KEYS: &[(&str, Command)] = &[
     ("s", Command::DiredSort),
     ("(", Command::DiredDetails),
     ("C-x M-o", Command::DiredHideIgnored),
+    ("C-o", Command::DiredPreview),
     ("q", Command::DiredQuit),
     ("m", Command::DiredMark),
     ("* m", Command::DiredMark),

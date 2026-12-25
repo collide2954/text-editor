@@ -94,6 +94,15 @@ struct Host {
     greeted: bool,
 }
 
+fn list(folder: &Path) -> Result<Answer, Problem> {
+    folders::read(folder).map(Answer::Folder).map_err(files::system)
+}
+
+/// The start of a text file, or what is in a folder.
+fn preview(path: &Path) -> Result<Answer, Problem> {
+    if path.is_dir() { list(path) } else { files::start(path).map(Answer::Text) }
+}
+
 impl Host {
     fn answer(
         &mut self,
@@ -153,9 +162,12 @@ impl Host {
             Call::Open { path } if !from_home(path).is_dir() => self.files.open(path)?,
             Call::Open { path } | Call::List { path } => {
                 let path = from_home(path);
-                self.beside(id, move || {
-                    folders::read(&path).map(Answer::Folder).map_err(files::system)
-                });
+                self.beside(id, move || list(&path));
+                return Ok(None);
+            }
+            Call::Read { path } => {
+                let path = from_home(path);
+                self.beside(id, move || preview(&path));
                 return Ok(None);
             }
             Call::Plan { work } => {

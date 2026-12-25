@@ -333,6 +333,14 @@ impl Listing {
         text
     }
 
+    /// The names in their order, for a look at the folder.
+    pub fn summary(&self) -> String {
+        let name = |line: &Line| {
+            format!("{}{}", shown(&line.item.name), if line.is_folder() { "/" } else { "" })
+        };
+        self.lines.iter().map(name).collect::<Vec<_>>().join("\n")
+    }
+
     /// Puts the files into their order again.
     fn arrange(&mut self) {
         let mut lines = Vec::new();

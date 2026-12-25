@@ -351,3 +351,102 @@ fn the_window_looks_at_the_folder_again_when_it_gets_the_focus() {
     let path = "/home/work".to_owned();
     assert_eq!(calls, [Call::List { path: path.clone() }, Call::Standings { folder: path }]);
 }
+
+/// The last call for the text of a preview.
+fn read(session: &Session) -> (u64, String) {
+    let id = session.last(|call| matches!(call, Call::Read { .. }));
+    let request = session.calls.iter().find(|request| request.id == id).unwrap();
+    let Call::Read { path } = &request.call else { panic!("{request:?}") };
+    (id, path.clone())
+}
+
+fn preview(session: &mut Session) -> Option<(String, String)> {
+    let pane = session.editor.screen(20, 60).documentation?;
+    Some((pane.mode.to_string(), pane.lines.join("\n")))
+}
+
+#[test]
+fn a_preview_follows_the_cursor() {
+    let mut session = listing();
+    session.press("n C-o");
+    let (id, path) = read(&session);
+    assert_eq!(path, "/home/work/a.rs");
+    session.reply(id, Ok(Answer::Text("fn a() {\n\tb();\n}\n".into())));
+    let (mode, text) = preview(&mut session).unwrap();
+    assert_eq!(mode, "U:%%-  a.rs  All  (Preview)");
+    assert_eq!(text, "fn a() {\n    b();\n}");
+    assert!(session.editor.screen(20, 60).mode.is_active, "the keys stay in the listing");
+
+    session.press("n");
+    let (late, path) = read(&session);
+    assert_eq!(path, "/home/work/b9.rs");
+    session.press("n");
+    let (id, path) = read(&session);
+    assert_eq!(path, "/home/work/b10.rs");
+    session.reply(late, Ok(Answer::Text("late".into())));
+    session.reply(id, Err(Problem::NotText));
+    let (mode, text) = preview(&mut session).unwrap();
+    assert_eq!(mode, "U:%%-  b10.rs  All  (Preview)");
+    assert_eq!(text, "The file is not UTF-8 text");
+
+    session.press("M-< n");
+    let (id, path) = read(&session);
+    assert_eq!(path, "/home/work/src");
+    session.reply(id, Ok(listed("/home/work/src", vec![file("lib.rs", 1, 0), folder("deep")])));
+    assert_eq!(preview(&mut session).unwrap().1, "deep/\nlib.rs");
+    let is_open = |call: &Call| matches!(call, Call::Open { path } if path != "/home/work");
+    assert!(!session.calls.iter().any(|request| is_open(&request.call)), "no server starts");
+    session.press("C-o");
+    assert_eq!(preview(&mut session), None);
+}
+
+#[test]
+fn a_preview_can_be_read_and_not_changed() {
+    let mut session = listing();
+    session.press("n C-o");
+    let text = (0..40).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+    session.answer(Ok(Answer::Text(text.clone())));
+    assert!(preview(&mut session).unwrap().1.starts_with("0\n"));
+    session.press("C-x o C-n");
+    assert!(preview(&mut session).unwrap().1.starts_with("1\n"));
+    // The same text does not go back to its start.
+    let effects = session.editor.look();
+    session.take(effects);
+    session.press("C-n");
+    let (id, _) = read(&session);
+    session.reply(id, Ok(Answer::Text(text)));
+    assert!(preview(&mut session).unwrap().1.starts_with("2\n"));
+    session.press("x");
+    assert!(session.editor.message().starts_with("Press q"));
+    assert!(preview(&mut session).unwrap().1.starts_with("2\n"));
+    session.press("q");
+    assert_eq!(preview(&mut session), None);
+    session.press("n");
+    assert_eq!(here(&session), "b9.rs");
+}
+
+#[test]
+fn a_preview_ends_with_its_listing() {
+    let mut session = listing();
+    session.press("n C-o RET");
+    let path = "/home/work/a.rs".to_owned();
+    session.answer(Ok(Answer::Opened { file: FileId(0), path, text: "x".into() }));
+    assert_eq!(session.text(), "x");
+    assert_eq!(preview(&mut session), None);
+}
+
+#[test]
+fn a_preview_reads_the_file_again_with_the_folder() {
+    let mut session = listing();
+    session.press("n C-o");
+    session.answer(Ok(Answer::Text("old".into())));
+    session.calls.clear();
+    session.press("p n");
+    assert_eq!(read(&session).1, "/home/work/a.rs");
+    session.answer(Ok(Answer::Text("old".into())));
+    session.calls.clear();
+    session.press("g");
+    let (id, _) = read(&session);
+    session.reply(id, Ok(Answer::Text("new".into())));
+    assert_eq!(preview(&mut session).unwrap().1, "new");
+}
