@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use text_editor_protocol::{Answer, Event, FileId, Problem};
+use text_editor_protocol::{Answer, Event, FileId, LONGEST_FRAME, Problem};
 use text_editor_text::{Change, Text};
 
 type Result = std::result::Result<Answer, Problem>;
+
+/// The most bytes of a file. It has to fit into one message to the window, together with its path.
+const LONGEST: u64 = LONGEST_FRAME as u64 - 64 * 1024;
 
 /// What tells one state of a file on disk from the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +41,7 @@ impl Files {
         let (path, stamp, bytes) = match dunce::canonicalize(&path) {
             Ok(path) => {
                 let stamp = stamp(&path).map_err(system)?;
-                let bytes = fs::read(&path).map_err(system)?;
+                let bytes = content(&path)?;
                 (path, stamp, bytes)
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -124,8 +127,18 @@ fn is_read_only(path: &Path) -> bool {
 
 /// The text of a file on the disk, as the window gets it when it opens the file.
 pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
-    let (text, _) = decode(fs::read(path).map_err(system)?)?;
+    let (text, _) = decode(content(path)?)?;
     Ok(Text::from(text.as_str()))
+}
+
+fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).map_err(system)?;
+    file.take(LONGEST + 1).read_to_end(&mut bytes).map_err(system)?;
+    if bytes.len() as u64 > LONGEST {
+        return Err(Problem::System("The file is too large for the editor".into()));
+    }
+    Ok(bytes)
 }
 
 /// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.

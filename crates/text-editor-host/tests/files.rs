@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use text_editor_host::serve;
 use text_editor_protocol::{
-    Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
+    Answer, Call, FileId, FromHost, LONGEST_FRAME, Problem, Reply, Request, VERSION, read, write,
 };
 use text_editor_text::{Change, Edit};
 
@@ -104,6 +104,17 @@ fn a_file_that_is_not_text_does_not_open() {
     let path = folder.path().join("a.bin");
     fs::write(&path, [0xff, 0xfe, 0]).unwrap();
     assert_eq!(ask(vec![HELLO, open(&path)])[1], Err(Problem::NotText));
+}
+
+#[test]
+fn a_file_that_fits_in_no_message_does_not_end_the_host() {
+    let folder = TempDir::new().unwrap();
+    let (long, short) = (folder.path().join("long.txt"), folder.path().join("short.txt"));
+    fs::File::create(&long).unwrap().set_len(u64::from(LONGEST_FRAME)).unwrap();
+    fs::write(&short, "a").unwrap();
+    let results = ask(vec![HELLO, open(&long), open(&short)]);
+    assert!(matches!(&results[1], Err(Problem::System(_))));
+    assert!(matches!(&results[2], Ok(Answer::Opened { text, .. }) if text == "a"));
 }
 
 #[test]
