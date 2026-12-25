@@ -28,10 +28,16 @@ pub fn links(grid: &Grid) -> Vec<Link> {
     rows.flat_map(|(row, runs)| find(row, &letters(runs))).collect()
 }
 
-/// Returns the links in a line of text. Their `cells` are columns, and their `row` is 0.
-pub fn links_in(line: &str) -> Vec<Link> {
-    let letters = line.chars().enumerate().map(|(column, letter)| (letter, column));
-    find(0, &letters.collect::<Vec<_>>())
+/// Returns the links in a string. Their `cells` are positions in the string, and their `row` is 0.
+pub fn links_in(text: &str) -> Vec<Link> {
+    let mut end = 0;
+    let words = text.split(ends_word).filter_map(|word| {
+        let start = end;
+        end += word.chars().count() + 1;
+        let letters = || word.chars().zip(start..).collect::<Vec<_>>();
+        word.contains(':').then(letters).and_then(|letters| read(0, &letters))
+    });
+    words.collect()
 }
 
 fn find(row: usize, letters: &[(char, usize)]) -> Vec<Link> {
