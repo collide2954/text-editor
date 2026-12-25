@@ -130,7 +130,7 @@ in the minibuffer. An uppercase letter in the input makes it case-sensitive. The
 | `C-s`, `C-r` | Go to the next or the previous match. If the input is empty, repeat the last search |
 | `C-w` | Add the rest of the word at the cursor to the input |
 | `M-r` | Switch between plain text and a regular expression |
-| `RET` | End the search at the match. `M-,` then returns to its start |
+| `RET` | End the search at the match. In a file, `M-,` then returns to its start |
 | `C-g`, `ESC` | End the search and return to its start |
 
 The key of any other command, such as `C-n`, ends the search at the match and then runs the command. After
