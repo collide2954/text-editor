@@ -348,7 +348,7 @@ impl File {
     }
 
     /// Returns the message of the diagnostic under the cursor, or else of the first one on the line,
-    /// without line breaks. The number is that of the other diagnostics on the line.
+    /// without line breaks and tabs. The number is that of the other diagnostics on the line.
     pub fn fault_here(&self) -> Option<(String, usize)> {
         let (text, cursor) = (self.document.text(), self.cursor());
         let line = text.place(cursor).line;
@@ -359,7 +359,7 @@ impl File {
         // most severe.
         let under = faults.iter().rev().filter(|fault| (fault.start..=fault.end).contains(&cursor));
         let fault = under.max_by_key(|fault| fault.start).or(faults.first())?;
-        let message = fault.message.lines().collect::<Vec<_>>().join(" ");
+        let message = fault.message.split_whitespace().collect::<Vec<_>>().join(" ");
         Some((message, faults.len() - 1))
     }
 
