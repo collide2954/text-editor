@@ -1,6 +1,7 @@
 mod completion;
 mod definition;
 mod description;
+mod dired;
 mod files;
 mod plugins;
 mod prompts;
@@ -13,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
-use crate::command::{Command, DEFAULT_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
 use crate::completion::{List, Places};
 use crate::documentation::Documentation;
 use crate::file::{File, Kept};
@@ -27,6 +28,7 @@ use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
 use description::LEAVE;
+use dired::Reading;
 pub use prompts::Prompt;
 use prompts::Purpose;
 use rename::Renaming;
@@ -96,6 +98,10 @@ enum Waiting {
         old: String,
         revisions: Revisions,
     },
+    Folder(Reading),
+    Standings {
+        listing: String,
+    },
     Save {
         file: FileId,
         revision: u64,
@@ -130,6 +136,8 @@ pub struct Editor {
     prompt: Option<Prompt>,
     message: String,
     keys: HashMap<Vec<Key>, Command>,
+    /// The keys that go first in a listing.
+    listing_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
@@ -152,8 +160,8 @@ pub struct Editor {
     plugins: Option<Vec<PluginVersion>>,
     /// The plugins that are on their way.
     downloading: Vec<String>,
-    /// A file that was opened during a prompt. It shows when the prompt is gone.
-    late: Option<FileId>,
+    /// The path of what was opened during a prompt. It shows when the prompt is gone.
+    late: Option<String>,
     list: Option<List>,
     asked: Option<Asked>,
     places: Option<Places>,
@@ -175,10 +183,13 @@ pub struct Editor {
 
 impl Default for Editor {
     fn default() -> Self {
-        let keys = DEFAULT_KEYS.iter().filter_map(|(keys, command)| {
-            let keys = keys.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
-            Some((keys, *command))
-        });
+        let read = |list: &[(&str, Command)]| {
+            let list = list.iter().filter_map(|(keys, command)| {
+                let keys = keys.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
+                Some((keys, *command))
+            });
+            list.collect()
+        };
         Self {
             files: vec![File::default()],
             current: 0,
@@ -186,7 +197,8 @@ impl Default for Editor {
             marking: false,
             prompt: None,
             message: String::new(),
-            keys: keys.collect(),
+            keys: read(DEFAULT_KEYS),
+            listing_keys: read(LISTING_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -308,12 +320,7 @@ impl Editor {
         let has_pane = terminal.is_some() || documentation.is_some();
         let all = rows;
         let rows = if has_pane { rest(rows) } else { rows };
-        let file = &mut self.files[self.current];
-        file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
-        (file.view.rows, file.view.cells) = (rows.max(1), cells.max(1));
-        if std::mem::take(&mut file.follows) {
-            file.view.follow(&file.document);
-        }
+        self.file_mut().fit(rows, cells, width);
         let list = self.list_pane();
         let question = self.shown_question();
         let hint = self.hint();
@@ -343,6 +350,7 @@ impl Editor {
             above: file.rows(lines.start.saturating_sub(around)..lines.start),
             below: file.rows(lines.end..lines.end + around),
             rows: file.rows(lines),
+            is_listing: file.listing.is_some(),
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
@@ -365,7 +373,7 @@ impl Editor {
     /// Puts the cursor at a row and a cell of the screen.
     pub fn click(&mut self, row: usize, cell: usize, extend: bool) -> Vec<Effect> {
         let file = self.file();
-        let head = file.view.position(file.document.text(), row, cell);
+        let head = file.position(row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.stop_motion();
         self.message.clear();
@@ -417,10 +425,11 @@ impl Editor {
 
     /// Asks for what another program can have done, when the user comes back to the window.
     pub fn look(&mut self) -> Vec<Effect> {
-        if self.files.iter().all(|file| file.id().is_none()) {
-            return Vec::new();
+        let mut effects = self.refresh();
+        if self.files.iter().any(|file| file.id().is_some()) {
+            effects.push(self.send(Call::Look, Waiting::Nothing));
         }
-        vec![self.send(Call::Look, Waiting::Nothing)]
+        effects
     }
 
     pub fn enter_pane(&mut self) {
@@ -465,6 +474,15 @@ impl Editor {
             return self.type_in(code);
         }
         self.pending.push(key);
+        if self.in_listing() {
+            if let Some(&command) = self.listing_keys.get(&self.pending) {
+                self.pending.clear();
+                return self.run(command);
+            }
+            if self.listing_keys.keys().any(|keys| keys.starts_with(&self.pending)) {
+                return Vec::new();
+            }
+        }
         if let Some(&command) = self.keys.get(&self.pending) {
             self.pending.clear();
             return self.run(command);
@@ -482,6 +500,10 @@ impl Editor {
         match (chord.as_slice(), key.typed()) {
             ([_], Some(_)) if self.in_documentation() => {
                 self.message = LEAVE.into();
+                Vec::new()
+            }
+            ([_], Some(_)) if self.in_listing() => {
+                self.message = format!("{key} has no command here");
                 Vec::new()
             }
             ([_], Some(character)) => {
@@ -541,7 +563,9 @@ impl Editor {
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 let (index, mut effects) = self.add(file, path, &text);
                 match opening {
-                    Opening::Show if self.prompt.is_some() => self.late = self.files[index].id(),
+                    Opening::Show if self.prompt.is_some() => {
+                        self.late = Some(self.files[index].path().to_owned());
+                    }
                     Opening::Show => self.show(index),
                     Opening::Definition { here, position } => self.jump(here, index, position, 0),
                     Opening::Rename { change, old, .. } => {
@@ -551,6 +575,15 @@ impl Editor {
                 return effects;
             }
             (Some(Waiting::Open(Opening::Rename { path, .. })), _) => self.name_missed(&path),
+            (Some(Waiting::Open(Opening::Show)), Ok(Answer::Folder(folder))) => {
+                return self.show_folder(folder, None);
+            }
+            (Some(Waiting::Folder(reading)), result) => {
+                return self.receive_folder(reading, result);
+            }
+            (Some(Waiting::Standings { listing }), result) => {
+                self.receive_standings(&listing, result);
+            }
             (Some(Waiting::Changes { old, revisions }), result) => {
                 return self.receive_changes(&old, &revisions, result);
             }
@@ -812,6 +845,9 @@ impl Editor {
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
+            Command::Dired => self.ask_for_folder(),
+            Command::DiredJump => return self.list_around(),
+            command if command.needs_listing() => return self.run_in_listing(command),
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.in_documentation() => self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),

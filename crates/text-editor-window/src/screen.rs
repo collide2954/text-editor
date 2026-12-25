@@ -8,6 +8,7 @@ use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
+use crate::listing::Piece;
 use crate::mode::ModeLine;
 use crate::moves::Moves;
 use crate::terminal::TerminalPane;
@@ -53,6 +54,8 @@ pub struct Row {
     pub faults: Vec<Mark>,
     pub is_current: bool,
     pub fringe: Fringe,
+    /// What a listing shows in place of the parts of a text.
+    pub pieces: Vec<Piece>,
 }
 
 impl Row {
@@ -90,6 +93,8 @@ pub struct Screen {
     /// The rows around the others, as long as the text can glide.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
+    /// The rows are those of a listing, without numbers and fringes.
+    pub is_listing: bool,
     pub mode: ModeLine,
     pub bottom: String,
     pub bottom_cursor: Option<usize>,

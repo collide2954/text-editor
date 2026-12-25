@@ -25,6 +25,8 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
+    Dired "dired" "Lists a folder, in which keys open, mark, copy and rename files."
+    DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
     SwitchFile "switch-file" "Goes to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Writes the file to the disk, in its usual form if its language has one."
@@ -74,12 +76,35 @@ commands! {
     Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
+    DiredOpen "dired-open" "Opens the file or the folder at the cursor."
+    DiredUp "dired-up" "Lists the folder above, with the cursor on this one."
+    DiredUnfold "dired-unfold" "Opens the folder at the cursor in place, or closes it."
+    DiredRefresh "dired-refresh" "Reads the folder again."
+    DiredSort "dired-sort" "Sorts by name, by date or by size, in turn."
+    DiredDetails "dired-details" "Shows the full line of ls -l, or the short one."
+    DiredHideIgnored "dired-hide-ignored" "Hides what Git ignores, or shows it."
+    DiredQuit "dired-quit" "Leaves the listing for the last file."
 }
 
 impl Command {
     /// Whether the command goes to a far place in the text.
     pub const fn is_scroll(self) -> bool {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
+    }
+
+    /// Whether the command works only in a listing of `dired`.
+    pub const fn needs_listing(self) -> bool {
+        matches!(
+            self,
+            Self::DiredOpen
+                | Self::DiredUp
+                | Self::DiredUnfold
+                | Self::DiredRefresh
+                | Self::DiredSort
+                | Self::DiredDetails
+                | Self::DiredHideIgnored
+                | Self::DiredQuit
+        )
     }
 
     pub const fn is_deletion(self) -> bool {
@@ -94,6 +119,8 @@ impl Command {
         !matches!(
             self,
             Self::OpenFile
+                | Self::Dired
+                | Self::DiredJump
                 | Self::SwitchFile
                 | Self::CloseFile
                 | Self::Save
@@ -114,8 +141,28 @@ impl Command {
     }
 }
 
+/// The keys in a listing of `dired`. The other keys do there what they do in a file.
+pub const LISTING_KEYS: &[(&str, Command)] = &[
+    ("n", Command::Down),
+    ("SPC", Command::Down),
+    ("p", Command::Up),
+    ("RET", Command::DiredOpen),
+    ("f", Command::DiredOpen),
+    ("e", Command::DiredOpen),
+    ("^", Command::DiredUp),
+    ("TAB", Command::DiredUnfold),
+    ("i", Command::DiredUnfold),
+    ("g", Command::DiredRefresh),
+    ("s", Command::DiredSort),
+    ("(", Command::DiredDetails),
+    ("C-x M-o", Command::DiredHideIgnored),
+    ("q", Command::DiredQuit),
+];
+
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),
+    ("C-x d", Command::Dired),
+    ("C-x C-j", Command::DiredJump),
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),

@@ -17,6 +17,7 @@ flate2 = "1.1.11"
 iced = { version = "0.14.0", features = ["advanced"] }
 iced_test = "0.14.0"
 iced_wgpu = "0.14.0"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 mundy = { version = "0.2.3", default-features = false, features = [
     "async-io",
     "color-scheme",

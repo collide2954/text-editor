@@ -11,7 +11,7 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
-    Screen, TerminalPane, cells, cut, cut_start, rest,
+    Screen, TerminalPane, Tone, cells, cut, cut_start, rest,
 };
 
 use crate::keyboard::keys;
@@ -82,6 +82,16 @@ impl Grays {
                 let gray = 8 + 10 * (index - 232);
                 Color::from_rgb8(gray, gray, gray)
             }
+        }
+    }
+
+    const fn tone(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Plain | Tone::Folder => self.text,
+            Tone::Quiet => self.quiet,
+            Tone::New => self.string,
+            Tone::Changed => self.kind,
+            Tone::Danger => self.error,
         }
     }
 
@@ -188,6 +198,11 @@ impl<'a> Page<'a> {
         (place * self.scale).round() / self.scale
     }
 
+    /// Where the cells of a row start. A listing has nothing beside its rows.
+    fn row_start(&self, advance: f32) -> f32 {
+        if self.screen.is_listing { EDGE } else { gutter(advance) }
+    }
+
     fn documentation(&self) -> Option<&'a DocumentationPane> {
         let leaving = match &self.screen.leaving {
             Some(Pane::Documentation(pane)) => Some(pane),
@@ -270,8 +285,8 @@ struct State {
 }
 
 impl State {
-    fn cell_at(&self, at: Point) -> (usize, usize) {
-        let cell = (at.x - gutter(self.advance)) / self.advance;
+    fn cell_at(&self, at: Point, start: f32) -> (usize, usize) {
+        let cell = (at.x - start) / self.advance;
         (whole(at.y / LINE), whole(cell.round()))
     }
 
@@ -406,7 +421,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at);
+                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
                 let (pane, _) = self.pane();
                 if at.y > bounds.height - 2.0 * BAR - pane {
                     if pane > 0.0 && at.y < bounds.height - BAR {
@@ -421,7 +436,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let (pane, _) = self.pane();
                 if at.y <= bounds.height - 2.0 * BAR - pane {
-                    shell.publish(Input::ClickMiddle(Some(state.cell_at(at))));
+                    let cell = state.cell_at(at, self.row_start(state.advance));
+                    shell.publish(Input::ClickMiddle(Some(cell)));
                 } else if pane > 0.0 && at.y < bounds.height - BAR
                     || self.screen.bottom_cursor.is_some()
                 {
@@ -430,7 +446,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_down => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at);
+                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
                 let row = row.min(state.size.0.saturating_sub(1));
                 shell.publish(Input::Click { row, cell, extend: true });
             }
@@ -572,7 +588,8 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance, gutter) = (self.grays, brush.advance, gutter(brush.advance));
+        let (grays, advance) = (self.grays, brush.advance);
+        let start = self.row_start(advance);
         let (_, pane_is_active) = self.pane();
         let has_keys = !pane_is_active && self.screen.bottom_cursor.is_none();
         let cursor_color = if has_keys { grays.text } else { grays.quiet };
@@ -580,23 +597,30 @@ impl Page<'_> {
             brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
         }
         for range in &row.selected {
-            let x = gutter + float(range.start) * advance;
+            let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
         }
-        let number = format!("{:>NUMBER$}", row.line);
-        brush.write(&number, FRINGE, y, grays.quiet);
-        self.draw_fringe(brush, row.fringe, y);
+        if !self.screen.is_listing {
+            let number = format!("{:>NUMBER$}", row.line);
+            brush.write(&number, FRINGE, y, grays.quiet);
+            self.draw_fringe(brush, row.fringe, y);
+        }
+        for piece in &row.pieces {
+            let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
+            let x = start + float(piece.cell) * advance;
+            brush.write_in(font, &piece.text, x, y, grays.tone(piece.tone));
+        }
         for part in &row.parts {
-            let x = gutter + float(part.cell) * advance;
+            let x = start + float(part.cell) * advance;
             brush.write(&part.text, x, y, grays.code(part.kind));
         }
         for mark in &row.faults {
             let color = if mark.is_error { grays.error } else { grays.warning };
-            let x = gutter + float(mark.cells.start) * advance;
+            let x = start + float(mark.cells.start) * advance;
             brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
         }
         for cursor in &row.cursors {
-            brush.fill(gutter + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
+            brush.fill(start + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
         }
     }
 

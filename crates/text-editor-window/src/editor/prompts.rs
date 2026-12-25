@@ -2,7 +2,7 @@ use text_editor_protocol::FileId;
 
 use super::files::Buffer;
 use super::{CANCEL, Editor, Effect, Here};
-use crate::command::{Command, DEFAULT_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
@@ -11,6 +11,7 @@ use crate::screen::{Hint, Pane, cut, length};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     OpenFile,
+    ListFolder,
     SwitchFile,
     RunCommand,
     Commit {
@@ -139,7 +140,8 @@ impl Editor {
         match purpose {
             Purpose::RunCommand => {
                 let choice = |command: Command| {
-                    let keys = DEFAULT_KEYS.iter().find(|(_, bound)| *bound == command);
+                    let mut keys = DEFAULT_KEYS.iter().chain(LISTING_KEYS);
+                    let keys = keys.find(|(_, bound)| *bound == command);
                     Choice {
                         name: command.name().into(),
                         detail: keys.map_or("", |(keys, _)| keys).into(),
@@ -418,6 +420,7 @@ impl Editor {
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
+            (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::OpenFile, None) => {
                 self.in_pane = false;
