@@ -352,7 +352,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 state.wheel -= match delta {
                     mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
-                    mouse::ScrollDelta::Pixels { y, .. } => y / LINE,
+                    // A touchpad counts the pixels of the screen.
+                    mouse::ScrollDelta::Pixels { y, .. } => y / (LINE * self.scale),
                 };
                 let lines = whole(state.wheel.abs());
                 if lines > 0 {
@@ -1142,5 +1143,24 @@ pub mod tests {
         window.typewrite("a");
         let inputs: Vec<_> = window.into_messages().collect();
         assert_eq!(inputs, [Input::Key("RET".parse().unwrap()), Input::Key(Key::character('a'))]);
+    }
+
+    /// What a window with two pixels of the screen for each of its own reports after some events.
+    fn reported(screen: &Screen, at: Point, events: impl IntoIterator<Item = Event>) -> Vec<Input> {
+        let mut window = simulator(screen, DARK, Size::new(480.0, 200.0));
+        window.point_at(at);
+        window.simulate(events);
+        window.into_messages().collect()
+    }
+
+    #[test]
+    fn a_touchpad_scrolls_as_far_as_the_fingers_go() {
+        let scroll = |y| {
+            let delta = mouse::ScrollDelta::Pixels { x: 0.0, y };
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+        };
+        let events = [scroll(-3.0 * LINE), scroll(-LINE), scroll(2.0 * LINE)];
+        let inputs = reported(&screen(), Point::new(100.0, 30.0), events);
+        assert_eq!(inputs, [Input::Wheel(1), Input::Wheel(1), Input::Wheel(-1)]);
     }
 }
