@@ -133,6 +133,8 @@ impl Session {
             self.ask(Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }),
             Ok(Answer::Done)
         );
+        let folder = self.path("");
+        assert_eq!(self.ask(shared::trust(self.folder.path())), Ok(Answer::Path(folder)));
     }
 }
 

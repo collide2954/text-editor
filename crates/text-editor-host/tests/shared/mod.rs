@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use text_editor_plugin::{Package, pack, pack_folder, sha256};
-use text_editor_protocol::{Call, FromHost, PluginVersion, Request, VERSION, read, write};
+use text_editor_protocol::{Call, FromHost, PluginVersion, Project, Request, VERSION, read, write};
 
 const FOLDER: &str = "../../plugins/rust";
 
@@ -53,6 +53,12 @@ pub fn version(package: &[u8]) -> PluginVersion {
 pub fn bring(package: &[u8]) -> [Call; 2] {
     let active = vec![version(package)];
     [Call::Plugins { active }, Call::Package { bytes: package.to_vec() }]
+}
+
+/// The call that trusts a folder with its subfolders.
+pub fn trust(folder: &Path) -> Call {
+    let folder = folder.to_str().unwrap().into();
+    Call::Trust { project: Project { folder, has_subfolders: true } }
 }
 
 /// Greets a host, makes the calls and returns all that it says until it ends.

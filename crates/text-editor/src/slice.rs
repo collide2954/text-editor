@@ -80,6 +80,8 @@ impl Project {
         session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
         session.wait("question", |screen| screen.bottom.contains("plugin to run"));
         session.press("C-c y");
+        session.wait("trust", |screen| screen.bottom.starts_with("Trust the project"));
+        session.press("C-c y");
         session
     }
 

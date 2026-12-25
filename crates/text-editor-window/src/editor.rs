@@ -862,6 +862,9 @@ impl Editor {
             Event::Asks { plugin, name, program } => {
                 self.raise(Question::Run { plugin, name, program });
             }
+            Event::AsksTrust { project, program } => {
+                self.raise(Question::Trust { project, program });
+            }
             Event::Terminal { terminal: id, grid } => {
                 // The first frames can arrive before the response with the terminal ID.
                 if let Some(terminal) = &mut self.terminal

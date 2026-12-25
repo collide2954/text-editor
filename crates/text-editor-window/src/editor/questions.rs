@@ -8,7 +8,8 @@ impl Editor {
     /// Queues a question that does not take the keyboard focus, unless it is already in the queue
     /// or was refused before.
     pub(super) fn raise(&mut self, question: Question) {
-        if !self.asking.contains(&question) && !self.refused.contains(&question) {
+        let mut known = self.asking.iter().chain(&self.refused);
+        if !known.any(|other| other.is_same(&question)) {
             self.asking.push_back(question);
         }
     }
@@ -46,12 +47,15 @@ impl Editor {
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
         match self.take_question() {
             Some(question @ Question::Run { .. }) => {
-                let waits = self.after_yes.take_if(|(own, _)| *own == question);
+                let waits = self.after_yes.take_if(|(own, _)| own.is_same(&question));
                 let Question::Run { plugin, program, .. } = question else { return Vec::new() };
                 let mut effects =
                     vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)];
                 effects.extend(waits.map_or_default(|(_, command)| self.run(command)));
                 effects
+            }
+            Some(Question::Trust { project, .. }) => {
+                vec![self.send(Call::Trust { project }, Waiting::Nothing)]
             }
             Some(Question::Install { id, .. }) => self.install(id),
             Some(Question::Update { release, name, .. }) => {

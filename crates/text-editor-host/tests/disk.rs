@@ -414,6 +414,7 @@ fn a_language_server_hears_of_a_loaded_version_and_of_a_replaced_text() {
         session.ask(call).unwrap();
     }
     session.ask(Call::Allow { plugin: "rust".into(), program: name.into() }).unwrap();
+    session.ask(shared::trust(&session.path(""))).unwrap();
     session.write("a.rs", "one");
     let path = session.path("a.rs").to_str().unwrap().to_owned();
     session.ask(Call::Open { path }).unwrap();

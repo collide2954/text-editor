@@ -17,6 +17,7 @@ mod server;
 mod shell;
 mod terminal;
 mod terminals;
+mod trusted;
 mod work;
 
 use std::io::{self, Read, Write};
@@ -210,6 +211,7 @@ impl Host {
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
+            Call::Trust { project } => self.plugins.trust(project)?,
             Call::Look => {
                 self.watcher.look();
                 self.files.all().for_each(|file| self.look(file));

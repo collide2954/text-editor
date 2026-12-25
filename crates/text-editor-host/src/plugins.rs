@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use text_editor_plugin::{ServerProgram, sha256};
-use text_editor_protocol::{Answer, Call, Event, FileId, Language, PluginVersion, Problem};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, Language, PluginVersion, Problem, Project,
+};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
@@ -15,6 +17,7 @@ use crate::packages::Packages;
 use crate::painter::{self, Painter};
 use crate::plugin::Plugin;
 use crate::server::{self, Question, Server};
+use crate::trusted::{Trusted, has_inner_projects, project};
 
 /// The plugin ID and the root folder of the project, which identify a language server.
 type Key = (String, PathBuf);
@@ -66,6 +69,7 @@ pub struct Plugins {
     packages: Packages,
     tell: Tell,
     allowed: Allowed,
+    trusted: Trusted,
     painters: BTreeMap<String, Painter>,
     servers: BTreeMap<Key, Server>,
     restarts: BTreeMap<Key, Restarts>,
@@ -81,6 +85,7 @@ impl Plugins {
             packages: Packages::new(data),
             tell: Arc::new(tell),
             allowed: Allowed::new(data),
+            trusted: Trusted::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
             restarts: BTreeMap::new(),
@@ -201,6 +206,47 @@ impl Plugins {
             self.serve(file);
         }
         Ok(Answer::Done)
+    }
+
+    /// Trusts a project, and starts the language servers of its open files.
+    pub fn trust(&mut self, project: &Project) -> Result<Answer, Problem> {
+        let folder = self.trusted.add(project).map_err(system)?;
+        let waits = |key: &Key| {
+            !self.servers.contains_key(key) && self.is_allowed(key) && self.obstacle(key).is_none()
+        };
+        let files = self.files.iter().filter(|(_, file)| file.key.as_ref().is_some_and(waits));
+        let files: Vec<_> = files.map(|(file, _)| *file).collect();
+        for file in files {
+            self.serve(file);
+        }
+        Ok(Answer::Path(folder))
+    }
+
+    fn is_allowed(&self, (plugin, _): &Key) -> bool {
+        let server = self.all[plugin].server.as_ref();
+        server.is_some_and(|server| self.allowed.has(plugin, &server.program))
+    }
+
+    /// Returns the event for the window if the user must trust a folder before the language server
+    /// starts, because a server can run the code of its project.
+    fn obstacle(&self, (plugin, root): &Key) -> Option<Event> {
+        let ServerProgram { program, roots, .. } = self.all[plugin].server.as_ref()?;
+        let project = project(root, roots);
+        if !self.trusted.covers(&project) {
+            return Some(Event::AsksTrust { project, program: program.clone() });
+        }
+        if project.has_subfolders || !has_inner_projects(root, roots) {
+            return None;
+        }
+        let all = Project { has_subfolders: true, ..project };
+        let notice = || {
+            format!(
+                "{program} is off for the files in {}, because a subfolder has a project that is \
+                 not trusted. Run trust-folder to trust the subfolders too",
+                all.folder
+            )
+        };
+        (!self.trusted.covers(&all)).then(|| Event::Notice(notice()))
     }
 
     /// Forwards a successful call to the plugin of its file.
@@ -397,6 +443,11 @@ impl Plugins {
         if self.all[&key.0].server.is_none() {
             return;
         }
+        if !self.servers.contains_key(&key)
+            && let Some(event) = self.obstacle(&key)
+        {
+            return (self.tell)(event);
+        }
         let is_off = self.restarts.get(&key).is_some_and(|restarts| restarts.is_off);
         if !is_off && !self.servers.contains_key(&key) {
             self.start(&key);
@@ -550,6 +601,15 @@ done
             script: impl Fn(&tempfile::TempDir) -> String,
             tell: impl Fn(Event) + Send + Sync + 'static,
         ) -> Self {
+            let mut projects = Self::without_trust(script, tell);
+            projects.trust("", true).unwrap();
+            projects
+        }
+
+        fn without_trust(
+            script: impl Fn(&tempfile::TempDir) -> String,
+            tell: impl Fn(Event) + Send + Sync + 'static,
+        ) -> Self {
             use std::os::unix::fs::PermissionsExt;
             let folder = tempfile::tempdir().unwrap();
             for name in ["a", "b", "c"] {
@@ -576,6 +636,14 @@ done
             let path = path.to_str().unwrap().to_owned();
             let opened = Answer::Opened { file: FileId(file), path, text };
             self.plugins.follow(Call::Open { path: name.into() }, opened);
+        }
+
+        fn project(&self, name: &str, has_subfolders: bool) -> Project {
+            Project { folder: path(&self.folder, name).to_str().unwrap().into(), has_subfolders }
+        }
+
+        fn trust(&mut self, name: &str, has_subfolders: bool) -> Result<Answer, Problem> {
+            self.plugins.trust(&self.project(name, has_subfolders))
         }
 
         fn close(&mut self, file: u32) {
@@ -666,6 +734,8 @@ done
         new.server.as_mut().unwrap().program = "other".into();
         plugins.replace("rust", Some(old));
         plugins.allow("rust", program.to_str().unwrap()).unwrap();
+        let here = path(&folder, ".").to_str().unwrap().to_owned();
+        plugins.trust(&Project { folder: here, has_subfolders: false }).unwrap();
         plugins.open(FileId(0), file, "a");
         let has_faults =
             |event: &Event| matches!(event, Event::Faults { faults, .. } if !faults.is_empty());
@@ -689,13 +759,11 @@ done
         assert_eq!(results, [true, true, true, true, true, false, false, false]);
     }
 
-    /// The projects with a server that logs its messages and fails at a save. The function waits
-    /// for its next notice.
+    /// A server that logs its messages and fails at a save.
     #[cfg(unix)]
-    fn with_failing_server() -> (Projects, impl Fn() -> String) {
-        let script = |folder: &tempfile::TempDir| {
-            format!(
-                r#"#!/bin/sh
+    fn failing_server(folder: &tempfile::TempDir) -> String {
+        format!(
+            r#"#!/bin/sh
 while read -r _ length; do
     read -r _
     body=$(dd bs=1 count="${{length%?}}" 2>/dev/null)
@@ -707,11 +775,15 @@ while read -r _ length; do
     esac
 done
 "#,
-                folder.path().join("log").display()
-            )
-        };
+            folder.path().join("log").display()
+        )
+    }
+
+    /// The projects with this server. The function waits for its next notice.
+    #[cfg(unix)]
+    fn with_failing_server() -> (Projects, impl Fn() -> String) {
         let (sender, told) = std::sync::mpsc::channel();
-        let projects = Projects::with(script, move |event| {
+        let projects = Projects::with(failing_server, move |event| {
             let _ = sender.send(event);
         });
         let program = format!("{} ", projects.folder.path().join("server").display());
@@ -791,6 +863,61 @@ done
         assert_eq!(notice(), "is not running: out of memory");
         projects.save(2);
         assert_eq!(notice(), "ended and was restarted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_starts_with_its_files_after_the_user_trusts_the_project() {
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut projects = Projects::without_trust(failing_server, move |event| {
+            let _ = sender.send(event);
+        });
+        fs::write(projects.folder.path().join("a/b.rs"), "cd").unwrap();
+        for (file, name) in ["a/lib.rs", "a/b.rs", "b/lib.rs"].into_iter().enumerate() {
+            projects.open(file.try_into().unwrap(), name);
+        }
+        let program = projects.folder.path().join("server").to_str().unwrap().to_owned();
+        let questions = |told: &std::sync::mpsc::Receiver<Event>| -> Vec<_> {
+            told.try_iter().filter(|event| matches!(event, Event::AsksTrust { .. })).collect()
+        };
+        let question = |name| {
+            let (project, program) = (projects.project(name, true), program.clone());
+            Event::AsksTrust { project, program }
+        };
+        assert_eq!(questions(&told), [question("a"), question("a"), question("b")]);
+        assert!(projects.plugins.servers.is_empty());
+        assert_eq!(projects.define(0), Err(Problem::NoServer));
+
+        projects.trust("a", true).unwrap();
+        assert_eq!(projects.plugins.servers.len(), 1);
+        for file in [0, 1] {
+            assert_ne!(projects.find(file), Err(Problem::NoServer));
+        }
+        assert_eq!(projects.define(2), Err(Problem::NoServer));
+        let log = fs::read_to_string(projects.folder.path().join("log")).unwrap();
+        assert_eq!(log.lines().filter(|line| line.contains("didOpen")).count(), 2);
+        assert_eq!(questions(&told), []);
+    }
+
+    /// Rust Analyzer loads the projects in the folders below a loose file, and runs their build
+    /// scripts.
+    #[cfg(unix)]
+    #[test]
+    fn a_loose_file_starts_no_server_next_to_a_project() {
+        let (sender, told) = std::sync::mpsc::channel();
+        let mut projects = Projects::without_trust(failing_server, move |event| {
+            let _ = sender.send(event);
+        });
+        fs::write(projects.folder.path().join("loose.rs"), "ab").unwrap();
+        projects.open(0, "loose.rs");
+        projects.trust("", false).unwrap();
+        assert!(projects.plugins.servers.is_empty());
+        projects.open(1, "loose.rs");
+        let last = told.try_iter().last().unwrap();
+        assert!(matches!(&last, Event::Notice(text) if text.contains("trust-folder")), "{last:?}");
+        assert!(projects.plugins.servers.is_empty());
+        projects.trust("", true).unwrap();
+        assert_ne!(projects.find(0), Err(Problem::NoServer));
     }
 
     #[cfg(unix)]

@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -17,6 +17,16 @@ pub struct FileId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TerminalId(pub u32);
+
+/// A folder with files that can contain code. The host starts a program that can run this code only
+/// after the user has trusted the folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub folder: String,
+    /// Whether the project includes the subfolders. A file without a project has only its own
+    /// folder.
+    pub has_subfolders: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -88,6 +98,10 @@ pub enum Call {
     Allow {
         plugin: String,
         program: String,
+    },
+    /// Trusts a folder, so that programs can run the code in its files. The answer has its full path.
+    Trust {
+        project: Project,
     },
     /// Checks the state of every open file on the disk and in Git again. The host also does this
     /// without a request, for a file that it opens or saves and after its own Git operations.
@@ -319,6 +333,11 @@ pub enum Event {
         plugin: String,
         /// The display name of the plugin.
         name: String,
+        program: String,
+    },
+    /// A language server cannot start until the user trusts its project.
+    AsksTrust {
+        project: Project,
         program: String,
     },
     Terminal {

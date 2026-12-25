@@ -22,6 +22,7 @@ impl Editor {
                 find(&plugins, &release.id).is_some_and(|plugin| plugin.version == *old)
             }
             Question::Run { plugin, .. } => find(&before, plugin) == find(&plugins, plugin),
+            Question::Trust { .. } => true,
         });
         self.plugins = Some(plugins.clone());
         vec![self.send(Call::Plugins { active: plugins }, Waiting::Plugins)]
