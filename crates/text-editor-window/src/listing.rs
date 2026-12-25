@@ -327,10 +327,14 @@ impl Listing {
         self.lines.iter().position(|line| line.path == path).map(|index| index + 1)
     }
 
+    fn first_line(&self) -> String {
+        format!("{}:", shown(&self.path))
+    }
+
     /// Returns the text of the buffer, with the path on the first line and then one name on each
     /// line.
     pub fn text(&self) -> String {
-        let mut text = format!("{}:", shown(&self.path));
+        let mut text = self.first_line();
         for line in &self.lines {
             text.push('\n');
             text.push_str(&shown(&line.item.name));

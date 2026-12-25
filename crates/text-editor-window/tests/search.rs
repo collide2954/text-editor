@@ -4,7 +4,7 @@
 mod session;
 
 use session::Session;
-use session::listing::{file, here, items, line, listed, listing};
+use session::listing::{file, here, items, line, lines, listed, listing};
 use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Command, Effect, Found, Moves, Screen};
@@ -677,4 +677,24 @@ fn a_paste_into_a_search_scrolls_the_preview_to_the_match() {
     let screen = screen(&mut session);
     let row = &screen.documentation.unwrap().rows[0];
     assert_eq!((screen.note.as_str(), row.cursors.len(), row.found.len()), ("1 of 1", 1, 1));
+}
+
+#[test]
+fn a_match_in_the_path_of_a_listing_hides_no_name() {
+    let mut session = listing();
+    let shown = lines(&mut session);
+    session.press("C-s / w o r k");
+    assert_eq!(lines(&mut session), shown);
+    let first = session.editor.screen(20, 60).rows.remove(0);
+    assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  /home/work:", &[12][..]));
+    assert_eq!(first.found, [Found { cells: 7..12, is_current: true }]);
+    // A narrow window shows the end of the path.
+    session.editor.set_size(20, 10);
+    let first = session.editor.screen(20, 10).rows.remove(0);
+    assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  \u{2026}e/work:", &[9][..]));
+    assert_eq!(first.found, [Found { cells: 4..9, is_current: true }]);
+    session.press("RET");
+    session.editor.click(0, 5, false);
+    assert_eq!(session.editor.screen(20, 10).rows[0].cursors, [5]);
+    assert_eq!(head(&session), 6);
 }
