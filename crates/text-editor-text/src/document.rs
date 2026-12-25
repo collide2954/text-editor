@@ -64,6 +64,16 @@ impl Document {
         change
     }
 
+    /// Puts a new text in place of the old one and forgets the history. The change leads from the old
+    /// text to the new one, so that the selections stay on their text.
+    pub fn load(&mut self, text: Text, change: &Change) {
+        self.selections =
+            self.selections.map(|selection| selection.after(change)).within(text.len());
+        self.text = text;
+        self.columns.clear();
+        self.history = History::default();
+    }
+
     /// The number of the last step of the history.
     pub const fn step(&self) -> usize {
         self.history.step()

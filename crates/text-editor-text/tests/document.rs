@@ -208,3 +208,25 @@ fn a_change_outside_the_text_does_nothing() {
     assert!(document.change(&change, None).is_empty());
     assert_eq!(document.text().to_string(), "a");
 }
+
+#[test]
+fn a_load_keeps_the_cursors_and_forgets_the_undo() {
+    let mut document = document("b\nd", &[(1, 1), (2, 3)]);
+    document.insert("!");
+    document.undo();
+    let change = Change::new(vec![Edit::new(0..0, "a\n"), Edit::new(2..2, "c\n")]).unwrap();
+    document.load(Text::from("a\nb\nc\nd"), &change);
+    assert_eq!(document.text().to_string(), "a\nb\nc\nd");
+    let selections: Vec<_> = document.selections().iter().collect();
+    assert_eq!(selections, [Selection::cursor(3), Selection { anchor: 6, head: 7 }]);
+    assert_eq!(document.step(), 0);
+    assert_eq!(document.undo(), Vec::new());
+    assert_eq!(document.redo(), Vec::new());
+}
+
+#[test]
+fn a_load_never_leaves_a_cursor_outside_the_text() {
+    let mut document = document("one two", &[(7, 7)]);
+    document.load(Text::from("one"), &Change::default());
+    assert_eq!(heads(&document), [3]);
+}
