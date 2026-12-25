@@ -166,6 +166,15 @@ enum Waiting {
     GivenUp,
 }
 
+/// A run of `cut-to-end-of-line` commands, which any other command ends.
+#[derive(Debug, Default)]
+struct Kills {
+    /// The text of all commands, which the clipboard holds together.
+    text: String,
+    /// Whether the current key continued the run.
+    has_continued: bool,
+}
+
 #[derive(Debug)]
 pub struct Editor {
     /// The open files. Never empty.
@@ -188,6 +197,7 @@ pub struct Editor {
     together: Together,
     /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
+    kills: Kills,
     renaming: Renaming,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
@@ -257,6 +267,7 @@ impl Default for Editor {
             formats: true,
             together: Together::default(),
             last_saves: Vec::new(),
+            kills: Kills::default(),
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
@@ -435,6 +446,7 @@ impl Editor {
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.stop_motion();
         self.message.clear();
+        self.kills = Kills::default();
         self.marking = false;
         self.in_pane = false;
         self.close_list();
@@ -509,7 +521,11 @@ impl Editor {
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        self.kills.has_continued = false;
         let mut effects = self.press_one(key);
+        if !self.kills.has_continued {
+            self.kills = Kills::default();
+        }
         self.leave_places();
         effects.extend(self.look_after_panes());
         effects
@@ -586,6 +602,7 @@ impl Editor {
 
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
         self.stop_motion();
+        self.kills = Kills::default();
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if self.paste_in_prompt(&text) {
@@ -1010,7 +1027,8 @@ impl Editor {
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
                 self.marking = false;
-                return vec![Effect::Copy(self.document().copy())];
+                let text = self.document().copy();
+                return if text.is_empty() { Vec::new() } else { vec![Effect::Copy(text)] };
             }
             Command::Paste => return vec![Effect::Paste],
             Command::Comment => return self.toggle_comment(),
@@ -1023,15 +1041,15 @@ impl Editor {
         self.marking = false;
         let document = &mut self.file_mut().document;
         let change = match command {
-            Command::Cut | Command::CutToEndOfLine => {
-                let (text, change) =
-                    if command == Command::Cut { document.cut() } else { document.kill_line() };
+            Command::Cut => {
+                let (text, change) = document.cut();
                 let mut effects = self.changed([change]);
                 if !text.is_empty() {
                     effects.push(Effect::Copy(text));
                 }
                 return effects;
             }
+            Command::CutToEndOfLine => return self.kill_line(),
             Command::Undo => {
                 let changes = document.undo();
                 self.places = None;
@@ -1052,6 +1070,19 @@ impl Editor {
         let mut effects = self.changed([change]);
         if command.is_deletion() {
             effects.extend(self.complete(false));
+        }
+        effects
+    }
+
+    /// Cuts to the end of the line, and copies it together with the text of the commands of the same
+    /// kind directly before.
+    fn kill_line(&mut self) -> Vec<Effect> {
+        let (text, change) = self.file_mut().document.kill_line();
+        let mut effects = self.changed([change]);
+        self.kills.has_continued = true;
+        self.kills.text.push_str(&text);
+        if !text.is_empty() {
+            effects.push(Effect::Copy(self.kills.text.clone()));
         }
         effects
     }
