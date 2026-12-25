@@ -57,10 +57,10 @@ enum Event {
     Step(Step, Instant),
 }
 
-pub fn run(options: Options, data: PathBuf, settings: Settings) -> ExitCode {
+pub fn run(options: Options, data: PathBuf, own: Settings) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let boot = move || {
-        let (app, task) = App::new(&options, &data, &settings);
+        let (app, task) = App::new(&options, &data, &own);
         (app, task.map(Event::App))
     };
     let window = iced::application::<_, Event, Theme, Timed>(boot, update, view)
