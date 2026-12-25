@@ -15,6 +15,8 @@ use shared::{bring, environment, python as python_plugin};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
+#[cfg(unix)]
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -160,6 +162,74 @@ fn a_new_terminal_has_the_programs_of_the_chosen_environment() {
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
     session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
     session.wait_for("a42b");
+}
+
+/// A language server in the place of `ty` and `ruff`. It writes its name with its argument, its
+/// environment and its options as an error, and its name into the file as the usual form.
+#[cfg(unix)]
+const SERVER: &str = r#"#!/bin/sh
+say() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+name=${0##*/}
+range='"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}'
+while read -r _ length; do
+    read -r _
+    body=$(dd bs=1 count="${length%?}" 2>/dev/null)
+    id=${body#*:} id=${id%%,*} uri=${body#*'"uri":"'} uri=${uri%%\"*}
+    case $body in
+    *'"initialize"'*)
+        case $body in *'"untrustedWorkspace":true'*) name="$name careful" ;; esac
+        say '{"id":0,"result":{"capabilities":{}}}' ;;
+    *'/hover"'*) say '{"id":'$id',"result":{"contents":"'"$name"'"}}' ;;
+    *'/formatting"'*) say '{"id":'$id',"result":[{'$range',"newText":"'"$name"'"}]}' ;;
+    *'/didOpen"'*)
+        fault='{'$range',"message":"'"$name $* ${VIRTUAL_ENV##*/}"'"}'
+        say '{"method":"textDocument/publishDiagnostics","params":{"uri":"'$uri'","diagnostics":['"$fault"']}}' ;;
+    esac
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_python_file_has_both_servers_after_a_yes() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = dunce::canonicalize(folder.path()).unwrap();
+    let programs = folder.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    for name in ["ty", "ruff"] {
+        fs::write(programs.join(name), SERVER).unwrap();
+        fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    environment(&folder.join(".venv"));
+    let path = folder.join("a.py");
+    fs::write(&path, "a = 1\n").unwrap();
+    let all = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    let mut session = Session::with(&path, &[("PATH", &all)]);
+    let [plugins, package] = bring(&python_plugin());
+    session.ask(plugins).unwrap();
+    session.send(package);
+    let programs = loop {
+        match session.next_news() {
+            News::Event(Event::Asks { programs, .. }) => break programs,
+            News::Event(Event::Faults { faults, .. }) => assert_eq!(faults, []),
+            _ => {}
+        }
+    };
+    assert_eq!(programs, ["ty server", "ruff server"]);
+    session.send(Call::Allow { plugin: "python".into(), programs });
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        if let News::Event(Event::Faults { server, faults, .. }) = session.next_news() {
+            told.extend(faults.into_iter().map(|fault| (server, fault.message)));
+        }
+    }
+    told.sort();
+    let expected = [(0, "ty careful server .venv"), (1, "ruff server .venv")];
+    assert_eq!(told, expected.map(|(server, text)| (server, text.to_owned())));
+    let title = "ty careful".to_owned();
+    let description = Answer::Description { text: title.clone(), title };
+    assert_eq!(session.ask(Call::Describe { file: FILE, position: 0 }), Ok(description));
+    let form = Change::new(vec![Edit::new(0..1, "ruff")]).unwrap();
+    assert_eq!(session.ask(Call::Format { file: FILE }), Ok(Answer::Change(form)));
 }
 
 /// Runs a cell and a line of a file with a Python of its own. Nothing happens without a Python on the
