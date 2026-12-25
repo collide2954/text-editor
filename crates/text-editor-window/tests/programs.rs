@@ -155,6 +155,17 @@ fn the_pane_shows_the_newest_picture_and_closes_with_its_shell() {
 }
 
 #[test]
+fn a_shell_that_ends_at_once_leaves_no_pane() {
+    let mut session = Session::new("text");
+    session.press("C-x t");
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.screen(20, 70).terminal, None);
+    session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+    session.press("x");
+    assert_eq!(session.editor.document().text().to_string(), "xtext");
+}
+
+#[test]
 fn a_new_size_reaches_the_terminal() {
     let mut session = Session::with_terminal();
     let effects = session.editor.set_size(30, 100);

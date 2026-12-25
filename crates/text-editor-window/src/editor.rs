@@ -10,7 +10,9 @@ mod save;
 
 use std::collections::{HashMap, VecDeque};
 
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, TerminalId,
+};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
@@ -644,7 +646,9 @@ impl Editor {
                 }
             }
             Event::Ended { terminal: id } => {
-                if self.terminal.as_ref().is_some_and(|terminal| terminal.id == Some(id)) {
+                // A shell can end before the answer with its number arrives.
+                let is_own = |own: TerminalId| own == id;
+                if self.terminal.as_ref().is_some_and(|terminal| terminal.id.is_none_or(is_own)) {
                     self.close_terminal();
                 }
             }
