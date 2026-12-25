@@ -704,19 +704,27 @@ enum Look {
 /// The choices of a prompt with their details, as far as they fit into some cells of one line.
 fn in_line(choices: &[(String, String)], room: usize) -> Vec<(String, Look)> {
     const MORE: &str = " | \u{2026}}";
-    let Some((first, _)) = choices.first() else { return Vec::new() };
+    if choices.is_empty() {
+        return Vec::new();
+    }
     let mut words = vec![("{".to_owned(), Look::Plain)];
     let mut left = room.saturating_sub(1);
     for (index, (name, detail)) in choices.iter().enumerate() {
         let gap = if index == 0 { "" } else { " | " };
-        let detail = if detail.is_empty() { String::new() } else { format!(" {detail}") };
+        let spaced = if detail.is_empty() { String::new() } else { format!(" {detail}") };
         let end = if index + 1 == choices.len() { "}" } else { MORE };
-        let used = cells(gap) + cells(name) + cells(&detail);
+        let used = cells(gap) + cells(name) + cells(&spaced);
         if used + cells(end) > left {
+            let room = left.saturating_sub(cells(name) + 1 + cells(end));
             if index > 0 {
                 words.push((MORE.into(), Look::Plain));
+            } else if room > 0 {
+                // The end of a path tells more than its start.
+                words.push((name.clone(), Look::Bold));
+                words.push((format!(" {}", cut_start(detail, room)), Look::Quiet));
+                words.push((end.into(), Look::Plain));
             } else if left > 2 {
-                words.push((cut(first, left - 1), Look::Bold));
+                words.push((cut(&format!("{name}\u{2026}"), left - 1), Look::Bold));
                 words.push(("}".into(), Look::Plain));
             } else {
                 words.clear();
@@ -725,7 +733,7 @@ fn in_line(choices: &[(String, String)], room: usize) -> Vec<(String, Look)> {
         }
         left -= used;
         let look = if index == 0 { Look::Bold } else { Look::Plain };
-        words.extend([(gap.into(), Look::Plain), (name.clone(), look), (detail, Look::Quiet)]);
+        words.extend([(gap.into(), Look::Plain), (name.clone(), look), (spaced, Look::Quiet)]);
     }
     words.push(("}".into(), Look::Plain));
     words.retain(|(word, _)| !word.is_empty());
@@ -769,13 +777,30 @@ pub mod tests {
         assert_eq!(line(cells(all)), all);
         assert_eq!(line(cells(all) - 1), "{save C-x C-s | save-all C-x s | \u{2026}}");
         assert_eq!(line(20), "{save C-x C-s | \u{2026}}");
-        assert_eq!(line(6), "{save}");
+        assert_eq!(line(14), "{save \u{2026}-s | \u{2026}}");
+        assert_eq!(line(11), "{save\u{2026}}");
+        assert_eq!(line(6), "{sav\u{2026}}");
         assert_eq!(line(5), "{sa\u{2026}}");
         for room in 0..60 {
             assert!(cells(&line(room)) <= room, "{room}");
         }
         assert_eq!(in_line(&choices(), 60)[1], ("save".into(), Look::Bold));
         assert_eq!(in_line(&[], 60), []);
+    }
+
+    #[test]
+    fn a_long_path_is_cut_and_does_not_hide_the_other_choices() {
+        let paths = ["/a/long/way/one/mod.rs", "/a/long/way/two/mod.rs"];
+        let choices = paths.map(|path| ("mod.rs".to_owned(), path.to_owned()));
+        let line = |choices, room| in_line(choices, room).into_iter().map(|(word, _)| word);
+        let line = |choices, room| line(choices, room).collect::<String>();
+        let (two, one) = (&choices[..], &choices[..1]);
+        assert_eq!(line(two, 24), "{mod.rs \u{2026}one/mod.rs | \u{2026}}");
+        assert_eq!(line(one, 24), "{mod.rs \u{2026}way/one/mod.rs}");
+        assert_eq!(line(one, 8), "{mod.r\u{2026}}");
+        for room in 0..60 {
+            assert!(cells(&line(two, room)) <= room && cells(&line(one, room)) <= room, "{room}");
+        }
     }
 
     /// The pane with all choices of a prompt.
