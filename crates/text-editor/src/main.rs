@@ -38,6 +38,11 @@ use page::{DARK, FONT, Grays, Input, LIGHT, Page};
 #[cfg(target_os = "linux")]
 const ID: &str = "io.github.collide2954.TextEditor";
 
+/// The pixels of the icon of the window. The title bar and the taskbar do not use the one of the
+/// program.
+#[cfg(windows)]
+const ICON: (&[u8], u32) = (include_bytes!("../windows/icon-64.rgba"), 64);
+
 /// Maximum time that a save waits for the formatter.
 const LIMIT: Duration = Duration::from_millis(2500);
 /// Delay before the minibuffer shows the type of the name at the cursor.
@@ -74,6 +79,8 @@ fn start(options: Options, data: PathBuf) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings {
         exit_on_close_request: false,
+        #[cfg(windows)]
+        icon: window::icon::from_rgba(ICON.0.to_vec(), ICON.1, ICON.1).ok(),
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
             application_id: ID.into(),
@@ -312,6 +319,16 @@ impl App {
         Renderer: text::Renderer<Font = Font> + 'static,
     {
         Element::from(Page::new(&self.screen, self.grays, self.scale)).map(Message::Input)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_has_the_right_number_of_pixels() {
+        assert!(window::icon::from_rgba(ICON.0.to_vec(), ICON.1, ICON.1).is_ok());
     }
 }
 
