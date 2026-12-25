@@ -220,11 +220,13 @@ impl Plugins {
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
-        let later = later.or(Problem::System("No test at the cursor".into()));
+        let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
         let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let found = Box::new(move |test: &str| {
-            let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
-            later.answer(Ok(command(tests.one.iter().map(put).collect())));
+        let found = Box::new(move |test: Result<&str, String>| {
+            later.answer(test.map_err(Problem::System).map(|test| {
+                let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+                command(tests.one.iter().map(put).collect())
+            }));
         });
         self.paint(id, painter::Job::Test(id, position, found));
     }
