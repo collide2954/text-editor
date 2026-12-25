@@ -144,6 +144,15 @@ impl Drop for Terminal {
     }
 }
 
+/// The name of a program on a system without `/proc`.
+#[cfg(unix)]
+fn listed(number: u32) -> Option<String> {
+    let mut list = std::process::Command::new("ps");
+    let output = list.args(["-o", "comm=", "-p", &number.to_string()]).output().ok()?;
+    let path = String::from_utf8(output.stdout).ok()?;
+    Some(Path::new(path.trim()).file_name()?.to_str()?.to_owned())
+}
+
 struct Shell<'a> {
     /// The number of its process.
     number: Option<u32>,
@@ -158,8 +167,8 @@ impl Shell<'_> {
         if Some(leader) == self.number {
             return None;
         }
-        let name = std::fs::read_to_string(format!("/proc/{leader}/comm"));
-        Some(name.map_or_else(|_| "A program".into(), |name| name.trim().to_owned()))
+        let name = std::fs::read_to_string(format!("/proc/{leader}/comm")).ok();
+        Some(name.or_else(|| listed(leader)).map_or("A program".into(), |name| name.trim().into()))
     }
 
     /// The newest program that the shell has started and that still runs.
@@ -267,4 +276,18 @@ fn hue(color: Color) -> Hue {
 
 fn number<T: TryInto<u16>>(value: T) -> u16 {
     value.try_into().unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_has_a_name_without_the_proc_folder() {
+        let mut program = std::process::Command::new("sleep").arg("100").spawn().unwrap();
+        let name = listed(program.id());
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(name.as_deref(), Some("sleep"));
+    }
 }
