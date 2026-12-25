@@ -185,14 +185,18 @@ fn content(folder: &Path, number: &str) -> Option<String> {
     Some(text)
 }
 
-/// Runs `git status` in a folder. The command does not write to the index or start a hook.
+/// Runs `git status` in a folder. The command does not write to the index, and it does not start a
+/// hook or a filter of the repository. Only the commit of a submodule is compared, because its
+/// files can have filters of their own.
 fn standings(folder: &Path) -> Result<Vec<Standing>, String> {
     let prefix = git(folder, |git| git.args(["rev-parse", "--show-prefix"]))?;
     let prefix = prefix.trim_end_matches(['\r', '\n']);
+    let filters = own_filters(folder)?;
     let list = git(folder, |git| {
-        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "status"]);
-        git.args(["--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal"]);
-        git.args(["--ignored=traditional", "--", "."])
+        only_look(git).envs(filters.iter().map(|(name, value)| (name, value)));
+        git.args(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames"]);
+        git.args(["--untracked-files=normal", "--ignored=traditional"]);
+        git.args(["--ignore-submodules=dirty", "--", "."])
     })?;
     let standing = |entry: &str| {
         let mut signs = entry.chars();
@@ -235,6 +239,43 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
 fn only_look(git: &mut Command) -> &mut Command {
     // In a partial clone, Git would download a missing blob from the server.
     git.args(["-c", "core.fsmonitor=false"]).env("GIT_NO_LAZY_FETCH", "1")
+}
+
+/// Returns the environment variables that replace each filter from the configuration of the
+/// repository with the one of the user, or with none.
+fn own_filters(folder: &Path) -> Result<Vec<(String, String)>, String> {
+    let list = output(folder, |git| {
+        // Without any match, the command fails. The first option prevents that.
+        git.args(["-c", "filter.none.required=false", "config", "--show-scope", "-z"]);
+        git.args(["--get-regexp", r"^filter\."])
+    })?;
+    // With a replacement character in its name, the filter would stay active.
+    let list = String::from_utf8(list).map_err(|_| "A filter has an invalid name".to_owned())?;
+    let mut parts = list.split('\0');
+    let mut settings = BTreeMap::<_, (bool, Option<&str>)>::new();
+    while let (Some(scope), Some(setting)) = (parts.next(), parts.next()) {
+        let (name, value) = setting.split_once('\n').unwrap_or((setting, "true"));
+        let setting = settings.entry(name).or_default();
+        if matches!(scope, "system" | "global" | "command") {
+            setting.1 = Some(value);
+        } else {
+            setting.0 = true;
+        }
+    }
+    // The user can have set some variables of this kind, which stay valid.
+    let first = env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok());
+    let mut count: usize = first.unwrap_or_default();
+    let mut variables = Vec::new();
+    for (name, (_, own)) in
+        settings.into_iter().filter(|(_, (is_of_repository, _))| *is_of_repository)
+    {
+        let none = if name.ends_with(".required") { "false" } else { "" };
+        variables.push((format!("GIT_CONFIG_KEY_{count}"), name.to_owned()));
+        variables.push((format!("GIT_CONFIG_VALUE_{count}"), own.unwrap_or(none).to_owned()));
+        count += 1;
+    }
+    variables.push(("GIT_CONFIG_COUNT".to_owned(), count.to_string()));
+    Ok(variables)
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {

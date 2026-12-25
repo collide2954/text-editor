@@ -180,6 +180,47 @@ fn git_tells_what_differs_in_a_folder_and_below_it() {
     assert_eq!(found, pairs(&[("", "??")]));
 }
 
+/// A filter converts a file for the comparison with its staged version.
+#[test]
+fn a_look_at_a_folder_runs_no_filter_of_its_repository() {
+    let place = tempfile::tempdir().unwrap();
+    let ran = place.path().join("ran.txt");
+    let inner = place.path().join("inner");
+    fs::create_dir(&inner).unwrap();
+    let configure = |folder: &Path, name: &str, value: &str| {
+        let mut git = Command::new("git");
+        let output = git.arg("-C").arg(folder).args(["config", name, value]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    // The outer repository has the inner one as a submodule.
+    for folder in [&inner, place.path()] {
+        git(folder, "init --quiet -b main");
+        for (name, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+            ("advice.addEmbeddedRepo", "false"),
+        ] {
+            configure(folder, name, value);
+        }
+        fs::write(folder.join("a.txt"), "one\n").unwrap();
+        fs::write(folder.join(".gitattributes"), "a.txt filter=a=b\n").unwrap();
+        git(folder, "add -A");
+        git(folder, "commit --quiet -m Start");
+        let command = format!("echo ran >> '{}'; cat", ran.to_str().unwrap().replace('\\', "/"));
+        configure(folder, "filter.a=b.clean", &command);
+        configure(folder, "filter.a=b.required", "true");
+        // Git compares the contents only if the size is the same.
+        fs::write(folder.join("a.txt"), "two\n").unwrap();
+    }
+    let (_, found) = standings(place.path());
+    assert!(!ran.exists());
+    assert_eq!(found, [("a.txt".into(), " M".into())]);
+    git(place.path(), "status --porcelain");
+    assert!(ran.exists(), "the test has no filter that runs");
+}
+
 #[test]
 fn a_folder_without_a_repository_has_no_standings() {
     let place = tempfile::tempdir().unwrap();

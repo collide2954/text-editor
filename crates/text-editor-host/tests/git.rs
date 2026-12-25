@@ -277,6 +277,29 @@ fn a_look_starts_no_program_of_the_repository() {
     assert!(!session.folder.path().join("ran.txt").exists());
 }
 
+/// Such as Git LFS, which `git lfs install --local` sets for one repository again.
+#[test]
+fn a_look_at_a_folder_runs_the_filters_of_the_user() {
+    let folder = repository("one\n");
+    let path = folder.path().join("a.txt");
+    let settings = folder.path().join("settings");
+    let write = "echo user >> user.txt; cat";
+    fs::write(&settings, format!("[filter \"a\"]\n\tclean = \"{write}\"\n")).unwrap();
+    git(folder.path(), &["config", "filter.a.clean", "echo ran >> ran.txt; cat"]);
+    fs::write(folder.path().join(".gitattributes"), "a.txt filter=a\n").unwrap();
+    // Git compares the contents only if the size is the same.
+    fs::write(path, "two\n").unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_CONFIG_GLOBAL", settings);
+    let mut session = Session::open_with(folder, host);
+    let here = session.folder.path().to_str().unwrap().to_owned();
+    session.send(Call::Standings { folder: here });
+    let is_answer = |news| matches!(news, News::Reply(reply) if reply.id == session.next - 1);
+    while !is_answer(session.news.recv_timeout(LONG).unwrap()) {}
+    assert!(session.folder.path().join("user.txt").exists());
+    assert!(!session.folder.path().join("ran.txt").exists());
+}
+
 /// A clone can leave texts out until something needs them.
 #[test]
 fn a_look_asks_no_server_for_a_text() {
