@@ -1,0 +1,152 @@
+mod shared;
+
+use std::collections::VecDeque;
+use std::io;
+use std::sync::Arc;
+
+use shared::{Fake, Memory, offline, secrets};
+use text_editor_telegram::telegram::{Connect, Failure};
+use text_editor_telegram::{Ask, Question, sign_in, sign_out};
+use tokio::task::yield_now;
+
+/// A user who gives these answers.
+struct User {
+    answers: VecDeque<&'static str>,
+    asked: Vec<Question>,
+    heard: Vec<String>,
+}
+
+impl User {
+    fn new(answers: &[&'static str]) -> Self {
+        Self { answers: answers.iter().copied().collect(), asked: Vec::new(), heard: Vec::new() }
+    }
+}
+
+impl Ask for User {
+    async fn ask(&mut self, question: &Question) -> io::Result<String> {
+        yield_now().await;
+        self.asked.push(question.clone());
+        self.answers.pop_front().map(str::to_owned).ok_or(io::ErrorKind::UnexpectedEof.into())
+    }
+
+    fn say(&mut self, line: &str) {
+        self.heard.push(line.into());
+    }
+}
+
+const HASH: &str = "0123456789abcdef0123456789ABCDEF";
+const HASH_KEPT: &str = "0123456789abcdef0123456789abcdef";
+
+fn telegram(password: Option<&str>) -> Fake {
+    let (fake, _) = Fake::new(vec![]);
+    let mut world = fake.world.borrow_mut();
+    world.code = "12345".into();
+    world.password = password.map(str::to_owned);
+    drop(world);
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_user_gives_an_identity_and_a_code() {
+    let (fake, vault) = (telegram(None), Arc::new(Memory::default()));
+    let mut user = User::new(&["42", HASH, "+1 555 010 0199", "12345"]);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    let asked = [Question::ApiId, Question::ApiHash, Question::Phone, Question::Code];
+    assert_eq!(user.asked, asked);
+    assert_eq!(user.heard.last().unwrap(), "You are signed in.");
+    assert_eq!(fake.calls(), ["code for +15550100199"]);
+    let kept = vault.secrets.lock().unwrap().clone().unwrap();
+    assert_eq!((kept.identity.api_id, kept.identity.api_hash.as_str()), (42, HASH_KEPT));
+    assert_eq!(kept.session, secrets().session);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_in_the_wrong_form_is_asked_for_again() {
+    let (fake, vault) = (telegram(None), Arc::new(Memory::default()));
+    let answers = ["my id", "-3", "42", "short", HASH, "555", "+15550100199", "abc", "12345"];
+    let mut user = User::new(&answers);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    assert!(vault.has_secrets());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_comes_after_the_code_and_can_be_wrong_at_first() {
+    let (fake, vault) = (telegram(Some(" cat ")), Arc::new(Memory::default()));
+    let mut user = User::new(&["42", HASH, "+15550100199", "11111", "12345", "cat", " cat \n"]);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    let password = Question::Password { hint: Some("a pet".into()) };
+    assert_eq!(user.asked[4..], [Question::Code, password.clone(), password]);
+    assert!(vault.has_secrets());
+}
+
+#[tokio::test(start_paused = true)]
+async fn three_wrong_codes_end_the_sign_in() {
+    let (fake, vault) = (telegram(None), Arc::new(Memory::default()));
+    let mut user = User::new(&["42", HASH, "+15550100199", "1", "2", "3", "12345"]);
+    let error = sign_in(&fake, &vault, &mut user).await.unwrap_err();
+    assert!(error.starts_with("You are not signed in"), "{error}");
+    assert!(!vault.has_secrets());
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_is_signed_in_is_not_asked_again() {
+    let mut user = User::new(&[]);
+    let (fake, vault) = (telegram(None), Memory::full());
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    assert_eq!(user.heard, ["You are signed in already."]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_identity_stays_when_telegram_ended_the_session() {
+    let (fake, vault) = (telegram(None), Memory::full());
+    fake.world.borrow_mut().is_signed_in = false;
+    let mut user = User::new(&["+15550100199", "12345"]);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    assert_eq!(user.asked, [Question::Phone, Question::Code]);
+    assert_eq!(vault.secrets.lock().unwrap().clone().unwrap().identity, secrets().identity);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_without_a_safe_place_is_ended_at_once() {
+    let fake = telegram(None);
+    let vault = Arc::new(Memory { save_error: Some("The store is closed"), ..Memory::default() });
+    let mut user = User::new(&["42", HASH, "+15550100199", "12345"]);
+    let error = sign_in(&fake, &vault, &mut user).await.unwrap_err();
+    assert_eq!(error, "The store is closed. You are signed out again.");
+    assert_eq!(fake.calls().last().unwrap(), "sign out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_answer_of_the_user_is_in_an_error() {
+    let secret = "correct horse";
+    for call in ["ask_for_code", "enter_code", "enter_password"] {
+        let (fake, vault) = (telegram(Some(secret)), Arc::new(Memory::default()));
+        fake.fail(call, offline());
+        let mut user = User::new(&["42", HASH, "+15550100199", "12345", secret]);
+        let error = sign_in(&fake, &vault, &mut user).await.unwrap_err();
+        let said = user.heard.join("\n") + &error;
+        for answer in [HASH, HASH_KEPT, "15550100199", "12345", secret] {
+            assert!(!said.contains(answer), "{call}: {said}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sign_out_ends_the_session_and_deletes_the_secrets() {
+    let (fake, vault) = (telegram(None), Memory::full());
+    let telegram = fake.connect(&secrets().identity, Some(&secrets().session)).unwrap();
+    sign_out(&telegram, &vault).await.unwrap();
+    assert!(!vault.has_secrets());
+    assert_eq!(fake.calls(), ["sign out"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_connection_the_key_stays_for_a_later_sign_out() {
+    let (fake, vault) = (telegram(None), Memory::full());
+    fake.fail("sign_out", offline());
+    assert_eq!(sign_out(&fake, &vault).await, Err(offline()));
+    assert!(vault.has_secrets());
+    fake.fail("sign_out", Failure::SignedOut);
+    sign_out(&fake, &vault).await.unwrap();
+    assert!(!vault.has_secrets());
+}
