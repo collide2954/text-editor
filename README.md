@@ -17,6 +17,8 @@ are still missing.
 | `text-editor-protocol` | The messages between the window and the host |
 | `text-editor-plugin` | What a plugin says about itself, and the package that brings it |
 | `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
+| `text-editor-telegram` | The program that talks to Telegram and keeps the key of the session |
+| `text-editor-telegram-protocol` | The messages between the window and that program |
 
 ## Build
 
