@@ -59,6 +59,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Creates a row without highlights.
+    pub fn plain(text: &str) -> Self {
+        Self { parts: vec![Part { cell: 0, text: text.into(), kind: None }], ..Self::default() }
+    }
+
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
@@ -257,7 +262,8 @@ impl View {
         (from < to).then_some(from..to)
     }
 }
-fn width(character: char, at: usize) -> usize {
+/// Returns the width of a character that starts at the cell `at` of its line.
+pub fn width(character: char, at: usize) -> usize {
     if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }
 }
 

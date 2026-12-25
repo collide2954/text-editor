@@ -169,6 +169,12 @@ pub enum Input {
     /// A click in the pane below the file, at a row and a cell, or `None` on the mode line above
     /// it.
     ClickPane(Option<(usize, usize)>),
+    /// A click with Shift in the read-only document of the pane, or a movement of the mouse with
+    /// the button pressed.
+    SelectInPane {
+        row: usize,
+        cell: usize,
+    },
     /// The number of rows, and the widths of the file and of the window in cells.
     Size {
         rows: usize,
@@ -220,6 +226,12 @@ impl<'a> Page<'a> {
         self.screen.documentation.as_ref().or(leaving)
     }
 
+    /// Whether the pane below the file shows a read-only document, and not the completions of a
+    /// prompt.
+    fn has_document(&self) -> bool {
+        self.screen.documentation.as_ref().is_some_and(|pane| pane.chosen.is_none())
+    }
+
     fn terminal(&self) -> Option<&'a TerminalPane> {
         let leaving = match &self.screen.leaving {
             Some(Pane::Terminal(pane)) => Some(pane),
@@ -242,6 +254,26 @@ impl<'a> Page<'a> {
         let documentation = self.screen.documentation.as_ref();
         let pane = terminal.or(documentation.map(|pane| (pane.height, pane.mode.is_active)));
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
+    }
+
+    /// Returns the input for a turn of the mouse wheel, or `None` until the turns add up to a line.
+    /// `is_below` is set if the mouse is below the file.
+    fn wheel(&self, state: &mut State, delta: mouse::ScrollDelta, is_below: bool) -> Option<Input> {
+        state.wheel -= match delta {
+            mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
+            // A touchpad reports physical pixels.
+            mouse::ScrollDelta::Pixels { y, .. } => y / (LINE * self.scale),
+        };
+        let lines = isize::try_from(whole(state.wheel.abs())).unwrap_or(isize::MAX);
+        if lines == 0 {
+            return None;
+        }
+        let lines = if state.wheel < 0.0 { -lines } else { lines };
+        state.wheel = state.wheel.fract();
+        Some(match self.screen.documentation {
+            Some(_) if is_below => Input::WheelInPane(lines),
+            _ => Input::Wheel(lines),
+        })
     }
 
     /// Returns the content of the minibuffer, truncated to `room` cells.
@@ -280,11 +312,20 @@ impl<'a> Page<'a> {
     }
 }
 
+/// The part of the window where the user pressed the left button to select text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Area {
+    File,
+    /// The read-only document in the pane below the file.
+    Pane,
+}
+
 #[derive(Default)]
 struct State {
     advance: f32,
     size: (usize, usize),
-    is_down: bool,
+    /// `None` while the left button is not pressed.
+    pressed: Option<Area>,
     shift: bool,
     wheel: f32,
     motion: Motion,
@@ -300,10 +341,44 @@ impl State {
         (whole(at.y / LINE), whole(cell.round()))
     }
 
-    /// Returns the row and the cell in the pane below the file, or `None` above the pane. `y`
-    /// counts from the top of the pane.
+    /// Returns the row and the cell in the terminal, or `None` above the pane. `y` counts from the
+    /// top of the pane.
     fn pane_cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         (y >= 0.0).then(|| (whole(y / LINE), whole((x - EDGE) / self.advance)))
+    }
+
+    /// Returns the input for a press of the left button in the pane below the file. A press in a
+    /// read-only document starts a selection there.
+    fn press_in_pane(&mut self, at: Point, is_document: bool) -> Input {
+        if !is_document || at.y < 0.0 {
+            return Input::ClickPane(self.pane_cell_at(at.x, at.y));
+        }
+        self.pressed = Some(Area::Pane);
+        let (row, cell) = self.cell_at(at, EDGE);
+        if self.shift {
+            Input::SelectInPane { row, cell }
+        } else {
+            Input::ClickPane(Some((row, cell)))
+        }
+    }
+
+    /// Returns the input for a movement of the mouse, or `None` if the left button is not pressed.
+    /// `pane` is the height of the pane below the file, with its mode line. Outside of the area
+    /// where the button was pressed, the nearest row counts.
+    fn drag(&self, at: Point, start: f32, height: f32, pane: f32) -> Option<Input> {
+        match self.pressed? {
+            Area::File => {
+                let (row, cell) = self.cell_at(at, start);
+                let row = row.min(self.size.0.saturating_sub(1));
+                Some(Input::Click { row, cell, extend: true })
+            }
+            Area::Pane => {
+                let y = at.y - (height - BAR - pane);
+                let (row, cell) = self.cell_at(Point { y, ..at }, EDGE);
+                let rows = whole((pane - BAR) / LINE);
+                Some(Input::SelectInPane { row: row.min(rows.saturating_sub(1)), cell })
+            }
+        }
     }
 
     /// Updates `preedit` from an input method event, and returns the committed text.
@@ -442,11 +517,11 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 let (pane, _) = self.pane();
                 if at.y > bounds.height - 2.0 * BAR - pane {
                     if pane > 0.0 && at.y < bounds.height - BAR {
-                        let y = at.y - (bounds.height - BAR - pane);
-                        shell.publish(Input::ClickPane(state.pane_cell_at(at.x, y)));
+                        let at = Point { y: at.y - (bounds.height - BAR - pane), ..at };
+                        shell.publish(state.press_in_pane(at, self.has_document()));
                     }
                 } else {
-                    state.is_down = true;
+                    state.pressed = Some(Area::File);
                     shell.publish(Input::Click { row, cell, extend: state.shift });
                 }
             }
@@ -462,34 +537,23 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                     shell.publish(Input::ClickMiddle(None));
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_down => {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let (row, cell) = state.cell_at(at, self.row_start(state.advance));
-                let row = row.min(state.size.0.saturating_sub(1));
-                shell.publish(Input::Click { row, cell, extend: true });
+                let start = self.row_start(state.advance);
+                if let Some(input) = state.drag(at, start, bounds.height, self.pane().0) {
+                    shell.publish(input);
+                }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.is_down => {
-                state.is_down = false;
-                shell.publish(Input::Release);
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.pressed.take().is_some() {
+                    shell.publish(Input::Release);
+                }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                state.wheel -= match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
-                    // A touchpad reports physical pixels.
-                    mouse::ScrollDelta::Pixels { y, .. } => y / (LINE * self.scale),
-                };
-                let lines = whole(state.wheel.abs());
-                if lines > 0 {
-                    let is_up = state.wheel < 0.0;
-                    state.wheel = state.wheel.fract();
-                    let lines = isize::try_from(lines).unwrap_or(isize::MAX);
-                    let lines = if is_up { -lines } else { lines };
-                    let last = bounds.height - 2.0 * BAR - self.pane().0;
-                    let is_below = cursor.position_in(bounds).is_some_and(|at| at.y > last);
-                    shell.publish(match self.screen.documentation {
-                        Some(_) if is_below => Input::WheelInPane(lines),
-                        _ => Input::Wheel(lines),
-                    });
+                let last = bounds.height - 2.0 * BAR - self.pane().0;
+                let is_below = cursor.position_in(bounds).is_some_and(|at| at.y > last);
+                if let Some(input) = self.wheel(state, *delta, is_below) {
+                    shell.publish(input);
                 }
             }
             _ => {}
@@ -633,10 +697,29 @@ impl Page<'_> {
     where
         Renderer: text::Renderer<Font = Font>,
     {
-        let (grays, advance) = (self.grays, brush.advance);
-        let start = self.row_start(advance);
         let (_, pane_is_active) = self.pane();
-        let has_keys = !pane_is_active && self.screen.bottom_cursor.is_none();
+        self.draw_text(brush, row, self.row_start(brush.advance), y, !pane_is_active);
+        if !self.screen.is_listing {
+            let number = format!("{:>NUMBER$}", row.line);
+            brush.write(&number, FRINGE, y, self.grays.quiet);
+            self.draw_fringe(brush, row.fringe, y);
+        }
+    }
+
+    /// Draws a row of a file or of a read-only document, with its cursors and selections. The text
+    /// starts at `start`.
+    fn draw_text<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        row: &Row,
+        start: f32,
+        y: f32,
+        is_active: bool,
+    ) where
+        Renderer: text::Renderer<Font = Font>,
+    {
+        let (grays, advance) = (self.grays, brush.advance);
+        let has_keys = is_active && self.screen.bottom_cursor.is_none();
         let cursor_color = if has_keys { grays.text } else { grays.quiet };
         if row.is_current {
             brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
@@ -644,11 +727,6 @@ impl Page<'_> {
         for range in &row.selected {
             let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
-        }
-        if !self.screen.is_listing {
-            let number = format!("{:>NUMBER$}", row.line);
-            brush.write(&number, FRINGE, y, grays.quiet);
-            self.draw_fringe(brush, row.fringe, y);
         }
         for piece in &row.pieces {
             let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
@@ -780,13 +858,13 @@ impl Page<'_> {
             return;
         }
         let bar = brush.bounds.height - 2.0 * BAR + hidden;
-        if let Some(pane @ DocumentationPane { lines, mode, .. }) = self.documentation() {
+        if let Some(pane @ DocumentationPane { rows, mode, .. }) = self.documentation() {
             if let Some(chosen) = pane.chosen {
                 let y = top + float(chosen) * LINE;
                 brush.fill(0.0, y, brush.bounds.width, LINE, grays.selection);
             }
-            for (row, line) in lines.iter().enumerate() {
-                brush.write(line, EDGE, top + float(row) * LINE, grays.text);
+            for (index, row) in rows.iter().enumerate() {
+                self.draw_text(brush, row, EDGE, top + float(index) * LINE, mode.is_active);
             }
             let details = EDGE + float(pane.detail_cell) * advance;
             for (row, detail) in pane.details.iter().enumerate() {
@@ -945,7 +1023,7 @@ pub mod tests {
 
     /// The pane with all choices of a prompt.
     fn with_completions() -> Screen {
-        let lines = ["save", "save-all", "page-up"].map(str::to_owned).to_vec();
+        let rows = ["save", "save-all", "page-up"].map(Row::plain).to_vec();
         let details =
             ["C-x C-s  Writes the file.", "C-x s    Writes each file.", "M-v      Moves up."];
         let completions = ModeLine {
@@ -956,7 +1034,7 @@ pub mod tests {
             ..ModeLine::default()
         };
         let pane = DocumentationPane {
-            lines,
+            rows,
             details: details.map(str::to_owned).to_vec(),
             detail_cell: 10,
             chosen: Some(1),
@@ -1080,17 +1158,22 @@ pub mod tests {
     }
 
     fn with_documentation() -> Screen {
-        let lines = ["fn main()", "", "Starts the program."].map(str::to_owned).to_vec();
+        let mut rows = ["fn main()", "", "Starts the program."].map(Row::plain).to_vec();
+        rows[0].selected.push(3..10);
+        rows[1].selected.push(0..1);
+        rows[2].selected.push(0..6);
+        (rows[2].cursors, rows[2].is_current) = (vec![6], true);
         let help = ModeLine {
             signs: "U:%%-".into(),
             name: "*help*".into(),
             part: "Top".into(),
+            place: Some((3, 7)),
             language: "Help".into(),
             is_active: true,
             ..ModeLine::default()
         };
         let documentation =
-            DocumentationPane { lines, height: 3, mode: help, ..DocumentationPane::default() };
+            DocumentationPane { rows, height: 3, mode: help, ..DocumentationPane::default() };
         Screen { documentation: Some(documentation), terminal: None, ..with_terminal() }
     }
 
@@ -1527,6 +1610,45 @@ pub mod tests {
         assert_eq!(click(EDGE + 8.4 * 4.5, top + 1.5 * LINE), [Input::ClickPane(Some((1, 4)))]);
         assert_eq!(click(EDGE, top), [Input::ClickPane(Some((0, 0)))]);
         assert_eq!(click(EDGE, top - 1.0), [Input::ClickPane(None)]);
+    }
+
+    #[test]
+    fn a_selection_in_a_document_of_the_pane_stays_in_it() {
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let move_to = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+        let screen = with_documentation();
+        let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
+        let at = |cell: f32, row: f32| Point::new(EDGE + 8.4 * cell, top + LINE * row);
+        let mut window = simulator(&screen, DARK, Size::new(480.0, 200.0));
+        for (point, event) in [
+            (at(4.4, 1.5), press.clone()),
+            (at(6.6, 2.5), move_to(at(6.6, 2.5))),
+            (at(6.0, 3.5), move_to(at(6.0, 3.5))),
+            (at(2.0, -4.0), move_to(at(2.0, -4.0))),
+            (at(2.0, -4.0), release),
+            (at(2.0, 0.5), move_to(at(2.0, 0.5))),
+        ] {
+            window.point_at(point);
+            window.simulate([event]);
+        }
+        let select = |row, cell| Input::SelectInPane { row, cell };
+        let expected = [
+            Input::ClickPane(Some((1, 4))),
+            select(2, 7),
+            select(2, 6),
+            select(0, 2),
+            Input::Release,
+        ];
+        assert_eq!(window.into_messages().collect::<Vec<_>>(), expected);
+
+        let shift = keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT);
+        let events = [Event::Keyboard(shift), press.clone()];
+        assert_eq!(reported(&screen, at(3.0, 0.5), events), [select(0, 3)]);
+        // The completions of a prompt have no cursor.
+        let click = [press, Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))];
+        let click = reported(&with_completions(), at(4.4, 1.5), click);
+        assert_eq!(click, [Input::ClickPane(Some((1, 4)))]);
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod plugins;
 mod preview;
 mod prompts;
 mod questions;
+mod reading;
 mod rename;
 mod save;
 mod testing;
@@ -22,7 +23,6 @@ use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, S
 
 use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
 use crate::completion::{List, Places};
-use crate::documentation::Documentation;
 use crate::file::{File, Kept};
 use crate::key::{Key, Name};
 use crate::moves::{Still, Tracker};
@@ -33,11 +33,10 @@ use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
-use description::LEAVE;
 use dired::Reading;
-use preview::Preview;
 pub use prompts::Prompt;
 use prompts::Purpose;
+use reading::{Cover, Covers, Focused, LEAVE};
 use rename::Renaming;
 use save::Together;
 use work::{Past, Task};
@@ -66,14 +65,6 @@ enum Look {
     #[default]
     Done,
     Due,
-}
-
-/// The read-only document that covers the terminal pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cover {
-    Help,
-    Completions,
-    Preview,
 }
 
 /// The action after the host has opened a file.
@@ -212,10 +203,7 @@ pub struct Editor {
     places: Option<Places>,
     title: Option<(Here, String)>,
     terminal: Option<Terminal>,
-    help: Option<Documentation>,
-    /// The `*Completions*` buffer, from the last prompt that opened it.
-    completions: Option<Documentation>,
-    preview: Option<Preview>,
+    covers: Covers,
     cover: Option<Cover>,
     /// The completed file operations, with the latest at the end.
     past: Vec<Past>,
@@ -272,9 +260,7 @@ impl Default for Editor {
             places: None,
             title: None,
             terminal: None,
-            help: None,
-            completions: None,
-            preview: None,
+            covers: Covers::default(),
             cover: None,
             past: Vec::new(),
             in_pane: false,
@@ -362,9 +348,9 @@ impl Editor {
         let (height, is_active) = (height(rows), self.in_pane);
         let width = self.size.1;
         let documentation = self.completions_pane(height).or_else(|| {
-            let covering = self.covering()?;
+            let covering = self.covering_mut()?;
             covering.fit(width, height);
-            Some(covering.pane(height, is_active))
+            Some(covering.pane(is_active))
         });
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
@@ -443,12 +429,11 @@ impl Editor {
     }
 
     /// Handles the release of the mouse button, which sets the primary selection.
-    pub fn release(&self) -> Vec<Effect> {
-        let document = self.document();
-        if document.selections().iter().all(Selection::is_empty) {
+    pub fn release(&mut self) -> Vec<Effect> {
+        if self.focused().document.selections().iter().all(Selection::is_empty) {
             return Vec::new();
         }
-        vec![Effect::OfferSelection(document.copy())]
+        vec![Effect::OfferSelection(self.copied())]
     }
 
     /// Pastes at a row and a cell of the text area, or if `place` is `None`, into the pane below
@@ -519,6 +504,7 @@ impl Editor {
         self.message.clear();
         self.last_saves.clear();
         self.file_mut().follows = true;
+        *self.focused().follows = true;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
             self.show_late();
@@ -898,10 +884,9 @@ impl Editor {
     }
 
     fn run_with(&mut self, command: Command, extend: bool) -> Vec<Effect> {
-        if self.in_documentation()
-            && let Some(effects) = self.read(command)
-        {
-            return effects;
+        if self.refuses(command) {
+            self.message = LEAVE.into();
+            return Vec::new();
         }
         if let Some(effects) = self.run_in_list(command, extend) {
             return effects;
@@ -924,16 +909,16 @@ impl Editor {
             Command::EndOfFile => Motion::End,
             _ => return self.run_other(command),
         };
-        if command.is_scroll() {
+        if command.is_scroll() && !self.in_documentation() {
             self.tracker.glide();
         }
-        let extend = extend || self.marking;
-        self.file_mut().document.move_to(motion, extend);
+        let Focused { document, marking, .. } = self.focused();
+        document.move_to(motion, extend || *marking);
         Vec::new()
     }
 
-    fn page(&self) -> usize {
-        self.file().view.rows.saturating_sub(2).max(1)
+    fn page(&mut self) -> usize {
+        self.focused().view.rows.saturating_sub(2).max(1)
     }
 
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
@@ -982,21 +967,21 @@ impl Editor {
                 None => return vec![Effect::Quit],
             },
             Command::Cancel => {
-                self.marking = false;
                 self.places = None;
-                let file = self.file_mut();
-                let cursor = Selection::cursor(file.cursor());
-                file.document.select(&Selections::new(vec![cursor]));
+                let Focused { document, marking, .. } = self.focused();
+                *marking = false;
+                let cursor = Selection::cursor(document.selections().primary().head);
+                document.select(&Selections::new(vec![cursor]));
             }
             Command::SetMark => {
-                self.marking = true;
-                let document = &mut self.file_mut().document;
+                let Focused { document, marking, .. } = self.focused();
+                *marking = true;
                 let cursors = document.selections().iter();
                 let cursors = cursors.map(|selection| Selection::cursor(selection.head)).collect();
                 document.select(&Selections::new(cursors));
             }
             Command::SelectAll => {
-                let document = &mut self.file_mut().document;
+                let document = self.focused().document;
                 let all = Selection { anchor: 0, head: document.text().len() };
                 document.select(&Selections::new(vec![all]));
             }
@@ -1008,8 +993,8 @@ impl Editor {
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
-                self.marking = false;
-                return vec![Effect::Copy(self.document().copy())];
+                *self.focused().marking = false;
+                return vec![Effect::Copy(self.copied())];
             }
             Command::Paste => return vec![Effect::Paste],
             Command::Comment => return self.toggle_comment(),
@@ -1069,7 +1054,7 @@ impl Editor {
     }
 
     fn add_cursor(&mut self, above: bool) {
-        let document = &mut self.file_mut().document;
+        let document = self.focused().document;
         let mut moved = document.clone();
         moved.move_to(if above { Motion::Up } else { Motion::Down }, false);
         let all = document.selections().iter().chain(moved.selections().iter()).collect();

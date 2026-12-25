@@ -7,7 +7,7 @@ use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
-use crate::screen::{Hint, Pane, cut, length};
+use crate::screen::{Hint, Pane, Row, cut, length};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -236,14 +236,14 @@ impl Editor {
         let room = self.size.1.saturating_sub(detail_cell);
         let shown = choices.iter().skip(top).take(height);
         Some(DocumentationPane {
-            lines: shown.map(|choice| choice.name.clone()).collect(),
+            rows: shown.map(|choice| Row::plain(&choice.name)).collect(),
             details: details.iter().skip(top).take(height).map(|text| cut(text, room)).collect(),
             detail_cell,
             chosen: prompt.chosen.checked_sub(top).filter(|row| *row < height),
             height,
             mode: ModeLine {
                 part: mode::part(top, height, choices.len()),
-                ..Documentation::completions(String::new()).mode()
+                ..Documentation::completions("").mode()
             },
         })
     }
@@ -339,7 +339,7 @@ impl Editor {
             format!("{name}{:gap$}{detail}", "")
         });
         let text = lines.collect::<Vec<_>>().join("\n");
-        self.completions = Some(Documentation::completions(text));
+        self.covers.completions = Some(Documentation::completions(&text));
     }
 
     /// Passes a key to the prompt, and closes the `*Completions*` pane if the prompt closes.

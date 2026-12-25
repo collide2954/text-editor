@@ -55,6 +55,12 @@ impl Session {
         }
     }
 
+    /// Clicks at a row and a cell of the pane below the file.
+    pub fn take_click(&mut self, row: usize, cell: usize) {
+        let effects = self.editor.click_pane(Some((row, cell)));
+        self.take(effects);
+    }
+
     pub fn write(&mut self, text: &str) {
         for character in text.chars() {
             let effects = self.editor.press(Key::character(character));

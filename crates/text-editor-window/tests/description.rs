@@ -4,6 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Problem, TerminalId};
+use text_editor_window::Effect;
 
 const FILE: FileId = FileId(0);
 
@@ -33,7 +34,13 @@ fn reading(text: &str) -> Session {
 }
 
 fn lines(session: &mut Session) -> Vec<String> {
-    session.editor.screen(20, 40).documentation.unwrap().lines
+    session.editor.screen(20, 40).documentation.unwrap().lines()
+}
+
+/// The row and the cell of each cursor in the pane.
+fn cursors(session: &mut Session) -> Vec<(usize, usize)> {
+    let rows = session.editor.screen(20, 40).documentation.unwrap().rows.into_iter().enumerate();
+    rows.flat_map(|(at, row)| row.cursors.into_iter().map(move |cell| (at, cell))).collect()
 }
 
 #[test]
@@ -94,7 +101,7 @@ fn the_documentation_opens_below_the_file_and_q_closes_it() {
     let mut session = reading("Gives one.\n\n    let a = one();");
     let screen = session.editor.screen(20, 40);
     let pane = screen.documentation.unwrap();
-    assert_eq!(pane.lines, ["fn one() -> u8", "", "Gives one.", "", "    let a = one();"]);
+    assert_eq!(pane.lines(), ["fn one() -> u8", "", "Gives one.", "", "    let a = one();"]);
     assert!(pane.mode.is_active && pane.height == 8);
     session.press("x");
     assert_eq!(session.text(), "one();");
@@ -107,16 +114,134 @@ fn the_documentation_opens_below_the_file_and_q_closes_it() {
 #[test]
 fn the_documentation_scrolls_and_breaks_long_lines() {
     let mut session = reading(&"many words ".repeat(40));
-    assert_eq!(lines(&mut session)[2], "many words many words many words many");
     let first = lines(&mut session);
-    session.press("down");
-    assert_eq!(lines(&mut session)[..7], first[1..]);
+    assert_eq!(first[2].trim_end(), "many words many words many words many");
+    session.press("next");
+    assert_eq!((lines(&mut session), cursors(&mut session)), (first.clone(), vec![(6, 0)]));
+    session.press("C-n C-n");
+    assert_eq!((&lines(&mut session)[..7], cursors(&mut session)), (&first[1..], vec![(7, 0)]));
     session.press("M->");
     let last = lines(&mut session);
     session.press("next C-n");
     assert_eq!(lines(&mut session), last);
     session.editor.scroll_pane(-99);
-    assert_eq!(lines(&mut session), first);
+    assert_eq!((lines(&mut session), cursors(&mut session)), (first, vec![]));
+    session.editor.scroll_pane(99);
+    assert_eq!(lines(&mut session), last);
+}
+
+#[test]
+fn a_cursor_moves_in_the_documentation_as_in_a_file() {
+    let mut session = reading("Gives one.\n\n    let a = one();");
+    assert_eq!(cursors(&mut session), [(0, 0)]);
+    let pane = session.editor.screen(20, 40).documentation.unwrap();
+    assert_eq!(pane.mode.to_string(), "U:%%-  *help*  All  (1,1)  (Help)");
+    for (keys, cursor) in [
+        ("C-n C-n M-f", (2, 5)),
+        ("C-e", (2, 10)),
+        ("C-n C-n", (4, 10)),
+        ("C-a", (4, 4)),
+        ("C-a", (4, 0)),
+        ("M-> C-b", (4, 17)),
+        ("M-<", (0, 0)),
+    ] {
+        session.press(keys);
+        assert_eq!(cursors(&mut session), [cursor], "{keys}");
+    }
+    session.press("C-S-down C-S-down");
+    assert_eq!(cursors(&mut session), [(0, 0), (1, 0), (2, 0)]);
+    session.press("ESC");
+    assert_eq!(cursors(&mut session).len(), 1);
+    assert_eq!(session.editor.document().selections().len(), 1);
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+}
+
+#[test]
+fn a_selection_in_the_documentation_can_be_copied() {
+    let mut session = reading("Gives one.\n\n\tlet a = one();");
+    session.press("C-SPC C-e M-w");
+    session.press("C-n C-a M-w S-down S-right M-w C-x h M-w");
+    let all = "fn one() -> u8\n\nGives one.\n\n\tlet a = one();";
+    let expected = ["fn one() -> u8", "\n", "\nG", all];
+    assert_eq!(session.effects, expected.map(|text| Effect::Copy(text.into())));
+    let rows = session.editor.screen(20, 40).documentation.unwrap().rows;
+    let selected: Vec<_> = rows.into_iter().flat_map(|row| row.selected).collect();
+    assert_eq!(selected, [0..15, 0..1, 0..11, 0..1, 0..18]);
+    session.press("C-g");
+    let rows = session.editor.screen(20, 40).documentation.unwrap().rows;
+    assert!(rows.iter().all(|row| row.selected.is_empty()));
+}
+
+#[test]
+fn a_mark_in_the_file_is_not_one_in_the_documentation() {
+    let mut session = reading("Gives one.");
+    session.press("C-x o C-SPC C-f C-x o C-f C-SPC C-x o C-f");
+    let effects = session.editor.release();
+    assert_eq!(effects, [Effect::OfferSelection("on".into())]);
+    session.press("C-x o C-f M-w");
+    assert_eq!(session.effects, [Effect::Copy("n".into())]);
+}
+
+#[test]
+fn a_copy_has_no_line_break_that_the_pane_added() {
+    let line = "many words ".repeat(20);
+    let mut session = reading(&line);
+    session.press("C-n C-n C-n C-n C-a M-w");
+    session.press("C-SPC M-> M-w");
+    let text = |session: &Session| match session.effects.last() {
+        Some(Effect::Copy(text)) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(session.effects[0], Effect::Copy(line.trim_end().into()));
+    assert!(!text(&session).contains('\n') && line.contains(&text(&session)));
+    assert!(text(&session).len() > 80);
+    // Another width breaks the line elsewhere, and the selection stays on its text.
+    session.editor.set_size(20, 33);
+    assert_eq!(lines(&mut session).last().unwrap().trim_end(), "many words many words");
+    session.press("M-w");
+    assert_eq!(session.effects[1], session.effects[2]);
+}
+
+#[test]
+fn a_long_word_and_a_wide_letter_break_inside_the_pane() {
+    let mut session = reading(&format!("a {}\n\n{}", "b".repeat(50), "\u{65e5}".repeat(21)));
+    let rows = lines(&mut session);
+    assert_eq!(rows[2..5], ["a ", &"b".repeat(39), &"b".repeat(11)]);
+    assert_eq!(rows[6..], ["\u{65e5}".repeat(19), "\u{65e5}".repeat(2)]);
+    session.press("C-n C-n C-n C-e");
+    assert_eq!(cursors(&mut session), [(3, 39)]);
+}
+
+#[test]
+fn the_mouse_selects_in_the_documentation() {
+    let mut session = reading("Gives one.");
+    session.press("C-x o");
+    session.take_click(2, 6);
+    assert_eq!(cursors(&mut session), [(2, 6)]);
+    assert!(session.editor.screen(20, 40).documentation.unwrap().mode.is_active);
+    assert_eq!(session.editor.release(), []);
+    session.editor.select_in_pane(2, 9);
+    assert_eq!(session.editor.release(), [Effect::OfferSelection("one".into())]);
+    session.editor.select_in_pane(0, 3);
+    assert_eq!(session.editor.release(), [Effect::OfferSelection("one() -> u8\n\nGives ".into())]);
+    // The mode line of the pane only takes the focus.
+    session.press("C-x o");
+    let effects = session.editor.click_pane(None);
+    session.take(effects);
+    session.press("M-w");
+    assert_eq!(session.effects, [Effect::Copy("one() -> u8\n\nGives ".into())]);
+    assert_eq!(session.text(), "one();");
+}
+
+#[test]
+fn a_prompt_keeps_the_mouse_out_of_the_documentation() {
+    let mut session = reading("Gives one.");
+    session.press("M-x");
+    session.take_click(2, 6);
+    session.editor.select_in_pane(2, 9);
+    assert_eq!(session.editor.release(), []);
+    session.press("ESC");
+    assert_eq!(cursors(&mut session), [(0, 0)]);
 }
 
 #[test]

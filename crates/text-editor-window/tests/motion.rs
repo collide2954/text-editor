@@ -147,7 +147,7 @@ fn the_documentation_slides_unless_the_terminal_is_there() {
     let closed = press(&mut session, "q");
     assert!(closed.moves.pane > open);
     let Some(Pane::Documentation(pane)) = closed.leaving else { panic!("{closed:?}") };
-    assert_eq!(pane.lines[0], "fn one() -> u8");
+    assert_eq!(pane.lines()[0], "fn one() -> u8");
 
     press(&mut session, "C-x t");
     session.press("C-x o C-h .");

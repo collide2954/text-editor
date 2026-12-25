@@ -124,6 +124,31 @@ impl Command {
         )
     }
 
+    /// Whether the command moves the cursors, selects or copies. Such a command also works in a
+    /// read-only document.
+    pub const fn only_reads(self) -> bool {
+        matches!(
+            self,
+            Self::Left
+                | Self::Right
+                | Self::Up
+                | Self::Down
+                | Self::WordLeft
+                | Self::WordRight
+                | Self::StartOfLine
+                | Self::EndOfLine
+                | Self::PageUp
+                | Self::PageDown
+                | Self::StartOfFile
+                | Self::EndOfFile
+                | Self::SetMark
+                | Self::SelectAll
+                | Self::CursorAbove
+                | Self::CursorBelow
+                | Self::Copy
+        )
+    }
+
     /// Whether the command moves the cursor in a file or edits it.
     pub const fn works_on_text(self) -> bool {
         !matches!(

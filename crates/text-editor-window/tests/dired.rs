@@ -8,7 +8,7 @@ use session::listing::{
     file, folder, here, item, items, line, lines, listed, listing, names, show,
 };
 use text_editor_protocol::{Answer, Call, FileId, ItemKind, Problem, Standing};
-use text_editor_window::Tone;
+use text_editor_window::{Effect, Tone};
 
 fn standing(path: &str, signs: &str) -> Standing {
     let signs: Vec<_> = signs.chars().collect();
@@ -362,7 +362,7 @@ fn read(session: &Session) -> (u64, String) {
 
 fn preview(session: &mut Session) -> Option<(String, String)> {
     let pane = session.editor.screen(20, 60).documentation?;
-    Some((pane.mode.to_string(), pane.lines.join("\n")))
+    Some((pane.mode.to_string(), pane.lines().join("\n")))
 }
 
 #[test]
@@ -373,8 +373,8 @@ fn a_preview_follows_the_cursor() {
     assert_eq!(path, "/home/work/a.rs");
     session.reply(id, Ok(Answer::Text("fn a() {\n\tb();\n}\n".into())));
     let (mode, text) = preview(&mut session).unwrap();
-    assert_eq!(mode, "U:%%-  a.rs  All  (Preview)");
-    assert_eq!(text, "fn a() {\n    b();\n}");
+    assert_eq!(mode, "U:%%-  a.rs  All  (1,1)  (Preview)");
+    assert_eq!(text, "fn a() {\n    b();\n}\n");
     assert!(session.editor.screen(20, 60).mode.is_active, "the keys stay in the listing");
 
     session.press("n");
@@ -386,7 +386,7 @@ fn a_preview_follows_the_cursor() {
     session.reply(late, Ok(Answer::Text("late".into())));
     session.reply(id, Err(Problem::NotText));
     let (mode, text) = preview(&mut session).unwrap();
-    assert_eq!(mode, "U:%%-  b10.rs  All  (Preview)");
+    assert_eq!(mode, "U:%%-  b10.rs  All  (1,1)  (Preview)");
     assert_eq!(text, "The file is not UTF-8 text");
 
     session.press("M-< n");
@@ -407,7 +407,7 @@ fn a_preview_can_be_read_and_not_changed() {
     let text = (0..40).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
     session.answer(Ok(Answer::Text(text.clone())));
     assert!(preview(&mut session).unwrap().1.starts_with("0\n"));
-    session.press("C-x o C-n");
+    session.press("C-x o next C-n C-n");
     assert!(preview(&mut session).unwrap().1.starts_with("1\n"));
     // The same text does not go back to its start.
     let effects = session.editor.look();
@@ -423,6 +423,20 @@ fn a_preview_can_be_read_and_not_changed() {
     assert_eq!(preview(&mut session), None);
     session.press("n");
     assert_eq!(here(&session), "b9.rs");
+}
+
+#[test]
+fn a_long_line_of_a_preview_is_not_broken() {
+    let mut session = listing();
+    session.editor.set_size(20, 60);
+    session.press("n C-o");
+    let line = "0123456789".repeat(10);
+    session.answer(Ok(Answer::Text(format!("{line}\n\ta\n"))));
+    assert_eq!(preview(&mut session).unwrap().1, format!("{}\n    a\n", &line[..60]));
+    session.press("C-x o C-e");
+    assert_eq!(preview(&mut session).unwrap().1.lines().next(), Some(&line[41..]));
+    session.press("C-x h M-w");
+    assert_eq!(session.effects, [Effect::Copy(format!("{line}\n\ta\n"))]);
 }
 
 #[test]

@@ -1,21 +1,54 @@
+use text_editor_text::{Document, Lock, Selection, Selections, Text};
+
+use crate::colors::Colors;
+use crate::differences::Differences;
 use crate::mode::{self, ModeLine};
-use crate::screen::length;
+use crate::screen::{Row, View, width};
+
+/// The width of a view of wrapped lines, which never scrolls sideways.
+const UNLIMITED: usize = usize::MAX / 2;
+
+/// The layout of a line that is wider than the pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Wrap {
+    /// The line is cut off, and the view scrolls sideways to the cursor.
+    #[default]
+    Never,
+    /// The line is wrapped between words. A word is split only if it is longer than a row.
+    Words,
+}
 
 /// A read-only document in the pane below the file.
 #[derive(Clone, Debug, Default)]
 pub struct Documentation {
     name: String,
     language: &'static str,
-    text: String,
+    /// The text without the line breaks of the wrapping.
+    text: Text,
+    wrap: Wrap,
+    /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
     width: usize,
-    lines: Vec<String>,
-    top: usize,
+    /// The positions in `document` of the line breaks of the wrapping.
+    breaks: Vec<usize>,
+    /// The text with the line breaks of the wrapping, and the selections in it.
+    pub document: Document,
+    pub view: View,
+    /// Whether the next frame scrolls to the cursor.
+    pub follows: bool,
+    /// Whether the mark is active, so that movements extend the selection.
+    pub marking: bool,
 }
 
-/// The visible part of a read-only document.
+fn locked(text: Text) -> Document {
+    let mut document = Document::new(text);
+    document.set_lock(Lock::All);
+    document
+}
+
+/// The visible part of a read-only document, or of the completions of a prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentationPane {
-    pub lines: Vec<String>,
+    pub rows: Vec<Row>,
     /// The text beside each line in a list of completions, such as key bindings.
     pub details: Vec<String>,
     /// The cell where `details` starts.
@@ -26,22 +59,34 @@ pub struct DocumentationPane {
     pub mode: ModeLine,
 }
 
+impl DocumentationPane {
+    /// Returns the visible text of each row.
+    pub fn lines(&self) -> Vec<String> {
+        self.rows.iter().map(Row::text).collect()
+    }
+}
+
 impl Documentation {
     /// Creates the `*help*` buffer with the documentation of a name.
     pub fn help(title: &str, text: &str) -> Self {
-        let text = format!("{title}\n\n{text}").trim().replace('\t', "    ");
-        Self { name: "*help*".into(), language: "Help", text, ..Self::default() }
+        let text = format!("{title}\n\n{text}");
+        Self::new("*help*", "Help", Wrap::Words, text.trim())
     }
 
     /// Creates the `*Completions*` buffer with the completions of a prompt.
-    pub fn completions(text: String) -> Self {
-        Self { name: "*Completions*".into(), language: "Completions", text, ..Self::default() }
+    pub fn completions(text: &str) -> Self {
+        Self::new("*Completions*", "Completions", Wrap::Words, text)
     }
 
     /// Creates the preview of a file.
     pub fn preview(name: &str, text: &str) -> Self {
-        let text = text.replace('\t', "    ");
-        Self { name: name.into(), language: "Preview", text, ..Self::default() }
+        Self::new(name, "Preview", Wrap::Never, text)
+    }
+
+    fn new(name: &str, language: &'static str, wrap: Wrap, text: &str) -> Self {
+        let text = Text::from(text);
+        let document = locked(text.clone());
+        Self { name: name.into(), language, wrap, text, document, ..Self::default() }
     }
 
     pub fn is_same(&self, other: &Self) -> bool {
@@ -57,53 +102,148 @@ impl Documentation {
         }
     }
 
-    /// Wraps the lines at `width` cells, and limits the scroll position to the last page.
+    /// Sets the size of the pane. Another width wraps the lines again, and the selections stay on
+    /// their text.
     pub fn fit(&mut self, width: usize, height: usize) {
-        let width = width.max(1);
+        self.follows |= (self.width, self.view.rows) != (width, height);
         if self.width != width {
             self.width = width;
-            self.lines = self.text.lines().flat_map(|line| wrapped(line, width)).collect();
+            self.lay_out();
         }
-        self.scroll(0, height);
-    }
-
-    pub fn scroll(&mut self, lines: isize, height: usize) {
-        let last = self.lines.len().saturating_sub(height);
-        self.top = self.top.saturating_add_signed(lines).min(last);
-    }
-
-    pub fn pane(&self, height: usize, is_active: bool) -> DocumentationPane {
-        let lines = self.lines.iter().skip(self.top).take(height).cloned().collect();
-        let part = mode::part(self.top, height, self.lines.len());
-        let mode = ModeLine { part, is_active, ..self.mode() };
-        DocumentationPane { lines, height, mode, ..DocumentationPane::default() }
-    }
-}
-
-/// Wraps a line between words. A word is split only if it is longer than a row.
-fn wrapped(line: &str, width: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    let mut used = 0;
-    for word in line.split_inclusive(' ') {
-        let cells = length(word.trim_end());
-        if used > 0 && used + cells > width {
-            rows.push(String::new());
-            used = 0;
+        let cells = if self.wrap == Wrap::Never { width.max(1) } else { UNLIMITED };
+        (self.view.rows, self.view.cells) = (height, cells);
+        if std::mem::take(&mut self.follows) {
+            self.view.follow(&self.document);
         }
-        for character in word.chars() {
-            let cells = length(character.encode_utf8(&mut [0; 4]));
-            if used + cells > width && character != ' ' {
-                rows.push(String::new());
-                used = 0;
+        self.scroll(0);
+    }
+
+    /// Scrolls the view, up to the last page.
+    pub fn scroll(&mut self, lines: isize) {
+        let last = self.document.text().line_count().saturating_sub(self.view.rows);
+        self.view.top = self.view.top.saturating_add_signed(lines).min(last);
+    }
+
+    /// Returns the position in `document` at a row and a cell of the pane.
+    pub fn position(&self, row: usize, cell: usize) -> usize {
+        self.view.position(self.document.text(), row, cell)
+    }
+
+    /// Returns the selected text, or the lines of the cursors if nothing is selected. It does not
+    /// have the line breaks of the wrapping.
+    pub fn copy(&self) -> String {
+        let mut document = Document::new(self.text.clone());
+        document.select(&self.source_selections());
+        document.copy()
+    }
+
+    pub fn pane(&self, is_active: bool) -> DocumentationPane {
+        let (height, text) = (self.view.rows, self.document.text());
+        let place = self.text.place(self.source(self.document.selections().primary().head));
+        let mode = ModeLine {
+            part: mode::part(self.view.top, height, text.line_count()),
+            place: Some((place.line + 1, place.column + 1)),
+            is_active,
+            ..self.mode()
+        };
+        let rows = self.rows();
+        DocumentationPane { rows, height, mode, ..DocumentationPane::default() }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let (view, document) = (&self.view, &self.document);
+        let differences = Differences::default();
+        let mut rows = view.rows(view.lines(), document, &Colors::default(), &[], &differences);
+        if self.wrap != Wrap::Never {
+            // Spaces after the last word of a row can go beyond the edge of the pane.
+            for row in &mut rows {
+                for cursor in &mut row.cursors {
+                    *cursor = (*cursor).min(self.width.saturating_sub(1));
+                }
+                for cells in &mut row.selected {
+                    cells.end = cells.end.min(self.width);
+                }
             }
-            if let Some(row) = rows.last_mut() {
-                row.push(character);
+        }
+        rows
+    }
+
+    /// Updates `document` and `breaks` after a change of the width.
+    fn lay_out(&mut self) {
+        let selections = self.source_selections();
+        self.breaks.clear();
+        let mut laid = String::new();
+        let mut at = 0;
+        for (index, line) in self.text.to_string().split('\n').enumerate() {
+            if index > 0 {
+                laid.push('\n');
+                at += 1;
+            }
+            let mut starts = self.row_starts(line).into_iter().peekable();
+            for (column, character) in line.chars().enumerate() {
+                if starts.next_if_eq(&column).is_some() {
+                    self.breaks.push(at);
+                    laid.push('\n');
+                    at += 1;
+                }
+                laid.push(character);
+                at += 1;
+            }
+        }
+        self.document = locked(Text::from(laid.as_str()));
+        let laid = |position| self.laid(position);
+        self.document.select(&selections.map(|Selection { anchor, head }| Selection {
+            anchor: laid(anchor),
+            head: laid(head),
+        }));
+    }
+
+    /// Returns the columns of a line where its rows start, except the first one.
+    fn row_starts(&self, line: &str) -> Vec<usize> {
+        let mut starts = Vec::new();
+        if self.wrap == Wrap::Never {
+            return starts;
+        }
+        // The last cell of a row is free, for the cursor at the end of the row.
+        let room = self.width.saturating_sub(1).max(1);
+        // The width of the row in cells, and the start and the width of its last word.
+        let (mut used, mut word, mut word_cells) = (0, 0, 0);
+        for (column, character) in line.chars().enumerate() {
+            let cells = width(character, used);
+            if character == ' ' || character == '\t' {
+                used += cells;
+                (word, word_cells) = (column + 1, 0);
+                continue;
+            }
+            if used + cells > room && used > word_cells {
+                starts.push(word);
+                used = word_cells;
+            }
+            if used + cells > room && used > 0 {
+                starts.push(column);
+                (used, word, word_cells) = (0, column, 0);
             }
             used += cells;
+            word_cells += cells;
         }
+        starts
     }
-    for row in &mut rows {
-        row.truncate(row.trim_end().len());
+
+    /// Converts a position in `document` to one in `text`.
+    fn source(&self, position: usize) -> usize {
+        position - self.breaks.partition_point(|line_break| *line_break < position)
     }
-    rows
+
+    /// Converts a position in `text` to one in `document`.
+    fn laid(&self, position: usize) -> usize {
+        let breaks = self.breaks.iter().enumerate();
+        position + breaks.take_while(|(index, laid)| **laid - index <= position).count()
+    }
+
+    fn source_selections(&self) -> Selections {
+        self.document.selections().map(|Selection { anchor, head }| Selection {
+            anchor: self.source(anchor),
+            head: self.source(head),
+        })
+    }
 }
