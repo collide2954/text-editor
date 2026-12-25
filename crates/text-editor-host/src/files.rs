@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,8 @@ pub struct Files {
 
 impl Files {
     pub fn open(&mut self, path: &str) -> Result {
-        let (path, stamp, bytes) = match dunce::canonicalize(path) {
+        let path = from_home(path);
+        let (path, stamp, bytes) = match dunce::canonicalize(&path) {
             Ok(path) => {
                 let stamp = stamp(&path).map_err(system)?;
                 let bytes = fs::read(&path).map_err(system)?;
@@ -99,6 +101,12 @@ impl Files {
     fn file(&mut self, file: FileId) -> std::result::Result<&mut File, Problem> {
         self.open.get_mut(&file).ok_or(Problem::UnknownFile)
     }
+}
+
+/// Puts the home folder in the place of a `~` that starts a path, as a shell does.
+fn from_home(path: &str) -> PathBuf {
+    let rest = Path::new(path).strip_prefix("~").ok();
+    rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
 }
 
 /// Whether a file is there and this program may not write into it. Other programs do not see the

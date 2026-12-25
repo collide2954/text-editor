@@ -1,7 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use text_editor_host::serve;
@@ -82,6 +83,19 @@ fn a_new_file_starts_empty_and_appears_at_the_save() {
     assert!(!path.exists());
     ask(vec![HELLO, open(&path), edit(0..0, "hi\n"), SAVE]);
     assert_eq!(fs::read_to_string(&path).unwrap(), "hi\n");
+}
+
+#[test]
+fn a_path_can_start_at_the_home_folder() {
+    let home = env::home_dir().unwrap();
+    let opened = |path: &str| {
+        let results = ask(vec![HELLO, Call::Open { path: path.into() }]);
+        let Ok(Answer::Opened { path, .. }) = &results[1] else { panic!("{results:?}") };
+        PathBuf::from(path)
+    };
+    assert_eq!(opened("~/not there/a.rs"), home.join("not there").join("a.rs"));
+    let here = env::current_dir().unwrap();
+    assert_eq!(opened("~other/a.rs"), here.join("~other").join("a.rs"));
 }
 
 #[test]
