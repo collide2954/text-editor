@@ -122,6 +122,9 @@ pub struct Screen {
     /// input is truncated.
     pub bottom_label: usize,
     pub bottom_cursor: Option<usize>,
+    /// The bytes of `bottom` that are drawn in bold, such as the current parameter of a call. They
+    /// stay visible when a long line is truncated.
+    pub bottom_strong: Range<usize>,
     /// The text at the right end of the minibuffer, such as the number of matches of a search.
     pub note: String,
     pub terminal: Option<TerminalPane>,

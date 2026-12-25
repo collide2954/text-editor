@@ -6,6 +6,7 @@ mod completion;
 mod description;
 mod imports;
 mod place;
+mod signature;
 mod snippet;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -80,6 +81,7 @@ pub enum Question {
     Rename(usize, String),
     /// The code actions for a range.
     Actions(Range<usize>),
+    Signature(usize),
     /// The edits of a code action from the last list.
     Act {
         list: u64,
@@ -418,6 +420,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "codeAction": actions::support(),
+                    "signatureHelp": signature::support(),
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -556,6 +559,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
+            Question::Signature(position) => ("signatureHelp", at(position)),
             // While the project loads, a rename can miss files. The user cannot see that, and an
             // incomplete rename breaks the program.
             Question::Rename(..) if self.state == ServerState::Loading => return Ok(()),
@@ -771,6 +775,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Ok(Answer::Description { title, text })
             }
             Question::Rename(..) => self.changes(result).map(Answer::Changes),
+            Question::Signature(_) => Ok(Answer::Signature(signature::read(result))),
             Question::Actions(_) => {
                 let actions = actions::read(result, self.has.resolves_actions);
                 let (actions, items) = actions.into_iter().unzip();
@@ -999,6 +1004,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
         Ok(Answer::Spots(spots)) => spots.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
         Ok(Answer::Actions { actions, .. }) => actions.is_empty(),
+        Ok(Answer::Signature(signature)) => signature.is_none(),
         Err(problem) => *problem == Problem::Outdated,
         Ok(_) => false,
     }
@@ -1041,7 +1047,7 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
-    use text_editor_protocol::{Action, ActionKind, FromHost, Reply};
+    use text_editor_protocol::{Action, ActionKind, FromHost, Reply, Signature};
 
     use super::*;
 
@@ -1511,6 +1517,39 @@ mod tests {
         assert_eq!(results, expected.map(Err));
         let (_, results) = consult("a", |ask| vec![ask(describe())]);
         assert_eq!(results, [Err(Problem::NoServer)]);
+    }
+
+    #[test]
+    fn a_signature_marks_its_current_parameter() {
+        let sign = |result: Value| {
+            let ask = |ask: &dyn Fn(Question) -> Job| {
+                vec![ask(Question::Signature(1)), answer(1, result)]
+            };
+            let (messages, mut results) = consult("f(", ask);
+            assert_eq!(messages[0]["method"], "textDocument/signatureHelp");
+            let Ok(Answer::Signature(signature)) = results.remove(0) else { panic!("{results:?}") };
+            signature
+        };
+        let parameters = |names: &[&str]| -> Value {
+            names.iter().map(|name| json!({ "label": name })).collect()
+        };
+        // The name of the parameter is also in the name of the function.
+        let label = "fn é_a(a, a: (u8,\n u8)) -> a";
+        let signature =
+            json!({ "label": label, "parameters": parameters(&["a", "a: (u8,\n u8)"]) });
+        let one = json!({ "signatures": [{ "label": "g()" }, signature], "activeSignature": 1 });
+        let marked = |label: &str, parameter| Some(Signature { label: label.into(), parameter });
+        let label = "fn é_a(a, a: (u8,  u8)) -> a";
+        assert_eq!(sign(one.clone()), marked(label, 7..8));
+        let mut two = one.clone();
+        two["activeParameter"] = json!(1);
+        assert_eq!(sign(two), marked(label, 10..22));
+        let mut three = one;
+        three["signatures"][1]["activeParameter"] = json!(2);
+        assert_eq!(sign(three), marked(label, 0..0));
+        assert_eq!(sign(json!({ "signatures": [{ "label": "g()" }] })), marked("g()", 0..0));
+        assert_eq!(sign(json!({ "signatures": [] })), None);
+        assert_eq!(sign(Value::Null), None);
     }
 
     /// The greeting of a server that adds the edits of a code action later.

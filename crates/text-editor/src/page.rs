@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use iced::advanced::input_method::{self, InputMethod, Preedit, Purpose};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{Quad, Style};
@@ -437,16 +439,42 @@ impl<'a> Page<'a> {
         cut(&self.screen.note, room / 2)
     }
 
+    /// Returns the cells of the minibuffer that remain before its note.
+    fn bottom_room(&self, room: usize) -> usize {
+        const GAP: usize = 3;
+        let has_note = !self.screen.note.is_empty();
+        room.saturating_sub(if has_note { cells(&self.note(room)) + GAP } else { 0 })
+    }
+
+    /// Returns the content of the minibuffer in three parts, each with its first cell. The second
+    /// part is the emphasized one, which stays visible when the line is truncated. The result is
+    /// empty if no part is emphasized.
+    fn emphasized(&self, room: usize) -> Vec<(usize, String)> {
+        let Screen { bottom, bottom_strong: Range { start, end }, .. } = self.screen;
+        let (Some(before), Some(strong)) = (bottom.get(..*start), bottom.get(*start..*end)) else {
+            return Vec::new();
+        };
+        if strong.is_empty() {
+            return Vec::new();
+        }
+        let room = self.bottom_room(room);
+        let end = cells(before) + cells(strong);
+        let (line, end) =
+            if cells(bottom) <= room { (bottom.clone(), end) } else { around(bottom, end, room) };
+        let (before, rest) = split_at_cell(&line, end.saturating_sub(cells(strong)));
+        let (strong, after) = split_at_cell(rest, end - cells(before));
+        let parts = [(0, before), (cells(before), strong), (end, after)];
+        parts.map(|(cell, part)| (cell, part.to_owned())).to_vec()
+    }
+
     /// Returns the content of the minibuffer before its note, truncated to `room` cells in total, and
     /// the cell of its cursor. The label of a prompt stays visible, unless almost no room remains for
     /// the input. A long question loses its middle, because it starts with the name of a file and ends
     /// with the answers.
     fn bottom(&self, room: usize) -> (String, usize) {
         const LEAST: usize = 8;
-        const GAP: usize = 3;
-        let Screen { bottom, bottom_label, bottom_cursor, note, .. } = self.screen;
-        let taken = if note.is_empty() { 0 } else { cells(&self.note(room)) + GAP };
-        let room = room.saturating_sub(taken);
+        let Screen { bottom, bottom_label, bottom_cursor, .. } = self.screen;
+        let room = self.bottom_room(room);
         let Some(cursor) = *bottom_cursor else {
             let line = cut(bottom, room);
             let end = cells(&line);
@@ -1238,7 +1266,13 @@ impl Page<'_> {
         brush.fill(-x, 0.0, brush.window.width, height, grays.window);
         let room = text_cells(width, advance);
         let (line, cursor) = self.bottom(room);
-        brush.write(&line, EDGE, y, grays.text);
+        let parts = self.emphasized(room);
+        if parts.is_empty() {
+            brush.write(&line, EDGE, y, grays.text);
+        }
+        for ((cell, part), font) in parts.iter().zip([FONT, BOLD, FONT]) {
+            brush.write_in(font, part, EDGE + float(*cell) * advance, y, grays.text);
+        }
         let cell = cells(&line);
         if screen.bottom_cursor.is_some() {
             brush.fill(bar_at(EDGE, cursor, advance), y, 2.0, line_height, grays.text);
@@ -1267,6 +1301,16 @@ fn around(line: &str, cursor: usize, room: usize) -> (String, usize) {
     let shown = cut_start(&start, room);
     let cell = cursor.saturating_sub(cells(&start).saturating_sub(cells(&shown)));
     (shown, cell)
+}
+
+/// Splits a string before the character that contains or follows a cell.
+fn split_at_cell(line: &str, cell: usize) -> (&str, &str) {
+    let mut end = 0;
+    let start = line.grapheme_indices(true).find(|(_, letter)| {
+        end += cells(letter);
+        end > cell
+    });
+    line.split_at(start.map_or(line.len(), |(byte, _)| byte))
 }
 
 /// Truncates the middle of a string that is wider than `room`, with a third of the room for its
@@ -1462,6 +1506,38 @@ pub mod tests {
         let mut screen = Screen { documentation: Some(pane), ..screen() };
         screen.hint = Some(Hint { rest: "ve-all".into(), place: 2, has_pane: true, ..hint() });
         screen
+    }
+
+    /// The signature of a call that is too long for the minibuffer.
+    fn with_signature() -> Screen {
+        let (before, strong) = ("pub fn insert(&mut self, index: usize, ", "element: T");
+        let bottom = format!("{before}{strong}, others: impl Iterator<Item = T>)");
+        let bottom_strong = before.len()..before.len() + strong.len();
+        Screen {
+            bottom,
+            bottom_strong,
+            bottom_label: 0,
+            bottom_cursor: None,
+            hint: None,
+            ..screen()
+        }
+    }
+
+    #[test]
+    fn the_current_parameter_stays_in_sight() {
+        let screen = with_signature();
+        for room in 0..100 {
+            let parts = Page::new(&screen, DARK, 2.0).emphasized(room);
+            let line: String = parts.iter().map(|(_, part)| part.as_str()).collect();
+            assert!(cells(&line) <= room.max(2), "{room}: {line}");
+            assert_eq!(parts[1].0, cells(&parts[0].1));
+            assert_eq!(parts[2].0, cells(&parts[0].1) + cells(&parts[1].1));
+            if room >= 24 {
+                assert_eq!(parts[1].1, "element: T", "{room}: {line}");
+            }
+        }
+        let screen = Screen { bottom_strong: 0..0, ..screen };
+        assert_eq!(Page::new(&screen, DARK, 2.0).emphasized(50), []);
     }
 
     /// A line at the bottom that is too long.
@@ -1831,7 +1907,7 @@ pub mod tests {
     fn after_an_opening() -> [Screen; 2] {
         let [old, _] = after_a_scroll();
         let moves = Moves { pane: Some(1), text: Some(1), ..Moves::default() };
-        let rows = |lines: std::ops::Range<usize>| old.rows[lines].to_vec();
+        let rows = |lines: Range<usize>| old.rows[lines].to_vec();
         let (above, below) = (rows(0..4), Vec::new());
         let new = Screen { rows: rows(4..7), above, below, moves, ..with_terminal() };
         [old, new]
@@ -1891,6 +1967,7 @@ pub mod tests {
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
+            ("signature", with_signature(), 480.0, 200.0),
             ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),

@@ -10,15 +10,17 @@ use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
     Action, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language, Problem, Request,
-    Spot,
+    Signature, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 39] = [
+const KEYS: [&str; 41] = [
     "a",
     "b",
     "a",
     ".",
+    "(",
+    ",",
     ":",
     "{",
     "}",
@@ -166,6 +168,10 @@ impl Host {
             Call::Actions { .. } => {
                 let action = |title: &str| Action { title: title.into(), kind: ActionKind::Fix };
                 Answer::Actions { list: 1, actions: vec![action("a"), action("b")] }
+            }
+            Call::Signature { .. } => {
+                let parameter = two(&Text::from(DISK));
+                Answer::Signature(Some(Signature { label: DISK.into(), parameter }))
             }
             Call::Rename { .. } | Call::Act { .. } => {
                 let change =

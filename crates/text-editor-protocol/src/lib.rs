@@ -192,6 +192,11 @@ pub enum Call {
         file: FileId,
         range: Range<usize>,
     },
+    /// Requests the signature of the call around a position.
+    Signature {
+        file: FileId,
+        position: usize,
+    },
     /// Requests the edits of a code action from the last list. The list is outdated after an edit of
     /// any file.
     Act {
@@ -436,6 +441,15 @@ pub struct Entry {
     pub stops: Vec<Range<usize>>,
 }
 
+/// The signature of a called function.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signature {
+    pub label: String,
+    /// The characters of the current parameter in the label. The range is empty if the function
+    /// does not have this parameter.
+    pub parameter: Range<usize>,
+}
+
 /// A code action, which changes one or more files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
@@ -639,6 +653,8 @@ pub enum Answer {
     /// The edits that correct the imports of a file.
     Imports(Change),
     Changes(Vec<FileChange>),
+    /// `None` if the position is not in a call.
+    Signature(Option<Signature>),
     Actions {
         list: u64,
         actions: Vec<Action>,

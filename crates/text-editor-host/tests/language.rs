@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use text_editor_protocol::{
     Answer, Call, Entry, Event, FileChange, FileId, Problem, Reply, Request, ServerId, ServerState,
-    Service, Spot,
+    Service, Signature, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
@@ -343,6 +343,23 @@ fn an_action_imports_a_name_and_another_adds_the_arms_of_a_match() {
     arms.change.apply(&mut new).unwrap();
     let new = new.to_string();
     assert!(new.contains("A::One => ") && new.contains("A::Two(_) => "), "{new}");
+}
+
+#[test]
+fn a_call_shows_its_signature_with_the_current_parameter() {
+    let text = "// é 🦀\nfn b(a: u8, b: &str) {}\n\nfn main() {\n    b(1, \"é\");\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let sign = |part| Call::Signature { file: MAIN, position: after(text, part) };
+    let label = "fn b(a: u8, b: &str)";
+    let marked = |parameter: &str| {
+        let start = after(label, parameter) - parameter.chars().count();
+        let parameter = start..start + parameter.chars().count();
+        Answer::Signature(Some(Signature { label: label.into(), parameter }))
+    };
+    session.ask_until(&sign("\n    b("), |answer| *answer == marked("a: u8"));
+    assert_eq!(session.ask(sign("1, \"é")), Ok(marked("b: &str")));
+    session.ask_until(&sign("main()"), |answer| *answer == Answer::Signature(None));
 }
 
 #[test]

@@ -197,6 +197,10 @@ edge. The bars on the right show the differences from the staged version, also f
 for added lines, blue for changed lines, and a red mark for deleted lines. An untracked file does not have
 bars.
 
+In the arguments of a call, the minibuffer shows the signature of the function, with the current parameter in
+bold. While you type an argument, the signature comes before an error on the line. When the cursor is on a
+name, the minibuffer shows the type of the name instead.
+
 The minibuffer at the bottom of the window reads the command and shows the best match behind it:
 
 ```text

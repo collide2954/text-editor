@@ -18,6 +18,7 @@ mod rename;
 mod save;
 mod save_as;
 mod search;
+mod signature;
 mod testing;
 mod themes;
 mod trust;
@@ -27,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{
     Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId, ServerState,
-    Service, Step, TerminalId,
+    Service, Signature, Step, TerminalId,
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
@@ -53,6 +54,7 @@ use questions::Blocked;
 use reading::{Cover, Covers, Focused};
 use rename::{Rewrite, Rewriting};
 use save::Together;
+use signature::Argument;
 use work::{Past, Task};
 
 /// A side effect that the window performs for the editor.
@@ -120,6 +122,8 @@ enum Waiting {
     },
     /// The type of a name, for the minibuffer.
     Title(Here),
+    /// The signature of the call around an argument.
+    Signature(Argument),
     Documentation(Here),
     /// The code actions for the text at a position.
     Actions(Here),
@@ -270,6 +274,12 @@ pub struct Editor {
     asked: Option<Asked>,
     places: Option<Places>,
     title: Option<(Here, String)>,
+    /// The signature of a call, or `None` if the server does not have one for this argument.
+    signature: Option<(Argument, Option<Signature>)>,
+    /// The argument of the pending request for a signature.
+    asked_signature: Option<Argument>,
+    /// The position of the cursor after the last key, if that key changed the text.
+    edited: Option<Here>,
     terminal: Option<Terminal>,
     covers: Covers,
     cover: Option<Cover>,
@@ -335,6 +345,9 @@ impl Default for Editor {
             asked: None,
             places: None,
             title: None,
+            signature: None,
+            asked_signature: None,
+            edited: None,
             terminal: None,
             covers: Covers::default(),
             cover: None,
@@ -485,14 +498,12 @@ impl Editor {
         let file = self.file();
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
-        let bottom = match &self.prompt {
-            Some(prompt) => format!("{}{}", prompt.label, spaced(&prompt.input)),
-            None if !self.pending.is_empty() => format!("{}-", self.pending()),
-            None if self.message.is_empty() => {
-                let title = || self.title_here().unwrap_or_default().to_owned();
-                question.or_else(|| self.fault_here()).unwrap_or_else(title)
-            }
-            None => self.message.clone(),
+        let (bottom, bottom_strong) = match (&self.prompt, question) {
+            (Some(prompt), _) => (format!("{}{}", prompt.label, spaced(&prompt.input)), 0..0),
+            _ if !self.pending.is_empty() => (format!("{}-", self.pending()), 0..0),
+            _ if !self.message.is_empty() => (self.message.clone(), 0..0),
+            (None, Some(question)) => (question, 0..0),
+            (None, None) => self.idle_line(),
         };
         Screen {
             above: rows(lines.start.saturating_sub(around)..lines.start),
@@ -506,6 +517,7 @@ impl Editor {
                 .map(|prompt| length(&prompt.label) + length(&spaced(prompt.before()))),
             bottom,
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
+            bottom_strong,
             note,
             hint,
             leaving: self.leaving.clone(),
@@ -637,6 +649,7 @@ impl Editor {
         self.message.clear();
         self.last_saves.clear();
         self.pressed = None;
+        self.edited = None;
         self.file_mut().follows = true;
         *self.focused().follows = true;
         if self.prompt.is_some() {
@@ -690,6 +703,7 @@ impl Editor {
                 let change = self.file_mut().type_character(character);
                 let mut effects = self.changed([change]);
                 effects.extend(self.complete_typed(character));
+                effects.extend(self.sign_typed(character));
                 effects
             }
             _ if chord.last() == Some(&CANCEL) => Vec::new(),
@@ -775,6 +789,9 @@ impl Editor {
                 return self.receive_spots(here, &revisions, result);
             }
             (Some(Waiting::Title(here)), result) => self.receive_title(here, result),
+            (Some(Waiting::Signature(argument)), result) => {
+                return self.receive_signature(argument, result);
+            }
             (Some(Waiting::Documentation(here)), result) => {
                 self.receive_documentation(here, result);
             }
@@ -1294,11 +1311,14 @@ impl Editor {
                 effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));
             }
         }
+        if index == self.current && !effects.is_empty() {
+            self.edited = self.here();
+        }
         effects
     }
 
-    /// Updates the positions of the completion list, of its pending request and of the tab stops
-    /// after a change.
+    /// Updates the positions of the completion list, of its pending request, of the tab stops and
+    /// of the call with a signature after a change.
     fn follow(&mut self, change: &Change) {
         if let Some(list) = &mut self.list {
             list.follow(change);
@@ -1308,6 +1328,9 @@ impl Editor {
         }
         if let Some(places) = &mut self.places {
             places.follow(change);
+        }
+        if let Some((argument, _)) = &mut self.signature {
+            argument.place.start = change.map(argument.place.start, Side::After);
         }
     }
 

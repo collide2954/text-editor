@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
-use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
+use text_editor_text::{Arguments, Change, Document, Edit, Selection, Side, Text, arguments};
 
 use crate::colors::Colors;
 use crate::diff::smallest;
@@ -289,6 +289,11 @@ impl File {
         let letters = line.chars().rev().take_while(|character| is_part(*character));
         let count = letters.clone().count();
         if letters.last().is_some_and(char::is_numeric) { position } else { position - count }
+    }
+
+    /// Returns the innermost call whose arguments contain a position.
+    pub fn arguments_at(&self, position: usize) -> Option<Arguments> {
+        arguments(self.document.text(), |place| self.colors.syntax(place), position)
     }
 
     /// Whether a position is inside a comment or a string literal, according to the syntax
