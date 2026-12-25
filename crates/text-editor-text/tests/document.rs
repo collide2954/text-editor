@@ -303,6 +303,28 @@ fn a_refused_cut_or_kill_returns_no_text() {
 }
 
 #[test]
+fn a_locked_start_refuses_each_edit_before_its_end() {
+    let refused: [fn(&mut Document) -> Change; 3] =
+        [Document::delete_backward, Document::delete_word_backward, |document| {
+            document.change(&Change::new(vec![Edit::new(3..5, "")]).unwrap(), None)
+        }];
+    for edit in refused {
+        let mut document = document("one\ntwo", &[(4, 4)]);
+        document.set_lock(Lock::Before(4));
+        assert!(edit(&mut document).is_empty());
+        assert_eq!(document.text().to_string(), "one\ntwo");
+    }
+    let mut document = document("one\ntwo", &[(4, 4)]);
+    document.set_lock(Lock::Before(4));
+    document.insert("a\nb ");
+    document.delete_backward();
+    assert_eq!(document.text().to_string(), "one\na\nbtwo");
+    document.undo();
+    assert_eq!(document.text().to_string(), "one\ntwo");
+    assert_eq!(document.cut().0, "two");
+}
+
+#[test]
 fn locked_lines_can_change_and_undo() {
     let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
     document.set_lock(Lock::Lines { from: 0 });

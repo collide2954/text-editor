@@ -26,6 +26,8 @@ pub enum Lock {
     Lines {
         from: usize,
     },
+    /// Each change that starts before this position.
+    Before(usize),
     All,
 }
 
@@ -242,6 +244,7 @@ impl Document {
                 let first = line(edit.range.start);
                 edit.text.contains('\n') || first != line(edit.range.end) || first < from
             }),
+            Lock::Before(end) => change.edits().iter().any(|edit| edit.range.start < end),
             Lock::All => true,
         }
     }
