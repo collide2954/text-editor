@@ -437,3 +437,19 @@ fn a_test_that_starts_during_a_search_in_the_output_ends_the_search() {
     let place = session.editor.document().selections().primary().head;
     assert_eq!((cursor, place), (None, 4));
 }
+
+#[test]
+fn a_search_or_a_line_number_in_the_output_extends_the_selection_after_the_mark() {
+    for keys in ["C-s w o r d RET", "M-g g 1 : 1 3 RET"] {
+        let mut session = reading("one two word two\n$");
+        session.press(&format!("M-< C-SPC {keys} M-w"));
+        assert_eq!(session.effects, [Effect::Copy("one two word".into())], "{keys}");
+    }
+}
+
+#[test]
+fn a_mark_in_the_file_does_not_extend_a_search_in_the_output() {
+    let mut session = reading("one two word two\n$");
+    session.press("C-x o C-SPC C-f C-x o M-< C-s w o r d RET M-w");
+    assert_eq!(session.effects, [Effect::Copy("one two word two\n".into())]);
+}

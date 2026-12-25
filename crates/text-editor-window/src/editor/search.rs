@@ -385,14 +385,13 @@ impl Editor {
     /// Restores a position, and then moves the cursor to `head`. The view scrolls if the cursor
     /// would not be visible. With an active mark, the selection is extended.
     fn reach(&mut self, from: Option<&Position>, head: Option<usize>) {
-        let extends = self.marking;
-        let Some(Focused { document, view, .. }) = self.searched() else { return };
+        let Some(Focused { document, view, marking, .. }) = self.searched() else { return };
         let old = view.top;
         if let Some(from) = from {
             from.restore(document, view);
         }
         if let Some(head) = head {
-            let anchor = if extends { document.selections().primary().anchor } else { head };
+            let anchor = if *marking { document.selections().primary().anchor } else { head };
             document.select(&Selections::new(vec![Selection { anchor, head }]));
             view.approach(document);
         }
