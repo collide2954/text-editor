@@ -38,6 +38,12 @@ impl Text {
         self.len() == 0
     }
 
+    /// Whether both are copies of the same version. This does not compare the content, so it can
+    /// return `false` for equal content.
+    pub fn is_same_version(&self, other: &Self) -> bool {
+        self.rope.is_instance(&other.rope)
+    }
+
     pub fn line_count(&self) -> usize {
         self.rope.len_lines()
     }

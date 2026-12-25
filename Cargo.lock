@@ -3948,6 +3948,7 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "proptest",
+ "regex",
  "ropey",
  "serde",
  "unicode-segmentation",
