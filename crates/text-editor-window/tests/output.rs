@@ -438,3 +438,14 @@ fn the_mark_of_the_file_does_not_extend_a_search_in_the_output() {
     session.press("C-x o C-SPC C-x o M-< C-s t w o RET M-w");
     assert_eq!(session.effects, [Effect::Copy("one two three".into())]);
 }
+
+#[test]
+fn a_change_of_the_file_does_not_move_the_start_of_a_search_in_the_output() {
+    let mut session = reading("one two three");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    session.press("M-< M-f C-s t h r");
+    session.answer(Ok(Answer::Text("zero\nONE\ntwo\nthree\n".into())));
+    session.press("C-g");
+    assert_eq!(pane(&mut session).mode.place, Some((1, 4)));
+}

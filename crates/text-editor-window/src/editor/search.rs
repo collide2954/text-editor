@@ -318,9 +318,11 @@ impl Editor {
         }
     }
 
-    /// Updates the saved positions of the search after a change of the document.
+    /// Updates the saved positions of a search in the file after a change of the file.
     pub(super) fn follow_in_search(&mut self, change: &Change) {
-        if let Some((search, _)) = self.search() {
+        if !self.in_pane
+            && let Some((search, _)) = self.search()
+        {
             search.follow(change);
         }
     }
