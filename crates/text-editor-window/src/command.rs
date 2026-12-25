@@ -25,94 +25,94 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
-    Dired "dired" "Lists a folder, in which keys open, mark, copy and rename files."
+    Dired "dired" "Lists a folder. Its keys open, mark, copy and rename files."
     DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
-    SwitchFile "switch-file" "Goes to another open file or pane by its name."
+    SwitchFile "switch-file" "Switches to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
-    Save "save" "Writes the file to the disk, in its usual form if its language has one."
-    SaveAll "save-all" "Writes each changed file to the disk."
-    Quit "quit" "Closes the editor. It asks first when a change is not saved."
+    Save "save" "Formats the file, if its language has a formatter, and saves it."
+    SaveAll "save-all" "Saves every changed file."
+    Quit "quit" "Closes the editor. It asks first if a file has unsaved changes."
     RunCommand "run-command" "Runs a command by its name."
-    Cancel "cancel" "Drops the prompt, the chord, the list, the selection and the added cursors."
+    Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
     Left "left" "Moves one character to the left."
     Right "right" "Moves one character to the right."
     Up "up" "Moves one line up."
     Down "down" "Moves one line down."
     WordLeft "word-left" "Moves to the start of the word."
     WordRight "word-right" "Moves to the end of the word."
-    StartOfLine "start-of-line" "Moves to the first letter of the line, and then to its edge."
+    StartOfLine "start-of-line" "Moves to the first non-blank character of the line, and then to the first column."
     EndOfLine "end-of-line" "Moves to the end of the line."
-    PageUp "page-up" "Moves up by one screen."
-    PageDown "page-down" "Moves down by one screen."
+    PageUp "page-up" "Moves up by one page."
+    PageDown "page-down" "Moves down by one page."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
-    Define "go-to-definition" "Goes to the definition of the name at the cursor."
-    GoBack "go-back" "Goes back to the place before the last jump to a definition."
+    Define "go-to-definition" "Jumps to the definition of the name at the cursor."
+    GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
-    Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
+    Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
     NextFault "next-error" "Moves to the next error or warning."
-    Commit "git-commit" "Makes a commit of all that is staged."
-    StageFile "git-stage" "Adds the saved file to the next commit."
-    OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
+    Commit "git-commit" "Commits the staged changes."
+    StageFile "git-stage" "Stages the saved file."
+    OpenTerminal "open-terminal" "Opens a terminal below the file, or moves to it."
     RunTest "run-test" "Runs the test at the cursor in the terminal."
-    RunTests "run-tests" "Runs all tests in the folder of the file in the terminal."
-    OpenLink "open-link" "Goes to the last line of a file that the terminal names, and then to the one above."
-    OtherPane "other-pane" "Goes from the file to the pane below it and back."
-    Accept "answer-yes" "Says yes to the question in the bottom line."
-    Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
+    RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
+    OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
+    OtherPane "other-pane" "Switches between the file and the pane below it."
+    Accept "answer-yes" "Answers yes to the question in the minibuffer."
+    Refuse "answer-no" "Answers no to the question in the minibuffer."
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
-    UpdatePlugins "update-plugins" "Asks GitHub for new versions of the plugins, and you about each one."
-    RestorePlugin "restore-plugin" "Goes back to the version of a plugin before its last update."
-    SetMark "set-mark" "Starts a selection that each movement extends."
-    SelectAll "select-all" "Selects the full text."
+    UpdatePlugins "update-plugins" "Checks GitHub for new plugin versions, and asks before each update."
+    RestorePlugin "restore-plugin" "Restores the previous version of a plugin."
+    SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
+    SelectAll "select-all" "Selects the whole file."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
     CursorBelow "cursor-below" "Adds a cursor on the line below."
-    Cut "cut" "Moves the selection, or else the line, to the clipboard."
-    Copy "copy" "Copies the selection, or else the line, to the clipboard."
-    Paste "paste" "Puts the clipboard into the text."
-    CutToEndOfLine "cut-to-end-of-line" "Moves the rest of the line to the clipboard."
+    Cut "cut" "Cuts the selection, or else the line."
+    Copy "copy" "Copies the selection, or else the line."
+    Paste "paste" "Pastes from the clipboard."
+    CutToEndOfLine "cut-to-end-of-line" "Cuts to the end of the line."
     DeleteLeft "delete-left" "Deletes the selection or the character before the cursor."
     DeleteRight "delete-right" "Deletes the selection or the character after the cursor."
     DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
-    NewLine "new-line" "Starts a new line."
-    Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
-    Comment "comment-lines" "Changes the line or the selected lines to comments, or back."
-    Undo "undo" "Takes the last step back."
-    Redo "redo" "Does the step again that was taken back."
+    NewLine "new-line" "Inserts a line break."
+    Indent "indent" "Accepts the selected completion, moves to the next placeholder, or inserts four spaces."
+    Comment "comment-lines" "Comments out the line or the selected lines, or uncomments them."
+    Undo "undo" "Undoes the last change."
+    Redo "redo" "Redoes the last undone change."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
-    DiredUp "dired-up" "Lists the folder above, with the cursor on this one."
-    DiredUnfold "dired-unfold" "Opens the folder at the cursor in place, or closes it."
-    DiredRefresh "dired-refresh" "Reads the folder again."
+    DiredUp "dired-up" "Lists the parent folder, with the cursor on this one."
+    DiredUnfold "dired-unfold" "Expands the folder at the cursor in place, or collapses it."
+    DiredRefresh "dired-refresh" "Refreshes the listing."
     DiredSort "dired-sort" "Sorts by name, by date or by size, in turn."
-    DiredDetails "dired-details" "Shows the full line of ls -l, or the short one."
-    DiredHideIgnored "dired-hide-ignored" "Hides what Git ignores, or shows it."
-    DiredQuit "dired-quit" "Leaves the listing for the last file."
-    DiredPreview "dired-preview" "Shows the file at the cursor in the other pane, or stops that."
-    DiredMark "dired-mark" "Marks the file at the cursor, or each selected one."
-    DiredUnmark "dired-unmark" "Removes the mark of the file at the cursor, or of each selected one."
-    DiredUnmarkBackward "dired-unmark-backward" "Goes to the file above and removes its mark."
+    DiredDetails "dired-details" "Shows all columns of ls -l, or the short form."
+    DiredHideIgnored "dired-hide-ignored" "Hides or shows the files that Git ignores."
+    DiredQuit "dired-quit" "Returns from the listing to the last file."
+    DiredPreview "dired-preview" "Previews the file at the cursor in the other pane, or closes the preview."
+    DiredMark "dired-mark" "Marks the file at the cursor, or each selected file."
+    DiredUnmark "dired-unmark" "Unmarks the file at the cursor, or each selected file."
+    DiredUnmarkBackward "dired-unmark-backward" "Moves to the file above and unmarks it."
     DiredUnmarkAll "dired-unmark-all" "Removes all marks."
-    DiredToggleMarks "dired-toggle-marks" "Marks what has no mark, and removes the other marks."
+    DiredToggleMarks "dired-toggle-marks" "Inverts the marks."
     DiredMarkFolders "dired-mark-folders" "Marks all folders."
-    DiredFlag "dired-flag-deletion" "Gives the file at the cursor the mark D, for dired-delete-flagged."
-    DiredDeleteFlagged "dired-delete-flagged" "Moves the files with the mark D to the recycle bin."
+    DiredFlag "dired-flag-deletion" "Flags the file at the cursor with D, for dired-delete-flagged."
+    DiredDeleteFlagged "dired-delete-flagged" "Moves the files flagged with D to the recycle bin."
     DiredDelete "dired-delete" "Moves the marked files, or the one at the cursor, to the recycle bin."
     DiredCopy "dired-copy" "Copies the marked files, or the one at the cursor."
-    DiredMove "dired-move" "Moves the marked files, or gives the one at the cursor a new name."
-    DiredMakeFolder "dired-make-folder" "Makes a folder."
-    DiredEditNames "dired-edit-names" "Starts to change the names as text."
-    DiredFinishNames "dired-finish-names" "Shows what the new names change, and the second time does it."
-    DiredStopNames "dired-stop-names" "Stops the change of names and brings the old ones back."
+    DiredMove "dired-move" "Moves the marked files, or renames the one at the cursor."
+    DiredMakeFolder "dired-make-folder" "Creates a folder."
+    DiredEditNames "dired-edit-names" "Makes the file names in the listing editable."
+    DiredFinishNames "dired-finish-names" "Shows the renames, and applies them when repeated."
+    DiredStopNames "dired-stop-names" "Discards the edited names."
 }
 
 impl Command {
-    /// Whether the command goes to a far place in the text.
+    /// Whether the command scrolls by a page or more.
     pub const fn is_scroll(self) -> bool {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
     }
 
-    /// Whether the command works only in a listing of `dired`. Those commands are the last ones.
+    /// Whether the command works only in a `dired` listing. These commands come last in the enum.
     pub const fn needs_listing(self) -> bool {
         self as usize >= Self::DiredOpen as usize
     }
@@ -124,7 +124,7 @@ impl Command {
         )
     }
 
-    /// Whether the command moves in the text of a file or changes it.
+    /// Whether the command moves the cursor in a file or edits it.
     pub const fn works_on_text(self) -> bool {
         !matches!(
             self,
@@ -154,7 +154,7 @@ impl Command {
     }
 }
 
-/// The keys in a listing of `dired`. The other keys do there what they do in a file.
+/// The keys in a `dired` listing. All other keys work as in a file.
 pub const LISTING_KEYS: &[(&str, Command)] = &[
     ("n", Command::Down),
     ("SPC", Command::Down),
@@ -191,7 +191,7 @@ pub const LISTING_KEYS: &[(&str, Command)] = &[
     ("C-x C-q", Command::DiredEditNames),
 ];
 
-/// The keys in a listing while its names change as text.
+/// The keys in a listing while its file names are editable.
 pub const NAME_KEYS: &[(&str, Command)] = &[
     ("C-c C-c", Command::DiredFinishNames),
     ("C-x C-s", Command::DiredFinishNames),
