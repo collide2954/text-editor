@@ -80,6 +80,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-c r` | Rename in every file |
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
+| `M-g l` | Go to the last line of a file that the terminal names, and then to the one above. A click on it works too |
 | `M-;` | Change the line or the selected lines to comments, or back |
 | `C-S-up`, `C-S-down` | Add a cursor |
 

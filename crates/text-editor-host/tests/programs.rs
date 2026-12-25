@@ -229,6 +229,36 @@ fn a_command_waits_for_no_other_program() {
 }
 
 #[test]
+fn a_named_file_is_found_from_the_folder_of_the_shell() {
+    let folder = tempfile::tempdir().unwrap();
+    let inner = folder.path().join("a/b");
+    fs::create_dir_all(&inner).unwrap();
+    for name in ["a/b/c.go", "a/d.go", "c.go"] {
+        fs::write(folder.path().join(name), "").unwrap();
+    }
+    let mut session = Session::open(&inner.join("c.go"));
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    let path = |name: &str| {
+        let path = dunce::canonicalize(folder.path().join(name)).unwrap();
+        Ok(Answer::Path(path.to_str().unwrap().into()))
+    };
+    let whole = folder.path().join("a/d.go");
+    for (name, expected) in [
+        ("./c.go", path("a/b/c.go")),
+        ("d.go", path("a/d.go")),
+        ("a/d.go", path("a/d.go")),
+        ("../../c.go", path("c.go")),
+        (whole.to_str().unwrap(), path("a/d.go")),
+        ("e.go", Err(Problem::System("e.go is not in the folder of the shell".into()))),
+        ("b", Err(Problem::System("b is not in the folder of the shell".into()))),
+    ] {
+        let call = Call::Locate { terminal, path: name.into() };
+        assert_eq!(session.ask(call), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_command_cannot_type_keys() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));

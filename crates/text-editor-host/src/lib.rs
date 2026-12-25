@@ -191,6 +191,12 @@ impl Host {
                 self.terminals.get(*terminal)?.run(folder, words.clone(), later);
                 return Ok(None);
             }
+            Call::Locate { terminal, path } => {
+                let found = self.terminals.get(*terminal)?.locate(path);
+                let missing = || format!("{path} is not in the folder of the shell");
+                let found = found.ok_or_else(|| Problem::System(missing()))?;
+                Answer::Path(found.to_string_lossy().into_owned())
+            }
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
             Call::Complete { file, position } => {
                 return self.ask(id, *file, Question::Complete(*position));

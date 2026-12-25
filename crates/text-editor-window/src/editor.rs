@@ -2,6 +2,7 @@ mod completion;
 mod definition;
 mod description;
 mod files;
+mod links;
 mod plugins;
 mod prompts;
 mod questions;
@@ -12,7 +13,7 @@ mod testing;
 use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
-use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
+use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS};
 use crate::completion::{List, Places};
@@ -71,6 +72,7 @@ enum Cover {
 enum Opening {
     Show,
     Definition { here: Here, position: usize },
+    Link(Place),
     Rename { path: String, change: Change, old: String },
 }
 
@@ -118,6 +120,8 @@ enum Waiting {
         file: FileId,
         command: Command,
     },
+    /// The line and the column that a link of the terminal names.
+    Link(Place),
     /// The packages that the host lacks.
     Plugins,
     /// Only a failure of the call is of interest.
@@ -312,6 +316,7 @@ impl Editor {
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
             grid: terminal.grid.clone(),
+            links: terminal.links.clone(),
             height,
             is_active,
         });
@@ -554,6 +559,7 @@ impl Editor {
                     Opening::Show if self.prompt.is_some() => self.late = self.files[index].id(),
                     Opening::Show => self.show(index),
                     Opening::Definition { here, position } => self.jump(here, index, position, 0),
+                    Opening::Link(place) => self.go_to_place(index, place),
                     Opening::Rename { change, old, .. } => {
                         effects.extend(self.name_opened(index, &change, &old));
                     }
@@ -580,6 +586,7 @@ impl Editor {
             (Some(Waiting::Format { file, revision, text, step }), result) => {
                 return self.receive_format(file, revision, &text, step, result);
             }
+            (Some(Waiting::Link(place)), result) => return self.receive_link(place, result),
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
@@ -651,7 +658,7 @@ impl Editor {
                 if let Some(terminal) = &mut self.terminal
                     && terminal.id.is_none_or(|own| own == id)
                 {
-                    terminal.grid = grid;
+                    terminal.show(grid);
                 }
             }
             Event::Ended { terminal: id } => {
@@ -672,9 +679,9 @@ impl Editor {
             self.ask_next();
         }
         let terminal = self.terminal.take().filter(|_| !is_covered);
-        self.leaving = terminal.map(|Terminal { grid, .. }| {
+        self.leaving = terminal.map(|Terminal { grid, links, .. }| {
             let height = self.pane_height();
-            Pane::Terminal(TerminalPane { grid, height, is_active: self.in_pane })
+            Pane::Terminal(TerminalPane { grid, links, height, is_active: self.in_pane })
         });
         self.in_pane &= self.cover.is_some();
         self.file_mut().follows = true;
@@ -854,6 +861,7 @@ impl Editor {
                 let file = self.file().id();
                 self.ask("Commit message: ".into(), Purpose::Commit { file });
             }
+            Command::OpenLink => return self.open_link(),
             Command::RunTest | Command::RunTests => return self.test(command),
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),

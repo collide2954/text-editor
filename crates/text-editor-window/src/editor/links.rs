@@ -1,0 +1,75 @@
+use text_editor_protocol::{Answer, Call, Problem};
+use text_editor_text::Place;
+
+use super::{Editor, Effect, Opening, Waiting, explain};
+use crate::link::Link;
+
+impl Editor {
+    /// Goes into the pane below the file, and on to the place that a clicked link names.
+    pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
+        self.message.clear();
+        self.enter_pane();
+        if self.cover.is_some() || self.prompt.is_some() {
+            return Vec::new();
+        }
+        let link = self.terminal.as_ref().zip(at).and_then(|(terminal, (row, cell))| {
+            let mut links = terminal.links.iter();
+            links.find(|link| link.row == row && link.cells.contains(&cell)).cloned()
+        });
+        link.map_or_default(|link| self.follow_link(link))
+    }
+
+    /// Opens the newest link of the terminal, and each time after that the one above.
+    pub(super) fn open_link(&mut self) -> Vec<Effect> {
+        let Some(terminal) = &mut self.terminal else {
+            self.message = "No terminal is open".into();
+            return Vec::new();
+        };
+        let last = terminal.followed.filter(|last| *last > 0).unwrap_or(terminal.links.len());
+        let Some(link) = last.checked_sub(1).and_then(|next| terminal.links.get(next)).cloned()
+        else {
+            self.message = "The terminal shows no place in a file".into();
+            return Vec::new();
+        };
+        terminal.followed = Some(last - 1);
+        self.follow_link(link)
+    }
+
+    fn follow_link(&mut self, link: Link) -> Vec<Effect> {
+        let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
+            return Vec::new();
+        };
+        let place = Place { line: link.line - 1, column: link.column - 1 };
+        vec![self.send(Call::Locate { terminal, path: link.path }, Waiting::Link(place))]
+    }
+
+    pub(super) fn receive_link(
+        &mut self,
+        place: Place,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        let path = match result {
+            Ok(Answer::Path(path)) => path,
+            Ok(_) => return Vec::new(),
+            Err(problem) => {
+                self.message = explain(&problem);
+                return Vec::new();
+            }
+        };
+        let Some(index) = self.with_path(&path) else {
+            return vec![self.send(Call::Open { path }, Waiting::Open(Opening::Link(place)))];
+        };
+        self.go_to_place(index, place);
+        Vec::new()
+    }
+
+    /// Goes to a line of a file and remembers where the user was.
+    pub(super) fn go_to_place(&mut self, index: usize, place: Place) {
+        if self.prompt.is_some() {
+            return;
+        }
+        self.back.extend(self.here().map(|here| (here.file, here.position)));
+        let position = self.files[index].document.text().position(place);
+        self.go_to(index, position);
+    }
+}

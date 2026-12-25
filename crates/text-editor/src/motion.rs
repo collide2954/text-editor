@@ -137,7 +137,7 @@ pub mod tests {
     }
 
     fn pane() -> TerminalPane {
-        TerminalPane { grid: Grid::default(), height: 3, is_active: true }
+        TerminalPane { grid: Grid::default(), links: Vec::new(), height: 3, is_active: true }
     }
 
     /// The motion between two screens after some milliseconds.

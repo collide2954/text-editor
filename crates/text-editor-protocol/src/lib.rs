@@ -96,6 +96,11 @@ pub enum Call {
         /// The program and the words after it.
         words: Vec<String>,
     },
+    /// Asks for the path of a file that a program in a terminal has named.
+    Locate {
+        terminal: TerminalId,
+        path: String,
+    },
     /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
     EndTerminal {
         terminal: TerminalId,
@@ -367,6 +372,8 @@ pub enum Answer {
     /// What corrects the imports of a file.
     Imports(Change),
     Changes(Vec<FileChange>),
+    /// The path as `Opened` gives it.
+    Path(String),
     /// A program and the words after it.
     Command(Vec<String>),
     Done,

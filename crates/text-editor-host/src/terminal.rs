@@ -89,6 +89,8 @@ pub struct Terminal {
     jobs: SyncSender<Job>,
     input: Sender<Vec<u8>>,
     shell: Box<dyn ChildKiller + Send + Sync>,
+    /// The number of the process of the shell.
+    number: Option<u32>,
     is_new: Cell<bool>,
 }
 
@@ -140,7 +142,7 @@ impl Terminal {
             let shell = Shell { number, terminal: pair.master.as_ref() };
             show(id, size, answers, &shell, &waiting, &tell);
         });
-        Ok(Self { jobs, input, shell, is_new: Cell::new(true) })
+        Ok(Self { jobs, input, shell, number, is_new: Cell::new(true) })
     }
 
     pub fn type_in(&self, bytes: Vec<u8>) {
@@ -152,6 +154,14 @@ impl Terminal {
     pub fn run(&self, folder: PathBuf, words: Vec<String>, later: Later) {
         let is_first = self.is_new.replace(false);
         let _ = self.jobs.send(Job::Run(Command { folder, words, is_first }, later));
+    }
+
+    /// The path of a file that a program has named. Most programs start from the folder of the shell,
+    /// and some from one around it.
+    pub fn locate(&self, name: &str) -> Option<PathBuf> {
+        let folder = folder(self.number?)?;
+        let found = folder.ancestors().map(|folder| folder.join(name)).find(|path| path.is_file());
+        dunce::canonicalize(found?).ok()
     }
 
     /// Answers with the program that runs besides the shell.
@@ -244,6 +254,22 @@ impl Shell<'_> {
         let name = Path::new(newest.name()).file_stem()?;
         Some(name.to_string_lossy().into_owned())
     }
+}
+
+/// The folder of a process.
+#[cfg(unix)]
+fn folder(process: u32) -> Option<PathBuf> {
+    dunce::canonicalize(format!("/proc/{process}/cwd")).ok()
+}
+
+#[cfg(windows)]
+fn folder(process: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let process = Pid::from_u32(process);
+    let mut system = System::new();
+    let kind = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[process]), true, kind);
+    dunce::canonicalize(system.process(process)?.cwd()?).ok()
 }
 
 fn show(
