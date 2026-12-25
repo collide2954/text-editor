@@ -587,7 +587,7 @@ impl Editor {
             }
             ([_], Some(character)) => {
                 self.marking = false;
-                let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
+                let change = self.file_mut().type_character(character);
                 let mut effects = self.changed([change]);
                 effects.extend(self.complete_typed(character));
                 effects
@@ -1064,8 +1064,9 @@ impl Editor {
             Command::DeleteRight => document.delete_forward(),
             Command::DeleteWordLeft => document.delete_word_backward(),
             Command::DeleteWordRight => document.delete_word_forward(),
-            Command::Indent => document.insert("    "),
-            _ => document.insert("\n"),
+            Command::Indent => self.file_mut().indent(),
+            Command::Outdent => self.file_mut().outdent(),
+            _ => self.file_mut().new_line(),
         };
         let mut effects = self.changed([change]);
         if command.is_deletion() {

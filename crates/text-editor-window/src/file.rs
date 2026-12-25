@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Difference, Fault, FileId, Kind, Language, Span};
+use text_editor_protocol::{Difference, Fault, FileId, Language};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
@@ -262,22 +262,7 @@ impl File {
     /// Whether a position is inside a comment or a string literal, according to the syntax
     /// highlighting.
     pub fn is_prose(&self, position: usize) -> bool {
-        let text = self.document.text();
-        let place = text.place(position);
-        let is_around = |span: &&Span| {
-            (span.start as usize) < place.column && place.column <= span.end as usize
-        };
-        let Some(span) = self.colors.line(place.line).iter().find(is_around) else { return false };
-        let start = position - (place.column - span.start as usize);
-        let before = text.slice(start..position);
-        let goes_on = place.column < span.end as usize;
-        match span.kind {
-            Kind::Comment => goes_on || !before.ends_with("*/"),
-            Kind::Text => {
-                goes_on || before.chars().count() == 1 || !before.ends_with(['"', '\'', '`', '#'])
-            }
-            _ => false,
-        }
+        self.colors.prose(position).is_some()
     }
 
     /// Records a change of the document, and shifts the highlights, the diagnostics and the

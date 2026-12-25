@@ -10,6 +10,7 @@ mod differences;
 mod documentation;
 mod editor;
 mod file;
+mod indent;
 mod key;
 mod link;
 mod listing;

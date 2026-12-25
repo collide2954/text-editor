@@ -171,6 +171,11 @@ impl Text {
         position - word_length(parts)
     }
 
+    /// Returns the characters before a position, with the last one first.
+    pub(crate) fn characters_before(&self, position: usize) -> impl Iterator<Item = char> + '_ {
+        self.rope.chars_at(position).reversed()
+    }
+
     fn whole_line(&self, line: usize) -> String {
         self.slice(self.line_start(line)..self.line_start(line + 1))
     }
@@ -178,6 +183,10 @@ impl Text {
     pub(crate) fn first_letter(&self, line: usize) -> usize {
         let text = self.line(line).unwrap_or_default();
         self.line_start(line) + text.chars().take_while(|c| c.is_whitespace()).count()
+    }
+
+    pub(crate) fn is_blank(&self, line: usize) -> bool {
+        self.first_letter(line) == self.line_end(line)
     }
 }
 

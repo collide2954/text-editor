@@ -73,6 +73,9 @@ editing, these are the main ones:
 | Key | Action |
 |:--|:--|
 | `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder |
+| `TAB`, `S-TAB` | Indent the line or the selected lines, or remove one indentation unit |
+| `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
+| `C-k` | Cut to the end of the line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
@@ -88,6 +91,11 @@ editing, these are the main ones:
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
 | `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
+bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In a file
+without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or else the unit
+of its plugin, or four spaces.
 
 ## Folders
 

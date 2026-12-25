@@ -8,15 +8,19 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use session::Session;
-use text_editor_protocol::{Answer, Call, Entry, FileChange, FileId, Problem, Request, Spot};
+use text_editor_protocol::{
+    Answer, Call, Entry, Event, FileChange, FileId, Language, Problem, Request, Spot,
+};
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 34] = [
+const KEYS: [&str; 37] = [
     "a",
     "b",
     "a",
     ".",
     ":",
+    "{",
+    "}",
     "SPC",
     "RET",
     "TAB",
@@ -34,6 +38,7 @@ const KEYS: [&str; 34] = [
     "C-S-z",
     "C-g",
     "S-right",
+    "C-x h",
     "C-x b RET",
     "C-x C-s",
     "M-.",
@@ -199,6 +204,8 @@ proptest! {
     fn late_answers_keep_the_texts_equal(steps in prop::collection::vec(step(), 1..80)) {
         let mut session = Session::with(DISK);
         session.calls.clear();
+        let language = Language { name: "A".into(), ..Language::default() };
+        session.editor.hear(Event::Language { file: FileId(0), language: Some(language) });
         let mut host = Host::default();
         host.files.insert(FileId(0), ("/a.rs", Text::from(DISK)));
         host.disk.insert(FileId(0), DISK.into());

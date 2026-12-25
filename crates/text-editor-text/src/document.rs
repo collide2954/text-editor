@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use crate::history::History;
-use crate::{Change, Edit, Place, Selection, Selections, Side, Text, comment};
+use crate::{Change, Edit, Place, Selection, Selections, Side, Syntax, Text, comment, indent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -172,21 +174,105 @@ impl Document {
         let lines = comment::lines(&self.text, self.selections.iter());
         let edits = comment::toggle(&self.text, &lines, sign);
         let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Breaks the line at each cursor and indents the new line by the brackets of the code. A pair of
+    /// brackets around the cursor gets an indented line between them. `unit` is the indentation
+    /// unit. `syntax` returns the syntax at a place, where the end of a line stands for its line
+    /// break.
+    pub fn new_line(&mut self, unit: &str, syntax: impl Fn(Place) -> Syntax) -> Change {
+        let ranges = self.selections.iter().map(Selection::range);
+        let edits = ranges.map(|range| indent::new_line(&self.text, &syntax, &range, unit));
+        let edits = without_overlap(edits.collect());
+        let Ok(change) = Change::new(edits) else { return Change::default() };
         let after = self.selections.map(|selection| {
-            let range = selection.range();
-            let end = change.map(range.end, Side::After);
-            let start = if range.is_empty() { end } else { change.map(range.start, Side::Before) };
-            if selection.head < selection.anchor {
-                Selection { anchor: end, head: start }
-            } else {
-                Selection { anchor: start, head: end }
-            }
+            let end = selection.range().end;
+            let edit = change.edits().iter().find(|edit| end <= edit.range.end);
+            let head = edit.map_or(end, |edit| {
+                let start = change.map(edit.range.start, Side::Before);
+                start + indent::cursor_in_new_line(&edit.text)
+            });
+            Selection::cursor(head)
         });
+        self.apply_alone(change, after)
+    }
+
+    /// Types a closing bracket. At the start of a line, the line moves to the indentation of the
+    /// line with the matching opening bracket. `syntax` is the same as in `new_line`.
+    pub fn insert_closing(&mut self, bracket: char, syntax: impl Fn(Place) -> Syntax) -> Change {
+        self.continue_run(false, Some(bracket), Some(bracket));
         self.columns.clear();
-        self.end_step();
-        let change = self.apply_with(change, after);
-        self.end_step();
-        change
+        let mut edits: Vec<Edit> = Vec::new();
+        for range in self.selections.iter().map(Selection::range) {
+            let line = self.text.line_start(self.text.place(range.start).line);
+            if edits.last().is_none_or(|last| last.range.end < line) {
+                edits.extend(indent::before_closing(&self.text, &syntax, range.start, bracket));
+            }
+            edits.push(Edit::new(range, bracket));
+        }
+        self.apply(edits)
+    }
+
+    /// Indents each line of the selections by the lines above it, and moves a cursor in the
+    /// indentation to its end. In a line that starts inside a comment or a string, this inserts one
+    /// unit at the cursor. `unit` and `syntax` are the same as in `new_line`.
+    pub fn indent(&mut self, unit: &str, syntax: impl Fn(Place) -> Syntax) -> Change {
+        let text = &self.text;
+        let line = |selection: Selection| text.place(selection.head).line;
+        let is_in_prose = |selection: Selection| {
+            selection.is_empty() && indent::starts_in_prose(text, &syntax, line(selection))
+        };
+        let lines = self.lines_to_indent();
+        let mut edits = indent::indent(text, &syntax, lines.into_iter(), unit);
+        let in_prose = self.selections.iter().filter(|selection| is_in_prose(*selection));
+        edits.extend(in_prose.map(|selection| Edit::new(selection.range(), unit)));
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| {
+            if !selection.is_empty() || is_in_prose(selection) {
+                return selection.around(&change);
+            }
+            let head = selection.head.max(text.first_letter(line(selection)));
+            Selection::cursor(head).around(&change)
+        });
+        self.apply_alone(change, after)
+    }
+
+    /// Inserts one indentation unit at each cursor, or before each selected line.
+    pub fn add_indent(&mut self, unit: &str) -> Change {
+        if self.selections.iter().all(Selection::is_empty) {
+            return self.insert(unit);
+        }
+        let starts = self.lines_to_indent().into_iter().map(|line| self.text.line_start(line));
+        let edits = starts.map(|start| Edit::new(start..start, unit)).collect();
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Removes one indentation unit from the lines of the selections.
+    pub fn remove_indent(&mut self, unit: &str) -> Change {
+        let lines = comment::lines(&self.text, self.selections.iter()).into_iter();
+        let edits = lines.map(|line| {
+            let start = self.text.line_start(line);
+            let indentation = self.text.slice(start..self.text.first_letter(line));
+            Edit::new(start..start + indent::outdent(&indentation, unit), "")
+        });
+        let Ok(change) = Change::new(edits.collect()) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Returns the lines of the selections without the selected blank lines. A blank line with a
+    /// cursor is included.
+    fn lines_to_indent(&self) -> BTreeSet<usize> {
+        let line = |position| self.text.place(position).line;
+        let cursors = self.selections.iter().filter(|selection| selection.is_empty());
+        let cursors: BTreeSet<_> = cursors.map(|selection| line(selection.head)).collect();
+        let mut lines = comment::lines(&self.text, self.selections.iter());
+        lines.retain(|line| cursors.contains(line) || !self.text.is_blank(*line));
+        lines
     }
 
     pub fn end_step(&mut self) {
@@ -318,6 +404,19 @@ impl Document {
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
         let before = std::mem::replace(&mut self.selections, after);
         self.history.record(change.clone(), inverse, before, self.selections.clone());
+        change
+    }
+
+    /// Applies a change as a separate undo step. The selections also move without a change.
+    fn apply_alone(&mut self, change: Change, after: Selections) -> Change {
+        self.columns.clear();
+        self.end_step();
+        if change.is_empty() {
+            self.selections = after;
+            return Change::default();
+        }
+        let change = self.apply_with(change, after);
+        self.end_step();
         change
     }
 
