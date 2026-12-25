@@ -4,6 +4,12 @@ dev = [
     "watch",
     "--clear",
     "--ignore", "*.md",
+    "--exec", "build --package text-editor --package text-editor-host",
+]
+dev-release = [
+    "watch",
+    "--clear",
+    "--ignore", "*.md",
     "--exec", "build --release --package text-editor --package text-editor-host",
 ]
 
