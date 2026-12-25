@@ -29,8 +29,10 @@ const OLD_TEXTS: usize = 100;
 /// How many lists of each file stay. The window can mean the list before one that it has not seen.
 const LISTS: usize = 2;
 const NOT_KNOWN: i32 = -32601;
-/// The codes of a server that dropped a question, since the text changed or it had other work.
-const DROPPED: [i32; 3] = [-32800, -32801, -32802];
+/// The code of a question that the client took back.
+const TAKEN_BACK: i32 = -32800;
+/// The codes of a server that dropped a question, since something changed or it had other work.
+const DROPPED: [i32; 2] = [-32801, -32802];
 
 /// What happens to a file with a language server.
 #[derive(Debug)]
@@ -514,6 +516,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             waiting.later.answer(Err(Problem::Outdated));
             return Ok(());
         }
+        // The text is still the same, because an edit drops the question. So the server has read
+        // more of the project in the meantime.
+        if is_dropped(&message["error"])
+            && !self.is_busy
+            && !matches!(waiting.question, Question::Import { .. })
+        {
+            return self.ask(waiting.file, waiting.question, waiting.later);
+        }
         let result = match &message["error"] {
             Value::Null => self.read(id, &waiting, &message["result"]),
             error => Err(problem(error)),
@@ -715,8 +725,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 }
 
+fn is_dropped(error: &Value) -> bool {
+    DROPPED.iter().any(|&code| error["code"] == code)
+}
+
 fn problem(error: &Value) -> Problem {
-    if DROPPED.iter().any(|&code| error["code"] == code) {
+    if error["code"] == TAKEN_BACK || is_dropped(error) {
         return Problem::Outdated;
     }
     Problem::System(error["message"].as_str().unwrap_or("The language server failed").to_owned())
@@ -1227,9 +1241,25 @@ mod tests {
                 consult("a", |ask| vec![ask(Question::Describe(0)), failure(1, code)]);
             results
         };
-        assert_eq!(refuse(-32801), [Err(Problem::Outdated)]);
         assert_eq!(refuse(-32800), [Err(Problem::Outdated)]);
         assert_eq!(refuse(-32603), [Err(Problem::System("no".into()))]);
+    }
+
+    #[test]
+    fn a_question_is_asked_again_when_the_server_learned_something_new() {
+        let (messages, results) = consult("a", |ask| {
+            let hover = json!({ "contents": { "kind": "plaintext", "value": "act" } });
+            vec![
+                ask(Question::Describe(0)),
+                failure(1, DROPPED[0]),
+                failure(2, DROPPED[1]),
+                answer(3, hover),
+            ]
+        });
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["id"], 3);
+        assert_eq!(messages[2]["params"], messages[0]["params"]);
+        assert!(matches!(&results[..], [Ok(Answer::Description { .. })]), "{results:?}");
     }
 
     fn status(quiescent: bool) -> Job {
