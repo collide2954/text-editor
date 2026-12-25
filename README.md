@@ -179,6 +179,36 @@ A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for
 each file extension of a plugin.
 
+## Telegram
+
+`M-x telegram` lists the private chats and groups of a Telegram account in `*chats*`. Channels, secret
+chats and calls are left out. Pictures, files and voice messages have only a label so far. The program
+`text-editor-telegram` does the work and has to be beside the editor. `cargo build --release` makes it
+too, but the packages of a release do not have it yet.
+
+Telegram wants an identity for each such program. Make an `api_id` and an `api_hash` for yourself on
+<https://my.telegram.org/apps>, and sign in once in a terminal:
+
+```sh
+text-editor-telegram sign-in
+```
+
+It asks for both, for the phone number, for the code from Telegram and for the password if there is
+one. The GNOME keyring, or the Credential Manager on Windows, keeps the identity and the key of the
+session. They stay on this computer. `text-editor-telegram check` tells whether the sign-in still
+works, and `text-editor-telegram sign-out` or `M-x telegram-sign-out` ends the session and deletes the
+key.
+
+| Key | Work |
+|:--|:--|
+| `RET`, `n`, `p`, `q` in `*chats*` | Open the chat, go to the next or the previous one, or leave the list |
+| `RET` in a chat | Send the text at its end |
+| `S-RET`, `C-j` in a chat | Begin a new line |
+
+A letter goes to the end of the chat, wherever the cursor is. A message counts as read when the window
+has the focus and the pane with the cursor shows it. The mode line counts the chats with new messages,
+without the muted ones.
+
 ## Use
 
 This editor is made for one person. It takes no issues or pull requests. Fork it if you want to use or
