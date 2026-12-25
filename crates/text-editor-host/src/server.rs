@@ -343,8 +343,20 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.write(json!({ "id": 0, "method": "initialize", "params": parameters }))
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "the questions that are left end with it")]
     fn work(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
+        let result = self.take_jobs(jobs);
+        if result.is_err() {
+            // The server cannot take them back itself.
+            for (id, file) in &self.files {
+                let edits = file.newest().0;
+                (self.tell)(Event::Faults { file: *id, edits, faults: Vec::new() });
+            }
+        }
+        result
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "the questions that are left end with it")]
+    fn take_jobs(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
         let mut held = VecDeque::new();
         loop {
             self.give_up()?;
@@ -902,6 +914,20 @@ mod tests {
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
         assert_eq!(events, [Event::Faults { file: ID, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn faults_go_away_with_their_server() {
+        let (sender, jobs) = channel();
+        for job in [open("a"), ready(), edit(0, "b"), Job::Heard(Err("it has ended".into()))] {
+            sender.send(job).unwrap();
+        }
+        let (events, told) = channel();
+        let tell = move |event| events.send(event).unwrap();
+        let mut client = Client::new(Vec::new(), "rust".into(), channel().0, &tell);
+        assert!(client.work(jobs).is_err());
+        let expected = Event::Faults { file: ID, edits: 1, faults: Vec::new() };
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [expected]);
     }
 
     #[test]
