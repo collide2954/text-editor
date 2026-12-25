@@ -47,6 +47,8 @@ impl Editor {
     }
 
     pub(super) fn show(&mut self, mut index: usize) {
+        // The search belongs to the previous file, which has closed after a save.
+        self.close_search();
         let old = self.current;
         let view = self.file().view;
         if index != old && self.file().is_scratch() && !self.file().is_modified() {

@@ -176,6 +176,14 @@ impl File {
         self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
     }
 
+    /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
+    pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
+        self.view.mark_found(rows, self.document.text(), matches, current);
+        if let Some(listing) = &self.listing {
+            listing.shift_found(rows, self.width);
+        }
+    }
+
     /// Sets the size of the view. `width` is the full width of the window, and `cells` is the width
     /// without the line numbers. A listing is drawn without line numbers and uses `width`.
     pub fn fit(&mut self, rows: usize, cells: usize, width: usize) {

@@ -30,6 +30,14 @@ pub struct Mark {
     pub is_error: bool,
 }
 
+/// The cells of a match of the search in a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub cells: Range<usize>,
+    /// Whether the cursor is at this match.
+    pub is_current: bool,
+}
+
 /// The marks in the fringes on both sides of a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fringe {
@@ -52,6 +60,7 @@ pub struct Row {
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
     pub faults: Vec<Mark>,
+    pub found: Vec<Found>,
     pub is_current: bool,
     pub fringe: Fringe,
     /// The pieces of a line in a listing, which replace `parts`.
@@ -100,6 +109,8 @@ pub struct Screen {
     /// The content of the minibuffer.
     pub bottom: String,
     pub bottom_cursor: Option<usize>,
+    /// The text at the right end of the minibuffer, such as the number of matches of a search.
+    pub note: String,
     pub terminal: Option<TerminalPane>,
     /// The read-only document that covers the terminal.
     pub documentation: Option<DocumentationPane>,
@@ -114,7 +125,7 @@ pub struct Screen {
 }
 
 /// The visible part of the document.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub top: usize,
     pub left: usize,
@@ -220,6 +231,58 @@ impl View {
             row
         };
         lines.map(row).collect()
+    }
+
+    /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
+    pub fn mark_found(
+        &self,
+        rows: &mut [Row],
+        text: &Text,
+        matches: &[Range<usize>],
+        current: Option<usize>,
+    ) {
+        for row in rows {
+            row.found = self.found(text, row.line - 1, matches, current);
+        }
+    }
+
+    /// Returns the visible cells of the matches in a line. It reads the line once, because a long
+    /// line can have thousands of matches.
+    fn found(
+        &self,
+        text: &Text,
+        line: usize,
+        matches: &[Range<usize>],
+        current: Option<usize>,
+    ) -> Vec<Found> {
+        let (start, end) = (text.line_start(line), text.line_end(line));
+        let mut index = matches.partition_point(|range| range.end <= start);
+        if matches.get(index).is_none_or(|range| range.start > end) {
+            return Vec::new();
+        }
+        let content = text.line(line).unwrap_or_default();
+        let shown = self.left..self.left + self.cells;
+        let mut found: Vec<(usize, Found)> = Vec::new();
+        let mut at = 0;
+        // The line ending counts as one cell, as in a selection.
+        for (position, character) in (start..).zip(content.chars().chain(['\n'])) {
+            let next = at + width(character, at);
+            while matches.get(index).is_some_and(|range| range.end <= position) {
+                index += 1;
+            }
+            let Some(range) = matches.get(index).filter(|_| at < shown.end) else { break };
+            if range.contains(&position) && next > shown.start && next > at {
+                let cells = at.max(shown.start) - shown.start..next.min(shown.end) - shown.start;
+                match found.last_mut().filter(|(last, _)| *last == index) {
+                    Some((_, last)) => last.cells.end = cells.end,
+                    None => {
+                        found.push((index, Found { cells, is_current: current == Some(index) }));
+                    }
+                }
+            }
+            at = next;
+        }
+        found.into_iter().map(|(_, found)| found).collect()
     }
 
     fn row(&self, document: &Document, line: usize, spans: &[Span]) -> Row {

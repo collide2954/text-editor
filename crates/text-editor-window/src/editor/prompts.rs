@@ -1,6 +1,7 @@
 use text_editor_protocol::FileId;
 
 use super::files::Buffer;
+use super::search::Search;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
 use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
@@ -41,6 +42,8 @@ pub enum Purpose {
         paths: Vec<String>,
     },
     MakeFolder,
+    Line,
+    Search(Box<Search>),
     /// `task` is `None` until the host sends the plan, and until then `y` is ignored.
     Work {
         task: Option<Task>,
@@ -344,6 +347,9 @@ impl Editor {
 
     /// Passes a key to the prompt, and closes the `*Completions*` pane if the prompt closes.
     pub(super) fn press_in_prompt(&mut self, key: Key) -> Vec<Effect> {
+        if self.is_searching() {
+            return self.press_in_search(key);
+        }
         let pane = self.completions_pane(self.pane_height());
         self.keep_completions();
         let effects = self.press_in_line(key);
@@ -392,6 +398,7 @@ impl Editor {
             prompt.input.extend(text.lines().next());
             prompt.start_again();
         }
+        self.search_again();
         true
     }
 
@@ -457,6 +464,10 @@ impl Editor {
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),
+            (Purpose::Line, None) => {
+                self.go_to_line(&input);
+                Vec::new()
+            }
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),
             (Purpose::InstallPlugin, None) => self.install_unknown(&input),
             (purpose, None) => {

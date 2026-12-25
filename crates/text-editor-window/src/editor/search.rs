@@ -1,0 +1,417 @@
+//! The incremental search in the document with the keyboard focus, and `go-to-line`.
+
+use std::ops::Range;
+
+use text_editor_text::{Change, Document, Place, Query, Selection, Selections, Side, Text};
+
+use super::prompts::{Prompt, Purpose};
+use super::{CANCEL, Editor, Effect};
+use crate::command::Command;
+use crate::key::{Key, Name};
+use crate::screen::{Row, View};
+
+/// The selections and the scroll position of a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Position {
+    selections: Selections,
+    top: usize,
+    left: usize,
+}
+
+impl Position {
+    fn of(document: &Document, view: &View) -> Self {
+        Self { selections: document.selections().clone(), top: view.top, left: view.left }
+    }
+
+    fn restore(&self, document: &mut Document, view: &mut View) {
+        document.select(&self.selections);
+        view.top = self.top.min(document.text().line_count() - 1);
+        view.left = self.left;
+    }
+}
+
+/// A search in progress, which ends when its prompt closes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    is_forward: bool,
+    is_regex: bool,
+    /// The position before the search, which a canceled search restores.
+    start: Position,
+    /// The position that a changed input is searched from. This is the start of the search, or the
+    /// last match that `search` or `search-backward` moved to.
+    origin: Position,
+    /// The range of the match at `origin`, or the cursor if the search has just started.
+    from: Range<usize>,
+    /// The version of the document that `matches` refers to.
+    text: Text,
+    matches: Vec<Range<usize>>,
+    /// The index of the match at the cursor.
+    current: Option<usize>,
+    /// The reason why the input cannot be searched, such as an error in a regular expression.
+    problem: Option<String>,
+}
+
+impl Search {
+    fn new(is_forward: bool, document: &Document, view: &View) -> Self {
+        let start = Position::of(document, view);
+        let head = document.selections().primary().head;
+        Self {
+            is_forward,
+            is_regex: false,
+            origin: start.clone(),
+            start,
+            from: head..head,
+            text: document.text().clone(),
+            matches: Vec::new(),
+            current: None,
+            problem: None,
+        }
+    }
+
+    const fn label(&self) -> &'static str {
+        match (self.is_regex, self.is_forward) {
+            (false, true) => "Search: ",
+            (false, false) => "Search backward: ",
+            (true, true) => "Regex search: ",
+            (true, false) => "Regex search backward: ",
+        }
+    }
+
+    /// Returns the text at the right end of the minibuffer.
+    fn note(&self, input: &str) -> String {
+        match &self.problem {
+            Some(problem) => problem.clone(),
+            None if input.is_empty() => String::new(),
+            None if self.matches.is_empty() => "No match".into(),
+            None => {
+                let place = self.current.map_or(0, |current| current + 1);
+                format!("{place} of {}", self.matches.len())
+            }
+        }
+    }
+
+    /// Finds all matches of the input in a version of the document.
+    fn find(&mut self, input: &str, text: Text) {
+        self.problem = None;
+        self.matches.clear();
+        if !input.is_empty() {
+            match Query::new(input, self.is_regex) {
+                Ok(query) => self.matches = query.find(&text),
+                Err(problem) => self.problem = Some(problem),
+            }
+        }
+        self.text = text;
+    }
+
+    /// Selects the first match after `from`, or before it in a backward search. The search wraps
+    /// around at the ends of the document.
+    fn seek(&mut self) {
+        let count = self.matches.len();
+        let before = |end: usize| self.matches.partition_point(|range| range.start < end);
+        let next = if self.is_forward {
+            before(self.from.start)
+        } else {
+            before(self.from.end) + count.saturating_sub(1)
+        };
+        self.current = next.checked_rem(count);
+    }
+
+    /// Selects the next or the previous match, and wraps around at the ends of the document.
+    fn step(&mut self) {
+        let count = self.matches.len();
+        let step = if self.is_forward { 1 } else { count.saturating_sub(1) };
+        match self.current {
+            Some(current) => self.current = (current + step).checked_rem(count),
+            None => self.seek(),
+        }
+    }
+
+    /// Returns the position of the cursor at a match: its end, or its start in a backward search.
+    const fn head(&self, range: &Range<usize>) -> usize {
+        if self.is_forward { range.end } else { range.start }
+    }
+
+    fn current_range(&self) -> Option<Range<usize>> {
+        self.matches.get(self.current?).cloned()
+    }
+
+    /// Updates the saved positions after a change of the document. The matches are updated later by
+    /// [`Editor::refresh_search`].
+    fn follow(&mut self, change: &Change) {
+        for position in [&mut self.start, &mut self.origin] {
+            position.selections = position.selections.moved(change);
+        }
+        let start = change.map(self.from.start, Side::After);
+        self.from = start..change.map(self.from.end, Side::Before).max(start);
+    }
+}
+
+impl Editor {
+    /// Returns the document with the keyboard focus and its view, for a search and `go-to-line`.
+    /// Returns `None` in the pane below the file, which does not support them.
+    fn focused(&mut self) -> Option<(&mut Document, &mut View)> {
+        if self.in_pane {
+            return None;
+        }
+        let file = self.file_mut();
+        Some((&mut file.document, &mut file.view))
+    }
+
+    /// Returns the search in progress and its input.
+    fn search(&mut self) -> Option<(&mut Search, &mut String)> {
+        match &mut self.prompt {
+            Some(Prompt { purpose: Purpose::Search(search), input, .. }) => Some((search, input)),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn is_searching(&self) -> bool {
+        matches!(self.prompt, Some(Prompt { purpose: Purpose::Search(_), .. }))
+    }
+
+    pub(super) fn ask_for_search(&mut self, is_forward: bool) {
+        let Some((document, view)) = self.focused() else {
+            self.message = SWITCH.into();
+            return;
+        };
+        // The cursor can be outside the view after a turn of the mouse wheel.
+        view.follow(document);
+        let search = Search::new(is_forward, document, view);
+        self.ask(search.label().into(), Purpose::Search(Box::new(search)));
+    }
+
+    /// Passes a key to the search. The key of any other command ends the search and then runs its
+    /// command.
+    pub(super) fn press_in_search(&mut self, key: Key) -> Vec<Effect> {
+        let command = self.keys.get([key].as_slice()).copied();
+        match (key.name, key.typed(), command) {
+            _ if key == CANCEL || key.name == Name::Escape => self.cancel_search(),
+            (Name::Enter, _, _) => self.end_search(),
+            (_, _, Some(Command::Search)) => self.step_search(true),
+            (_, _, Some(Command::SearchBackward)) => self.step_search(false),
+            (_, _, Some(Command::Paste)) => return vec![Effect::Paste],
+            (_, _, Some(Command::Cut)) => self.add_word(),
+            (Name::Character('r'), _, _) if key.alt && !key.control => self.toggle_regex(),
+            (Name::Backspace, _, _) => self.change_search(|input| {
+                input.pop();
+            }),
+            (Name::Tab, _, _) if !key.shift => self.change_search(|input| input.push('\t')),
+            (_, Some(character), _) => self.change_search(|input| input.push(character)),
+            _ => {
+                self.end_search();
+                return self.press_one(key);
+            }
+        }
+        Vec::new()
+    }
+
+    fn change_search(&mut self, change: impl FnOnce(&mut String)) {
+        if let Some((_, input)) = self.search() {
+            change(input);
+        }
+        self.search_again();
+    }
+
+    /// Searches for a changed input from the origin of the search, and moves the cursor to the
+    /// match. Without a match, the cursor returns to the origin. Does nothing in another prompt.
+    pub(super) fn search_again(&mut self) {
+        if !self.is_searching() {
+            return;
+        }
+        let Some((document, _)) = self.focused() else { return };
+        let text = document.text().clone();
+        let Some((search, input)) = self.search() else { return };
+        search.find(input, text);
+        search.seek();
+        let head = search.current_range().map(|range| search.head(&range));
+        let origin = search.origin.clone();
+        self.reach(Some(&origin), head);
+        self.update_label();
+    }
+
+    /// Moves to the next match, or to the previous one in a backward search. An empty input is
+    /// replaced by the last search.
+    fn step_search(&mut self, is_forward: bool) {
+        self.refresh_search();
+        let last = self.last_search.clone();
+        let Some((search, input)) = self.search() else { return };
+        search.is_forward = is_forward;
+        if input.is_empty() {
+            if let Some((last, is_regex)) = last {
+                (*input, search.is_regex) = (last, is_regex);
+                self.search_again();
+                return;
+            }
+            search.problem = Some("No earlier search".into());
+        }
+        search.step();
+        if let Some(range) = search.current_range() {
+            let head = search.head(&range);
+            search.from = range;
+            self.reach(None, Some(head));
+            let origin = self.focused().map(|(document, view)| Position::of(document, view));
+            if let (Some((search, _)), Some(origin)) = (self.search(), origin) {
+                search.origin = origin;
+            }
+        }
+        self.update_label();
+    }
+
+    fn toggle_regex(&mut self) {
+        if let Some((search, _)) = self.search() {
+            search.is_regex = !search.is_regex;
+        }
+        self.search_again();
+    }
+
+    /// Adds the rest of the word at the match to the input, or the rest of the line if no word
+    /// follows in it. The added text is lowercase if the search ignores the case.
+    fn add_word(&mut self) {
+        self.refresh_search();
+        let Some((document, _)) = self.focused() else { return };
+        let (text, cursor) = (document.text().clone(), document.selections().primary().head);
+        let Some((search, input)) = self.search() else { return };
+        let start = search.current_range().map_or(cursor, |range| range.end);
+        let end = text.next_word(start).min(text.line_end(text.place(start).line));
+        let mut word = text.slice(start..end);
+        if input.is_empty() {
+            // Otherwise a backward search would skip the word at the cursor.
+            search.from = start..end;
+        }
+        if !Query::is_case_sensitive(input, search.is_regex) {
+            word = word.to_lowercase();
+        }
+        input.push_str(&if search.is_regex { Query::escape(&word) } else { word });
+        self.search_again();
+    }
+
+    fn update_label(&mut self) {
+        if let Some(prompt) = &mut self.prompt
+            && let Purpose::Search(search) = &prompt.purpose
+        {
+            prompt.label = search.label().into();
+        }
+    }
+
+    /// Finds the matches again if the document has changed, for example because it was formatted.
+    /// The cursor does not move.
+    pub(super) fn refresh_search(&mut self) {
+        if !self.is_searching() {
+            return;
+        }
+        let Some((document, _)) = self.focused() else { return };
+        let (text, cursor) = (document.text().clone(), document.selections().primary().head);
+        let Some((search, input)) = self.search() else { return };
+        if !search.text.is_same_version(&text) {
+            search.find(input, text);
+            search.current = search.matches.iter().position(|range| search.head(range) == cursor);
+        }
+    }
+
+    /// Updates the saved positions of the search after a change of the document.
+    pub(super) fn follow_in_search(&mut self, change: &Change) {
+        if let Some((search, _)) = self.search() {
+            search.follow(change);
+        }
+    }
+
+    /// Returns the number of matches or the problem of the search, for the minibuffer.
+    pub(super) fn search_note(&mut self) -> String {
+        self.search().map_or_default(|(search, input)| search.note(input))
+    }
+
+    /// Adds the matches of the search to the rows of the file.
+    pub(super) fn mark_matches(&self, rows: &mut [Row]) {
+        if let Some(Prompt { purpose: Purpose::Search(search), .. }) = &self.prompt
+            && !self.in_pane
+        {
+            self.file().mark_found(rows, &search.matches, search.current);
+        }
+    }
+
+    /// Ends the search with the cursor at the match, and saves the start for `go-back`.
+    pub(super) fn end_search(&mut self) {
+        if let Some(search) = self.close_search() {
+            self.save_jump(search.start.selections.primary().head);
+        }
+    }
+
+    /// Ends the search and returns to its start.
+    fn cancel_search(&mut self) {
+        if let Some(search) = self.close_search() {
+            self.reach(Some(&search.start), None);
+        }
+    }
+
+    /// Closes the prompt of a search, and saves its input for the next search.
+    pub(super) fn close_search(&mut self) -> Option<Box<Search>> {
+        let Some(Prompt { purpose: Purpose::Search(search), input, .. }) =
+            self.prompt.take_if(|prompt| matches!(prompt.purpose, Purpose::Search(_)))
+        else {
+            return None;
+        };
+        if !input.is_empty() {
+            self.last_search = Some((input, search.is_regex));
+        }
+        Some(search)
+    }
+
+    /// Saves a position in the file for `go-back`, if the cursor has moved away from it.
+    fn save_jump(&mut self, position: usize) {
+        if !self.in_pane && self.file().cursor() != position {
+            self.back.extend(self.file().id().map(|file| (file, position)));
+        }
+    }
+
+    /// Restores a position, and then moves the cursor to `head`. The view scrolls if the cursor
+    /// would not be visible. With an active mark, the selection is extended.
+    fn reach(&mut self, from: Option<&Position>, head: Option<usize>) {
+        let extends = self.marking;
+        let Some((document, view)) = self.focused() else { return };
+        let old = view.top;
+        if let Some(from) = from {
+            from.restore(document, view);
+        }
+        if let Some(head) = head {
+            let anchor = if extends { document.selections().primary().anchor } else { head };
+            document.select(&Selections::new(vec![Selection { anchor, head }]));
+            view.approach(document);
+        }
+        if view.top != old {
+            self.tracker.glide();
+        }
+    }
+
+    pub(super) fn ask_for_line(&mut self) {
+        if self.focused().is_some() {
+            self.ask("Go to line: ".into(), Purpose::Line);
+        } else {
+            self.message = SWITCH.into();
+        }
+    }
+
+    /// Jumps to the line from the prompt, and saves the current position for `go-back`.
+    pub(super) fn go_to_line(&mut self, input: &str) {
+        let Some(place) = place(input) else {
+            self.message = format!("Not a line number: {input}");
+            return;
+        };
+        let Some((document, _)) = self.focused() else { return };
+        let old = document.selections().primary().head;
+        let head = document.text().position(place);
+        self.reach(None, Some(head));
+        self.save_jump(old);
+    }
+}
+
+const SWITCH: &str = "Press C-x o to switch to the file first";
+
+/// Reads a line such as `120`, or a line and a column such as `120:8`. Both count from 1.
+fn place(input: &str) -> Option<Place> {
+    let number = |digits: &str| {
+        let is_number = !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit());
+        is_number.then(|| digits.parse().unwrap_or(usize::MAX).saturating_sub(1))
+    };
+    let (line, column) = input.trim().split_once(':').unwrap_or((input.trim(), "1"));
+    Some(Place { line: number(line)?, column: number(column)? })
+}
