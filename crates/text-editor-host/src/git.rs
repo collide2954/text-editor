@@ -195,6 +195,8 @@ fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<
     command.arg("-C").arg(folder).stdin(Stdio::null());
     // No window shows a question of Git, so it fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
+    // Git gives it to an editor for the message of a commit, and it fits only that repository.
+    command.env_remove("GIT_INDEX_FILE");
     let output = fill(crate::server::quiet(&mut command)).output();
     let output = output.map_err(|error| format!("Git does not run: {error}"))?;
     if output.status.success() {

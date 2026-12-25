@@ -48,8 +48,11 @@ fn repository(text: &str) -> TempDir {
 impl Session {
     /// Opens the file `a.txt` of a folder.
     fn open(folder: TempDir) -> Self {
+        Self::open_with(folder, Command::new(env!("CARGO_BIN_EXE_text-editor-host")))
+    }
+
+    fn open_with(folder: TempDir, host: Command) -> Self {
         let (sender, news) = channel();
-        let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -223,4 +226,21 @@ fn a_file_is_staged_alone() {
     let mut list = Command::new("git");
     list.arg("-C").arg(session.folder.path()).args(["diff", "--cached", "--name-only"]);
     assert_eq!(String::from_utf8(list.output().unwrap().stdout).unwrap(), "[ab].txt\n");
+}
+
+/// Such as the one that Git gives its editor for the message of a commit.
+#[test]
+fn the_index_of_another_repository_stays() {
+    let other = repository("other\n");
+    let index = other.path().join(".git/index");
+    let old = fs::read(&index).unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_INDEX_FILE", &index);
+    let mut session = Session::open_with(repository("one\n"), host);
+    session.insert(0, "x");
+    session.send(Call::Save { file: FILE, overwrite: true });
+    assert_eq!(session.differences(1), [Difference { lines: 0..1, removed: 1 }]);
+    session.send(Call::Stage { file: FILE });
+    assert_eq!(session.differences(1), []);
+    assert!(fs::read(&index).unwrap() == old);
 }
