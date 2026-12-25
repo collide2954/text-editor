@@ -88,6 +88,39 @@ fn a_fault_is_marked_and_explained_on_its_line() {
 }
 
 #[test]
+fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
+    let mut editor = editor("one two three\nfour");
+    let fault = |start, end, message: &str| {
+        let is_error = message != "warning";
+        Fault { start, end, is_error, message: message.into() }
+    };
+    let long = "a\nb ".repeat(50);
+    let mut faults = vec![fault(4, 7, "two"), fault(0, 13, "all"), fault(4, 7, "warning")];
+    editor.hear(Event::Faults { file: FILE, edits: 0, faults: faults.clone() });
+    let mut shown = |keys: &str| {
+        press(&mut editor, keys);
+        editor.screen(9, 40).bottom
+    };
+    assert_eq!(shown("right"), "all (+2 more)");
+    assert_eq!(shown("M-g n"), "two (+2 more)");
+    assert_eq!(shown("C-e"), "all (+2 more)");
+    assert_eq!(shown("down"), "");
+    faults[1] = fault(8, 13, "three");
+    faults[2] = fault(9, 9, &long);
+    editor.hear(Event::Faults { file: FILE, edits: 0, faults });
+    let mut shown = |keys: &str| {
+        press(&mut editor, keys);
+        editor.screen(9, 40).bottom
+    };
+    // Between the ranges, the first one of the line is shown.
+    assert_eq!(shown("up C-a"), "two (+2 more)");
+    assert_eq!(shown("C-e"), "three (+2 more)");
+    let bottom = shown("C-a C-right C-right right right");
+    assert_eq!(bottom.chars().count(), 80);
+    assert!(bottom.starts_with("a b a b") && bottom.ends_with("\u{2026} (+2 more)"), "{bottom}");
+}
+
+#[test]
 fn the_next_fault_can_be_visited() {
     let mut editor = editor("one\ntwo\nthree");
     let fault = |start| Fault { start, end: start + 1, is_error: true, message: start.to_string() };

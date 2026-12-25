@@ -335,14 +335,20 @@ impl File {
         self.faults = faults;
     }
 
-    /// Returns the message of the first diagnostic on the line of the cursor, without line breaks.
-    pub fn fault_here(&self) -> Option<String> {
-        let text = self.document.text();
-        let line = |position| text.place(position).line;
-        let here = line(self.cursor());
-        let mut faults = self.faults.iter();
-        let fault = faults.find(|fault| (line(fault.start)..=line(fault.end)).contains(&here));
-        fault.map(|fault| fault.message.lines().collect::<Vec<_>>().join(" "))
+    /// Returns the message of the diagnostic under the cursor, or else of the first one on the line,
+    /// without line breaks. The number is that of the other diagnostics on the line.
+    pub fn fault_here(&self) -> Option<(String, usize)> {
+        let (text, cursor) = (self.document.text(), self.cursor());
+        let line = text.place(cursor).line;
+        let (start, end) = (text.line_start(line), text.line_end(line));
+        let is_here = |fault: &&Fault| fault.start <= end && fault.end >= start;
+        let faults: Vec<_> = self.faults.iter().filter(is_here).collect();
+        // The last start is that of the innermost diagnostic. Among equal ones, the first is the
+        // most severe.
+        let under = faults.iter().rev().filter(|fault| (fault.start..=fault.end).contains(&cursor));
+        let fault = under.max_by_key(|fault| fault.start).or(faults.first())?;
+        let message = fault.message.lines().collect::<Vec<_>>().join(" ");
+        Some((message, faults.len() - 1))
     }
 
     /// Returns a cursor at the next diagnostic, or at the first one if none follows.

@@ -29,7 +29,7 @@ use crate::key::{Key, Name};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
 use crate::question::Question;
-use crate::screen::{Pane, Screen, length};
+use crate::screen::{Pane, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
 pub use definition::Here;
@@ -401,7 +401,7 @@ impl Editor {
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
-                question.or_else(|| file.fault_here()).unwrap_or_else(title)
+                question.or_else(|| self.fault_here()).unwrap_or_else(title)
             }
             None => self.message.clone(),
         };
@@ -874,6 +874,17 @@ impl Editor {
         };
         let call = Call::Commit { file, message: message.to_owned() };
         vec![self.send(call, Waiting::Commit)]
+    }
+
+    /// Returns the diagnostic at the cursor for the minibuffer, with the number of the others on the
+    /// line. A long message is truncated, so that the number stays visible.
+    fn fault_here(&self) -> Option<String> {
+        let (message, others) = self.file().fault_here()?;
+        if others == 0 {
+            return Some(message);
+        }
+        let more = format!(" (+{others} more)");
+        Some(cut(&message, self.size.1.saturating_sub(length(&more))) + &more)
     }
 
     fn next_fault(&mut self) {
