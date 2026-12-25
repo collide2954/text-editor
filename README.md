@@ -36,7 +36,14 @@ cp --recursive crates/text-editor/linux/share ~/.local
 update-desktop-database ~/.local/share/applications
 ```
 
-The last one lets the file manager offer the editor for text files.
+The last one lets the file manager offer the editor for text files. The Linux package of a release has
+the same folders. The first two options of `tar` leave the folders that are already there as they are:
+
+```sh
+tar --extract --no-overwrite-dir --keep-directory-symlink \
+    --file text-editor-linux.tar.gz --strip-components 1 --directory ~/.local
+update-desktop-database ~/.local/share/applications
+```
 
 After `cargo install cargo-watch --locked`, these commands build the editor again after each change of
 the source:
