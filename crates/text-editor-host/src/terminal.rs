@@ -26,8 +26,12 @@ const LONGEST_WAIT: Duration = Duration::from_millis(16);
 
 /// Interval between two checks whether a new shell reads keys, before the first command runs.
 const LOOK: Duration = Duration::from_millis(10);
-/// Maximum time that the first command waits for the new shell to read keys.
-const LONGEST_START: Duration = Duration::from_secs(2);
+/// Maximum time that the first command waits for the new shell to read keys. A shell that loads many
+/// tools can take several seconds.
+const LONGEST_START: Duration = Duration::from_secs(15);
+/// Time without output after which a new shell counts as ready even if it does not read keys. A
+/// simple shell such as `dash` prints its prompt and then reads whole lines.
+const SILENCE: Duration = Duration::from_millis(500);
 
 /// The keys that clear the input line of a shell for any cursor position: `Ctrl+E` and `Ctrl+U`. On
 /// Windows they are `Ctrl+Home` and `Ctrl+End` instead of `Escape`, because `Escape` and the
@@ -310,6 +314,7 @@ fn show(
     let mut parser: Processor = Processor::new();
     let mut has_ended = false;
     let mut early: Option<(Command, Later)> = None;
+    let mut last_output: Option<Instant> = None;
     let run = |command: &Command, later: Later| {
         later.answer(shell.line(command).map(|line| {
             let _ = input.send(line.into_bytes());
@@ -317,9 +322,10 @@ fn show(
         }));
     };
     loop {
-        if let Some((command, later)) =
-            early.take_if(|(_, later)| shell.reads_keys() || later.asked.elapsed() > LONGEST_START)
-        {
+        let is_silent = last_output.is_some_and(|last| last.elapsed() > SILENCE);
+        if let Some((command, later)) = early.take_if(|(_, later)| {
+            is_silent || shell.reads_keys() || later.asked.elapsed() > LONGEST_START
+        }) {
             run(&command, later);
         }
         let look = early.is_some().then(|| Instant::now() + LOOK);
@@ -333,7 +339,10 @@ fn show(
         let until = Instant::now() + LONGEST_WAIT;
         for job in first.into_iter().chain(jobs.try_iter()) {
             match job {
-                Job::Output(bytes) => parser.advance(&mut term, &bytes),
+                Job::Output(bytes) => {
+                    parser.advance(&mut term, &bytes);
+                    last_output = Some(Instant::now());
+                }
                 Job::Resize(size) => {
                     term.resize(size);
                     let _ = shell.terminal.resize(size.for_program());

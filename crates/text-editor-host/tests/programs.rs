@@ -29,9 +29,19 @@ struct Session {
 
 impl Session {
     fn open(path: &Path) -> Self {
+        Self::start(path, Command::new(env!("CARGO_BIN_EXE_text-editor-host")))
+    }
+
+    #[cfg(unix)]
+    fn with_shell(path: &Path, shell: &Path) -> Self {
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.env("SHELL", shell);
+        Self::start(path, host)
+    }
+
+    fn start(path: &Path, mut host: Command) -> Self {
         let (sender, news) = channel();
         let data = tempfile::tempdir().unwrap();
-        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         host.env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
@@ -275,7 +285,25 @@ fn a_command_runs_in_the_folder_of_the_file() {
 #[test]
 fn a_new_shell_shows_its_first_command_once() {
     let folder = tempfile::tempdir().unwrap();
-    let mut session = Session::open(&folder.path().join("new.txt"));
+    shows_its_first_command_once(Session::open(&folder.path().join("new.txt")));
+}
+
+/// A slow start, such as one that loads a version manager, and a shell that never reads single
+/// keys.
+#[test]
+#[cfg(unix)]
+fn a_slow_or_a_simple_shell_shows_its_first_command_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let slow = folder.path().join("slow");
+    fs::write(&slow, "#!/bin/sh\nsleep 3\nexec bash --norc --noprofile -i\n").unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    for shell in [&slow, Path::new("/bin/sh")] {
+        shows_its_first_command_once(Session::with_shell(&folder.path().join("new.txt"), shell));
+    }
+}
+
+fn shows_its_first_command_once(mut session: Session) {
     let terminal = TerminalId(0);
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
     let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
