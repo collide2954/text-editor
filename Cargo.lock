@@ -4145,6 +4145,7 @@ name = "text-editor-kernel"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "proptest",
  "serde_json",
  "sha2",
  "uuid",
