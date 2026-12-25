@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,11 +20,36 @@ use text_editor_window::{Connection, News};
 const LONG: Duration = Duration::from_secs(120);
 const MAIN: FileId = FileId(0);
 
+/// How many servers can still start. Each one reads the standard library, and with all of them at
+/// once a busy computer takes minutes.
+static FREE: Mutex<usize> = Mutex::new(2);
+static FREED: Condvar = Condvar::new();
+
+struct Turn;
+
+impl Turn {
+    fn take() -> Self {
+        let free = FREE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut free = FREED.wait_while(free, |free| *free == 0).unwrap();
+        *free -= 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *FREE.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        FREED.notify_one();
+    }
+}
+
 struct Session {
     folder: TempDir,
     connection: Connection,
     news: Receiver<News>,
     next: u64,
+    /// The last field, so that the server has ended before the next one starts.
+    _turn: Turn,
 }
 
 impl Session {
@@ -35,6 +61,7 @@ impl Session {
             eprintln!("skipped, because rust-analyzer does not run here");
             return None;
         }
+        let turn = Turn::take();
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("src")).unwrap();
         let package = "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
@@ -51,7 +78,7 @@ impl Session {
                 let _ = sender.send(news);
             },
         );
-        let mut session = Self { folder, connection, news, next: 1 };
+        let mut session = Self { folder, connection, news, next: 1, _turn: turn };
         for call in shared::bring(&shared::rust()) {
             session.ask(call).unwrap();
         }
@@ -153,7 +180,8 @@ fn a_description_has_the_type_and_the_documentation() {
     assert_eq!(title, "fn act(way: u8) -> Vec<u8>");
     assert!(text.contains("a `Vec`.\n\nact(1);"), "{text}");
     let nothing = Answer::Description { title: String::new(), text: String::new() };
-    assert_eq!(session.ask(describe("{\n ")), Ok(nothing));
+    // The server can be busy again, and then it says so.
+    session.ask_until(&describe("{\n "), |answer| *answer == nothing);
 }
 
 #[test]
