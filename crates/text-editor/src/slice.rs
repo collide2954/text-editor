@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use text_editor_plugin::pack_folder;
 use text_editor_window::{
     Connection, DocumentationPane, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Row,
-    Screen,
+    Screen, Settings,
 };
 
 use crate::options::Options;
@@ -100,9 +100,11 @@ impl Project {
         let options = Options { host: Some(host()), ..Options::default() };
         let (sender, news) = channel();
         let own_sender = sender.clone();
-        let (plugins, active) = Plugins::start(data.path(), Some(&package), move |news| {
-            let _ = own_sender.send(Heard::Plugins(news));
-        });
+        let settings = Settings::new(&data.path().join("settings"));
+        let (plugins, active) =
+            Plugins::start(data.path(), settings, Some(&package), move |news| {
+                let _ = own_sender.send(Heard::Plugins(news));
+            });
         let (folder, bin) = (data.path().join("host"), data.path().join("bin"));
         let connection = Connection::start(
             move || {
@@ -116,7 +118,7 @@ impl Project {
         );
         let editor = Editor::default();
         let mut session = Session { editor, connection, plugins, news, _data: data };
-        let effects = session.editor.set_plugins(active);
+        let effects = session.editor.set_plugins(active.plugins);
         session.perform(effects);
         session.editor.set_size(30, 96);
         let effects = session.editor.open(self.0.path().join(file).to_str().unwrap());

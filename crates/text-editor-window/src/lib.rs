@@ -22,6 +22,7 @@ mod question;
 mod recent;
 mod releases;
 mod screen;
+mod settings;
 mod shelf;
 mod terminal;
 
@@ -36,11 +37,14 @@ pub use link::Link;
 pub use listing::{Piece, Tone};
 pub use mode::ModeLine;
 pub use moves::Moves;
-pub use plugins::{Download, PluginJob, PluginNews, Plugins};
+pub use plugins::{Active, Download, PluginJob, PluginNews, Plugins, Theme};
 pub use recent::Recent;
 pub use releases::Release;
 pub use screen::{Found, Fringe, Hint, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
+pub use settings::Settings;
 pub use terminal::{TerminalPane, rest};
-pub use text_editor_plugin::data_folder;
+pub use text_editor_plugin::{
+    Rgb, ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
+};
 pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

@@ -16,7 +16,7 @@ use text_editor_window::{Editor, Key, Screen};
 use crate::motion::{FRAME, GLIDE};
 use crate::options::Options;
 use crate::page::{FONT, Input};
-use crate::{App, FONTS, Message};
+use crate::{App, FONTS, Message, Settings};
 use timed::{Kind, Timed, clock};
 
 /// Maximum latency at the 99th percentile, in milliseconds.
@@ -57,10 +57,10 @@ enum Event {
     Step(Step, Instant),
 }
 
-pub fn run(options: Options, data: PathBuf) -> ExitCode {
+pub fn run(options: Options, data: PathBuf, settings: Settings) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let boot = move || {
-        let (app, task) = App::new(&options, &data);
+        let (app, task) = App::new(&options, &data, &settings);
         (app, task.map(Event::App))
     };
     let window = iced::application::<_, Event, Theme, Timed>(boot, update, view)

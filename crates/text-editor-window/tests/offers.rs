@@ -182,7 +182,10 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "RET");
     assert_eq!(jobs(&mut session), [install()]);
     let message = "installed".to_owned();
-    hear(&mut session, PluginNews::Active { plugins: vec![rust("1.0.0")], message });
+    hear(
+        &mut session,
+        PluginNews::Active { plugins: vec![rust("1.0.0")], themes: Vec::new(), message },
+    );
     assert_eq!(session.calls.last().unwrap().call, Call::Plugins { active: vec![rust("1.0.0")] });
     assert_eq!(bottom(&mut session), "installed");
     press(&mut session, "x");

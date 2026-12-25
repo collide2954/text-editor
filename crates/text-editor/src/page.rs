@@ -6,13 +6,15 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
 use iced::border::{self, Radius};
 use iced::font::Weight;
+use iced::theme::Mode;
 use iced::{
     Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color,
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
-    Screen, Scrollback, TerminalPane, Tone, cells, cut, cut_start, rest,
+    DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Rgb, Row,
+    Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells,
+    cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -97,6 +99,18 @@ pub struct Look {
     pub space: Space,
 }
 
+impl Look {
+    /// Returns the dark or the light version of a theme, or the look without one.
+    pub fn new(theme: Option<&WindowTheme>, mode: Mode) -> Self {
+        let is_light = mode == Mode::Light;
+        let Some(WindowTheme { file, .. }) = theme else {
+            return if is_light { *LIGHT } else { *DARK };
+        };
+        let colors = if is_light { &file.light } else { &file.dark };
+        Self { grays: colors.into(), space: file.space.into() }
+    }
+}
+
 /// The colors of the window: grays, and colors for the selection, diagnostics and code.
 #[derive(Clone, Copy, Debug)]
 pub struct Grays {
@@ -138,6 +152,42 @@ const HUES: [[Color; 2]; 8] = [
     [color!(0x7f_d1_cf), color!(0x0b_6e_75)],
     [color!(0xde_de_de), color!(0x5f_5d_66)],
 ];
+
+impl From<&ThemeColors> for Grays {
+    fn from(colors: &ThemeColors) -> Self {
+        let color = |Rgb(red, green, blue)| Color::from_rgb8(red, green, blue);
+        Self {
+            window: color(colors.window),
+            page: color(colors.page),
+            text: color(colors.text),
+            quiet: color(colors.quiet),
+            line: color(colors.line),
+            selection: color(colors.selection),
+            found: color(colors.found),
+            found_now: color(colors.found_now),
+            bar: color(colors.bar),
+            idle_bar: color(colors.idle_bar),
+            list: color(colors.list),
+            divider: color(colors.divider),
+            error: color(colors.error),
+            warning: color(colors.warning),
+            keyword: color(colors.keyword),
+            kind: color(colors.r#type),
+            function: color(colors.function),
+            string: color(colors.string),
+            constant: color(colors.constant),
+            comment: color(colors.comment),
+        }
+    }
+}
+
+impl From<ThemeSpace> for Space {
+    fn from(ThemeSpace { gap, pad, corner, round, line, bar }: ThemeSpace) -> Self {
+        let [gap, pad, corner, round, line, bar] =
+            [gap, pad, corner, round, line, bar].map(f32::from);
+        Self { gap, pad, corner, round, line, bar }
+    }
+}
 
 impl Grays {
     pub const fn is_light(&self) -> bool {
@@ -807,20 +857,23 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
         self.write_in(FONT, content, x, y, color);
     }
 
+    /// Writes a string, cut off at the sides of the area.
     fn write_in(&mut self, font: Font, content: &str, x: f32, y: f32, color: Color) {
         let color = color.scale_alpha(self.alpha);
+        let Rectangle { x: left, width, .. } = self.place(0.0, 0.0, self.area.width, 0.0);
+        let area = Rectangle { x: left, width, ..self.window };
         for (cell, piece) in pieces(content) {
             let x = x + float(cell) * self.advance;
             let at = self.place(x, y, 0.0, 0.0).position();
             let words = words(piece.to_owned(), font, self.look.space.line);
-            self.renderer.fill_text(words, at, color, self.window);
+            self.renderer.fill_text(words, at, color, area);
         }
     }
 
-    /// Writes a right-aligned string.
-    fn write_right(&mut self, content: &str, y: f32, color: Color) {
+    /// Writes a string that ends at a distance from the right edge.
+    fn write_right(&mut self, content: &str, edge: f32, y: f32, color: Color) {
         let width = float(content.chars().count()) * self.advance;
-        self.write(content, self.area.width - EDGE - width, y, color);
+        self.write(content, self.area.width - edge - width, y, color);
     }
 }
 
@@ -1008,7 +1061,8 @@ impl Page<'_> {
         if brush.alpha < 1.0 || round > 0.0 {
             // One rectangle with a border, because a separate rectangle for the border would be
             // visible through the transparent list.
-            let color = grays.quiet.scale_alpha(brush.alpha);
+            let color = if round > 0.0 { grays.divider } else { grays.quiet };
+            let color = color.scale_alpha(brush.alpha);
             let border = Border { color, width: 1.0, radius: round.into() };
             let frame = Quad { bounds, border, ..Quad::default() };
             brush.renderer.fill_quad(frame, grays.list.scale_alpha(brush.alpha));
@@ -1075,7 +1129,7 @@ impl Page<'_> {
             (FONT, mode.details(), text),
             (FONT, mode.errors().unwrap_or_default(), grays.error),
         ];
-        let mut x = EDGE;
+        let mut x = space.pad + EDGE;
         for (font, part, color) in parts {
             brush.write_in(font, &part, x, space.inset(), color);
             x += float(cells(&part) + 2) * brush.advance;
@@ -1106,10 +1160,11 @@ impl Page<'_> {
                 brush.write(detail, details, float(row) * line, color);
             }
             self.draw_mode(brush, areas.pane_mode, mode);
-            let room = text_cells(brush.area.width, advance);
+            let pad = self.look.space.pad;
+            let room = text_cells(brush.area.width - 2.0 * pad, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
             if mode.is_active && has_room {
-                brush.write_right(pane.key_help, inset, grays.quiet);
+                brush.write_right(pane.key_help, pad + EDGE, inset, grays.quiet);
             }
         } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
         {
@@ -1159,7 +1214,7 @@ impl Page<'_> {
         if screen.bottom_cursor.is_some() {
             brush.fill(bar_at(EDGE, cursor, advance), y, 2.0, line_height, grays.text);
         }
-        brush.write_right(&self.note(room), y, grays.quiet);
+        brush.write_right(&self.note(room), EDGE, y, grays.quiet);
         brush.alpha = hint_alpha;
         for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
             brush.write(&part, EDGE + float(cell + at) * advance, y, grays.quiet);
@@ -1244,13 +1299,21 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run};
+    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
 
     use super::*;
     use crate::motion::tests::between;
 
     const LINE: f32 = PLAIN.line;
     const BAR: f32 = PLAIN.bar;
+
+    /// The dark and the light version of the theme in this repository.
+    fn adwaita() -> [Look; 2] {
+        let text = include_str!("../../../plugins/adwaita/theme.toml");
+        let file = ThemeFile::read(text).unwrap();
+        let theme = WindowTheme { id: "adwaita".into(), name: "Adwaita".into(), file };
+        [Mode::Dark, Mode::Light].map(|mode| Look::new(Some(&theme), mode))
+    }
 
     fn hint() -> Hint {
         let about = "C-x C-s   Writes the file to the disk.".into();
@@ -1731,7 +1794,17 @@ pub mod tests {
     /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
     /// them with those of the tests.
     fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
-        for (tone, look) in [("dark", DARK), ("light", LIGHT)] {
+        assert_picture_in([DARK, LIGHT], name, screen, size, moment);
+    }
+
+    fn assert_picture_in(
+        looks: [&Look; 2],
+        name: &str,
+        screen: &Screen,
+        size: (f32, f32),
+        moment: Option<Motion>,
+    ) {
+        for (tone, look) in ["dark", "light"].into_iter().zip(looks) {
             let page = Page { moment, ..Page::new(screen, look, 2.0) };
             let mut window = simulator_of(page, Size::from(size));
             let picture = window.snapshot(&theme(look)).unwrap();
@@ -1765,8 +1838,72 @@ pub mod tests {
     }
 
     #[test]
+    fn a_theme_draws_round_panes() {
+        let [dark, light] = &adwaita();
+        for (name, screen, width, height) in [
+            ("adwaita-documentation", with_documentation(), 480.0, 260.0),
+            ("adwaita-terminal", with_terminal(), 480.0, 260.0),
+            ("adwaita-list", with_list(), 600.0, 240.0),
+            ("adwaita-marks", with_marks(), 584.0, 240.0),
+            ("adwaita-completions", with_completions(), 480.0, 260.0),
+            ("adwaita-dired", with_listing(), 480.0, 220.0),
+        ] {
+            assert_picture_in([dark, light], name, &screen, (width, height), None);
+        }
+        let [old, new] = after_an_opening();
+        let moment = Some(between(&old, &new, 25));
+        assert_picture_in([dark, light], "adwaita-opening", &new, (480.0, 260.0), moment);
+    }
+
+    #[test]
+    fn each_text_of_a_theme_can_be_read() {
+        for Look { grays, .. } in adwaita() {
+            let Grays { page, line, list, bar, idle_bar, window, selection, .. } = grays;
+            let on = [
+                (grays.text, vec![page, line, list, bar, window, selection]),
+                (grays.quiet, vec![page, line, list, idle_bar, window]),
+                (grays.error, vec![page, line, bar, idle_bar]),
+            ];
+            for (color, backs) in on {
+                for back in backs {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_in_a_theme_reaches_the_row_below_the_mouse() {
+        let [look, _] = &adwaita();
+        let Space { gap, pad, line, bar, .. } = look.space;
+        let screen = with_documentation();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let click = |x, y| {
+            let mut window = simulator(&screen, look, Size::new(480.0, 260.0));
+            window.point_at(Point::new(x, y));
+            window.simulate([press.clone()]);
+            window.into_messages().collect::<Vec<_>>()
+        };
+        let start = gap + pad;
+        let in_text = start + gutter(8.4) + 8.4 * 3.0;
+        let text = |row| [Input::Click { row, cell: 3, extend: false }];
+        assert_eq!(click(in_text, start + 0.5 * line), text(0));
+        assert_eq!(click(in_text, start + 1.5 * line), text(1));
+        assert_eq!(click(in_text, 1.0), text(0));
+        // From below: the minibuffer, the gap, the mode line of the pane, and its rows.
+        let end = 260.0 - bar - gap - bar;
+        assert_eq!(click(start, end + 1.0), [Input::ClickPane(None)]);
+        assert_eq!(click(start, end - 1.0), [Input::ClickPane(Some((2, 0)))]);
+        let top = end - 3.0 * line;
+        assert_eq!(click(start, top + 1.0), [Input::ClickPane(Some((0, 0)))]);
+        assert_eq!(click(start, top - pad - gap - 1.0), [Input::ClickMode]);
+    }
+
+    #[test]
     fn each_color_of_a_text_can_be_read_on_a_match() {
-        for Look { grays, .. } in [DARK, LIGHT] {
+        let [dark, light] = &adwaita();
+        for Look { grays, .. } in [DARK, LIGHT, dark, light] {
             let Grays { text, quiet, error, keyword, kind, .. } = *grays;
             let Grays { function, string, constant, comment, .. } = *grays;
             for back in [grays.found, grays.found_now] {

@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use text_editor_plugin::{Package, Version, sha256};
+use text_editor_plugin::{Package, ThemeFile, Version, sha256};
 use text_editor_protocol::PluginVersion;
 
 use crate::catalog::name;
 use crate::releases::{Newest, Release, Source, Visit};
+use crate::settings::Settings;
 use crate::shelf::Shelf;
 
 /// A job for the plugin threads.
@@ -19,6 +20,28 @@ pub enum PluginJob {
     Restore(PluginVersion),
     /// Reads a package for the host.
     Read(PluginVersion),
+    /// Reads the themes of the active plugins.
+    Themes,
+    /// Saves the ID of the selected theme, or `None` for the look without a theme.
+    KeepTheme(Option<String>),
+}
+
+/// The theme of an active plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// The ID of its plugin.
+    pub id: String,
+    pub name: String,
+    pub file: ThemeFile,
+}
+
+impl Theme {
+    fn read(bytes: &[u8]) -> Result<Option<Self>, String> {
+        let package = Package::read(bytes)?;
+        let file = package.theme()?;
+        let (id, name) = (package.manifest.id, package.manifest.name);
+        Ok(file.map(|file| Self { id, name, file }))
+    }
 }
 
 /// A job that connects to GitHub.
@@ -35,11 +58,13 @@ pub enum Download {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginNews {
-    /// The plugins that are active from now on.
+    /// The plugins that are active from now on, and their themes.
     Active {
         plugins: Vec<PluginVersion>,
+        themes: Vec<Theme>,
         message: String,
     },
+    Themes(Vec<Theme>),
     /// A package for the host.
     Package(Vec<u8>),
     /// The newer releases, each with the active version that it can replace. `plugins` contains
@@ -72,6 +97,8 @@ impl Guest {
 enum Task {
     Restore(PluginVersion),
     Read(PluginVersion),
+    Themes,
+    KeepTheme(Option<String>),
     Fetched(Result<Fetched, String>),
 }
 
@@ -93,31 +120,45 @@ pub struct Plugins {
     downloads: Sender<Download>,
 }
 
+/// The active plugins and the selected theme, for the first frame of the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Active {
+    pub plugins: Vec<PluginVersion>,
+    /// The selected theme.
+    pub theme: Option<Theme>,
+}
+
 impl Plugins {
     /// Starts the threads, and returns the active plugins. `file` is a package that replaces the
-    /// installed plugin for this session.
+    /// installed plugin for this session. If it has a theme, the session uses that one.
     pub fn start(
         data: &Path,
+        settings: Settings,
         file: Option<&Path>,
         tell: impl FnMut(PluginNews) + Send + 'static,
-    ) -> (Self, Vec<PluginVersion>) {
-        Self::start_with(Source::GITHUB, data, file, tell)
+    ) -> (Self, Active) {
+        Self::start_with(Source::GITHUB, data, settings, file, tell)
     }
 
     fn start_with(
         source: Source<'static>,
         data: &Path,
+        settings: Settings,
         file: Option<&Path>,
         mut tell: impl FnMut(PluginNews) + Send + 'static,
-    ) -> (Self, Vec<PluginVersion>) {
+    ) -> (Self, Active) {
         let guest = file.and_then(|file| {
             let failed = |error| tell(PluginNews::Failed(format!("{}: {error}", file.display())));
             Guest::read(file).map_err(failed).ok()
         });
-        let keeper = Arc::new(Keeper { source, shelf: Shelf::new(data), guest });
-        let active = keeper.active().unwrap_or_else(|error| {
+        let keeper = Arc::new(Keeper { source, shelf: Shelf::new(data), settings, guest });
+        let plugins = keeper.active().unwrap_or_else(|error| {
             tell(PluginNews::Failed(format!("Could not load the installed plugins: {error}")));
             keeper.guest.iter().map(|guest| guest.plugin.clone()).collect()
+        });
+        let theme = keeper.theme(&plugins).unwrap_or_else(|error| {
+            tell(PluginNews::Failed(format!("Could not load the theme: {error}")));
+            None
         });
         let (tasks, waiting) = channel();
         let (downloads, wanted) = channel();
@@ -132,7 +173,7 @@ impl Plugins {
                 tell(keeper.work(task).unwrap_or_else(PluginNews::Failed));
             }
         });
-        (Self { tasks, downloads }, active)
+        (Self { tasks, downloads }, Active { plugins, theme })
     }
 
     pub fn send(&self, job: PluginJob) {
@@ -143,6 +184,8 @@ impl Plugins {
             }
             PluginJob::Restore(plugin) => Task::Restore(plugin),
             PluginJob::Read(plugin) => Task::Read(plugin),
+            PluginJob::Themes => Task::Themes,
+            PluginJob::KeepTheme(theme) => Task::KeepTheme(theme),
         };
         let _ = self.tasks.send(task);
     }
@@ -151,10 +194,33 @@ impl Plugins {
 struct Keeper {
     source: Source<'static>,
     shelf: Shelf,
+    settings: Settings,
     guest: Option<Guest>,
 }
 
 impl Keeper {
+    /// Returns the theme of the package that replaces a plugin for this session, or else the one
+    /// in the settings.
+    fn theme(&self, active: &[PluginVersion]) -> Result<Option<Theme>, String> {
+        if let Some(guest) = &self.guest
+            && let Some(theme) = Theme::read(&guest.bytes)?
+        {
+            return Ok(Some(theme));
+        }
+        let Some(id) = self.settings.theme()? else { return Ok(None) };
+        let plugin = active.iter().find(|plugin| plugin.id == id);
+        let plugin = plugin.ok_or_else(|| format!("the {} plugin is not installed", name(&id)))?;
+        let theme = Theme::read(&self.read(plugin)?)?;
+        theme.map(Some).ok_or_else(|| format!("the {} plugin lacks a theme", name(&id)))
+    }
+
+    /// Returns the themes of the active plugins. A package that cannot be read is left out,
+    /// because the host reports it.
+    fn themes(&self, active: &[PluginVersion]) -> Vec<Theme> {
+        let theme = |plugin| Theme::read(&self.read(plugin).ok()?).ok()?;
+        active.iter().filter_map(theme).collect()
+    }
+
     fn active(&self) -> Result<Vec<PluginVersion>, String> {
         let mut active = self.shelf.active()?;
         if let Some(guest) = &self.guest {
@@ -192,6 +258,12 @@ impl Keeper {
                 self.tell_active(format!("Restored the {} plugin to {version}", name(id)))
             }
             Task::Read(plugin) => self.read(&plugin).map(PluginNews::Package),
+            Task::Themes => Ok(PluginNews::Themes(self.themes(&self.active()?))),
+            Task::KeepTheme(theme) => {
+                let kept = self.settings.set_theme(theme.as_deref());
+                kept.map_err(|error| format!("Could not save the theme: {error}"))?;
+                Ok(PluginNews::Themes(self.themes(&self.active()?)))
+            }
             Task::Fetched(fetched) => match fetched? {
                 Fetched::New(package, bytes, message) => {
                     let failed = |error| {
@@ -210,7 +282,8 @@ impl Keeper {
     }
 
     fn tell_active(&self, message: String) -> Result<PluginNews, String> {
-        Ok(PluginNews::Active { plugins: self.active()?, message })
+        let plugins = self.active()?;
+        Ok(PluginNews::Active { themes: self.themes(&plugins), plugins, message })
     }
 
     fn not_guest(&self, id: &str) -> Result<(), String> {
@@ -237,7 +310,9 @@ impl Keeper {
         }
         let (package, bytes) = visit.load(&release)?;
         let more = newest.misfit.map_or_default(|misfit| format!(". {misfit}"));
-        let message = format!("The {} plugin {version} is installed{more}", name(id));
+        let theme =
+            if package.manifest.theme.is_some() { ". Run select-theme to use it" } else { "" };
+        let message = format!("The {} plugin {version} is installed{theme}{more}", name(id));
         Ok(Fetched::New(Box::new(package), bytes, message))
     }
 
@@ -332,23 +407,40 @@ mod tests {
         data: TempDir,
         plugins: Plugins,
         active: Vec<String>,
+        theme: Option<Theme>,
         news: Receiver<PluginNews>,
     }
 
     impl Session {
         fn new(server: Server, file: Option<&[u8]>) -> Self {
-            let data = tempfile::tempdir().unwrap();
+            Self::with_data(server, tempfile::tempdir().unwrap(), file)
+        }
+
+        fn with_data(server: Server, data: TempDir, file: Option<&[u8]>) -> Self {
             let path = data.path().join("file");
             let file = file.map(|bytes| {
                 fs::write(&path, bytes).unwrap();
                 path.as_path()
             });
             let (sender, news) = channel();
-            let (plugins, active) =
-                Plugins::start_with(server.kept_source(), data.path(), file, move |news| {
+            let settings = Settings::new(data.path());
+            let (plugins, active) = Plugins::start_with(
+                server.kept_source(),
+                data.path(),
+                settings,
+                file,
+                move |news| {
                     let _ = sender.send(news);
-                });
-            Self { server, plugins, active: shown(&active), news, data }
+                },
+            );
+            Self {
+                server,
+                plugins,
+                active: shown(&active.plugins),
+                theme: active.theme,
+                news,
+                data,
+            }
         }
 
         fn next(&self) -> PluginNews {
@@ -363,7 +455,7 @@ mod tests {
         /// The active plugins after a job, and what the user reads.
         fn change(&self, job: PluginJob) -> (Vec<String>, String) {
             match self.ask(job) {
-                PluginNews::Active { plugins, message } => (shown(&plugins), message),
+                PluginNews::Active { plugins, message, .. } => (shown(&plugins), message),
                 other => panic!("{other:?}"),
             }
         }
@@ -563,6 +655,68 @@ mod tests {
             message.starts_with("Could not check for new versions of the a plugin: "),
             "{message}"
         );
+    }
+
+    fn themed(id: &str) -> (Package, Vec<u8>) {
+        let file = include_bytes!("../../../plugins/adwaita/theme.toml");
+        let manifest = format!(
+            "id = '{id}'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\ntheme = 'theme.toml'\n"
+        );
+        let files = [("plugin.toml", manifest.as_bytes()), ("theme.toml", file)];
+        text_editor_plugin::pack(&files.map(|(name, file)| (name.into(), file.to_vec())).into())
+            .unwrap()
+    }
+
+    fn ids(themes: &[Theme]) -> Vec<&str> {
+        themes.iter().map(|theme| theme.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_theme_stays_after_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        for (package, bytes) in [themed("b"), themed("c"), plugin("a", "1.0.0")] {
+            Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        }
+        let session = Session::with_data(Server::start(), data, None);
+        assert_eq!(session.theme, None);
+        let PluginNews::Themes(themes) = session.ask(PluginJob::Themes) else { panic!() };
+        assert_eq!(ids(&themes), ["b", "c"]);
+        let PluginNews::Themes(_) = session.ask(PluginJob::KeepTheme(Some("c".into()))) else {
+            panic!()
+        };
+
+        let session = Session::with_data(session.server, session.data, None);
+        assert_eq!(session.theme.as_ref(), Some(&themes[1]));
+        session.ask(PluginJob::KeepTheme(None));
+        assert_eq!(Session::with_data(session.server, session.data, None).theme, None);
+    }
+
+    #[test]
+    fn a_theme_without_its_plugin_is_reported() {
+        for (theme, expected) in [
+            ("theme = 'b'", "Could not load the theme: the b plugin is not installed"),
+            ("theme = 'a'", "Could not load the theme: the a plugin lacks a theme"),
+            ("theme =", "Could not load the theme: settings.toml is not valid: "),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let (package, bytes) = plugin("a", "1.0.0");
+            Shelf::new(data.path()).add(&package, &bytes).unwrap();
+            fs::write(data.path().join("settings.toml"), theme).unwrap();
+            let session = Session::with_data(Server::start(), data, None);
+            assert_eq!((&session.theme, session.active.len()), (&None, 1));
+            let PluginNews::Failed(message) = session.next() else { panic!("no message") };
+            assert!(message.starts_with(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_theme_is_used_for_one_session() {
+        let data = tempfile::tempdir().unwrap();
+        fs::write(data.path().join("settings.toml"), "theme = 'other'").unwrap();
+        let session = Session::with_data(Server::start(), data, Some(&themed("b").1));
+        assert_eq!(session.theme.as_ref().map(|theme| theme.id.as_str()), Some("b"));
+        let settings = Settings::new(session.data.path());
+        assert_eq!(settings.theme(), Ok(Some("other".into())));
     }
 
     #[test]

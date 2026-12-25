@@ -71,6 +71,7 @@ commands! {
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
     UpdatePlugins "update-plugins" "Checks GitHub for new plugin versions, and asks before each update."
     RestorePlugin "restore-plugin" "Restores the previous version of a plugin."
+    SelectTheme "select-theme" "Lists the installed themes and shows the selected one in the window. RET keeps it."
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
@@ -140,6 +141,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("kill-line", Command::CutToEndOfLine),
     ("kill-region", Command::Cut),
     ("kill-ring-save", Command::Copy),
+    ("load-theme", Command::SelectTheme),
     ("mark-whole-buffer", Command::SelectAll),
     ("next-line", Command::Down),
     ("other-window", Command::OtherPane),
@@ -261,6 +263,7 @@ impl Command {
                 | Self::InstallPlugin
                 | Self::UpdatePlugins
                 | Self::RestorePlugin
+                | Self::SelectTheme
                 | Self::TrustFolder
         )
     }

@@ -48,7 +48,9 @@ impl Editor {
     /// Handles a message from the plugin threads.
     pub fn hear_plugins(&mut self, news: PluginNews) -> Vec<Effect> {
         match news {
-            PluginNews::Active { plugins, message } => {
+            PluginNews::Themes(themes) => self.receive_themes(themes),
+            PluginNews::Active { plugins, themes, message } => {
+                self.receive_themes(themes);
                 self.downloading.clear();
                 self.message = message;
                 return self.set_plugins(plugins);

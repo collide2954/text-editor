@@ -4,6 +4,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::files::Buffer;
 use super::search::Search;
+use super::themes::PLAIN;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
 use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, TERMINAL_KEYS};
@@ -11,6 +12,7 @@ use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
 use crate::path;
+use crate::plugins::Theme;
 use crate::screen::{Hint, Pane, Row, cut, length};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +65,7 @@ pub enum Purpose {
         paths: Vec<String>,
     },
     MakeFolder,
+    SelectTheme,
     TrustFolder,
     /// A line in a file, or in a document without an ID, such as a listing or the one in the pane.
     Line {
@@ -168,6 +171,11 @@ impl Prompt {
         self.purpose.is_question()
     }
 
+    /// Returns the index of the completion that `RET` accepts.
+    pub(super) const fn chosen(&self) -> usize {
+        self.chosen
+    }
+
     pub(super) const fn has_pane(&self) -> bool {
         self.top.is_some()
     }
@@ -176,7 +184,10 @@ impl Prompt {
     /// the catalog is also accepted.
     fn needs_choice(&self) -> bool {
         match self.purpose {
-            Purpose::RunCommand | Purpose::SwitchFile | Purpose::RestorePlugin => true,
+            Purpose::RunCommand
+            | Purpose::SwitchFile
+            | Purpose::RestorePlugin
+            | Purpose::SelectTheme => true,
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
         }
@@ -194,6 +205,8 @@ enum Goal {
     Command(Command),
     Buffer(Buffer),
     Plugin(String),
+    /// The plugin ID of a theme, or `None` for the look without one.
+    Theme(Option<String>),
 }
 
 /// A completion in a prompt.
@@ -288,6 +301,15 @@ impl Editor {
                     detail,
                 };
                 self.plugin_choices(purpose, input).into_iter().map(choice).collect()
+            }
+            Purpose::SelectTheme => {
+                let choice = |theme: Option<&Theme>| Choice {
+                    name: theme.map_or(PLAIN, |theme| &theme.id).into(),
+                    detail: String::new(),
+                    help: theme.map_or("The look without a theme.", |theme| &theme.name).into(),
+                    goal: Goal::Theme(theme.map(|theme| theme.id.clone())),
+                };
+                self.themes_for(input).into_iter().map(choice).collect()
             }
             _ => Vec::new(),
         }
@@ -400,7 +422,7 @@ impl Editor {
             // The input can be a longer name from Emacs.
             Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            Goal::Plugin(_) => String::new(),
+            Goal::Plugin(_) | Goal::Theme(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -573,6 +595,7 @@ impl Editor {
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
+            (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::OpenFile, None) => {
@@ -594,6 +617,7 @@ impl Editor {
                 let kind = match purpose {
                     Purpose::RunCommand => "command",
                     Purpose::SwitchFile => "open file",
+                    Purpose::SelectTheme => "theme",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

@@ -24,14 +24,14 @@ use iced::system;
 use iced::theme::Mode;
 use iced::{Element, Event, Font, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
-    Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
-    data_folder,
+    Active, Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
+    Settings, data_folder, settings_folder,
 };
 
 use alarm::Alarms;
 use desktop::Setting;
 use options::{Options, USAGE};
-use page::{DARK, FONT, Input, LIGHT, Look, Page};
+use page::{FONT, Input, Look, Page};
 
 /// The application ID of the window. The desktop uses it to find the launcher and the icon, whose
 /// files have the same name.
@@ -61,21 +61,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let data = match data_folder() {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("Could not find the data folder: {error}");
+    let (data, settings) = match (data_folder(), settings_folder()) {
+        (Ok(data), Ok(settings)) => (data, Settings::new(&settings)),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("Could not find the home folder: {error}");
             return ExitCode::FAILURE;
         }
     };
     #[cfg(feature = "speed")]
-    return speed::run(options, data);
+    return speed::run(options, data, settings);
     #[cfg(not(feature = "speed"))]
-    start(options, data)
+    start(options, data, settings)
 }
 
 #[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own entry point"))]
-fn start(options: Options, data: PathBuf) -> ExitCode {
+fn start(options: Options, data: PathBuf, own: Settings) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings {
         exit_on_close_request: false,
@@ -89,7 +89,7 @@ fn start(options: Options, data: PathBuf) -> ExitCode {
         ..window::Settings::default()
     };
     let application = iced::application(
-        move || App::new(&options, &data),
+        move || App::new(&options, &data, &own),
         App::update,
         App::view::<iced::Renderer>,
     )
@@ -137,16 +137,13 @@ struct App {
     screen: Screen,
     /// The rows and cells of the text area, or `None` until the window has its size.
     size: Option<(usize, usize)>,
-    look: &'static Look,
+    mode: Mode,
+    look: Look,
     scale: f32,
 }
 
-fn look(mode: Mode) -> &'static Look {
-    if mode == Mode::Light { LIGHT } else { DARK }
-}
-
 impl App {
-    fn new(options: &Options, data: &Path) -> (Self, Task<Message>) {
+    fn new(options: &Options, data: &Path, settings: &Settings) -> (Self, Task<Message>) {
         let (sender, news) = unbounded();
         let host = options.clone();
         let connection = Connection::start(
@@ -156,15 +153,18 @@ impl App {
             },
         );
         let (sender, plugin_news) = unbounded();
-        let (plugins, active) = Plugins::start(data, options.plugin.as_deref(), move |news| {
+        let file = options.plugin.as_deref();
+        let (plugins, active) = Plugins::start(data, settings.clone(), file, move |news| {
             let _ = sender.unbounded_send(news);
         });
+        let Active { plugins: active, theme } = active;
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
         let mode = desktop::watch(move |setting| {
             let _ = desktop.unbounded_send(Message::Desktop(setting));
         });
+        let mode = mode.unwrap_or(Mode::Dark);
         let mut app = Self {
             editor: Editor::default(),
             connection,
@@ -176,10 +176,12 @@ impl App {
             resting: None,
             screen: Screen::default(),
             size: None,
-            look: mode.map_or(DARK, look),
+            mode,
+            look: Look::new(theme.as_ref(), mode),
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
+        app.editor.set_theme(theme);
         app.editor.set_recent(&commands);
         // The host receives the plugins before it opens a file, so that highlighting starts at
         // once.
@@ -267,7 +269,7 @@ impl App {
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
             }
-            Message::Desktop(Setting::Mode(mode)) => self.look = look(mode),
+            Message::Desktop(Setting::Mode(mode)) => self.mode = mode,
             Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
@@ -282,6 +284,7 @@ impl App {
                 self.alarms.set(REST, Message::Rested(here));
             }
         }
+        self.look = Look::new(self.editor.theme(), self.mode);
         // A smaller size than the real one would scroll the first lines of a listing out of view.
         if let Some((rows, cells)) = self.size {
             self.screen = self.editor.screen(rows, cells);
@@ -322,7 +325,7 @@ impl App {
     where
         Renderer: text::Renderer<Font = Font> + 'static,
     {
-        Element::from(Page::new(&self.screen, self.look, self.scale)).map(Message::Input)
+        Element::from(Page::new(&self.screen, &self.look, self.scale)).map(Message::Input)
     }
 }
 

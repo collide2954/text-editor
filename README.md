@@ -212,6 +212,7 @@ first two commands with `M-x`:
 | `install-plugin` | Downloads a plugin by its name |
 | `update-plugins` | Checks for new versions, and asks before each update |
 | `restore-plugin` | Restores the previous version of a plugin |
+| `select-theme` | Shows the installed themes in the window, and keeps one |
 
 The SHA-256 of each download is verified. The window stores plugins and their old versions in
 `~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
@@ -253,6 +254,18 @@ all = ["test"]
 The tree-sitter query captures each test as `@test` and its name as `@name`. `one` has the arguments that
 run the test at the cursor, where `{name}` is the test name and `{file}` the file name. `all` has the
 arguments that run every test in the folder of the file.
+
+A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
+the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected
+one while the prompt is open. `RET` keeps it in `~/.config/text-editor/settings.toml`, and `C-g` returns to
+the old one. `plain` is the look without a theme:
+
+```toml
+theme = "adwaita"
+```
+
+In the manifest, `theme` is the name of the theme file, which has the sizes in `[space]` and the colors of
+the two versions in `[dark]` and `[light]`. A theme contains only data, and the editor draws it.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file

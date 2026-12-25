@@ -18,6 +18,7 @@ mod save;
 mod save_as;
 mod search;
 mod testing;
+mod themes;
 mod trust;
 mod work;
 
@@ -35,7 +36,7 @@ use crate::file::{File, Kept};
 use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::moves::{Still, Tracker};
-use crate::plugins::PluginJob;
+use crate::plugins::{PluginJob, Theme};
 use crate::question::Question;
 use crate::screen::{Pane, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
@@ -246,6 +247,10 @@ pub struct Editor {
     after_yes: Option<(Question, Blocked)>,
     /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
+    /// The theme of the window, or `None` for the look without one.
+    theme: Option<Theme>,
+    /// The themes of the active plugins, as far as they are known.
+    themes: Vec<Theme>,
     /// The IDs of the plugins that are being downloaded.
     downloading: Vec<String>,
     /// Path of the file or the folder that was opened during a prompt. It is shown after the prompt
@@ -312,6 +317,8 @@ impl Default for Editor {
             refused: Vec::new(),
             after_yes: None,
             plugins: None,
+            theme: None,
+            themes: Vec::new(),
             downloading: Vec::new(),
             late: None,
             last_search: None,
@@ -1103,6 +1110,7 @@ impl Editor {
             Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
+            Command::SelectTheme => return self.ask_for_theme(),
             Command::TrustFolder => return self.ask_for_trusted_folder(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::ReadTerminal => return self.read_terminal(),
