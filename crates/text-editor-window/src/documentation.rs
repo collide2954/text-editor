@@ -1,27 +1,49 @@
 use crate::mode::{self, ModeLine};
 use crate::screen::length;
 
-/// The full text about a name, in the pane below the file.
+/// A text to read in the pane below the file.
 #[derive(Clone, Debug, Default)]
 pub struct Documentation {
+    name: &'static str,
+    language: &'static str,
     text: String,
     width: usize,
     lines: Vec<String>,
     top: usize,
 }
 
-/// The pane of a documentation as the window draws it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The pane of a text as the window draws it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentationPane {
     pub lines: Vec<String>,
+    /// What stands beside the lines in a list of choices, and the cell where it starts.
+    pub details: Vec<String>,
+    pub detail_cell: usize,
+    pub chosen: Option<usize>,
     /// The number of rows that the pane takes.
     pub height: usize,
     pub mode: ModeLine,
 }
 
 impl Documentation {
-    pub fn new(title: &str, text: &str) -> Self {
-        Self { text: format!("{title}\n\n{text}").trim().replace('\t', "    "), ..Self::default() }
+    /// All that is known about a name.
+    pub fn help(title: &str, text: &str) -> Self {
+        let text = format!("{title}\n\n{text}").trim().replace('\t', "    ");
+        Self { name: "*help*", language: "Help", text, ..Self::default() }
+    }
+
+    /// The choices of a prompt.
+    pub fn completions(text: String) -> Self {
+        Self { name: "*Completions*", language: "Completions", text, ..Self::default() }
+    }
+
+    pub fn mode(&self) -> ModeLine {
+        ModeLine {
+            signs: mode::signs(false, true, false),
+            name: self.name.into(),
+            language: self.language.into(),
+            ..ModeLine::default()
+        }
     }
 
     /// Breaks the lines for a pane with this many cells in a row.
@@ -41,15 +63,9 @@ impl Documentation {
 
     pub fn pane(&self, height: usize, is_active: bool) -> DocumentationPane {
         let lines = self.lines.iter().skip(self.top).take(height).cloned().collect();
-        let mode = ModeLine {
-            signs: mode::signs(false, true, false),
-            name: "*help*".into(),
-            part: mode::part(self.top, height, self.lines.len()),
-            language: "Help".into(),
-            is_active,
-            ..ModeLine::default()
-        };
-        DocumentationPane { lines, height, mode }
+        let part = mode::part(self.top, height, self.lines.len());
+        let mode = ModeLine { part, is_active, ..self.mode() };
+        DocumentationPane { lines, height, mode, ..DocumentationPane::default() }
     }
 }
 

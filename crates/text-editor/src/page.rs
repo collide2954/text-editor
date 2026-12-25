@@ -10,7 +10,7 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row, Screen,
-    TerminalPane, cells, rest,
+    TerminalPane, cells, cut, cut_start, rest,
 };
 
 use crate::keyboard::keys;
@@ -28,7 +28,6 @@ const FRINGE: f32 = 12.0;
 /// The cells of the numbers of the lines, and those between them and the text.
 const NUMBER: usize = 5;
 const GAP: usize = 2;
-const CHOICES: usize = 8;
 
 /// The grays of the window, and the colors that only code has.
 #[derive(Clone, Copy, Debug)]
@@ -484,7 +483,8 @@ impl Page<'_> {
     {
         let (grays, advance, gutter) = (self.grays, brush.advance, gutter(brush.advance));
         let (_, pane_is_active) = self.pane();
-        let cursor_color = if pane_is_active { grays.quiet } else { grays.text };
+        let has_keys = !pane_is_active && self.screen.bottom_cursor.is_none();
+        let cursor_color = if has_keys { grays.text } else { grays.quiet };
         if row.is_current {
             brush.fill(0.0, y, brush.bounds.width, LINE, grays.line);
         }
@@ -617,9 +617,18 @@ impl Page<'_> {
             return;
         }
         let bar = brush.bounds.height - 2.0 * BAR + hidden;
-        if let Some(DocumentationPane { lines, mode, .. }) = self.documentation() {
+        if let Some(pane @ DocumentationPane { lines, mode, .. }) = self.documentation() {
+            if let Some(chosen) = pane.chosen {
+                let y = top + float(chosen) * LINE;
+                brush.fill(0.0, y, brush.bounds.width, LINE, grays.selection);
+            }
             for (row, line) in lines.iter().enumerate() {
                 brush.write(line, EDGE, top + float(row) * LINE, grays.text);
+            }
+            let details = EDGE + float(pane.detail_cell) * advance;
+            for (row, detail) in pane.details.iter().enumerate() {
+                let color = if pane.chosen == Some(row) { grays.text } else { grays.quiet };
+                brush.write(detail, details, top + float(row) * LINE, color);
             }
             self.draw_mode(brush, bar, mode);
             if mode.is_active {
@@ -639,48 +648,88 @@ impl Page<'_> {
             }
             if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
                 let (x, y) = (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE);
-                let color = if *is_active { grays.text } else { grays.quiet };
+                let has_keys = *is_active && self.screen.bottom_cursor.is_none();
+                let color = if has_keys { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, LINE, color);
             }
             self.draw_mode(brush, bar, &pane.mode());
         }
     }
 
-    /// Draws the line at the bottom and the choices below it, which can be on the way.
+    /// Draws the one line at the bottom. The choices in it can be on the way.
     fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, choices_alpha: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
         let (screen, grays, advance) = (self.screen, self.grays, brush.advance);
-        let choices = &screen.choices[..screen.choices.len().min(CHOICES)];
-        let height = BAR + float(choices.len()) * LINE;
-        let (width, top) = (brush.bounds.width, brush.bounds.height - height);
-        // The commands cover the text and the bars above, so they need a layer of their own.
-        brush.renderer.start_layer(Rectangle { y: brush.bounds.y + top, height, ..brush.bounds });
-        brush.alpha = choices_alpha;
-        brush.fill(0.0, top, width, height, grays.page);
-        brush.alpha = 1.0;
-        if choices_alpha < 1.0 {
-            brush.fill(0.0, top, width, BAR, grays.page);
+        let (width, y) = (brush.bounds.width, brush.bounds.height - BAR);
+        // A pane that slides goes below this line, so it needs a layer of its own.
+        let area = Rectangle { y: brush.bounds.y + y, height: BAR, ..brush.bounds };
+        brush.renderer.start_layer(area);
+        brush.fill(0.0, y, width, BAR, grays.page);
+        let room = whole((width - 2.0 * EDGE) / advance);
+        let has_cursor = screen.bottom_cursor.is_some();
+        let line = if has_cursor {
+            cut_start(&screen.bottom, room.saturating_sub(1))
+        } else {
+            cut(&screen.bottom, room)
+        };
+        brush.write(&line, EDGE, y + INSET, grays.text);
+        let mut cell = cells(&line);
+        if has_cursor {
+            brush.fill(EDGE + float(cell) * advance, y + INSET, 2.0, LINE, grays.text);
         }
-        brush.write(&screen.bottom, EDGE, top + INSET, grays.text);
-        if let Some(cursor) = screen.bottom_cursor {
-            brush.fill(EDGE + float(cursor) * advance, top + INSET, 2.0, LINE, grays.text);
-        }
-        let longest = choices.iter().map(|(name, _)| name.chars().count()).max();
-        let second = EDGE + float(longest.unwrap_or(0).max(22) + 2) * advance;
         brush.alpha = choices_alpha;
-        for (index, (name, detail)) in choices.iter().enumerate() {
-            let y = top + BAR + float(index) * LINE;
-            if index == 0 {
-                brush.fill(0.0, y, width, LINE, grays.line);
-            }
-            brush.write(name, EDGE, y, grays.text);
-            brush.write(detail, second, y, grays.quiet);
+        for (word, look) in in_line(&screen.choices, room - cell.min(room)) {
+            let (font, color) = match look {
+                Look::Plain => (FONT, grays.text),
+                Look::Bold => (BOLD, grays.text),
+                Look::Quiet => (FONT, grays.quiet),
+            };
+            brush.write_in(font, &word, EDGE + float(cell) * advance, y + INSET, color);
+            cell += cells(&word);
         }
         brush.alpha = 1.0;
         brush.renderer.end_layer();
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Plain,
+    Bold,
+    Quiet,
+}
+
+/// The choices of a prompt with their details, as far as they fit into some cells of one line.
+fn in_line(choices: &[(String, String)], room: usize) -> Vec<(String, Look)> {
+    const MORE: &str = " | \u{2026}}";
+    let Some((first, _)) = choices.first() else { return Vec::new() };
+    let mut words = vec![("{".to_owned(), Look::Plain)];
+    let mut left = room.saturating_sub(1);
+    for (index, (name, detail)) in choices.iter().enumerate() {
+        let gap = if index == 0 { "" } else { " | " };
+        let detail = if detail.is_empty() { String::new() } else { format!(" {detail}") };
+        let end = if index + 1 == choices.len() { "}" } else { MORE };
+        let used = cells(gap) + cells(name) + cells(&detail);
+        if used + cells(end) > left {
+            if index > 0 {
+                words.push((MORE.into(), Look::Plain));
+            } else if left > 2 {
+                words.push((cut(first, left - 1), Look::Bold));
+                words.push(("}".into(), Look::Plain));
+            } else {
+                words.clear();
+            }
+            return words;
+        }
+        left -= used;
+        let look = if index == 0 { Look::Bold } else { Look::Plain };
+        words.extend([(gap.into(), Look::Plain), (name.clone(), look), (detail, Look::Quiet)]);
+    }
+    words.push(("}".into(), Look::Plain));
+    words.retain(|(word, _)| !word.is_empty());
+    words
 }
 
 impl<'a, Renderer> From<Page<'a>> for Element<'a, Input, Theme, Renderer>
@@ -706,6 +755,58 @@ pub mod tests {
 
     use super::*;
     use crate::motion::tests::between;
+
+    fn choices() -> Vec<(String, String)> {
+        let choices = [("save", "C-x C-s"), ("save-all", "C-x s"), ("page-up", "M-v")];
+        choices.map(|(name, keys)| (name.to_owned(), keys.to_owned())).to_vec()
+    }
+
+    #[test]
+    fn choices_fill_one_line_and_no_more() {
+        let line = |room| in_line(&choices(), room).into_iter().map(|(word, _)| word);
+        let line = |room| line(room).collect::<String>();
+        let all = "{save C-x C-s | save-all C-x s | page-up M-v}";
+        assert_eq!(line(cells(all)), all);
+        assert_eq!(line(cells(all) - 1), "{save C-x C-s | save-all C-x s | \u{2026}}");
+        assert_eq!(line(20), "{save C-x C-s | \u{2026}}");
+        assert_eq!(line(6), "{save}");
+        assert_eq!(line(5), "{sa\u{2026}}");
+        for room in 0..60 {
+            assert!(cells(&line(room)) <= room, "{room}");
+        }
+        assert_eq!(in_line(&choices(), 60)[1], ("save".into(), Look::Bold));
+        assert_eq!(in_line(&[], 60), []);
+    }
+
+    /// The pane with all choices of a prompt.
+    fn with_completions() -> Screen {
+        let lines = ["save", "save-all", "page-up"].map(str::to_owned).to_vec();
+        let details =
+            ["C-x C-s  Writes the file.", "C-x s    Writes each file.", "M-v      Moves up."];
+        let completions = ModeLine {
+            signs: "U:%%-".into(),
+            name: "*Completions*".into(),
+            part: "All".into(),
+            language: "Completions".into(),
+            ..ModeLine::default()
+        };
+        let pane = DocumentationPane {
+            lines,
+            details: details.map(str::to_owned).to_vec(),
+            detail_cell: 10,
+            chosen: Some(1),
+            height: 3,
+            mode: completions,
+        };
+        let mut screen = Screen { documentation: Some(pane), ..screen() };
+        screen.choices.rotate_left(1);
+        screen
+    }
+
+    /// A line at the bottom that is too long.
+    fn with_long_line() -> Screen {
+        Screen { bottom: format!("Open file: {}", "/a/long/path".repeat(6)), ..screen() }
+    }
 
     fn mode() -> ModeLine {
         ModeLine {
@@ -748,9 +849,9 @@ pub mod tests {
         Screen {
             rows,
             mode: mode(),
-            bottom: "Command: sa".into(),
-            bottom_cursor: Some(11),
-            choices: vec![("save".into(), "C-x C-s".into())],
+            bottom: "M-x sa".into(),
+            bottom_cursor: Some(6),
+            choices: choices(),
             ..Screen::default()
         }
     }
@@ -812,7 +913,8 @@ pub mod tests {
             is_active: true,
             ..ModeLine::default()
         };
-        let documentation = DocumentationPane { lines, height: 3, mode: help };
+        let documentation =
+            DocumentationPane { lines, height: 3, mode: help, ..DocumentationPane::default() };
         Screen { documentation: Some(documentation), terminal: None, ..with_terminal() }
     }
 
@@ -948,6 +1050,8 @@ pub mod tests {
             ("list", with_list(), 600.0, 200.0),
             ("place", with_place(), 600.0, 200.0),
             ("marks", with_marks(), 560.0, 200.0),
+            ("completions", with_completions(), 480.0, 220.0),
+            ("long-line", with_long_line(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }

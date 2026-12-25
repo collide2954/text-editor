@@ -55,12 +55,10 @@ fn a_part_of_a_name_or_a_path_finds_an_open_file() {
     let mut session = two_files();
     session.open(FileId(2), "/test/b.rs", "");
     session.press("C-x b");
-    assert_eq!(session.editor.prompt().unwrap().label, "Go to file (default b.rs): ");
     let choices = session.editor.screen(9, 40).choices;
-    let paths: Vec<_> = choices.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(paths, ["/src/b.rs", "/a.rs"]);
+    assert_eq!(choices, ["b.rs", "a.rs"].map(|name| (name.into(), String::new())));
     session.write("a.");
-    assert_eq!(session.editor.screen(9, 40).choices, [("a.rs".into(), "/a.rs".into())]);
+    assert_eq!(session.editor.screen(9, 40).choices, [("a.rs".into(), String::new())]);
     session.press("RET");
     assert_eq!(session.editor.name(), "a.rs");
     session.press("C-x b s r c RET");
@@ -129,15 +127,58 @@ fn a_closed_file_gives_way_to_the_last_one() {
 }
 
 #[test]
-fn a_file_with_unsaved_changes_closes_only_after_a_yes() {
+fn two_files_with_one_name_are_told_apart_by_their_paths() {
+    let mut session = two_files();
+    session.open(FileId(2), "/test/b.rs", "");
+    session.press("C-x b a RET C-x b");
+    let choices = session.editor.screen(9, 40).choices;
+    let expected = [("b.rs", "/test/b.rs"), ("b.rs", "/src/b.rs")];
+    assert_eq!(choices, expected.map(|(name, path)| (name.into(), path.into())));
+}
+
+#[test]
+fn a_file_with_unsaved_changes_stays_or_drops_them() {
     let mut session = two_files();
     session.press("x C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    assert_eq!(label, "b.rs is not saved. Close it anyway? (y/n) ");
-    session.press("n");
-    assert_eq!(session.text(), "xthree");
-    session.press("C-x k y");
+    let question = "b.rs is not saved. Save it (s), drop the changes (d) or stay (n)? ";
+    assert_eq!(label, question);
+    session.press("y x n");
+    assert_eq!((session.text().as_str(), session.editor.prompt()), ("xthree", None));
+    session.press("C-x k d");
     assert_eq!(session.editor.name(), "a.rs");
+}
+
+#[test]
+fn a_file_closes_after_its_save() {
+    let mut session = two_files();
+    session.press("x C-x k s");
+    let save = Call::Save { file: B, overwrite: false };
+    assert_eq!(session.calls.last().unwrap().call, save);
+    assert_eq!(session.editor.name(), "b.rs");
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.name(), "a.rs");
+    assert_eq!(session.editor.message(), "Saved /src/b.rs");
+    assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
+}
+
+#[test]
+fn a_file_stays_after_a_save_that_fails_or_comes_too_late() {
+    let mut session = two_files();
+    session.press("x C-x k s y");
+    let save = session.last(|call| matches!(call, Call::Save { .. }));
+    session.reply(save, Ok(Answer::Done));
+    assert_eq!(session.text(), "xythree");
+    session.press("C-x k s");
+    session.answer(Err(Problem::ChangedOnDisk));
+    session.press("C-x C-s y");
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.text(), "xythree");
+    session.press("x C-x C-s");
+    session.answer(Err(Problem::ChangedOnDisk));
+    session.press("C-x k s n C-x C-s");
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.name(), "b.rs");
 }
 
 #[test]
@@ -184,14 +225,14 @@ fn a_file_that_could_not_be_saved_is_told_with_the_others() {
 }
 
 #[test]
-fn a_yes_closes_the_file_of_the_question() {
+fn an_answer_closes_the_file_of_the_question() {
     let mut session = two_files();
     session.press("x M-. C-x k");
     let define = session.last(|call| matches!(call, Call::Define { .. }));
     let spot = Spot { path: "/a.rs".into(), position: 0 };
     session.reply(define, Ok(Answer::Spots(vec![spot])));
     assert_eq!(session.editor.name(), "b.rs");
-    session.press("y");
+    session.press("d");
     assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
     assert_eq!(session.editor.name(), "a.rs");
 }
@@ -252,7 +293,6 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     session.open(A, "/a.rs", "");
     session.open(B, "/b.rs", "");
     session.press("C-x b");
-    assert_eq!(session.editor.prompt().unwrap().label, "Go to file (default a.rs): ");
     let choices = session.editor.screen(9, 40).choices;
     assert_eq!(choices[1], ("text without a file".into(), String::new()));
     session.press("ESC C-x s");
@@ -266,9 +306,9 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     assert_eq!(session.text(), "x");
     session.press("C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    assert_eq!(label, "The text without a file is not saved. Close it anyway? (y/n) ");
+    assert_eq!(label, "The text without a file is not saved. Drop it (d) or stay (n)? ");
     session.calls.clear();
-    session.press("y");
+    session.press("s d");
     assert_eq!((session.editor.name(), session.calls.len()), ("b.rs", 0));
     session.press("C-x C-c");
     assert_eq!(session.effects, [Effect::Quit]);
@@ -277,6 +317,6 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
 #[test]
 fn the_only_text_without_a_file_closes_after_a_yes() {
     let mut session = Session::new();
-    session.press("x C-x k y");
+    session.press("x C-x k d");
     assert_eq!((session.text().as_str(), session.editor.is_modified()), ("", false));
 }

@@ -18,6 +18,13 @@ struct Host {
     path: String,
 }
 
+/// How the file is on the disk.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Kept {
+    pub has_windows_line_ends: bool,
+    pub is_read_only: bool,
+}
+
 /// How far the saving of a file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Saving {
@@ -63,10 +70,11 @@ pub struct File {
     pub saving: Option<Saving>,
     /// The last save failed, because another program had written the file.
     pub changed_on_disk: bool,
+    /// The file closes after the save that runs.
+    pub closes: bool,
     /// The turn in which the file was shown last.
     pub shown: u64,
-    pub has_windows_line_ends: bool,
-    pub is_read_only: bool,
+    pub kept: Kept,
     pub branch: Option<String>,
     /// The name of the plugin that takes the file.
     pub language: Option<String>,
@@ -130,8 +138,9 @@ impl File {
     pub fn mode(&self, is_active: bool) -> ModeLine {
         let text = self.document.text();
         let place = text.place(self.cursor());
+        let Kept { has_windows_line_ends, is_read_only } = self.kept;
         ModeLine {
-            signs: mode::signs(self.has_windows_line_ends, self.is_read_only, self.is_modified()),
+            signs: mode::signs(has_windows_line_ends, is_read_only, self.is_modified()),
             name: self.label().to_owned(),
             part: mode::part(self.view.top, self.view.rows, text.line_count()),
             place: Some((place.line + 1, place.column + 1)),

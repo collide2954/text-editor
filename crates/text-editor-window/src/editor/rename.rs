@@ -1,7 +1,8 @@
 use text_editor_protocol::{Answer, Call, FileChange, Problem};
 use text_editor_text::{Change, Side};
 
-use super::{Editor, Effect, Here, Opening, Prompt, Purpose, Revisions, Waiting, explain};
+use super::prompts::{Prompt, Purpose};
+use super::{Editor, Effect, Here, Opening, Revisions, Waiting, explain};
 use crate::file::Meeting;
 
 /// What a new name has done so far.
@@ -24,7 +25,7 @@ impl Editor {
         };
         let old = file.document.text().slice(range);
         let (label, input) = (format!("Rename {old} to: "), old.clone());
-        self.prompt = Some(Prompt { label, input, purpose: Purpose::Rename { here, old } });
+        self.prompt = Some(Prompt::new(label, input, Purpose::Rename { here, old }));
     }
 
     pub(super) fn rename(&mut self, here: Here, old: String, new: String) -> Vec<Effect> {

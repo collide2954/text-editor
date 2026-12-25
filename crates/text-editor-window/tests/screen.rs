@@ -225,7 +225,7 @@ fn the_bottom_line_shows_the_prompt_the_chord_or_the_message() {
     assert_eq!(editor.screen(5, 40).bottom, "C-x q has no command");
     press(&mut editor, "M-x s a v e");
     let screen = editor.screen(5, 40);
-    assert_eq!(screen.bottom, "Command: save");
-    assert_eq!(screen.bottom_cursor, Some(13));
+    assert_eq!(screen.bottom, "M-x save");
+    assert_eq!(screen.bottom_cursor, Some(8));
     assert_eq!(screen.choices[0].0, "save");
 }

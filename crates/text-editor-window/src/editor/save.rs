@@ -1,7 +1,8 @@
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 use text_editor_text::Text;
 
-use super::{Editor, Effect, Prompt, Purpose, Waiting, explain};
+use super::prompts::{Prompt, Purpose};
+use super::{Editor, Effect, Waiting, explain};
 use crate::diff::smallest;
 use crate::file::{File, Meeting, Saving};
 
@@ -46,7 +47,7 @@ impl Editor {
         if std::mem::take(&mut file.changed_on_disk) {
             let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
             let purpose = Purpose::Overwrite { file: id };
-            self.questions.push_back(Prompt { label, input: String::new(), purpose });
+            self.questions.push_back(Prompt::new(label, String::new(), purpose));
             self.ask_next();
             return Vec::new();
         }
@@ -65,6 +66,14 @@ impl Editor {
             self.send(Call::Format { file: id }, Waiting::Format { file: id, revision, text }),
             limit,
         ]
+    }
+
+    /// Closes a file as soon as it is saved, unless it changes until then.
+    pub(super) fn save_and_close(&mut self, id: FileId) -> Vec<Effect> {
+        if let Some(index) = self.index(id) {
+            self.files[index].closes = true;
+        }
+        self.save(id)
     }
 
     /// Gives up a call that takes too long, and goes on without its answer.
@@ -127,6 +136,7 @@ impl Editor {
         };
         let file = &mut self.files[index];
         let again = matches!(file.saving.take(), Some(Saving::Writing { again: true }));
+        file.closes &= is_saved;
         match result {
             Ok(_) => {
                 file.saved = revision;
@@ -134,6 +144,10 @@ impl Editor {
                     return self.save(id);
                 }
                 self.message = format!("Saved {}", file.path());
+                if std::mem::take(&mut file.closes) && !file.is_modified() {
+                    self.count(id, is_saved);
+                    return self.close(Some(id));
+                }
             }
             Err(Problem::ChangedOnDisk) => {
                 // A question would take the letters that the user types now.

@@ -1,7 +1,18 @@
 use text_editor_protocol::{Call, FileId};
 
-use super::{Editor, Effect, Opening, Purpose, Waiting};
+use super::prompts::Purpose;
+use super::{Cover, Editor, Effect, Opening, Waiting};
 use crate::file::File;
+
+/// What has a name and shows in a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buffer {
+    /// The place of an open file.
+    File(usize),
+    Terminal,
+    Help,
+    Completions,
+}
 
 impl Editor {
     pub(super) fn index(&self, id: FileId) -> Option<usize> {
@@ -73,13 +84,72 @@ impl Editor {
     }
 
     pub(super) fn ask_for_file(&mut self) {
-        match self.others("").first() {
-            Some(&index) => {
-                let label = format!("Go to file (default {}): ", self.files[index].label());
-                self.ask(label, Purpose::SwitchFile);
-            }
-            None => self.message = "No other file is open".into(),
+        if self.buffers("").is_empty() {
+            self.message = "No other file is open".into();
+        } else {
+            self.ask("Go to: ".into(), Purpose::SwitchFile);
         }
+    }
+
+    /// What matches a text, except for the place where the user is. The best one is the first.
+    pub(super) fn buffers(&self, input: &str) -> Vec<Buffer> {
+        let mut found: Vec<_> = self.others(input).into_iter().map(Buffer::File).collect();
+        let input = input.to_lowercase();
+        let own = match self.cover {
+            _ if !self.in_pane => Buffer::File(self.current),
+            None => Buffer::Terminal,
+            Some(Cover::Help) => Buffer::Help,
+            Some(Cover::Completions) => Buffer::Completions,
+        };
+        let others = [
+            (Buffer::File(self.current), self.file().id().is_some() || self.is_modified()),
+            (Buffer::Terminal, self.terminal.is_some()),
+            (Buffer::Help, self.help.is_some()),
+            (Buffer::Completions, self.completions.is_some()),
+        ];
+        let others = others.into_iter().filter(|(buffer, is_there)| *is_there && *buffer != own);
+        found.extend(
+            others
+                .map(|(buffer, _)| buffer)
+                .filter(|buffer| self.label(*buffer).to_lowercase().contains(&input)),
+        );
+        found.sort_by_key(|buffer| {
+            let name = self.label(*buffer).to_lowercase();
+            (name != input, !name.starts_with(&input), !name.contains(&input))
+        });
+        found
+    }
+
+    pub(super) fn label(&self, buffer: Buffer) -> &str {
+        match buffer {
+            Buffer::File(index) => self.files[index].label(),
+            Buffer::Terminal => "*terminal*",
+            Buffer::Help => "*help*",
+            Buffer::Completions => "*Completions*",
+        }
+    }
+
+    /// The path of a file, or what else a buffer is.
+    pub(super) fn about(&self, buffer: Buffer) -> &str {
+        match buffer {
+            Buffer::File(index) => self.files[index].path(),
+            Buffer::Terminal => "The shell below the file",
+            Buffer::Help => "The last documentation of a name",
+            Buffer::Completions => "The last list of all choices",
+        }
+    }
+
+    pub(super) fn go_to_buffer(&mut self, buffer: Buffer) -> Vec<Effect> {
+        match buffer {
+            Buffer::File(index) => {
+                self.in_pane = false;
+                self.show(index);
+            }
+            Buffer::Terminal => return self.open_terminal(),
+            Buffer::Help => self.read_in(Cover::Help),
+            Buffer::Completions => self.read_in(Cover::Completions),
+        }
+        Vec::new()
     }
 
     /// Shows the file that was opened during a prompt.

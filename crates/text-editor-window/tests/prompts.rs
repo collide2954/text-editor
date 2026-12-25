@@ -1,0 +1,265 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Problem, TerminalId};
+use text_editor_window::{Command, DocumentationPane, Pane, Screen};
+
+const TERMINAL: TerminalId = TerminalId(0);
+
+/// A file in a window with 20 rows.
+fn session() -> Session {
+    let mut session = Session::with("one();");
+    session.editor.set_size(20, 80);
+    session
+}
+
+fn screen(session: &mut Session) -> Screen {
+    session.editor.screen(20, 70)
+}
+
+fn names(session: &mut Session) -> Vec<String> {
+    screen(session).choices.into_iter().map(|(name, _)| name).collect()
+}
+
+fn completions(session: &mut Session) -> DocumentationPane {
+    let pane = screen(session).documentation.unwrap();
+    assert_eq!(pane.mode.name, "*Completions*");
+    pane
+}
+
+fn with_terminal() -> Session {
+    let mut session = session();
+    session.press("C-x t");
+    session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+    session
+}
+
+fn with_help() -> Session {
+    let mut session = session();
+    session.press("C-h .");
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: String::new() }));
+    session
+}
+
+#[test]
+fn the_choices_stand_behind_the_text_with_their_keys() {
+    let mut session = session();
+    session.press("M-x g i t");
+    let screen = screen(&mut session);
+    assert_eq!(screen.bottom, "M-x git");
+    let expected = [("git-commit", "C-x v c"), ("git-stage", "C-x v a")];
+    assert_eq!(screen.choices, expected.map(|(name, keys)| (name.into(), keys.into())));
+    assert_eq!(screen.documentation, None);
+}
+
+#[test]
+fn the_first_choice_is_the_one_that_enter_takes() {
+    for (keys, name) in [
+        ("C-n", "git-stage"),
+        ("down", "git-stage"),
+        ("right", "git-stage"),
+        ("C-p", "git-stage"),
+        ("C-n C-n", "git-commit"),
+        ("C-n up", "git-commit"),
+        ("C-n left", "git-commit"),
+        ("C-n DEL t", "git-commit"),
+    ] {
+        let mut session = session();
+        session.press("M-x g i t");
+        session.press(keys);
+        assert_eq!(names(&mut session)[0], name, "{keys}");
+        session.press("RET");
+        assert_eq!(session.remembered[0].name(), name, "{keys}");
+    }
+}
+
+#[test]
+fn the_last_command_comes_first_among_equal_matches() {
+    let mut session = session();
+    session.editor.set_recent(&["undo", "gone", "select-all"].map(str::to_owned));
+    session.press("M-x");
+    assert_eq!(names(&mut session)[..2], ["undo", "select-all"]);
+    session.press("s");
+    assert_eq!(names(&mut session)[0], "select-all");
+    session.write("ave-all");
+    session.press("RET M-x s");
+    assert_eq!(names(&mut session)[..2], ["save-all", "select-all"]);
+    session.write("ave");
+    assert_eq!(names(&mut session)[..2], ["save", "save-all"]);
+    assert_eq!(session.remembered, [Command::SaveAll]);
+}
+
+#[test]
+fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
+    let mut session = session();
+    session.press("M-x c u r TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "cursor-");
+    assert_eq!(screen(&mut session).documentation, None);
+    session.press("TAB");
+    let pane = completions(&mut session);
+    assert_eq!(pane.lines, ["cursor-above", "cursor-below"]);
+    assert_eq!(pane.details[0], "C-S-up    Adds a cursor on the line above.");
+    assert_eq!((pane.detail_cell, pane.chosen, pane.height), (14, Some(0), 8));
+    assert_eq!(pane.mode.to_string(), "U:%%-  *Completions*  All  (Completions)");
+    session.press("C-n");
+    assert_eq!(completions(&mut session).chosen, Some(1));
+    session.press("RET");
+    assert_eq!(session.remembered, [Command::CursorBelow]);
+    assert_eq!(screen(&mut session).documentation, None);
+}
+
+#[test]
+fn tab_completes_a_single_choice_from_its_middle() {
+    let mut session = session();
+    session.press("M-x t e r m TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "open-terminal");
+    session.press("TAB");
+    assert_eq!(screen(&mut session).documentation, None);
+}
+
+#[test]
+fn the_pane_follows_the_letters_and_the_choice() {
+    let mut session = session();
+    session.press("M-x TAB");
+    let pane = completions(&mut session);
+    assert_eq!((pane.lines.len(), pane.mode.part.as_str()), (8, "Top"));
+    for _ in 0..8 {
+        session.press("C-n");
+    }
+    let moved = completions(&mut session);
+    assert_eq!((moved.chosen, &moved.lines[0]), (Some(7), &pane.lines[1]));
+    session.editor.scroll_pane(3);
+    assert_eq!(completions(&mut session).chosen, Some(4));
+    session.press("s a v");
+    let pane = completions(&mut session);
+    assert_eq!((pane.lines[0].as_str(), pane.chosen), ("save", Some(0)));
+}
+
+#[test]
+fn a_canceled_prompt_closes_its_pane_and_keeps_its_text() {
+    let mut session = session();
+    session.editor.set_motion(true);
+    screen(&mut session);
+    session.press("M-x c u r s o r - TAB");
+    assert!(screen(&mut session).moves.pane.is_some());
+    session.press("C-g");
+    let closed = screen(&mut session);
+    assert!(closed.moves.pane.is_some() && closed.documentation.is_none());
+    assert!(matches!(closed.leaving, Some(Pane::Documentation(pane)) if pane.lines.len() == 2));
+    session.press("C-x b");
+    assert_eq!(names(&mut session), ["*Completions*"]);
+    session.press("RET");
+    let pane = completions(&mut session);
+    assert!(pane.mode.is_active);
+    assert_eq!(pane.lines[0], "cursor-above  C-S-up    Adds a cursor on the line above.");
+    session.press("q x");
+    assert_eq!(session.text(), "xone();");
+}
+
+#[test]
+fn the_pane_of_a_prompt_covers_the_terminal_only_for_a_while() {
+    let mut session = with_terminal();
+    session.press("M-x TAB");
+    let open = screen(&mut session);
+    assert!(open.terminal.is_none() && open.documentation.is_some());
+    session.press("C-g");
+    let closed = screen(&mut session);
+    assert!(closed.terminal.unwrap().is_active && closed.leaving.is_none());
+}
+
+#[test]
+fn a_paste_goes_into_the_prompt() {
+    let mut session = session();
+    session.press("M-x C-n C-y");
+    let effects = session.editor.paste("git\nx");
+    session.take(effects);
+    assert_eq!(names(&mut session), ["git-commit", "git-stage"]);
+}
+
+#[test]
+fn the_other_panes_are_buffers_with_names() {
+    let mut session = with_terminal();
+    session.press("C-x o C-h .");
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: String::new() }));
+    session.open(FileId(1), "/b.rs", "");
+    session.press("C-x b");
+    assert_eq!(names(&mut session), ["a.rs", "b.rs", "*terminal*"]);
+    session.press("* t RET");
+    assert!(screen(&mut session).terminal.unwrap().is_active);
+    session.press("C-x b h e l p RET");
+    let help = screen(&mut session).documentation.unwrap();
+    assert!(help.mode.is_active && help.lines == ["fn one()"]);
+    session.press("q C-x b");
+    assert_eq!(names(&mut session), ["a.rs", "*terminal*", "*help*"]);
+    session.press("RET");
+    assert_eq!(session.editor.name(), "a.rs");
+}
+
+#[test]
+fn a_text_to_read_closes_for_good() {
+    let mut session = with_help();
+    session.press("C-x k");
+    assert_eq!(screen(&mut session).documentation, None);
+    session.press("C-x b");
+    assert_eq!(session.editor.message(), "No other file is open");
+    assert_eq!(session.text(), "one();");
+}
+
+fn calls(session: &Session) -> Vec<&Call> {
+    session.calls.iter().map(|request| &request.call).collect()
+}
+
+#[test]
+fn a_terminal_without_a_program_closes_at_once() {
+    let mut session = with_terminal();
+    session.calls.clear();
+    session.press("C-x k");
+    session.answer(Ok(Answer::Program(None)));
+    let expected = [Call::Program { terminal: TERMINAL }, Call::EndTerminal { terminal: TERMINAL }];
+    assert_eq!(calls(&session), expected.iter().collect::<Vec<_>>());
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(screen(&mut session).terminal, None);
+    assert_eq!(session.editor.prompt(), None);
+}
+
+#[test]
+fn a_running_program_is_named_and_ends_only_after_a_yes() {
+    let mut session = with_terminal();
+    session.calls.clear();
+    session.press("C-x k y");
+    assert_eq!(session.calls.len(), 1);
+    session.answer(Ok(Answer::Program(Some("cargo".into()))));
+    let label = "cargo runs in the terminal. End it? (y/n) ";
+    assert_eq!(session.editor.prompt().unwrap().label, label);
+    session.press("x n");
+    assert_eq!((session.editor.prompt(), session.calls.len()), (None, 1));
+    session.press("C-x k");
+    session.answer(Ok(Answer::Program(Some("cargo".into()))));
+    session.press("y");
+    assert_eq!(calls(&session).last(), Some(&&Call::EndTerminal { terminal: TERMINAL }));
+}
+
+#[test]
+fn a_shell_that_ends_takes_its_question_along() {
+    let mut session = with_terminal();
+    session.press("C-x k");
+    let call = session.last(|call| matches!(call, Call::Program { .. }));
+    session.editor.hear(Event::Terminal { terminal: TERMINAL, grid: Grid::default() });
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.prompt(), None);
+    session.reply(call, Err(Problem::UnknownTerminal));
+    assert_eq!(session.editor.message(), "");
+    session.press("x");
+    assert_eq!(session.text(), "xone();");
+}
+
+#[test]
+fn a_canceled_question_about_a_terminal_stays_away() {
+    let mut session = with_terminal();
+    session.press("C-x k C-g");
+    let call = session.last(|call| matches!(call, Call::Program { .. }));
+    session.reply(call, Ok(Answer::Program(None)));
+    assert!(!calls(&session).contains(&&Call::EndTerminal { terminal: TERMINAL }));
+}

@@ -84,7 +84,7 @@ pub struct Screen {
     /// The pane that was there before, as long as it can slide away.
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
-    /// The names and keys of the commands that match, with the best one first.
+    /// What the prompt offers, each with a detail such as its keys. The first one is what RET takes.
     pub choices: Vec<(String, String)>,
     pub moves: Moves,
 }
@@ -274,6 +274,20 @@ fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) 
 /// The number of cells that a text without tabs takes.
 pub fn length(text: &str) -> usize {
     cell(text, usize::MAX)
+}
+
+/// The end of a text that is too long for its cells.
+pub fn cut_start(text: &str, cells: usize) -> String {
+    let mut left = length(text);
+    if left <= cells {
+        return text.to_owned();
+    }
+    let gone = text.chars().take_while(|character| {
+        let is_gone = left >= cells.max(1);
+        left -= width(*character, 0);
+        is_gone
+    });
+    format!("\u{2026}{}", text.chars().skip(gone.count()).collect::<String>())
 }
 
 /// The start of a text that is too long for its cells.

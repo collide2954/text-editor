@@ -25,8 +25,8 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
-    SwitchFile "switch-file" "Goes to another open file by a part of its name."
-    CloseFile "close-file" "Closes the file. It asks first when a change is not saved."
+    SwitchFile "switch-file" "Goes to another open file, the terminal or a list by a part of its name."
+    CloseFile "close-file" "Closes the file or the pane with the cursor. It asks before anything is lost."
     Save "save" "Writes the file to the disk, in its usual form if its language has one."
     SaveAll "save-all" "Writes each changed file to the disk."
     Quit "quit" "Closes the editor. It asks first when a change is not saved."
@@ -49,8 +49,8 @@ commands! {
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
     NextFault "next-error" "Moves to the next error or warning."
-    StageFile "stage-file" "Adds the saved file to the next commit."
-    Commit "commit" "Makes a commit of all that is staged."
+    Commit "git-commit" "Makes a commit of all that is staged."
+    StageFile "git-stage" "Adds the saved file to the next commit."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
     Accept "answer-yes" "Says yes to the question in the bottom line."

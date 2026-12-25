@@ -46,16 +46,45 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | Key | Work |
 |:--|:--|
 | `TAB`, `C-n`, `C-p` | In the list of names, take one or move. `TAB` then goes to the next argument |
-| `C-x b`, `C-x k` | Go to another open file, or close the file |
+| `C-x b` | Go to another open file, `*terminal*`, `*help*` or `*Completions*` |
+| `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition of a name, or back |
-| `C-h .` | Show the documentation of a name, until `q` |
+| `C-h .` | Show the documentation of a name in `*help*`, until `q` |
 | `C-c r` | Rename in every file |
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+## Window
+
+The line below each pane is the one of Emacs:
+
+```text
+U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error
+```
+
+`**` is a changed text, `--` one without changes, and `%%` a file that cannot be written. `U(DOS)` has
+the line ends of Windows. Then come the name, the part of the text in the pane, the line and the
+column, which both count from one, the branch, the language and the errors.
+
+Beside the text, `!` marks a line with an error or a warning, and `‹` and `›` a line that goes on. The
+bars on the right compare the text with the one that is staged, also before a save: green for new
+lines, blue for changed lines and a red mark where lines are gone. A file that Git does not know has no
+bars.
+
+The last line of the window takes the text for a command and shows what it can be:
+
+```text
+M-x git{git-commit C-x v c | git-stage C-x v a}
+```
+
+`RET` takes the first one. `C-n`, `C-p` and the arrows move through them. `TAB` writes the letters that
+are clear, and when there are none it opens `*Completions*` with every choice, its keys and what it
+does. `M-x` puts the commands that you used last first, also after a restart. Their names are in
+`~/.local/share/text-editor/commands`.
 
 ## Plugins
 

@@ -1,18 +1,25 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
-use text_editor_window::{Editor, Effect, Key};
+use text_editor_window::{Command, Editor, Effect, Key};
 
 /// An editor with a list of its calls in place of a host.
 pub struct Session {
     pub editor: Editor,
     pub calls: Vec<Request>,
     pub effects: Vec<Effect>,
+    /// The commands of `M-x` that the editor remembers.
+    pub remembered: Vec<Command>,
 }
 
 impl Session {
     pub fn new() -> Self {
-        Self { editor: Editor::default(), calls: Vec::new(), effects: Vec::new() }
+        Self {
+            editor: Editor::default(),
+            calls: Vec::new(),
+            effects: Vec::new(),
+            remembered: Vec::new(),
+        }
     }
 
     pub fn with(text: &str) -> Self {
@@ -33,6 +40,7 @@ impl Session {
         for effect in effects {
             match effect {
                 Effect::Send(request) => self.calls.push(request),
+                Effect::Remember(command) => self.remembered.push(command),
                 other => self.effects.push(other),
             }
         }

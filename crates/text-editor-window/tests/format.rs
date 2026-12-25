@@ -120,7 +120,7 @@ fn a_file_that_closes_too_early_is_still_saved() {
     let mut session = Session::with("a=1;");
     session.press("x");
     let format = save(&mut session);
-    session.press("C-x k y");
+    session.press("C-x k d");
     let calls: Vec<_> = session.calls.iter().rev().take(2).map(|request| &request.call).collect();
     assert_eq!(calls, [&Call::Close { file: FILE }, &SAVE]);
     session.reply(format, Err(Problem::NoServer));
@@ -134,7 +134,7 @@ fn a_file_that_closes_too_early_is_still_saved() {
 fn the_last_save_of_a_closed_file_is_not_lost() {
     let mut session = Session::with("");
     session.editor.set_formats(false);
-    session.press("x C-x C-s y C-x C-s C-x k y");
+    session.press("x C-x C-s y C-x C-s C-x k d");
     assert_eq!(saves(&session), 2);
 }
 
