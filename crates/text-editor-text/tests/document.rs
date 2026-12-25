@@ -37,6 +37,16 @@ fn cursors_that_meet_become_one() {
 }
 
 #[test]
+fn a_cursor_takes_its_word_beside_a_selection() {
+    let mut document = document("one two three", &[(1, 1), (5, 6), (7, 7)]);
+    document.delete_word_backward();
+    assert_eq!(document.text().to_string(), "ne  three");
+    assert_eq!(heads(&document), [0, 3]);
+    document.undo();
+    assert_eq!(document.text().to_string(), "one two three");
+}
+
+#[test]
 fn a_burst_of_typing_is_one_step_of_undo() {
     let mut document = document("", &[(0, 0)]);
     document.insert("a");

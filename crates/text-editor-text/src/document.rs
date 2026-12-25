@@ -268,15 +268,15 @@ impl Document {
     }
 }
 
+/// Joins the edits that meet. A cursor after a selection can delete across it, to before its start.
 fn without_overlap(edits: Vec<Edit>) -> Vec<Edit> {
     let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
-    for edit in edits {
-        match kept.last_mut() {
-            Some(last) if edit.range.start < last.range.end => {
-                last.range.end = last.range.end.max(edit.range.end);
-            }
-            _ => kept.push(edit),
+    for mut edit in edits {
+        while let Some(last) = kept.pop_if(|last| edit.range.start < last.range.end) {
+            let start = edit.range.start.min(last.range.start);
+            edit = Edit::new(start..edit.range.end.max(last.range.end), last.text);
         }
+        kept.push(edit);
     }
     kept
 }
