@@ -72,11 +72,12 @@ editing, these are the main ones:
 
 | Key | Action |
 |:--|:--|
-| `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder |
+| `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder. A click on a completion accepts it too |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
+| `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
@@ -132,10 +133,11 @@ The first field is `U`, or `U(DOS)` for Windows line endings. `**` marks unsaved
 without them, and `%%` a read-only file. After that come the file name, the scroll position, the line and
 the column (both count from 1), the branch, the language, and the number of errors.
 
-On the left, `!` marks a line with an error or a warning. `‹` and `›` mark a line that continues past the
-left or the right edge. The bars on the right show the differences from the staged version, also for
-unsaved changes: green for added lines, blue for changed lines, and a red mark for deleted lines. An
-untracked file does not have bars.
+On the left, `!` marks a line with an error or a warning. The minibuffer shows the one at the cursor, and
+the number of the others on the line. `‹` and `›` mark a line that continues past the left or the right
+edge. The bars on the right show the differences from the staged version, also for unsaved changes: green
+for added lines, blue for changed lines, and a red mark for deleted lines. An untracked file does not have
+bars.
 
 The minibuffer at the bottom of the window reads the command and shows the best match behind it:
 
@@ -145,9 +147,11 @@ M-x git-commit   C-x v c   Commits the staged changes.          1 of 2, TAB show
 
 `RET` runs the match. `C-n`, `C-p` and the arrow keys select the next or the previous one. `TAB` completes
 the common prefix. When there is nothing to complete, it opens `*Completions*`, which lists every match
-with its keys and its description. `M-x` lists recent commands first. Their names are in
-`~/.local/share/text-editor/commands`, so the order survives a restart. `M-x` also finds a command by its
-name in Emacs, such as `find-file` or `yank`, and shows the name in this editor.
+with its keys and its description.
+
+`M-x` lists recent commands first. Their names are in `~/.local/share/text-editor/commands`, so the order
+survives a restart. `M-x` also finds a command by its name in Emacs, such as `find-file` or `yank`, and
+shows the name in this editor.
 
 ## Plugins
 
@@ -182,9 +186,10 @@ compatible release. `text-editor-window` contains a list of the plugins, so the 
 without an internet connection.
 
 The Go and Rust plugins contain a tree-sitter grammar in WebAssembly and the name of a language server,
-`gopls` or `rust-analyzer`, which you install yourself. `comment` is the line comment prefix. A lock file
-has the version, the URL and the SHA-256 of each file from another project. The tests verify the files
-against it, and `cargo xtask grammars fetch` downloads them again.
+`gopls` or `rust-analyzer`, which you install yourself. If the server ends unexpectedly, it restarts at the
+next edit or save, at most 3 times in 10 minutes. `comment` is the line comment prefix. A lock file has the
+version, the URL and the SHA-256 of each file from another project. The tests verify the files against it,
+and `cargo xtask grammars fetch` downloads them again.
 
 A plugin with a grammar can also define test commands. The Go plugin has these:
 
