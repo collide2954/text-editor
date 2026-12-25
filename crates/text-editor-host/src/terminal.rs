@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as Told, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -17,6 +17,8 @@ use crate::later::Later;
 
 /// The pause between two pictures, so that a flood of output stays below 250 of them a second.
 const PAUSE: Duration = Duration::from_millis(4);
+/// The longest time without a picture while more output comes. A flood never ends by itself.
+const LONGEST_WAIT: Duration = Duration::from_millis(16);
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -189,6 +191,7 @@ fn show(
     let mut parser: Processor = Processor::new();
     let mut has_ended = false;
     while let Ok(first) = jobs.recv() {
+        let until = Instant::now() + LONGEST_WAIT;
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             match job {
                 Job::Output(bytes) => parser.advance(&mut term, &bytes),
@@ -198,6 +201,9 @@ fn show(
                 }
                 Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
                 Job::End => has_ended = true,
+            }
+            if Instant::now() >= until {
+                break;
             }
         }
         tell(Event::Terminal { terminal: id, grid: grid(&term) });

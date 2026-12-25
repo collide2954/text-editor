@@ -144,6 +144,22 @@ fn a_tab_in_a_terminal_is_a_gap() {
     assert!(!runs.iter().any(|run| run.text.contains('\t')), "{runs:?}");
 }
 
+/// Such as from a loop or a long build.
+#[cfg(unix)]
+#[test]
+fn a_flood_of_output_is_shown() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let terminal = TerminalId(0);
+    session.ask(start).unwrap();
+    session.send(Call::Type { terminal, bytes: "yes flood\r".into() });
+    session.wait_for("flood\nflood\nflood");
+    for _ in 0..10 {
+        session.next_news();
+    }
+}
+
 #[test]
 fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     let folder = tempfile::tempdir().unwrap();
