@@ -14,6 +14,8 @@ use crate::screen::{Row, View, cut, cut_start, length};
 /// The cell where the names start, after the mark.
 const NAME: usize = 2;
 const GAP: usize = 2;
+/// The text before the result of a plan.
+const ARROW: &str = "\u{2192} ";
 const SIGNS: usize = 2;
 const SIZE: usize = 5;
 const DATE: usize = 12;
@@ -91,14 +93,21 @@ impl Listing {
     }
 
     /// The path in the first line is as wide as the window, and does not scroll with the names. If
-    /// it is too long, its end is visible.
+    /// it is too long, its end is visible. While the renames are shown, an edited name is at the end
+    /// of the new path.
     fn view_in(&self, layout: &Layout, view: &View, line: usize, width: usize) -> (View, usize) {
-        if let Some(line) = self.line(line) {
-            return (*view, layout.name + line.indent());
+        let Some(file) = self.line(line) else {
+            let room = width.saturating_sub(NAME);
+            let left = length(&self.first_line()).saturating_sub(room);
+            return (View { left, cells: room + 1, ..*view }, NAME);
+        };
+        let typed = self.typed.as_ref().and_then(|typed| typed.get(line - 1));
+        if let (Some(End::At(path)), Some(name)) = (self.end(file), typed) {
+            let end = self.end_cell(file, layout) + length(ARROW) + length(&shown(path));
+            let start = end.saturating_sub(length(name));
+            return (View { left: 0, cells: width.saturating_sub(start), ..*view }, start);
         }
-        let room = width.saturating_sub(NAME);
-        let left = length(&self.first_line()).saturating_sub(room);
-        (View { left, cells: room + 1, ..*view }, NAME)
+        (*view, layout.name + file.indent())
     }
 
     /// Returns the rows for a range of lines in a window of this width, in cells.
@@ -153,6 +162,22 @@ impl Listing {
         }
     }
 
+    /// Returns the result of the shown plan for a file.
+    fn end(&self, line: &Line) -> Option<&End> {
+        self.plan.as_ref()?.ends.get(&line.path)
+    }
+
+    /// Returns the cell where the result of a plan starts.
+    fn end_cell(&self, line: &Line, layout: &Layout) -> usize {
+        if !self.is_long {
+            return layout.signs;
+        }
+        let slash = usize::from(line.is_folder());
+        let start = layout.name + line.indent();
+        let room = layout.name_end.saturating_sub(start + slash);
+        start + length(&cut(&shown(&line.item.name), room)) + slash + 1
+    }
+
     fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {
         let Line { item, signs, .. } = line;
         let mut pieces = Vec::new();
@@ -166,7 +191,7 @@ impl Listing {
             put(end.saturating_sub(length(&text)), text, Tone::Quiet);
         };
         let own = shown(&item.name);
-        let becomes = self.plan.as_ref().and_then(|plan| plan.ends.get(&line.path));
+        let becomes = self.end(line);
         let name = if becomes.is_some() { &own } else { name };
         let mark = self.marks.get(&line.path);
         let is_new = self.typed.is_some() && *name != own;
@@ -195,7 +220,7 @@ impl Listing {
                 End::At(place) => (shown(place), Tone::Changed),
                 End::InBin => ("recycle bin".into(), Tone::Danger),
             };
-            put(if self.is_long { end } else { layout.signs }, format!("\u{2192} {text}"), tone);
+            put(self.end_cell(line, layout), format!("{ARROW}{text}"), tone);
         } else if let ItemKind::Link { target, .. } = &item.kind {
             let cell = if self.is_long { end } else { layout.rest };
             put(cell, format!("-> {}", shown(target)), Tone::Quiet);

@@ -5,7 +5,7 @@ mod session;
 
 use session::Session;
 use session::listing::{file, here, items, line, lines, listed, listing};
-use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
+use text_editor_protocol::{Answer, Call, Event, FileId, Step, TerminalId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Command, Effect, Found, Moves, Screen};
 
@@ -697,4 +697,27 @@ fn a_match_in_the_path_of_a_listing_hides_no_name() {
     session.editor.click(0, 5, false);
     assert_eq!(session.editor.screen(20, 10).rows[0].cursors, [5]);
     assert_eq!(head(&session), 6);
+}
+
+#[test]
+fn a_new_name_in_a_listing_has_its_mark_while_the_renames_are_shown() {
+    // The second key shows all columns of `ls -l`, where the new name is directly after the old one.
+    for key in ["n", "( n"] {
+        let mut session = listing();
+        lines(&mut session);
+        session.press(key);
+        session.press("C-x C-q");
+        session.write("zebra-");
+        session.press("C-c C-c");
+        let (from, to) = ("/home/work/a.rs".into(), "/home/work/zebra-a.rs".into());
+        session.answer(Ok(Answer::Plan(vec![Step::Move { from, to }])));
+        session.press("C-s z e b r a");
+        let row = session.editor.screen(20, 60).rows.remove(2);
+        let text = line(&row);
+        assert_eq!(text.split_whitespace().last(), Some("zebra-a.rs"));
+        let start = text.chars().position(|character| character == 'z').unwrap();
+        let cells = start..start + 5;
+        assert_eq!(row.cursors, [cells.end]);
+        assert_eq!(row.found, [Found { cells, is_current: true }]);
+    }
 }
