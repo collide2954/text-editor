@@ -66,12 +66,11 @@ fn an_editor_changes_a_file_through_a_real_host() {
     assert!(!editor.is_modified());
 }
 
-#[test]
-fn an_open_file_gets_the_colors_of_a_new_plugin() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("a.rs");
-    fs::write(&path, "// a\n").unwrap();
-    let (connection, news) = start_in(folder.path());
+/// Opens a Rust file, and then takes the Rust plugin and waits for a comment in the first line.
+fn colored(folder: &Path, text: &str) -> Editor {
+    let path = folder.join("a.rs");
+    fs::write(&path, text).unwrap();
+    let (connection, news) = start_in(folder);
     let mut editor = Editor::default();
     let effects = editor.open(path.to_str().unwrap());
     settle(&mut editor, &connection, &news, effects);
@@ -99,6 +98,46 @@ fn an_open_file_gets_the_colors_of_a_new_plugin() {
             }
         }
     }
+    editor
+}
+
+#[test]
+fn an_open_file_gets_the_colors_of_a_new_plugin() {
+    let folder = tempfile::tempdir().unwrap();
+    colored(folder.path(), "// a\n");
+}
+
+const CODE: &str = r##"fn a() { // {
+    let b = r#"
+{
+  (
+"#;
+    /* {
+     } */
+    c('{', "}}"); // {
+    d({ // why
+        e
+    });
+}
+"##;
+
+#[test]
+fn code_is_indented_by_the_brackets_that_the_grammar_finds() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = colored(folder.path(), CODE);
+    let mut press = |keys: &str| {
+        for key in keys.split(' ') {
+            editor.press(key.parse().unwrap());
+        }
+        editor.document().text().to_string()
+    };
+    assert_eq!(press("C-x h TAB"), CODE);
+    let changed = |old: &str, new: &str| CODE.replacen(old, new, 1);
+    assert_eq!(press("M-< down down end RET }"), changed("\n{\n", "\n{\n}\n"));
+    press("C-z C-z");
+    assert_eq!(press("M-< end RET x"), changed("// {\n", "// {\n    x\n"));
+    press("C-z C-z");
+    assert_eq!(press("M-> up RET }"), changed("});\n}", "});\n\n}}"));
 }
 
 #[test]

@@ -43,7 +43,9 @@ impl Colors {
         let is_inside = match span.kind {
             Kind::Comment => goes_on || !before.ends_with("*/"),
             Kind::Text => {
-                goes_on || before.chars().count() == 1 || !before.ends_with(['"', '\'', '`', '#'])
+                // A raw string in Rust starts with `r#"`.
+                let quoted = before.trim_start_matches(|c: char| c.is_alphabetic() || c == '#');
+                goes_on || quoted.chars().count() == 1 || !quoted.ends_with(['"', '\'', '`', '#'])
             }
             _ => false,
         };
