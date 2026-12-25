@@ -151,6 +151,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_new_function_between_other_changes_is_new() {
+        let function = |name: &str, lines: usize| {
+            let lines: Vec<_> = (0..lines).map(|line| format!("    {name}({line});\n")).collect();
+            format!("fn {name}() {{\n{}}}\n\n", lines.concat())
+        };
+        let old: String = (0..19).map(|number| function(&format!("f{number}"), 6)).collect();
+        for length in [40, 49, 60, 200] {
+            let new = old.replace("f0(0)", "g(0)").replace("f18(5)", "g(5)");
+            let new = new.replace("fn f9()", &(function("long", length) + "fn f9()"));
+            let found = between(&old, &new);
+            let expected = [(1, 2, 1), (81, 81 + length + 3, 0), (171 + length, 172 + length, 1)];
+            assert_eq!(found, expected, "{length}");
+        }
+    }
+
+    #[test]
     fn only_the_last_of_many_edits_counts() {
         let (sender, told) = channel();
         let comparer = Comparer::start(move |event| {

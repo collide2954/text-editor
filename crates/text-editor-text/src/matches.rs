@@ -7,29 +7,40 @@ pub const MOST_DIFFERENCES: usize = 50;
 /// The places of the items that two lists have in common, in the order of both. Lists with many
 /// differences are split at the items that each has once.
 pub fn matches<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
+    between_ends(old, new, |old, new| shortest(old, new).unwrap_or_else(|| split(old, new)))
+}
+
+/// The start and the end that two lists have in common, with what a search finds between them.
+fn between_ends<T: Eq>(
+    old: &[T],
+    new: &[T],
+    search: impl Fn(&[T], &[T]) -> Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
     let first = old.iter().zip(new).take_while(|(old, new)| old == new).count();
     let ends = old[first..].iter().rev().zip(new[first..].iter().rev());
     let last = ends.take_while(|(old, new)| old == new).count();
     let end = (old.len() - last, new.len() - last);
-    let (old, new) = (&old[first..end.0], &new[first..end.1]);
-
-    let middle = shortest(old, new).unwrap_or_else(|| {
-        let mut found = Vec::new();
-        let (mut i, mut j) = (0, 0);
-        let end = (old.len(), new.len());
-        for (next_i, next_j) in anchors(old, new).into_iter().chain([end]) {
-            let between = shortest(&old[i..next_i], &new[j..next_j]).unwrap_or_default();
-            found.extend(between.into_iter().map(|(a, b)| (i + a, j + b)));
-            if (next_i, next_j) != end {
-                found.push((next_i, next_j));
-            }
-            (i, j) = (next_i + 1, next_j + 1);
-        }
-        found
-    });
+    let middle = search(&old[first..end.0], &new[first..end.1]);
     let middle = middle.into_iter().map(|(i, j)| (first + i, first + j));
     let start = (0..first).map(|place| (place, place));
     start.chain(middle).chain((0..last).map(|place| (end.0 + place, end.1 + place))).collect()
+}
+
+/// Searches each part between the items that both lists have once.
+fn split<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let end = (old.len(), new.len());
+    for (next_i, next_j) in anchors(old, new).into_iter().chain([end]) {
+        let search = |old: &[T], new: &[T]| shortest(old, new).unwrap_or_default();
+        let between = between_ends(&old[i..next_i], &new[j..next_j], search);
+        found.extend(between.into_iter().map(|(a, b)| (i + a, j + b)));
+        if (next_i, next_j) != end {
+            found.push((next_i, next_j));
+        }
+        (i, j) = (next_i + 1, next_j + 1);
+    }
+    found
 }
 
 /// The items that each list has once, without those that changed their order.
