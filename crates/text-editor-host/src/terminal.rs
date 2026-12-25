@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -190,9 +190,9 @@ fn show(
     let mut term = Term::new(Config::default(), &size, answers);
     let mut parser: Processor = Processor::new();
     let mut has_ended = false;
-    while let Ok(first) = jobs.recv() {
+    while let Ok(first) = next(jobs, held_until(&parser)) {
         let until = Instant::now() + LONGEST_WAIT;
-        for job in std::iter::once(first).chain(jobs.try_iter()) {
+        for job in first.into_iter().chain(jobs.try_iter()) {
             match job {
                 Job::Output(bytes) => parser.advance(&mut term, &bytes),
                 Job::Resize(size) => {
@@ -206,6 +206,9 @@ fn show(
                 break;
             }
         }
+        if has_ended || held_until(&parser).is_some_and(|until| until <= Instant::now()) {
+            parser.stop_sync(&mut term);
+        }
         tell(Event::Terminal { terminal: id, grid: grid(&term) });
         if has_ended {
             break;
@@ -213,6 +216,22 @@ fn show(
         thread::sleep(PAUSE);
     }
     tell(Event::Ended { terminal: id });
+}
+
+/// How long the program can hold its picture back until it is whole.
+fn held_until(parser: &Processor) -> Option<Instant> {
+    parser.sync_timeout().sync_timeout()
+}
+
+/// Waits for a job, or for the end of the time.
+fn next(jobs: &Receiver<Job>, until: Option<Instant>) -> Result<Option<Job>, RecvTimeoutError> {
+    let Some(until) = until else {
+        return jobs.recv().map(Some).map_err(|_| RecvTimeoutError::Disconnected);
+    };
+    match jobs.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Err(RecvTimeoutError::Timeout) => Ok(None),
+        job => job.map(Some),
+    }
 }
 
 fn grid(term: &Term<Answers>) -> Grid {

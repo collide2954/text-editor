@@ -144,6 +144,19 @@ fn a_tab_in_a_terminal_is_a_gap() {
     assert!(!runs.iter().any(|run| run.text.contains('\t')), "{runs:?}");
 }
 
+/// A program can hold its picture back until it is whole, and end before that.
+#[cfg(unix)]
+#[test]
+fn a_picture_that_is_never_whole_comes_anyway() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let terminal = TerminalId(0);
+    session.ask(start).unwrap();
+    session.send(Call::Type { terminal, bytes: "printf '\\033[?2026hs%s\\n' een\r".into() });
+    session.wait_for("seen");
+}
+
 /// Such as from a loop or a long build.
 #[cfg(unix)]
 #[test]
