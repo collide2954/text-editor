@@ -474,3 +474,21 @@ fn a_search_in_the_output_does_not_go_on_in_the_file_when_a_test_starts() {
     // The cursor of the file does not move to the start of the search in the output.
     assert_eq!(session.editor.document().selections().primary().head, 0);
 }
+
+#[test]
+fn the_word_at_the_cursor_goes_into_the_input_beyond_a_split() {
+    let mut session = reading(&format!("{}needle two", "-".repeat(37)));
+    session.press("M-g g 1 : 3 8 RET C-s C-w");
+    assert_eq!(screen(&mut session).bottom, "Search: needle");
+    session.press("C-w");
+    assert_eq!(screen(&mut session).bottom, "Search: needle two");
+}
+
+#[test]
+fn a_search_backward_for_the_word_at_the_cursor_finds_it_after_a_split() {
+    let mut session = reading(&format!("two\n{}two", "-".repeat(40)));
+    // The cursor is before the split, and the word after it.
+    session.press("M-g g 2 RET C-e C-r C-w");
+    let shown = screen(&mut session);
+    assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search backward: two", "2 of 2"));
+}
