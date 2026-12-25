@@ -134,15 +134,18 @@ impl Search {
         self.matches.get(self.current?).cloned()
     }
 
-    /// Updates the saved positions after a change of the document from `old` to `new`. The matches
-    /// are updated later by [`Editor::refresh_search`].
+    /// Updates the saved positions and the current match after a change of the document from `old` to
+    /// `new`. The other matches are updated later by [`Editor::refresh_search`].
     fn follow(&mut self, change: &Change, old: &Text, new: &Text) {
         for Position { selections, view } in [&mut self.start, &mut self.origin] {
             view.keep_row(selections.primary().head, change, old, new);
             *selections = with_their_lines(selections, old, change);
         }
-        let start = change.map(self.from.start, Side::After);
-        self.from = start..change.map(self.from.end, Side::Before).max(start);
+        let current = self.current.and_then(|current| self.matches.get_mut(current));
+        for range in current.into_iter().chain([&mut self.from]) {
+            let start = change.map(range.start, Side::After);
+            *range = start..change.map(range.end, Side::Before).max(start);
+        }
     }
 }
 
@@ -299,18 +302,20 @@ impl Editor {
     }
 
     /// Finds the matches again if the document has changed, for example because it was formatted.
-    /// The cursor does not move.
+    /// The current match stays the same, and the cursor does not move.
     pub(super) fn refresh_search(&mut self) {
         if !self.is_searching() {
             return;
         }
         let Some(Focused { document, .. }) = self.searched() else { return };
-        let (text, cursor) = (document.text().clone(), document.selections().primary().head);
+        let text = document.text().clone();
         let Some((search, _)) = self.search() else { return };
         if !search.text.is_same_version(&text) {
+            let old = search.current_range();
             self.find_matches();
             let Some((search, _)) = self.search() else { return };
-            search.current = search.matches.iter().position(|range| search.head(range) == cursor);
+            search.current = old
+                .and_then(|old| search.matches.iter().position(|range| range.start == old.start));
         }
     }
 

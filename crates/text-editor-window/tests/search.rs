@@ -599,3 +599,15 @@ fn a_canceled_search_does_not_scroll_after_a_reload() {
     session.press("C-g");
     assert_eq!((screen(&mut session).mode.place, first_line(&mut session)), (Some((70, 1)), 66));
 }
+
+#[test]
+fn a_match_that_moves_with_a_change_stays_the_current_one() {
+    let mut session = session("a {\nfoo();\nfoo();\n}");
+    session.press("M-> C-x C-s");
+    let format = session.calls.last().unwrap().id;
+    session.press("C-r f o o");
+    assert_eq!(note(&mut session), "2 of 2");
+    let edits = vec![Edit::new(4..4, "\t"), Edit::new(11..11, "\t")];
+    session.reply(format, Ok(Answer::Change(Change::new(edits).unwrap())));
+    assert_eq!(note(&mut session), "2 of 2");
+}
