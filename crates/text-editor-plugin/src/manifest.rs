@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use semver::{Version, VersionReq};
@@ -82,6 +83,10 @@ pub struct ServerProgram {
     /// What the editor wants from this server. Since the interface 1.1.
     #[serde(default = "Task::all")]
     pub tasks: Vec<Task>,
+    /// What the server gets as its options at the start. They only turn something on or off, so that
+    /// none of them can name a program. Since the interface 1.1.
+    #[serde(default)]
+    pub options: BTreeMap<String, bool>,
     /// The names that mark the folder of a project, with the most important one first. All servers
     /// of a plugin run in the same folder, so the first server names them for all.
     #[serde(default)]
@@ -228,12 +233,13 @@ mod tests {
     fn a_plugin_can_have_no_server_or_several_ones() {
         assert_eq!(with_servers("").unwrap().servers, []);
         let servers = "[[server]]\nprogram = 'ty'\narguments = ['server']\nlanguage = 'python'\n\
-             tasks = ['errors', 'names']\nroots = ['pyproject.toml']\n\
+             tasks = ['errors', 'names']\nroots = ['pyproject.toml']\noptions = { a = true }\n\
              [[server]]\nprogram = 'ruff'\nlanguage = 'python'\ntasks = ['format']\n";
         let servers = with_servers(servers).unwrap().servers;
         let [ty, ruff] = servers.as_slice() else { panic!("{servers:?}") };
         assert_eq!((ty.line().as_str(), ruff.line().as_str()), ("ty server", "ruff"));
         assert_eq!(ty.tasks, [Task::Errors, Task::Names]);
+        assert_eq!((ty.options["a"], ruff.options.len()), (true, 0));
         assert_eq!((ruff.tasks.as_slice(), ruff.roots.len()), (&[Task::Format][..], 0));
     }
 
@@ -245,6 +251,8 @@ mod tests {
             assert!(error.contains("port"), "{error}");
             let error = with_servers(&format!("{head}\n{server}tasks = ['cook']")).unwrap_err();
             assert!(error.contains("cook"), "{error}");
+            let command = format!("{head}\n{server}options = {{ command = 'sh' }}");
+            assert!(with_servers(&command).is_err());
         }
         let many = format!("[[server]]\n{server}").repeat(5);
         assert_eq!(with_servers(&many).unwrap_err(), "it has too many servers");

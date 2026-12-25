@@ -141,7 +141,8 @@ editor has the interface 1.1.0, and takes the newest release of a plugin that fi
 A `[server]` in the manifest names a language server. With `[[server]]` a plugin has several for each
 file. Then `tasks` says what each one does: `errors`, `names` or `format`. A question goes to the first
 server with its task, and the errors come from all of them. When two servers mark the same part of the
-text, the window shows only one of them.
+text, the window shows only one of them. `options` are settings that a server gets at its start, each
+`true` or `false`.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
 has a grammar, its own rules for the colors in `highlights.scm`, and two servers: `ty` for types and

@@ -313,6 +313,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             "clientInfo": { "name": "text-editor" },
             "rootUri": root,
             "workspaceFolders": [{ "uri": root, "name": "project" }],
+            "initializationOptions": self.program.options,
             "capabilities": {
                 // With these, a rename that needs more than edits is known and can be refused.
                 "workspace": { "workspaceEdit": {
@@ -825,6 +826,7 @@ mod tests {
             arguments: Vec::new(),
             language: "rust".into(),
             tasks: vec![Task::Errors, Task::Names, Task::Format],
+            options: BTreeMap::new(),
             roots: Vec::new(),
         }
     }
@@ -905,6 +907,15 @@ mod tests {
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
         assert_eq!(events, [Event::Faults { file: ID, server: 0, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn a_server_gets_its_options_with_the_greeting() {
+        let mut program = program("server");
+        program.options.insert("untrustedWorkspace".into(), true);
+        let (messages, _) = talk_as(&program, Vec::new());
+        let options = &messages[0]["params"]["initializationOptions"];
+        assert_eq!(*options, json!({ "untrustedWorkspace": true }));
     }
 
     #[test]
