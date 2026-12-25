@@ -200,6 +200,13 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut new = new.prefix(".text-editor-").tempfile_in(folder)?;
     new.write_all(bytes)?;
     if let Ok(old) = fs::metadata(path) {
+        // The group comes first, because a new group can take rights away.
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::fchown(
+            new.as_file(),
+            None,
+            Some(std::os::unix::fs::MetadataExt::gid(&old)),
+        );
         new.as_file().set_permissions(old.permissions())?;
         #[cfg(target_os = "linux")]
         copy_attributes(path, new.as_file());

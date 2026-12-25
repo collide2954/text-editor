@@ -192,6 +192,28 @@ fn a_save_keeps_the_attributes() {
     assert_eq!(&value[..length], b"mine");
 }
 
+/// Tells something only for a user who is in more than one group.
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_group() {
+    use std::os::unix::fs::{MetadataExt as _, chown};
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "a").unwrap();
+    let own = fs::metadata(&path).unwrap().gid();
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
+    let groups = String::from_utf8(groups).unwrap();
+    let mut others = groups.split_whitespace().map(|group| group.parse().unwrap());
+    let Some(other) =
+        others.find(|group| *group != own && chown(&path, None, Some(*group)).is_ok())
+    else {
+        return;
+    };
+    ask(vec![HELLO, open(&path), edit(0..1, "b"), SAVE]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+    assert_eq!(fs::metadata(&path).unwrap().gid(), other);
+}
+
 #[test]
 fn a_file_without_the_right_to_write_is_not_saved() {
     let folder = TempDir::new().unwrap();
