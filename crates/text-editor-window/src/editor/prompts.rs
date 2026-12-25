@@ -188,20 +188,12 @@ impl Editor {
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
         let top = prompt.top?.min(choices.len().saturating_sub(height));
-        let longest = |part: fn(&Choice) -> &str| {
-            choices.iter().map(|choice| length(part(choice))).max().unwrap_or_default()
-        };
-        let (name, detail) = (longest(|choice| &choice.name), longest(|choice| &choice.detail));
-        let detail_cell = name + 2;
+        let (detail_cell, details) = described(&choices);
         let room = self.size.1.saturating_sub(detail_cell);
         let shown = choices.iter().skip(top).take(height);
-        let about = |choice: &Choice| {
-            let gap = if detail == 0 { 0 } else { detail + 2 - length(&choice.detail) };
-            cut(&format!("{}{:gap$}{}", choice.detail, "", choice.help), room)
-        };
         Some(DocumentationPane {
-            lines: shown.clone().map(|choice| choice.name.clone()).collect(),
-            details: shown.map(about).collect(),
+            lines: shown.map(|choice| choice.name.clone()).collect(),
+            details: details.iter().skip(top).take(height).map(|text| cut(text, room)).collect(),
             detail_cell,
             chosen: prompt.chosen.checked_sub(top).filter(|row| *row < height),
             height,
@@ -265,10 +257,10 @@ impl Editor {
         if self.prompt.as_ref().is_none_or(|prompt| prompt.top.is_none()) {
             return;
         }
-        let Some(pane) = self.completions_pane(usize::MAX) else { return };
-        let width = pane.detail_cell;
-        let lines = pane.lines.iter().zip(&pane.details).map(|(name, detail)| {
-            let gap = width - length(name);
+        let choices = self.offered();
+        let (detail_cell, details) = described(&choices);
+        let lines = choices.iter().zip(details).map(|(Choice { name, .. }, detail)| {
+            let gap = detail_cell - length(name);
             format!("{name}{:gap$}{detail}", "")
         });
         let text = lines.collect::<Vec<_>>().join("\n");
@@ -391,6 +383,20 @@ impl Editor {
             }
         }
     }
+}
+
+/// The cell in which the details of some choices start in a list, and each detail in its column
+/// with the description after it.
+fn described(choices: &[Choice]) -> (usize, Vec<String>) {
+    let longest = |part: fn(&Choice) -> &str| {
+        choices.iter().map(|choice| length(part(choice))).max().unwrap_or_default()
+    };
+    let (name, detail) = (longest(|choice| &choice.name), longest(|choice| &choice.detail));
+    let about = |choice: &Choice| {
+        let gap = if detail == 0 { 0 } else { detail + 2 - length(&choice.detail) };
+        format!("{}{:gap$}{}", choice.detail, "", choice.help)
+    };
+    (name + 2, choices.iter().map(about).collect())
 }
 
 /// The start that two texts have in common.

@@ -263,3 +263,16 @@ fn a_canceled_question_about_a_terminal_stays_away() {
     session.reply(call, Ok(Answer::Program(None)));
     assert!(!calls(&session).contains(&&Call::EndTerminal { terminal: TERMINAL }));
 }
+
+#[test]
+fn the_kept_choices_have_their_whole_descriptions() {
+    let mut session = session();
+    session.editor.set_size(20, 40);
+    session.press("M-x c u r s o r - TAB C-g C-x b RET");
+    let rows = completions(&mut session).lines;
+    let above = "cursor-above  C-S-up    Adds a cursor on the line above.";
+    assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
+    assert!(rows.join(" ").starts_with(above), "{rows:?}");
+    session.editor.set_size(20, 80);
+    assert_eq!(completions(&mut session).lines[0], above);
+}
