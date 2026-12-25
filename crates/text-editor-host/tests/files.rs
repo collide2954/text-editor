@@ -175,6 +175,21 @@ fn a_save_keeps_the_rights_and_the_link() {
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }
 
+#[test]
+fn a_file_without_the_right_to_write_is_not_saved() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "a").unwrap();
+    let old = fs::metadata(&path).unwrap().permissions();
+    let mut new = old.clone();
+    new.set_readonly(true);
+    fs::set_permissions(&path, new).unwrap();
+    let results = ask(vec![HELLO, open(&path), edit(0..1, "b"), SAVE]);
+    fs::set_permissions(&path, old).unwrap();
+    assert!(matches!(&results[2], Err(Problem::System(_))), "{results:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pipe_does_not_hold_the_host_up() {

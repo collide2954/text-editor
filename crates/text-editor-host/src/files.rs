@@ -71,6 +71,10 @@ impl Files {
         if !overwrite && stamp(&file.path).map_err(system)? != file.stamp {
             return Err(Problem::ChangedOnDisk);
         }
+        // A new file would take the place of one that nobody may write into.
+        if is_read_only(&file.path) {
+            return Err(Problem::System("This file is read-only, so it was not saved".into()));
+        }
         let text = file.text.to_string();
         let text = if file.windows_line_ends { text.replace('\n', "\r\n") } else { text };
         write_whole(&file.path, text.as_bytes()).map_err(system)?;
