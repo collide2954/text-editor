@@ -19,6 +19,7 @@ use text_editor_plugin::{ServerProgram, Task};
 use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
 use text_editor_text::{Change, Edit, Side, Text};
 
+use crate::environment::Environment;
 use crate::files::{self, system};
 use crate::later::Later;
 use crate::outlet::{Outlet, Tell};
@@ -91,8 +92,21 @@ impl Question {
     }
 }
 
+/// What it takes to start a server.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub program: ServerProgram,
+    /// The place of the program in the list of its plugin.
+    pub place: usize,
+    /// The folder of the project.
+    pub root: PathBuf,
+    /// What the program looks into, if its plugin has environments and the project has one.
+    pub environment: Option<Environment>,
+}
+
 /// A running language server. It ends when this value goes away.
 pub struct Server {
+    pub environment: Option<Environment>,
     jobs: Sender<Job>,
     outlet: Outlet,
     /// The files that its answers lead to, as they come.
@@ -101,9 +115,9 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts the program in the folder of the project, on a thread of its own. The program has a
-    /// place in the list of its plugin.
-    pub fn start(program: ServerProgram, place: usize, root: PathBuf, tell: Tell) -> Self {
+    /// Starts the program in the folder of the project, on a thread of its own.
+    pub fn start(start: Start, tell: Tell) -> Self {
+        let environment = start.environment.clone();
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
         let tell = move |event| own.tell(event);
@@ -111,11 +125,11 @@ impl Server {
         let heard = jobs.clone();
         let (found, finds) = channel();
         thread::spawn(move || {
-            if let Err(error) = run(&program, place, &root, heard, waiting, found, &tell) {
-                tell(Event::Notice(format!("{} does not run: {error}", program.program)));
+            if let Err(error) = run(&start, heard, waiting, found, &tell) {
+                tell(Event::Notice(format!("{} does not run: {error}", start.program.program)));
             }
         });
-        Self { jobs, outlet, finds, found: BTreeSet::new() }
+        Self { environment, jobs, outlet, finds, found: BTreeSet::new() }
     }
 
     /// Whether an answer led to this file, so that the server knows it. One that has ended knows
@@ -147,16 +161,21 @@ impl Drop for Server {
 }
 
 fn run(
-    program: &ServerProgram,
-    place: usize,
-    root: &Path,
+    start: &Start,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
     found: Sender<PathBuf>,
     tell: &impl Fn(Event),
 ) -> io::Result<()> {
+    let Start { program, place, root, environment } = start;
     let mut command = Command::new(&program.program);
     command.args(&program.arguments).current_dir(root);
+    for (name, value) in environment.iter().flat_map(Environment::variables) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = quiet(&mut command).spawn()?;
     let (Some(input), Some(output), Some(errors)) =
@@ -169,7 +188,7 @@ fn run(
         lines.filter(|line| !line.trim().is_empty()).last()
     });
     listen(output, heard);
-    let mut client = Client::new(feed(input), program, place, found, tell);
+    let mut client = Client::new(feed(input), program, *place, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
     drop(client);
     let _ = child.kill();
@@ -1282,7 +1301,8 @@ mod tests {
         let (sender, replies) = channel();
         let program = self::program(program.to_str().unwrap());
         let tell: Tell = Arc::new(|_| {});
-        let server = Server::start(program, 0, folder.path().into(), tell);
+        let root = folder.path().into();
+        let server = Server::start(Start { program, place: 0, root, environment: None }, tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1394,7 +1414,9 @@ mod tests {
         let (events, told) = channel();
         let missing = program("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let _server = Server::start(missing, 0, std::env::temp_dir(), tell);
+        let root = std::env::temp_dir();
+        let start = Start { program: missing, place: 0, root, environment: None };
+        let _server = Server::start(start, tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("does not run"), "{notice}");
     }

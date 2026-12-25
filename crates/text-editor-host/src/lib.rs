@@ -2,6 +2,7 @@
 
 mod allowed;
 mod compare;
+mod environment;
 mod files;
 mod git;
 mod later;
@@ -158,6 +159,7 @@ impl Host {
             Call::Allow { plugin, programs } => self.plugins.allow(plugin, programs)?,
             Call::Look => {
                 self.files.all().for_each(|file| self.look(file));
+                self.plugins.look();
                 return Ok(None);
             }
             Call::Stage { file } => {

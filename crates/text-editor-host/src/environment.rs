@@ -1,0 +1,148 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The variables that name an environment. A program can believe the wrong one, so the others go.
+const VARIABLES: [&str; 3] = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"];
+
+/// A folder with a Python and its packages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Environment {
+    pub folder: PathBuf,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// One of `uv` or `venv`.
+    Virtual,
+    /// One of Pixi or Conda.
+    Conda,
+}
+
+impl Environment {
+    /// The environment in a folder. One without a Python, or with a link to one that is gone, is none.
+    pub fn read(folder: &Path) -> Option<Self> {
+        let kind = if folder.join("pyvenv.cfg").is_file() {
+            Kind::Virtual
+        } else if folder.join("conda-meta").is_dir() {
+            Kind::Conda
+        } else {
+            return None;
+        };
+        let environment = Self { folder: folder.to_owned(), kind };
+        environment.python().is_file().then_some(environment)
+    }
+
+    /// The environments of a project, with the one that counts first. The nearest folder counts most,
+    /// and in each folder Pixi counts more than `.venv`.
+    pub fn of_project(root: &Path) -> Vec<Self> {
+        let end = root.ancestors().position(|folder| folder.join(".git").exists());
+        let folders = root.ancestors().take(end.unwrap_or_default() + 1);
+        folders
+            .flat_map(|folder| [pixi(folder), vec![folder.join(".venv")]].concat())
+            .filter_map(|folder| Self::read(&folder))
+            .collect()
+    }
+
+    pub fn python(&self) -> PathBuf {
+        self.folder.join(match self.kind {
+            _ if cfg!(unix) => "bin/python",
+            Kind::Virtual => "Scripts\\python.exe",
+            Kind::Conda => "python.exe",
+        })
+    }
+
+    /// The variables that tell a program about it. The ones without a value have to go.
+    pub fn variables(&self) -> [(&'static str, Option<&OsStr>); 3] {
+        let folder = Some(self.folder.as_os_str());
+        let values = match self.kind {
+            Kind::Virtual => [folder, None, None],
+            Kind::Conda => [None, folder, self.folder.file_name()],
+        };
+        std::array::from_fn(|at| (VARIABLES[at], values[at]))
+    }
+}
+
+/// The folders of the Pixi environments beside a manifest or a lock file of Pixi, with the default
+/// one first. The home folder has a similar folder for the programs of all projects.
+fn pixi(folder: &Path) -> Vec<PathBuf> {
+    if !["pixi.toml", "pixi.lock"].iter().any(|name| folder.join(name).is_file()) {
+        return Vec::new();
+    }
+    let entries = fs::read_dir(folder.join(".pixi").join("envs"));
+    let mut folders: Vec<_> =
+        entries.into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    folders.sort_by_key(|folder| (!folder.ends_with("default"), folder.clone()));
+    folders
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::slice;
+
+    use super::*;
+
+    /// Makes an environment with a file in the place of its Python.
+    pub fn make(folder: &Path, is_virtual: bool) -> Environment {
+        fs::create_dir_all(folder).unwrap();
+        let kind = if is_virtual { Kind::Virtual } else { Kind::Conda };
+        match kind {
+            Kind::Virtual => fs::write(folder.join("pyvenv.cfg"), "").unwrap(),
+            Kind::Conda => fs::create_dir(folder.join("conda-meta")).unwrap(),
+        }
+        let environment = Environment { folder: folder.to_owned(), kind };
+        assert_eq!(Environment::read(folder), None);
+        fs::create_dir_all(environment.python().parent().unwrap()).unwrap();
+        fs::write(environment.python(), "").unwrap();
+        environment
+    }
+
+    #[test]
+    fn pixi_counts_before_venv() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        assert_eq!(Environment::of_project(root), []);
+        let venv = make(&root.join(".venv"), true);
+        let a = make(&root.join(".pixi/envs/a"), false);
+        let default = make(&root.join(".pixi/envs/default"), false);
+        fs::create_dir(root.join(".pixi/envs/b")).unwrap();
+        assert_eq!(Environment::of_project(root), slice::from_ref(&venv));
+        fs::write(root.join("pixi.lock"), "").unwrap();
+        assert_eq!(Environment::of_project(root), [default.clone(), a.clone(), venv]);
+        fs::remove_file(default.python()).unwrap();
+        assert_eq!(Environment::of_project(root)[0], a);
+    }
+
+    #[test]
+    fn an_environment_above_the_project_counts_inside_the_same_repository() {
+        let folder = tempfile::tempdir().unwrap();
+        let (top, root) = (folder.path().join("top"), folder.path().join("top/tools/a"));
+        make(&folder.path().join(".venv"), true);
+        fs::create_dir_all(&root).unwrap();
+        let above = make(&top.join(".venv"), true);
+        assert_eq!(Environment::of_project(&root), []);
+        fs::create_dir(top.join(".git")).unwrap();
+        assert_eq!(Environment::of_project(&root), slice::from_ref(&above));
+        let own = make(&root.join(".venv"), true);
+        assert_eq!(Environment::of_project(&root), [own, above]);
+    }
+
+    #[test]
+    fn a_program_hears_of_one_environment_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| folder.path().join(name));
+        let expected = [
+            ("VIRTUAL_ENV", Some(a.as_os_str())),
+            ("CONDA_PREFIX", None),
+            ("CONDA_DEFAULT_ENV", None),
+        ];
+        assert_eq!(make(&a, true).variables(), expected);
+        let expected = [
+            ("VIRTUAL_ENV", None),
+            ("CONDA_PREFIX", Some(b.as_os_str())),
+            ("CONDA_DEFAULT_ENV", Some(OsStr::new("b"))),
+        ];
+        assert_eq!(make(&b, false).variables(), expected);
+    }
+}

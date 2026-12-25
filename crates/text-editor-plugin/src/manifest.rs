@@ -61,6 +61,16 @@ pub struct Manifest {
     /// more than one.
     #[serde(default, rename = "server", deserialize_with = "one_or_more")]
     pub servers: Vec<ServerProgram>,
+    /// What runs the code of the language. Its environment in a project is the one of the servers too.
+    /// Since the interface 1.1.
+    pub interpreter: Option<Interpreter>,
+}
+
+/// A program that runs code and that a project can bring in an environment of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interpreter {
+    Python,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -241,6 +251,14 @@ mod tests {
         assert_eq!(ty.tasks, [Task::Errors, Task::Names]);
         assert_eq!((ty.options["a"], ruff.options.len()), (true, 0));
         assert_eq!((ruff.tasks.as_slice(), ruff.roots.len()), (&[Task::Format][..], 0));
+    }
+
+    #[test]
+    fn only_a_known_interpreter_is_taken() {
+        let with = |name| Manifest::read(&format!("interpreter = '{name}'\n{RUST}"));
+        assert_eq!(with("python").unwrap().interpreter, Some(Interpreter::Python));
+        assert!(with("sh").unwrap_err().contains("sh"));
+        assert_eq!(Manifest::read(RUST).unwrap().interpreter, None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{Package, ServerProgram, sha256};
+use text_editor_plugin::{Interpreter, Package, ServerProgram, sha256};
 
 /// A parser in WebAssembly with the rules that name the parts of its tree.
 #[derive(Debug)]
@@ -20,6 +20,7 @@ pub struct Plugin {
     extensions: Vec<String>,
     pub grammar: Option<Arc<Grammar>>,
     pub servers: Vec<ServerProgram>,
+    pub interpreter: Option<Interpreter>,
 }
 
 impl Plugin {
@@ -41,6 +42,7 @@ impl Plugin {
             extensions: manifest.extensions,
             grammar,
             servers: manifest.servers,
+            interpreter: manifest.interpreter,
         })
     }
 

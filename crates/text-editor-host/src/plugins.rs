@@ -7,13 +7,14 @@ use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
+use crate::environment::Environment;
 use crate::files::system;
 use crate::later::Later;
 use crate::outlet::Tell;
 use crate::packages::Packages;
 use crate::painter::{self, Painter};
 use crate::plugin::Plugin;
-use crate::server::{self, Question, Server};
+use crate::server::{self, Question, Server, Start};
 
 /// What the servers of a project are known by: the plugin and the folder of the project.
 type Key = (String, PathBuf);
@@ -198,6 +199,44 @@ impl Plugins {
         }
     }
 
+    /// Starts the servers of a project again when it has another environment than before. A program in
+    /// the terminal can have made one.
+    pub fn look(&mut self) {
+        let projects: BTreeSet<_> =
+            self.servers.keys().map(|(project, _)| project.clone()).collect();
+        for project in projects {
+            let environment = self.environment(&project);
+            let mut servers = self.servers.iter().filter(|((own, _), _)| *own == project);
+            if servers.any(|(_, server)| server.environment != environment) {
+                self.restart(&project);
+            }
+        }
+    }
+
+    /// The environment that counts for a project of a plugin.
+    fn environment(&self, (plugin, root): &Key) -> Option<Environment> {
+        self.all.get(plugin)?.interpreter?;
+        Environment::of_project(root).into_iter().next()
+    }
+
+    /// Ends the servers of a project with all that they told, and starts them again.
+    fn restart(&mut self, project: &Key) {
+        self.servers.retain(|(own, _), server| {
+            let stays = own != project;
+            if !stays {
+                server.silence();
+            }
+            stays
+        });
+        let files = self.files.iter().filter(|(_, file)| file.key.as_ref() == Some(project));
+        for (&file, File { edits, .. }) in files {
+            for server in 0..self.all[&project.0].servers.len() {
+                (self.tell)(Event::Faults { file, server, edits: *edits, faults: Vec::new() });
+            }
+        }
+        self.start(project);
+    }
+
     /// Answers a question about a file later. The first server with the task gets it.
     pub fn ask(&self, file: FileId, question: Question, later: Later) {
         let Some(key) = self.files.get(&file).and_then(|file| file.key.as_ref()) else { return };
@@ -321,16 +360,18 @@ impl Plugins {
     /// all open files.
     fn start(&mut self, project: &Key) {
         let (plugin, root) = project;
+        let environment = self.environment(project);
         for (place, program) in self.all[plugin].servers.iter().enumerate() {
-            let place = (project.clone(), place);
-            if self.servers.contains_key(&place) || !self.allowed.has(plugin, &program.line()) {
+            let key = (project.clone(), place);
+            if self.servers.contains_key(&key) || !self.allowed.has(plugin, &program.line()) {
                 continue;
             }
-            let tell = Arc::clone(&self.tell);
-            let new = Server::start(program.clone(), place.1, root.clone(), tell);
+            let (program, root, environment) = (program.clone(), root.clone(), environment.clone());
+            let start = Start { program, place, root, environment };
+            let new = Server::start(start, Arc::clone(&self.tell));
             let jobs = self.files.iter().filter_map(|(id, file)| file.open(*id, project));
             jobs.for_each(|job| new.send(job));
-            self.servers.insert(place, new);
+            self.servers.insert(key, new);
         }
         self.end_unused(project);
     }
@@ -365,9 +406,11 @@ mod tests {
     use text_editor_protocol::{FromHost, Spot};
 
     #[cfg(unix)]
-    use text_editor_plugin::Task;
+    use text_editor_plugin::{Interpreter, Task};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::environment::tests::make;
     use crate::plugin::tests::{hanging, rust};
 
     #[test]
@@ -547,7 +590,8 @@ done
     }
 
     /// A plugin with two servers for each file. The first one tells what names are, the second one
-    /// gives the usual form, and both write how many files they got as an error.
+    /// gives the usual form, and both write how many files they got as an error. Each start is a line
+    /// of a file, with the environment.
     #[cfg(unix)]
     struct Pair {
         folder: tempfile::TempDir,
@@ -565,6 +609,7 @@ done
             let script = format!(
                 r#"#!/bin/sh
 say() {{ printf 'Content-Length: %d\r\n\r\n%s' "${{#1}}" "$1"; }}
+echo "$1 $VIRTUAL_ENV" >> "$0.log"
 range='"range":{{"start":{place},"end":{place}}}'
 opened=0
 while read -r _ length; do
@@ -600,6 +645,7 @@ done
             types.tasks.retain(|task| *task != Task::Format);
             rules.tasks.retain(|task| *task != Task::Names);
             rust.servers = vec![types, rules];
+            rust.interpreter = Some(Interpreter::Python);
             let programs = [&rust.servers[0], &rust.servers[1]].map(ServerProgram::line);
             plugins.replace("rust", Some(rust));
             Self { folder, plugins, told, programs }
@@ -631,6 +677,14 @@ done
             let mut faults: Vec<_> = faults.take(count).collect();
             faults.sort();
             faults
+        }
+
+        /// The last starts of both servers, sorted.
+        fn starts(&self) -> Vec<String> {
+            let log = fs::read_to_string(self.folder.path().join("server.log")).unwrap();
+            let mut starts: Vec<_> = log.lines().rev().take(2).map(str::to_owned).collect();
+            starts.sort();
+            starts
         }
 
         fn ask(&self, question: Question) -> Result<Answer, Problem> {
@@ -686,6 +740,27 @@ done
         pair.open(2, "c.rs");
         assert_eq!(pair.faults(2), [fault(0, 2, "types 3"), fault(1, 2, "rules 3")]);
         assert_eq!(pair.plugins.servers.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn servers_start_again_for_a_new_environment() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        pair.plugins.look();
+        assert_eq!(pair.told.try_iter().count(), 0);
+        let folder = pair.folder.path().join(".venv");
+        make(&folder, true);
+        for _ in 0..2 {
+            pair.plugins.look();
+        }
+        let again =
+            [fault(0, 0, ""), fault(0, 0, "types 1"), fault(1, 0, ""), fault(1, 0, "rules 1")];
+        assert_eq!(pair.faults(4), again);
+        assert_eq!(pair.told.try_iter().count(), 0);
+        assert_eq!(pair.starts(), ["rules", "types"].map(|a| format!("{a} {}", folder.display())));
     }
 
     #[cfg(unix)]
