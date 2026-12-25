@@ -16,7 +16,9 @@ grammers-mtproto.workspace = true
 jiff.workspace = true
 keyring-core.workspace = true
 postcard.workspace = true
+rpassword.workspace = true
 serde.workspace = true
+text-editor-protocol.workspace = true
 text-editor-telegram-protocol.workspace = true
 tokio.workspace = true
 
