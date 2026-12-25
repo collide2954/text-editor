@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use text_editor_protocol::{Answer, FromHost, Problem, Reply};
 
-/// A call that gets its answer later, from another thread. When this value goes away without one,
-/// the answer is a problem.
+/// The pending reply to a call, which another thread can send. Dropping this value without an
+/// answer sends a problem instead.
 #[derive(Debug)]
 pub struct Later {
     id: u64,
@@ -19,7 +19,8 @@ impl Later {
         Self { id, asked, sender, otherwise: Problem::NoServer }
     }
 
-    /// Changes the problem of a call without an answer. It is a missing language server at first.
+    /// Sets the problem to send if this value is dropped without an answer. The default is
+    /// `Problem::NoServer`.
     pub fn or(self, otherwise: Problem) -> Self {
         let mut later = self;
         later.otherwise = otherwise;

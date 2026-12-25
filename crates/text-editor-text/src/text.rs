@@ -4,14 +4,14 @@ use std::ops::Range;
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A line and a column, both counted from zero.
+/// A zero-based line and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     pub line: usize,
     pub column: usize,
 }
 
-/// A text in which each position counts characters from the start.
+/// A text buffer. A position is the number of `char` values before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Text {
     rope: Rope,
@@ -60,7 +60,7 @@ impl Text {
         self.rope.insert(start, text);
     }
 
-    /// Replaces parts that are in their order, all at once.
+    /// Replaces several ranges at once. They must be in ascending order, without overlaps.
     pub(crate) fn replace_all<'a>(
         &mut self,
         parts: impl Iterator<Item = (&'a Range<usize>, &'a str)>,
@@ -77,7 +77,7 @@ impl Text {
         *self = Self::from(new.as_str());
     }
 
-    /// The number of UTF-8 bytes before a position.
+    /// Converts a position to a byte offset in UTF-8.
     pub fn byte(&self, position: usize) -> usize {
         self.rope.char_to_byte(position.min(self.len()))
     }
@@ -138,7 +138,7 @@ impl Text {
             - before.graphemes(true).next_back().map_or(0, |character| character.chars().count())
     }
 
-    /// The start of what a reader sees as one character, if the position is inside of one.
+    /// Returns the start of the grapheme cluster at a position.
     pub(crate) fn character_start(&self, position: usize) -> usize {
         let line = self.place(position).line;
         let mut start = self.line_start(line);
@@ -181,7 +181,7 @@ impl Text {
     }
 }
 
-/// What a reader sees as characters: the length of each, and whether it belongs to a word.
+/// Returns the number of `char` values in each grapheme cluster, and whether it belongs to a word.
 fn parts(line: &str) -> Vec<(usize, bool)> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let parts = line.graphemes(true);

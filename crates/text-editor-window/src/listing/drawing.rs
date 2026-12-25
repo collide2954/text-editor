@@ -10,19 +10,19 @@ use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::screen::{Row, View, cut, cut_start, length};
 
-/// The cell where the names begin, after the mark.
+/// The cell where the names start, after the mark.
 const NAME: usize = 2;
 const GAP: usize = 2;
 const SIGNS: usize = 2;
 const SIZE: usize = 5;
 const DATE: usize = 12;
-/// The cells that a name gets before the date goes.
+/// Minimum width in cells that the date must leave for the names. Otherwise, the date is hidden.
 const SHORTEST: usize = 20;
-/// Half a year in seconds. After it, `ls` shows the year in place of the time.
+/// Half a year in seconds. For an older file, `ls` shows the year instead of the time.
 const RECENT: i64 = 31_556_952 / 2;
 
 impl Listing {
-    /// The cells that the names get in a window with this many.
+    /// Returns the width of the names in a window of this width, both in cells.
     pub fn room(&self, width: usize) -> usize {
         let layout = self.layout(width);
         layout.name_end - layout.name
@@ -83,12 +83,12 @@ impl Listing {
         }
     }
 
-    /// The cell where the text of a line starts.
+    /// Returns the cell where the name on a line starts.
     pub fn start(&self, line: usize, width: usize) -> usize {
         self.line(line).map_or(NAME, |line| self.layout(width).name + line.indent())
     }
 
-    /// The rows for some lines of the text in a window with this many cells.
+    /// Returns the rows for a range of lines in a window of this width, in cells.
     pub fn rows(
         &self,
         view: &View,
@@ -189,7 +189,7 @@ impl Listing {
     }
 }
 
-/// The cells where the parts of all lines stand.
+/// The cells where the columns of the listing start or end.
 #[derive(Clone, Copy, Debug, Default)]
 struct Layout {
     name: usize,
@@ -201,7 +201,7 @@ struct Layout {
     date: Option<usize>,
     signs: usize,
     has_signs: bool,
-    /// The cell after all parts of a short line.
+    /// The cell after all columns of the short form.
     rest: usize,
 }
 
@@ -213,7 +213,7 @@ const fn sign_tone(sign: char) -> Tone {
     }
 }
 
-/// A number of bytes in at most five letters, as `ls -h` writes it.
+/// Formats a number of bytes in at most five characters, like `ls -h`.
 fn short(size: u64) -> String {
     if size < 1024 {
         return size.to_string();
@@ -234,7 +234,8 @@ fn short(size: u64) -> String {
     }
 }
 
-/// A time as `ls -l` writes it: with the hour when it was in the last half year, or with the year.
+/// Formats a time like `ls -l`, with the time of day if it is in the last half year, or else with
+/// the year.
 fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
     let Ok(time) = Timestamp::from_second(seconds) else { return String::new() };
     let is_recent = (now - RECENT..=now).contains(&seconds);

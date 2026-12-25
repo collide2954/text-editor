@@ -1,24 +1,25 @@
-//! The small language in which servers mark the places that a user fills in.
+//! LSP snippet syntax: tab stops, placeholders and choices.
 
 use std::ops::Range;
 
-/// How deep places can lie in each other. What is deeper stays as it is.
+/// Maximum nesting depth of placeholders. Deeper ones are kept as plain text.
 const DEPTH: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub text: String,
-    /// The places in their order, in characters. The last one is where the cursor ends.
+    /// The ranges of the tab stops in their order, as character offsets. The last one is the final
+    /// position of the cursor.
     pub stops: Vec<Range<usize>>,
 }
 
-/// Reads a text such as `add(${1:one}, ${2:two})$0`. Each text means something, so what is wrong
-/// stays as it is.
+/// Parses a snippet such as `add(${1:one}, ${2:two})$0`. This never fails: a `$` without a number
+/// or a variable name is kept as plain text.
 pub fn parse(source: &str) -> Snippet {
     let mut parser = Parser { rest: source, text: String::new(), length: 0, stops: Vec::new() };
     parser.read(0);
     let end = parser.length..parser.length;
-    // The place with the number 0 is the last one.
+    // Tab stop 0 is the last one.
     parser.stops.sort_by_key(|(number, _)| number.wrapping_sub(1));
     if parser.stops.last().is_none_or(|(number, _)| *number != 0) {
         parser.stops.push((0, end));
@@ -35,7 +36,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    /// Reads up to the end, or up to the bracket that closes the place around it.
+    /// Reads to the end, or to the `}` that closes the enclosing placeholder.
     fn read(&mut self, depth: usize) {
         while let Some(c) = self.next() {
             match c {
@@ -54,7 +55,7 @@ impl<'a> Parser<'a> {
         let has_bracket = depth < DEPTH && self.eat('{');
         let digits = self.take_while(|c| c.is_ascii_digit());
         let number = (!digits.is_empty()).then(|| digits.parse().unwrap_or(u32::MAX));
-        // The host knows no variables, so each one is empty.
+        // Variables are not supported, so each one becomes its default value or an empty string.
         let is_variable = digits.is_empty()
             && !self.take_while(|c| c.is_ascii_alphanumeric() || c == '_').is_empty();
         if number.is_none() && !is_variable {
@@ -80,7 +81,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Takes the first of some words, up to `|}`.
+    /// Reads a choice up to `|}`, and inserts its first option.
     fn read_choice(&mut self) {
         let mut is_first = true;
         while let Some(c) = self.next() {
@@ -99,7 +100,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Passes the rule that changes the text of a place.
+    /// Skips a transform such as `/regex/format/`, up to the closing `}`.
     fn skip_to_end(&mut self) {
         let mut depth = 1;
         while depth > 0
@@ -128,7 +129,7 @@ impl<'a> Parser<'a> {
         rest.is_some()
     }
 
-    /// The next character, if a backslash can come before it.
+    /// Returns the next character if it is in `all`, the characters that a backslash can escape.
     fn escaped(&mut self, all: &str) -> Option<char> {
         if self.rest.starts_with(|c| all.contains(c)) { self.next() } else { None }
     }

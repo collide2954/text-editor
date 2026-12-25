@@ -7,8 +7,8 @@ use crate::documentation::Documentation;
 use crate::screen::Pane;
 
 impl Editor {
-    /// The cursor, if it is on a name and nothing else uses the line at the bottom. When the same
-    /// value comes back after a while, the cursor rests, and [`Editor::describe`] can ask.
+    /// Returns the position of the cursor, if it is on a name and the minibuffer can show its type.
+    /// The window calls [`Editor::describe`] after this value has not changed for a short time.
     pub fn resting(&self) -> Option<Here> {
         let file = self.file();
         let selections = file.document.selections();
@@ -24,7 +24,7 @@ impl Editor {
         self.here().filter(|_| is_quiet)
     }
 
-    /// Asks for the type of the name on which the cursor rests.
+    /// Requests the type of the name at the cursor, unless the cursor has moved away from `here`.
     pub fn describe(&mut self, here: Here) -> Vec<Effect> {
         if self.resting() != Some(here) {
             return Vec::new();
@@ -39,7 +39,7 @@ impl Editor {
         }
     }
 
-    /// The type of the name at the cursor, if it is known.
+    /// Returns the type of the name at the cursor, if the host has sent it.
     pub(super) fn title_here(&self) -> Option<&str> {
         let (here, title) = self.title.as_ref()?;
         (self.resting() == Some(*here)).then_some(title)
@@ -61,12 +61,12 @@ impl Editor {
                 self.help = Some(Documentation::help(&title, &text));
                 self.read_in(Cover::Help);
             }
-            Ok(_) => self.message = "Nothing is known about this name".into(),
+            Ok(_) => self.message = "No documentation found".into(),
             Err(problem) => self.message = explain(&problem),
         }
     }
 
-    /// The text that covers the terminal.
+    /// Returns the document that covers the terminal pane.
     pub(super) const fn covering(&mut self) -> Option<&mut Documentation> {
         match self.cover {
             Some(Cover::Help) => self.help.as_mut(),
@@ -85,7 +85,7 @@ impl Editor {
         self.file_mut().follows = true;
     }
 
-    /// Closes the text that the user reads. It stays as a buffer.
+    /// Closes the pane with the document. `*help*` and `*Completions*` are kept as buffers.
     pub(super) fn close_documentation(&mut self) {
         let height = self.pane_height();
         let pane = self.covering().map(|covering| covering.pane(height, true));
@@ -95,7 +95,7 @@ impl Editor {
         self.file_mut().follows = true;
     }
 
-    /// Closes the text that the user reads for good.
+    /// Closes the pane with the document, and deletes its buffer.
     pub(super) fn drop_documentation(&mut self) {
         let cover = self.cover;
         self.close_documentation();
@@ -121,7 +121,8 @@ impl Editor {
         }
     }
 
-    /// Runs a command while the user reads. Without a value, the command does not touch the text.
+    /// Runs a command while the document has the keyboard focus. Returns `None` for a command that
+    /// works as usual, because it does not move the cursor or edit text.
     pub(super) fn read(&mut self, command: Command) -> Option<Vec<Effect>> {
         let page = isize::try_from(self.pane_height().saturating_sub(1).max(1)).unwrap_or(1);
         match command {
@@ -139,4 +140,4 @@ impl Editor {
     }
 }
 
-pub const LEAVE: &str = "Press q to close this pane, or C-x o to go to the file";
+pub const LEAVE: &str = "Press q to close this pane, or C-x o to switch to the file";

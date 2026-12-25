@@ -11,39 +11,39 @@ use crate::catalog::name;
 use crate::releases::{Newest, Release, Source, Visit};
 use crate::shelf::Shelf;
 
-/// What the editor wants from its plugins.
+/// A job for the plugin threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginJob {
     Download(Download),
-    /// Goes back to the version before the one that this window has.
+    /// Restores the version before the one that is active in this window.
     Restore(PluginVersion),
     /// Reads a package for the host.
     Read(PluginVersion),
 }
 
-/// What contacts GitHub.
+/// A job that connects to GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Download {
-    /// Gets the newest version that fits this editor.
+    /// Installs the newest compatible release.
     Install {
         id: String,
     },
-    /// Looks for newer versions of the active plugins.
+    /// Checks for newer releases of the active plugins.
     Look,
     Update(Release),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginNews {
-    /// These plugins are active from now on.
+    /// The plugins that are active from now on.
     Active {
         plugins: Vec<PluginVersion>,
         message: String,
     },
     /// A package for the host.
     Package(Vec<u8>),
-    /// What is newer than an active version, with that version. Another window can have changed
-    /// which ones are active.
+    /// The newer releases, each with the active version that it can replace. `plugins` contains
+    /// the active versions, because another window may have changed them.
     Newer {
         plugins: Vec<PluginVersion>,
         releases: Vec<(Release, String)>,
@@ -52,7 +52,7 @@ pub enum PluginNews {
     Failed(String),
 }
 
-/// A plugin from a file, for one session.
+/// A plugin from a package file, which is active for one session.
 struct Guest {
     plugin: PluginVersion,
     bytes: Vec<u8>,
@@ -68,25 +68,25 @@ impl Guest {
     }
 }
 
-/// Something for the thread with the shelf.
+/// A task for the thread that manages the stored packages.
 enum Task {
     Restore(PluginVersion),
     Read(PluginVersion),
     Fetched(Result<Fetched, String>),
 }
 
-/// What the thread for downloads has found.
+/// The result of a job on the download thread.
 enum Fetched {
-    /// A new package, with what the user reads about it.
+    /// A downloaded package, and the message for the user after its installation.
     New(Box<Package>, Vec<u8>, String),
-    /// The shelf has it already.
+    /// The message for the user when there is nothing to install.
     Nothing(String),
-    /// The newest version of each plugin.
+    /// The ID and the newest compatible release of each plugin.
     Newest(Vec<(String, Result<Newest, String>)>),
 }
 
-/// The plugins on this computer. One thread has the shelf and tells the news, and another one waits
-/// for GitHub, so that a slow network holds up no installed plugin.
+/// The installed plugins. One thread manages the stored packages and reports the results, and
+/// another one connects to GitHub, so that a slow network does not delay an installed plugin.
 #[derive(Debug)]
 pub struct Plugins {
     tasks: Sender<Task>,
@@ -94,8 +94,8 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// Starts the threads, and returns the plugins that are active now. The file has a package that
-    /// takes the place of an installed one for this session.
+    /// Starts the threads, and returns the active plugins. `file` is a package that replaces the
+    /// installed plugin for this session.
     pub fn start(
         data: &Path,
         file: Option<&Path>,
@@ -116,7 +116,7 @@ impl Plugins {
         });
         let keeper = Arc::new(Keeper { source, shelf: Shelf::new(data), guest });
         let active = keeper.active().unwrap_or_else(|error| {
-            tell(PluginNews::Failed(format!("No plugin is active, because of {error}")));
+            tell(PluginNews::Failed(format!("Could not load the installed plugins: {error}")));
             keeper.guest.iter().map(|guest| guest.plugin.clone()).collect()
         });
         let (tasks, waiting) = channel();
@@ -169,14 +169,14 @@ impl Keeper {
             Download::Install { id } => self.install(&id).map_err(|error| {
                 let name = name(&id);
                 format!(
-                    "The {name} plugin was not installed: {error}. Files still open as plain text."
+                    "Could not install the {name} plugin: {error}. Files still open as plain text"
                 )
             }),
             Download::Look => self
                 .look()
-                .map_err(|error| format!("The search for new versions did not work: {error}")),
+                .map_err(|error| format!("Could not check for new plugin versions: {error}")),
             Download::Update(release) => self.update(&release).map_err(|error| {
-                format!("The {} plugin was not updated: {error}", name(&release.id))
+                format!("Could not update the {} plugin: {error}", name(&release.id))
             }),
         }
     }
@@ -185,17 +185,17 @@ impl Keeper {
         match task {
             Task::Restore(plugin) => {
                 let id = &plugin.id;
-                let failed = |error| format!("The {} plugin stays as it is: {error}", name(id));
+                let failed = |error| format!("Could not restore the {} plugin: {error}", name(id));
                 let version = self.not_guest(id).and_then(|()| self.shelf.go_back(&plugin));
                 let version = version.map_err(failed)?;
-                self.tell_active(format!("The {} plugin is {version} again", name(id)))
+                self.tell_active(format!("Restored the {} plugin to {version}", name(id)))
             }
             Task::Read(plugin) => self.read(&plugin).map(PluginNews::Package),
             Task::Fetched(fetched) => match fetched? {
                 Fetched::New(package, bytes, message) => {
                     let failed = |error| {
                         format!(
-                            "The {} plugin was not installed: {error}",
+                            "Could not install the {} plugin: {error}",
                             name(&package.manifest.id)
                         )
                     };
@@ -214,7 +214,7 @@ impl Keeper {
 
     fn not_guest(&self, id: &str) -> Result<(), String> {
         match &self.guest {
-            Some(guest) if guest.plugin.id == id => Err("this session has it from a file".into()),
+            Some(guest) if guest.plugin.id == id => Err("it was loaded with --plugin".into()),
             _ => Ok(()),
         }
     }
@@ -225,13 +225,13 @@ impl Keeper {
         visit.list()?;
         let newest = visit.newest(id)?;
         let Some(release) = newest.release else {
-            return Err(newest.misfit.unwrap_or_else(|| "GitHub has no release of it".into()));
+            return Err(newest.misfit.unwrap_or_else(|| "no release was found on GitHub".into()));
         };
         let version = release.version.to_string();
         let active = self.shelf.active().unwrap_or_default();
         let active = active.iter().find(|plugin| plugin.id == id && plugin.version == version);
         if active.is_some_and(|active| self.shelf.read(active).is_ok()) {
-            let message = format!("The {} plugin {version} was already installed", name(id));
+            let message = format!("The {} plugin {version} is already installed", name(id));
             return Ok(Fetched::Nothing(message));
         }
         let (package, bytes) = visit.load(&release)?;
@@ -243,16 +243,16 @@ impl Keeper {
     fn update(&self, release: &Release) -> Result<Fetched, String> {
         let Release { id, version, .. } = release;
         self.not_guest(id)?;
-        // Another window can have done it since the question.
+        // Another window may have updated the plugin since the question.
         let active = self.shelf.active()?.into_iter().find(|plugin| plugin.id == *id);
         if let Some(PluginVersion { version: own, .. }) = active
             && own.parse().is_ok_and(|own: Version| own >= *version)
         {
-            return Ok(Fetched::Nothing(format!("The {} plugin is {own} now", name(id))));
+            return Ok(Fetched::Nothing(format!("The {} plugin is already at {own}", name(id))));
         }
         let (package, bytes) = Visit::new(self.source).load(release)?;
         let message =
-            format!("The {} plugin is {version} now. restore-plugin goes back.", name(id));
+            format!("Updated the {} plugin to {version}. Run restore-plugin to undo", name(id));
         Ok(Fetched::New(Box::new(package), bytes, message))
     }
 
@@ -270,7 +270,7 @@ impl Keeper {
         Ok(Fetched::Newest(active.into_iter().map(newest).collect()))
     }
 
-    /// Compares what GitHub has with the versions that are active now.
+    /// Compares the newest releases on GitHub with the active versions.
     fn compare(&self, found: Vec<(String, Result<Newest, String>)>) -> Result<PluginNews, String> {
         let plugins = self.active()?;
         let mut releases = Vec::new();
@@ -278,7 +278,10 @@ impl Keeper {
         let is_empty = found.is_empty();
         for (id, newest) in found {
             let newest = newest.unwrap_or_else(|error| {
-                notes.push(format!("The search for {} did not work: {error}", name(&id)));
+                notes.push(format!(
+                    "Could not check for new versions of the {} plugin: {error}",
+                    name(&id)
+                ));
                 Newest::default()
             });
             notes.extend(newest.misfit);
@@ -304,7 +307,7 @@ impl Keeper {
         }
         self.shelf.read(plugin).map_err(|error| {
             let name = name(&plugin.id);
-            format!("The {name} plugin does not work: {error}. install-plugin repairs it.")
+            format!("Could not load the {name} plugin: {error}. Run install-plugin to repair it")
         })
     }
 }
@@ -401,7 +404,7 @@ mod tests {
             session.ask(PluginJob::Read(version_of("a", "1.0.0"))),
             PluginNews::Package(bytes)
         );
-        assert_eq!(session.change(install()).1, "The a plugin 1.0.0 was already installed");
+        assert_eq!(session.change(install()).1, "The a plugin 1.0.0 is already installed");
         let nothing = "Every plugin is up to date".into();
         let nothing = PluginNews::Newer {
             plugins: vec![version_of("a", "1.0.0")],
@@ -415,28 +418,28 @@ mod tests {
         let PluginNews::Newer { releases, message, .. } = session.ask(LOOK) else {
             panic!("nothing is newer")
         };
-        assert!(message.starts_with("a 2.0.0 needs"), "{message}");
+        assert!(message.starts_with("a 2.0.0 requires"), "{message}");
         let [(release, old)] = releases.as_slice() else { panic!("{releases:?}") };
         assert_eq!((release.version.to_string().as_str(), old.as_str()), ("1.1.0", "1.0.0"));
         let (active, message) =
             session.change(PluginJob::Download(Download::Update(release.clone())));
         assert_eq!(active, ["a 1.1.0"]);
-        assert_eq!(message, "The a plugin is 1.1.0 now. restore-plugin goes back.");
+        assert_eq!(message, "Updated the a plugin to 1.1.0. Run restore-plugin to undo");
         let (active, message) = session.change(PluginJob::Restore(version_of("a", "1.1.0")));
         assert_eq!(
             (active, message.as_str()),
-            (vec!["a 1.0.0".into()], "The a plugin is 1.0.0 again")
+            (vec!["a 1.0.0".into()], "Restored the a plugin to 1.0.0")
         );
     }
 
     #[test]
     fn nothing_changes_without_a_connection() {
         let session = Session::new(Server::start(), None);
-        let expected = "The a plugin was not installed: GitHub has no release of it. \
-                        Files still open as plain text.";
+        let expected = "Could not install the a plugin: no release was found on GitHub. \
+                        Files still open as plain text";
         assert_eq!(session.fail(install()), expected);
         session.server.answer("/?per_page=100&page=1", "500 Error", b"");
-        assert!(session.fail(install()).contains("the error 500"));
+        assert!(session.fail(install()).contains("HTTP error 500"));
         assert_eq!(Shelf::new(session.data.path()).active().unwrap(), []);
     }
 
@@ -462,7 +465,7 @@ mod tests {
             PluginNews::Package(bytes)
         );
         for job in [install(), PluginJob::Restore(version_of("a", "9.0.0"))] {
-            assert!(session.fail(job).contains("this session has it from a file"));
+            assert!(session.fail(job).contains("it was loaded with --plugin"));
         }
         assert_eq!(Shelf::new(session.data.path()).active().unwrap(), []);
         let session = Session::new(Server::start(), Some(b"damaged"));
@@ -481,7 +484,7 @@ mod tests {
         fs::write(session.data.path().join("plugins/a-1.0.0.tar.gz"), "damaged").unwrap();
         let bytes = plugin("a", "1.0.0").1;
         let read = PluginJob::Read(version_of("a", "1.0.0"));
-        assert!(session.fail(read.clone()).ends_with("install-plugin repairs it."));
+        assert!(session.fail(read.clone()).ends_with("Run install-plugin to repair it"));
         assert_eq!(session.change(install()).1, "The a plugin 1.0.0 is installed");
         assert_eq!(session.ask(read), PluginNews::Package(bytes));
     }
@@ -523,7 +526,7 @@ mod tests {
         let (active, message) = session.change(PluginJob::Download(update));
         assert_eq!(
             (active, message.as_str()),
-            (vec!["a 1.2.0".into()], "The a plugin is 1.2.0 now")
+            (vec!["a 1.2.0".into()], "The a plugin is already at 1.2.0")
         );
         let PluginNews::Newer { plugins, releases, .. } = session.ask(LOOK) else {
             panic!("no news")
@@ -543,7 +546,10 @@ mod tests {
             panic!("no news")
         };
         assert_eq!(releases[0].0.id, "b");
-        assert!(message.starts_with("The search for a did not work: "), "{message}");
+        assert!(
+            message.starts_with("Could not check for new versions of the a plugin: "),
+            "{message}"
+        );
     }
 
     #[test]

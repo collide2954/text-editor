@@ -17,23 +17,23 @@ use tree_sitter::{
 use crate::outlet::{Outlet, Tell};
 use crate::plugin::Grammar;
 
-/// How long a grammar can read one file.
+/// The maximum time to parse one file.
 const LONGEST_READ: Duration = Duration::from_secs(10);
-/// How long the last colors can take when the host ends.
+/// The maximum time that the last highlights can delay the exit of the host.
 const LONGEST_END: Duration = Duration::from_secs(30);
 
-/// What happens to a file with colors.
+/// A job for the highlighter thread.
 pub enum Job {
-    /// The number counts the edits that the text has already.
+    /// The document, and the number of edits that it already contains.
     Open(FileId, Text, u64),
     Edit(FileId, Change),
-    /// Takes the colors away.
+    /// Removes the highlights of a file.
     Close(FileId),
-    /// Hands over the name of the test at a position, if one is there.
+    /// Calls the function with the name of the test at a position, if there is one.
     Test(FileId, usize, Box<dyn FnOnce(&str) + Send>),
 }
 
-/// A thread that colors the files of one grammar.
+/// The highlighter thread for the files of one grammar.
 pub struct Painter {
     jobs: Sender<Job>,
     outlet: Outlet,
@@ -47,7 +47,7 @@ impl Painter {
         thread::spawn(move || {
             if let Err(error) = paint(&grammar, &waiting, &|event| own.tell(event)) {
                 let name = &grammar.name;
-                own.tell(Event::Notice(format!("The {name} grammar does not load: {error}")));
+                own.tell(Event::Notice(format!("Could not load the {name} grammar: {error}")));
             }
         });
         Self { jobs, outlet }
@@ -57,8 +57,8 @@ impl Painter {
         let _ = self.jobs.send(job);
     }
 
-    /// Lets no more colors come, and returns how many lines of each file have some. The thread can
-    /// hang in its grammar, so nobody waits for it.
+    /// Discards all further highlights, and returns the number of highlighted lines of each file.
+    /// It does not wait for the thread, which can hang in its grammar.
     pub fn end(&self) -> BTreeMap<FileId, usize> {
         self.outlet.close()
     }
@@ -78,7 +78,8 @@ struct Painted {
     edits: u64,
     lines: Lines,
     is_new: bool,
-    /// How many lines at the start and at the end no edit has touched since the last colors.
+    /// The number of lines at the start (`above`) and at the end (`below`) that are unchanged since
+    /// the last highlighting.
     above: usize,
     below: usize,
 }
@@ -91,7 +92,7 @@ struct Brush {
     limit: Duration,
 }
 
-/// The rules for tests, with the numbers of their two names.
+/// The query for tests, with the indexes of its captures `@test` and `@name`.
 struct Tests {
     query: Query,
     test: u32,
@@ -102,7 +103,7 @@ impl Tests {
     fn new(language: &Language, rules: &str) -> Result<Self, String> {
         let query = Query::new(language, rules).map_err(|error| error.to_string())?;
         let number = |name: &str| {
-            let missing = || format!("its rules for tests have no @{name}");
+            let missing = || format!("the test query lacks the capture @{name}");
             query.capture_index_for_name(name).ok_or_else(missing)
         };
         let (test, name) = (number("test")?, number("name")?);
@@ -126,7 +127,7 @@ impl Brush {
         Ok(Self { parser, query, kinds, tests, limit: LONGEST_READ })
     }
 
-    /// The name of the innermost test around a position.
+    /// Returns the name of the innermost test that contains a position.
     fn test(&self, file: &Painted, position: usize) -> Option<String> {
         let (tests, tree) = (self.tests.as_ref()?, file.tree.as_ref()?);
         let (text, byte) = (file.text.to_string(), file.text.byte(position));
@@ -144,7 +145,7 @@ impl Brush {
         best.map(|(_, name)| text[name].to_owned())
     }
 
-    /// Reads a text, unless the grammar fails or takes too long.
+    /// Parses a file. Returns `None` if the grammar fails or takes too long.
     fn read(&mut self, text: &str, old: Option<&Tree>) -> Option<Tree> {
         let start = Instant::now();
         let limit = self.limit;
@@ -160,13 +161,15 @@ impl Brush {
         tree
     }
 
-    /// Colors a file again. Only the lines that changed go through the rules of the grammar.
+    /// Parses a file again and returns its highlights. The highlight query runs only on the changed
+    /// lines.
     fn lines(&mut self, file: &mut Painted) -> Option<Lines> {
         let text = file.text.to_string();
         let count = text.split('\n').count();
         let old = file.tree.take();
         let mut tree = self.read(&text, old.as_ref())?;
-        // Around an error, a tree that grew from an old one can differ from a new one.
+        // Near a syntax error, the tree of an incremental parse can differ from that of a full
+        // parse.
         if old.is_some() && tree.root_node().has_error() {
             tree = self.read(&text, None)?;
         }
@@ -193,11 +196,11 @@ impl Brush {
         Some([&old[..above], &middle, &old[old.len() - below..]].concat())
     }
 
-    /// The colors of whole lines.
+    /// Returns the highlights of a range of whole lines.
     fn part(&self, tree: &Tree, text: &str, part: Range<usize>) -> Lines {
         let mut found = Vec::new();
         let mut cursor = QueryCursor::new();
-        // An empty range would mean the whole text.
+        // `QueryCursor` interprets an empty range as the whole file.
         if !part.is_empty() {
             cursor.set_byte_range(part.clone());
         }
@@ -209,7 +212,7 @@ impl Brush {
                 found.push((capture.node.byte_range(), matched.pattern_index, kind));
             }
         }
-        // The inner part wins over the part around it, and the later rule over the earlier one.
+        // An inner node takes precedence over its parents, and a later pattern over an earlier one.
         found.sort_by_key(|(range, rule, _)| (range.start, Reverse(range.end), *rule));
         let mut painted = vec![None; part.len()];
         for (range, _, kind) in found {
@@ -240,7 +243,7 @@ fn spans(line: &str, painted: &[Option<Kind>]) -> Vec<Span> {
     spans
 }
 
-/// The meaning of a name in the color rules of a grammar.
+/// Returns the kind of highlight for a capture name in the highlight query.
 fn kind(name: &str) -> Option<Kind> {
     Some(match name.split('.').next()? {
         "keyword" => Kind::Keyword,
@@ -258,7 +261,7 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
     let mut brush = Brush::new(grammar)?;
     let mut files: BTreeMap<FileId, Painted> = BTreeMap::new();
     while let Ok(first) = jobs.recv() {
-        // Fast typing can add more changes in the meantime. One new tree covers them all.
+        // Fast typing can queue several edits. One parse covers all of them.
         let mut waiting = Vec::new();
         let mut wanted = None;
         for job in std::iter::once(first).chain(jobs.try_iter()) {
@@ -282,7 +285,7 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
                     }
                     continue;
                 }
-                // Its position belongs to the text before the next change.
+                // The position is valid only before the next edit, so this job ends the batch.
                 Job::Test(id, position, found) => {
                     wanted = Some((id, position, found));
                     break;
@@ -299,7 +302,7 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
                 files.remove(&id);
                 let name = &grammar.name;
                 tell(Event::Notice(format!(
-                    "The {name} grammar failed or took too long, so this file has no more colors"
+                    "The {name} grammar failed or timed out, so highlighting is off in this file"
                 )));
                 continue;
             };
@@ -317,7 +320,8 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
     Ok(())
 }
 
-/// Applies a change to the text, and tells the old tree which parts moved.
+/// Applies a change to the text, and shifts the positions in the old tree for the incremental
+/// parse.
 fn follow(file: &mut Painted, change: &Change) {
     file.edits += 1;
     if let (Some(first), Some(last)) = (change.edits().first(), change.edits().last()) {
@@ -327,7 +331,7 @@ fn follow(file: &mut Painted, change: &Change) {
         file.below = file.below.min(after);
     }
     if let Some(tree) = &mut file.tree {
-        // From the end to the start, so that no edit moves the places of the next one.
+        // In reverse order, so that no edit shifts the positions of the next one.
         for edit in change.edits().iter().rev() {
             tree.edit(&input_edit(&file.text, edit));
         }

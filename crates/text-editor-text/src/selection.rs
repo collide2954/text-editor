@@ -21,7 +21,8 @@ impl Selection {
         self.anchor == self.head
     }
 
-    /// The same part of the text after a change.
+    /// Returns the selection of the same text after a change, without text that is inserted at its
+    /// start or end.
     pub(crate) fn after(self, change: &Change) -> Self {
         let Range { start, end } = self.range();
         let end_after = change.map(end, Side::Before);
@@ -35,7 +36,8 @@ impl Selection {
     }
 }
 
-/// One or more selections in the order of the text. The primary one is the last that was added.
+/// One or more selections in document order, without overlaps. The primary selection is the last
+/// one that was added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selections {
     list: Vec<Selection>,

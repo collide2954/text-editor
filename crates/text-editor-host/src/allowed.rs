@@ -2,7 +2,8 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-/// The programs that the user lets a plugin run, one on each line of a file.
+/// The programs that the user has allowed each plugin to run. The file has one plugin and one
+/// program on each line.
 #[derive(Debug)]
 pub struct Allowed {
     file: PathBuf,

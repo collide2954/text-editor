@@ -112,7 +112,7 @@ fn a_missing_link_or_file_is_told() {
     assert_eq!(session.editor.message(), "a_test.go is not there");
     show(&mut session, &["$"]);
     session.press("C-x o M-g l");
-    assert_eq!(session.editor.message(), "The terminal shows no place in a file");
+    assert_eq!(session.editor.message(), "No file and line in the terminal output");
 }
 
 #[test]

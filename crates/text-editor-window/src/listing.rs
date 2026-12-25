@@ -1,4 +1,4 @@
-//! A folder with its files in lines, as the `dired` of Emacs shows it.
+//! The listing of a folder with one file on each line, like `dired` in Emacs.
 
 mod drawing;
 
@@ -11,12 +11,12 @@ use text_editor_protocol::{Folder, Item, ItemKind, Standing, Step};
 
 use crate::path;
 
-/// How a part of a listing looks.
+/// The style of a piece of a listing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
     #[default]
     Plain,
-    /// What is beside the names, and what Git ignores.
+    /// The style of the columns beside the names, and of the files that Git ignores.
     Quiet,
     Folder,
     New,
@@ -24,7 +24,7 @@ pub enum Tone {
     Danger,
 }
 
-/// A part of a line in a listing.
+/// A piece of a line in a listing, with one style.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub cell: usize,
@@ -40,11 +40,11 @@ pub enum Order {
     Size,
 }
 
-/// A file or a folder of the listing.
+/// A file or a folder in the listing.
 #[derive(Clone, Debug)]
 pub struct Line {
     pub path: String,
-    /// The number of folders around it that are open in place.
+    /// The number of expanded folders that contain the item.
     depth: usize,
     pub item: Item,
     signs: [char; 2],
@@ -67,15 +67,16 @@ impl Line {
 const NEW: [char; 2] = ['?', '?'];
 const IGNORED: [char; 2] = ['!', '!'];
 
-/// The mark of a file that work is for, and the one of a file to delete.
+/// The mark of a file for the next file operation.
 pub const MARK: char = '*';
+/// The flag of a file to delete.
 pub const FLAG: char = 'D';
 
-/// Work on files that waits for a yes.
+/// A file operation that waits for confirmation.
 #[derive(Clone, Debug, Default)]
 struct Plan {
     steps: Vec<Step>,
-    /// What each path becomes.
+    /// The result of the operation for each path.
     ends: BTreeMap<String, End>,
 }
 
@@ -88,25 +89,26 @@ enum End {
 #[derive(Clone, Debug, Default)]
 pub struct Listing {
     path: String,
-    /// What is in the folder itself and in those that are open in place.
+    /// The items of the listed folder and of each expanded folder, by path.
     folders: BTreeMap<String, Vec<Item>>,
     open: BTreeSet<String>,
     pub branch: Option<String>,
-    /// What Git says of each path that differs, with `/` between its parts.
+    /// The two status codes of `git status` for each path that is not clean. The paths are relative
+    /// to the listed folder, with `/` as the separator.
     standings: BTreeMap<String, [char; 2]>,
-    /// The lines below the one with the path.
+    /// The lines after the first one, which shows the path.
     lines: Vec<Line>,
     order: Order,
     hides_ignored: bool,
     is_long: bool,
     now: i64,
     marks: BTreeMap<String, char>,
-    /// The marks before each change of them, with the last ones at the end.
+    /// The marks before each change of them, for undo. The most recent ones are last.
     older_marks: Vec<BTreeMap<String, char>>,
     plan: Option<Plan>,
-    /// The names in the text while the user changes them, one for each line.
+    /// The names in the buffer while they are editable, one for each line.
     typed: Option<Vec<String>>,
-    /// The cursor goes to this path as soon as it is there.
+    /// The path that the cursor moves to as soon as the listing contains it.
     pub goal: Option<String>,
 }
 
@@ -121,17 +123,18 @@ impl Listing {
         &self.path
     }
 
-    /// The name of the folder, which is also the name of the buffer.
+    /// Returns the name of the folder, or the path of a root folder. It is also the name of the
+    /// buffer.
     pub fn name(&self) -> &str {
         Some(path::name(&self.path)).filter(|name| !name.is_empty()).unwrap_or(&self.path)
     }
 
-    /// The folder itself and those that are open in place.
+    /// Returns the paths of the listed folder and of all expanded folders.
     pub fn folders(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.path).chain(&self.open)
     }
 
-    /// Takes what is in the folder itself or in one that is open in place.
+    /// Stores the items of the listed folder or of an expanded folder.
     pub fn receive(&mut self, folder: String, items: Vec<Item>) {
         self.now = Timestamp::now().as_second();
         self.folders.insert(folder, items);
@@ -145,13 +148,13 @@ impl Listing {
         self.arrange();
     }
 
-    /// Opens a folder in place, before the host has said what is in it.
+    /// Expands a folder in place, before the host has sent its items.
     pub fn unfold(&mut self, folder: String) {
         self.open.insert(folder);
         self.arrange();
     }
 
-    /// Closes a folder that is open in place, if it is.
+    /// Collapses a folder, and returns whether it was expanded.
     pub fn fold(&mut self, folder: &str) -> bool {
         self.folders.remove(folder);
         let is_open = self.open.remove(folder);
@@ -176,19 +179,19 @@ impl Listing {
         }
     }
 
-    /// Hides or shows what Git ignores, and says whether it is hidden.
+    /// Hides or shows the files that Git ignores, and returns whether they are hidden now.
     pub fn hide_ignored(&mut self) -> bool {
         self.hides_ignored ^= true;
         self.arrange();
         self.hides_ignored
     }
 
-    /// Shows the full line of `ls -l`, or the short one.
+    /// Switches between all columns of `ls -l` and the short form.
     pub const fn show_details(&mut self) {
         self.is_long ^= true;
     }
 
-    /// Gives some lines of the text a mark, or takes it away.
+    /// Sets the mark of the files on some lines, or removes it.
     pub fn mark(&mut self, lines: Range<usize>, mark: Option<char>) {
         let lines = lines.filter_map(|line| self.line(line));
         let paths: Vec<_> = lines.map(|line| line.path.clone()).collect();
@@ -208,7 +211,7 @@ impl Listing {
         self.change_marks(|marks| marks.extend(folders));
     }
 
-    /// Marks each line without a mark, and takes the other marks away. A file to delete stays one.
+    /// Inverts the marks. Files that are flagged for deletion do not change.
     pub fn toggle_marks(&mut self) {
         let paths: Vec<_> = self.lines.iter().map(|line| line.path.clone()).collect();
         self.change_marks(|marks| {
@@ -234,7 +237,8 @@ impl Listing {
         }
     }
 
-    /// Brings the marks before the last change of them back, and says whether there was one.
+    /// Undoes the last change of the marks that is still visible, and returns whether there was
+    /// one.
     pub fn take_marks_back(&mut self) -> bool {
         while let Some(older) = self.older_marks.pop() {
             let old = std::mem::replace(&mut self.marks, older);
@@ -246,13 +250,13 @@ impl Listing {
         !std::mem::take(&mut self.marks).is_empty()
     }
 
-    /// Removes the marks after the work on their files.
+    /// Removes the marks and their undo history after a file operation.
     pub fn end_marks(&mut self) {
         self.marks.clear();
         self.older_marks.clear();
     }
 
-    /// Only what the user sees can have a mark.
+    /// Removes the marks of files that are not in the listing.
     fn forget_marks_of_others(&mut self) {
         if !self.marks.is_empty() {
             let shown: BTreeSet<_> = self.lines.iter().map(|line| &line.path).collect();
@@ -260,13 +264,13 @@ impl Listing {
         }
     }
 
-    /// The paths with a mark, in the order of the lines.
+    /// Returns the paths with a mark, in the order of the lines.
     pub fn marked(&self, mark: char) -> Vec<String> {
         let lines = self.lines.iter().filter(|line| self.marks.get(&line.path) == Some(&mark));
         lines.map(|line| line.path.clone()).collect()
     }
 
-    /// Shows what some steps would change.
+    /// Shows the result of some steps beside the names, before they run.
     pub fn show_plan(&mut self, steps: Vec<Step>) {
         let end = |step: &Step| {
             let place = |to: &String| {
@@ -285,12 +289,12 @@ impl Listing {
         self.plan = Some(Plan { steps, ends });
     }
 
-    /// Ends the look at a plan and returns its steps.
+    /// Removes the plan from the listing, and returns its steps.
     pub fn take_plan(&mut self) -> Option<Vec<Step>> {
         self.plan.take().map(|plan| plan.steps)
     }
 
-    /// Lets the names change in the text.
+    /// Updates the edited names from the text of the buffer. The first call makes them editable.
     pub fn type_names(&mut self, text: &str) {
         self.plan = None;
         self.typed = Some(text.lines().skip(1).map(str::to_owned).collect());
@@ -305,7 +309,7 @@ impl Listing {
         self.typed.is_some()
     }
 
-    /// Each path with the new name that the user has written for it.
+    /// Returns each path with an edited name, and that name.
     pub fn new_names(&self) -> Vec<(String, String)> {
         let typed = self.typed.iter().flatten();
         let pairs = self.lines.iter().zip(typed);
@@ -313,17 +317,18 @@ impl Listing {
         new.map(|(line, name)| (line.path.clone(), name.clone())).collect()
     }
 
-    /// What a line of the text shows. The first one has the path of the folder.
+    /// Returns the item on a line. The first line shows the path of the folder instead.
     pub fn line(&self, line: usize) -> Option<&Line> {
         self.lines.get(line.checked_sub(1)?)
     }
 
-    /// The line of the text with a path.
+    /// Returns the line of a path.
     pub fn find(&self, path: &str) -> Option<usize> {
         self.lines.iter().position(|line| line.path == path).map(|index| index + 1)
     }
 
-    /// The text with the path and the names, one in each line.
+    /// Returns the text of the buffer, with the path on the first line and then one name on each
+    /// line.
     pub fn text(&self) -> String {
         let mut text = format!("{}:", shown(&self.path));
         for line in &self.lines {
@@ -333,7 +338,7 @@ impl Listing {
         text
     }
 
-    /// The names in their order, for a look at the folder.
+    /// Returns the names in the current order, for the preview of a folder.
     pub fn summary(&self) -> String {
         let name = |line: &Line| {
             format!("{}{}", shown(&line.item.name), if line.is_folder() { "/" } else { "" })
@@ -341,7 +346,7 @@ impl Listing {
         self.lines.iter().map(name).collect::<Vec<_>>().join("\n")
     }
 
-    /// Puts the files into their order again.
+    /// Rebuilds the lines after a change of the items, the order or the filter.
     fn arrange(&mut self) {
         let mut lines = Vec::new();
         self.add(&mut lines, &self.path, "", 0);
@@ -349,7 +354,8 @@ impl Listing {
         self.forget_marks_of_others();
     }
 
-    /// Adds what is in a folder. The place of the folder is the path from the listed one.
+    /// Adds the lines of a folder and of the expanded folders in it. `place` is the path of the
+    /// folder relative to the listed one, with a `/` at its end, or an empty string.
     fn add(&self, lines: &mut Vec<Line>, folder: &str, place: &str, depth: usize) {
         let items = self.folders.get(folder).map_or(&[][..], Vec::as_slice);
         let mut own: Vec<_> = items
@@ -382,7 +388,8 @@ impl Listing {
         }
     }
 
-    /// The letters of Git for a file, or for all that is in a folder.
+    /// Returns the status codes of `git status` for a file, or a summary of them for a folder. An
+    /// item in an untracked or ignored folder has the codes of that folder.
     fn signs(&self, place: &str) -> [char; 2] {
         if self.standings.is_empty() {
             return [' '; 2];
@@ -415,12 +422,12 @@ impl Listing {
     }
 }
 
-/// A name in one line.
+/// Escapes the line breaks in a name, so that it fits on one line.
 pub fn shown(name: &str) -> String {
     name.replace('\n', "\\n")
 }
 
-/// Compares two names without their capitals, and the numbers in them by their value.
+/// Compares two names without regard to case. Numbers in the names are compared by their value.
 fn by_name(one: &str, other: &str) -> Ordering {
     let (mut first, mut second) = (one, other);
     loop {
@@ -441,7 +448,7 @@ fn by_name(one: &str, other: &str) -> Ordering {
     }
 }
 
-/// Takes the number at the start of a text, without the zeros before it.
+/// Removes the number at the start of a string, and returns it without leading zeros.
 fn digits<'a>(text: &mut &'a str) -> &'a str {
     let end = text.find(|letter: char| !letter.is_ascii_digit()).unwrap_or(text.len());
     let (number, rest) = text.split_at(end);

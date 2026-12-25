@@ -1,17 +1,18 @@
-//! Paths of the host. It can run on another system than the window, so they are only text here.
+//! Paths on the host, which can run on a different operating system than the window. The paths are
+//! strings, because `std::path::Path` supports only the syntax of its own system.
 
-/// Whether a character stands between the parts of this path. On Linux, a name can have a `\`.
+/// Returns a predicate for the separators in this path. On Linux, a name can contain a `\`.
 fn separates(path: &str) -> impl Fn(char) -> bool + Copy {
     let is_unix = path.starts_with(['/', '~']) || !path.contains('\\');
     move |character| character == '/' || character == '\\' && !is_unix
 }
 
-/// The last part of a path. It is empty for the top folder.
+/// Returns the last component of a path, which is empty for the root folder.
 pub fn name(path: &str) -> &str {
     path.rsplit(separates(path)).next().unwrap_or_default()
 }
 
-/// The folder around a file or a folder. The top folder is in none.
+/// Returns the parent folder of a path, or `None` for the root folder.
 pub fn folder(path: &str) -> Option<&str> {
     let at = path.rfind(separates(path))?;
     let (folder, rest) = path.split_at(at);
@@ -23,32 +24,34 @@ pub fn folder(path: &str) -> Option<&str> {
     }
 }
 
-/// The path of a name in a folder.
+/// Returns the path of a name in a folder.
 pub fn join(folder: &str, name: &str) -> String {
     let separator = if folder.contains('\\') && !folder.starts_with('/') { "\\" } else { "/" };
     let separator = if folder.ends_with(separates(folder)) { "" } else { separator };
     format!("{folder}{separator}{name}")
 }
 
-/// The part of a path after a folder around it. It is empty for the folder itself.
+/// Returns the path relative to a folder that contains it, or `None` if the folder does not. The
+/// result is empty for the folder itself.
 pub fn inside<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
     let rest = path.strip_prefix(folder)?;
     let is_part = rest.is_empty() || folder.ends_with(separates(folder));
     if is_part { Some(rest) } else { rest.strip_prefix(separates(path)) }
 }
 
-/// The path of a file after something, which can be a folder around it, has got another path.
+/// Returns the new path of a file after a move of `from` to `to`, where `from` is the file or a
+/// folder that contains it. Returns `None` for any other file.
 pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
     let rest = inside(from, path)?;
     Some(if rest.is_empty() { to.to_owned() } else { join(to, rest) })
 }
 
-/// Whether a path does not begin at the present folder.
+/// Whether a path is absolute or starts at the home folder.
 fn is_full(path: &str) -> bool {
     path.starts_with(['/', '\\', '~']) || path.get(1..2) == Some(":")
 }
 
-/// What a user means with a path in a folder.
+/// Resolves a typed path, which can be relative to a folder.
 pub fn meant(folder: Option<&str>, typed: &str) -> String {
     match folder {
         Some(folder) if !is_full(typed) => join(folder, typed),

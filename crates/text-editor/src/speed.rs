@@ -1,5 +1,5 @@
-//! Measures the time from a key to a finished frame in the real window with a real host. The names
-//! that can go on are made up, so that no language server is needed.
+//! Measures the latency from a key press to the finished frame, in the real window with a real host
+//! process. The completions are generated, so that the test does not need a language server.
 
 mod timed;
 
@@ -19,11 +19,12 @@ use crate::page::{FONT, Input};
 use crate::{App, FONTS, Message};
 use timed::{Kind, Timed, clock};
 
-/// The limit at the 99th percentile, in milliseconds.
+/// Maximum latency at the 99th percentile, in milliseconds.
 const LIMIT: f64 = 8.0;
-/// The first key ends a glide, but it can come while a frame is drawn, and then it waits for two.
+/// Maximum latency of a key press that ends a scroll animation. If it arrives while a frame is
+/// drawn, it waits for two frames.
 const LIMIT_IN_GLIDE: f64 = 16.0;
-/// How long the host has to open the file.
+/// Maximum time for the host to open the file.
 const SECONDS_TO_OPEN: u64 = 10;
 const KEYS: u64 = 300;
 const SCROLLS: u64 = 200;
@@ -35,15 +36,16 @@ const KEYS_IN_GLIDE: u64 = 200;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// Looks whether the file is open.
+    /// Checks whether the file is open.
     Look,
-    /// Goes to the middle of the file, and answers no to a question.
+    /// Answers no to a question, moves ten pages down, and checks that the file has highlighting.
     Start,
     Type(char),
     Scroll,
-    /// Types a letter, which counts if a list is open.
+    /// Types a character, which is measured only if the completion list is open.
     TypeInList(char),
-    /// Starts a glide. The next letter comes before its end, and counts only then.
+    /// Starts a scroll animation. The next character is measured only if it arrives before the end
+    /// of the animation.
     Glide(isize),
     TypeInGlide(char),
     End,
@@ -79,13 +81,14 @@ pub fn run(options: Options, data: PathBuf) -> ExitCode {
     let scroll = line("scroll", Kind::Scroll, SCROLLS);
     let keys = [
         line("key", Kind::Key, KEYS) <= LIMIT,
-        line("key in a list", Kind::KeyInList, KEYS_IN_LIST) <= LIMIT,
-        line("key in a glide", Kind::KeyInGlide, KEYS_IN_GLIDE) <= LIMIT_IN_GLIDE,
+        line("key in the completion list", Kind::KeyInList, KEYS_IN_LIST) <= LIMIT,
+        line("key during a scroll animation", Kind::KeyInGlide, KEYS_IN_GLIDE) <= LIMIT_IN_GLIDE,
     ];
     if scroll.is_finite() && keys == [true; 3] { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// Makes up names for the letters before the cursor. Each letter of [`NAME`] leaves fewer of them.
+/// Returns generated completions for the typed prefix, or `None` if the request is not for
+/// completions. Each further character of [`NAME`] leaves fewer matches.
 pub fn answer(request: &Request, editor: &Editor) -> Option<Reply> {
     let Call::Complete { position, .. } = request.call else { return None };
     let text = editor.document().text();
@@ -107,8 +110,8 @@ pub fn answer(request: &Request, editor: &Editor) -> Option<Reply> {
     Some(Reply { id: request.id, result: Ok(Answer::Entries { list: request.id, entries }) })
 }
 
-/// Prints the times of one kind and returns the 99th percentile, or no limit when less than half of
-/// what was sent has a time.
+/// Prints the latencies of one kind of input and returns the 99th percentile in milliseconds, or
+/// infinity if fewer than half of the `sent` inputs were measured.
 fn line(name: &str, times: &[Duration], sent: u64) -> f64 {
     let mut times: Vec<f64> = times.iter().map(|time| time.as_secs_f64() * 1000.0).collect();
     times.sort_by(f64::total_cmp);
@@ -117,21 +120,22 @@ fn line(name: &str, times: &[Duration], sent: u64) -> f64 {
         times.get(place).copied().unwrap_or(f64::INFINITY)
     };
     let (half, most, all) = (at(50), at(99), at(100));
-    println!("{name}: {} times, p50 {half:.2} ms, p99 {most:.2} ms, max {all:.2} ms", times.len());
+    println!("{name}: {} inputs, p50 {half:.2} ms, p99 {most:.2} ms, max {all:.2} ms", times.len());
     if u64::try_from(2 * times.len()).is_ok_and(|twice| twice >= sent) {
         return most;
     }
-    println!("{name}: too few times for {sent} of them");
+    println!("{name}: too few of the {sent} inputs were measured");
     f64::INFINITY
 }
 
-/// Whether the text moves from one screen to the next.
+/// Returns whether the text scrolls with an animation from one screen to the next.
 fn glides(old: &Screen, new: &Screen) -> bool {
     let top = |screen: &Screen| screen.rows.first().map(|row| row.line);
     new.moves.text.is_some() && top(old) != top(new)
 }
 
-/// Whether a glide that began this long ago still moves. It can be a frame ahead.
+/// Returns whether a scroll that began this long ago is still animated. Its animation can be one
+/// frame ahead, as [`FRAME`] describes.
 fn is_on_the_way(passed: Duration) -> bool {
     passed + FRAME < GLIDE
 }
@@ -150,14 +154,14 @@ fn steps() -> UnboundedReceiver<Event> {
             }
         }
         if !clock().is_open {
-            eprintln!("no file is open");
+            eprintln!("The host did not open the file in time");
             step(0, Step::End);
             return;
         }
-        // The colors and errors of the file come in the meantime.
+        // This delay is for the highlighting and the diagnostics of the file.
         step(8000, Step::Start);
         thread::sleep(Duration::from_secs(1));
-        // The waits run through 47 values in a mixed order, from 23 to 69 ms.
+        // The delays cycle through all 47 values from 23 to 69 ms in a mixed order.
         for (n, character) in (0..KEYS).zip(TEXT.chars().cycle()) {
             step(23 + n * 17 % 47, Step::Type(character));
         }
@@ -197,9 +201,9 @@ fn update(app: &mut App, event: Event) -> Task<Event> {
                 }
             }
             println!("{}, {} lines in the window, {}", app.title(), app.size.0, app.screen.mode);
-            // Plain text is drawn faster than a file with colors.
+            // Text without highlighting is drawn faster, so the measured latency would be too low.
             if !has_colors(&app.screen) {
-                eprintln!("The file has no colors. Install its plugin, or give it with --plugin.");
+                eprintln!("The file is not highlighted. Install its plugin, or use --plugin");
                 return iced::exit();
             }
             return Task::none();

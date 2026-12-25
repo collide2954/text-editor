@@ -1,4 +1,4 @@
-//! Work on files and folders: copies, moves, deletes and new folders. Each work can be taken back.
+//! File operations: copy, move, delete and create folder. Each operation can be undone.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,10 +12,10 @@ use text_editor_protocol::{Answer, Problem, Step, Work};
 use crate::bin::{Bin, Kept};
 use crate::files::from_home;
 
-/// A value, or the reason for people why there is none.
+/// A value, or an error message for the user.
 pub type Outcome<T> = Result<T, String>;
 
-/// What a step did.
+/// A completed step, with the paths that its undo needs.
 #[derive(Debug)]
 enum Done {
     Copied(PathBuf),
@@ -24,7 +24,8 @@ enum Done {
     Made(PathBuf),
 }
 
-/// All work of one window, by its number and with the newest step at the end.
+/// The file operations of one window. `done` maps the number of an operation to its completed
+/// steps, with the newest last.
 #[derive(Clone, Debug)]
 pub struct Works {
     bin: Arc<Bin>,
@@ -36,14 +37,14 @@ impl Works {
         Self { bin: Arc::new(bin), done: Arc::default() }
     }
 
-    /// The steps of a work, unless something is in the way. It changes nothing.
+    /// Returns the steps of an operation, or the reason why it cannot run. It changes nothing.
     pub fn plan(&self, work: &Work) -> Result<Answer, Problem> {
         let steps = steps(work).and_then(|steps| self.check(&steps).map(|()| steps));
         steps.map(Answer::Plan).map_err(Problem::System)
     }
 
-    /// Does the steps of a plan. When one fails, copies keep what is done, and all other work goes
-    /// back to the start.
+    /// Runs the steps of a plan. If a step fails, a copy keeps its completed steps, and any other
+    /// operation is rolled back.
     pub fn run(&self, steps: &[Step]) -> Result<Answer, Problem> {
         let mut done = Vec::new();
         let result = self
@@ -58,9 +59,7 @@ impl Works {
             problem.push_str(&other);
         }
         if done.is_empty() {
-            return Err(Problem::System(
-                problem.unwrap_or_else(|| "There is nothing to do".into()),
-            ));
+            return Err(Problem::System(problem.unwrap_or_else(|| "Nothing to do".into())));
         }
         let mut all = self.done();
         let work = all.last_key_value().map_or(0, |(last, _)| last + 1);
@@ -68,11 +67,12 @@ impl Works {
         Ok(Answer::Worked { work, problem })
     }
 
-    /// Takes a work back from its last step to its first. What fails stays for another try.
+    /// Undoes an operation from its last step to its first. The undo stops at a step that fails,
+    /// and can be tried again from there.
     pub fn take_back(&self, work: u64) -> Result<Answer, Problem> {
         let mut done = self.done().get_mut(&work).map_or_default(std::mem::take);
         if done.is_empty() {
-            return Err(Problem::System("This work is not there any more".into()));
+            return Err(Problem::System("This operation can no longer be undone".into()));
         }
         let result = self.reverse(&mut done);
         self.done().insert(work, done);
@@ -83,7 +83,7 @@ impl Works {
         self.done.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Finds what is in the way of some steps before the first of them.
+    /// Checks the paths of all steps for conflicts before the first step runs.
     fn check(&self, steps: &[Step]) -> Outcome<()> {
         let leaving: BTreeSet<_> = steps
             .iter()
@@ -108,21 +108,21 @@ impl Works {
                 continue;
             };
             if !names.insert(key(to)) {
-                return Err(format!("Two of them would become {to}"));
+                return Err(format!("Two files would become {to}"));
             }
             let holder = holder(Path::new(to));
             if holder.is_some_and(|path| from == Some(to) || !leaving.contains(&*path)) {
-                return Err(format!("{to} is there already"));
+                return Err(format!("{to} already exists"));
             }
             if let (Some(from), Some(data)) = (from, data) {
                 let folder = Path::new(to).parent().unwrap_or(Path::new(""));
                 if !folder.is_dir() {
-                    return Err(format!("There is no folder {}", folder.display()));
+                    return Err(format!("The folder {} does not exist", folder.display()));
                 }
-                // The path of the original can lead through a link.
+                // The source path can contain a symbolic link.
                 let from_real = dunce::canonicalize(from).unwrap_or_else(|_| from.into());
                 if data.is_dir() && folder.starts_with(from_real) {
-                    return Err(format!("{from} cannot go into itself"));
+                    return Err(format!("The target is inside {from}"));
                 }
             }
         }
@@ -137,7 +137,8 @@ impl Works {
             }
             Step::Move { from, to } => match rename(Path::new(from), Path::new(to)) {
                 Ok(()) => done.push(Done::Moved { from: from.into(), to: to.into() }),
-                // To another disk, a move is a copy, and the original goes into the bin.
+                // A rename to another disk is not possible, so this copies the file and moves the
+                // original to the recycle bin.
                 Err(error) if error.kind() == ErrorKind::CrossesDevices => {
                     self.bin.check(Path::new(from))?;
                     copy(Path::new(from), Path::new(to))?;
@@ -158,7 +159,7 @@ impl Works {
         Ok(())
     }
 
-    /// Takes steps back from the last to the first, until none is left or one fails.
+    /// Undoes steps from the last to the first, until none are left or one fails.
     fn reverse(&self, done: &mut Vec<Done>) -> Outcome<()> {
         while let Some(step) = done.last() {
             match step {
@@ -166,13 +167,13 @@ impl Works {
                 Done::Copied(path) => self.bin.put(path).map(drop)?,
                 Done::Moved { from, to } => match rename(to, from) {
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                        return Err(format!("{} is there already", from.display()));
+                        return Err(format!("{} already exists", from.display()));
                     }
                     result => result.map_err(|error| said(to, &error))?,
                 },
                 Done::Deleted(kept) => Bin::restore(kept)?,
                 Done::Made(path) if !is_there(path) => {}
-                // It fails when something is in the folder.
+                // `remove_dir` fails if the folder is not empty, so it never deletes newer files.
                 Done::Made(path) => fs::remove_dir(path).map_err(|error| said(path, &error))?,
             }
             done.pop();
@@ -181,7 +182,7 @@ impl Works {
     }
 }
 
-/// The steps of a work with full paths.
+/// Returns the steps of an operation, with absolute paths.
 fn steps(work: &Work) -> Outcome<Vec<Step>> {
     Ok(match work {
         Work::Copy { paths, to } => {
@@ -202,18 +203,21 @@ fn steps(work: &Work) -> Outcome<Vec<Step>> {
     })
 }
 
-/// Where each path goes. A folder that is there takes them all, and one path can get a new name.
+/// Returns each path with its target path. If `to` is an existing folder, all paths go into it.
+/// Otherwise `to` is the new path of a single file or folder.
 fn targets(paths: Vec<String>, to: &str) -> Outcome<Vec<(String, String)>> {
     let folder = full(to)?;
     if !folder.is_dir() {
         let ends_as_folder = to.ends_with(std::path::is_separator);
         return match <[String; 1]>::try_from(paths) {
             Ok([path]) if !ends_as_folder => Ok(vec![(path, text(&folder))]),
-            _ => Err(format!("There is no folder {}", folder.display())),
+            _ => Err(format!("The folder {} does not exist", folder.display())),
         };
     }
     let target = |path: String| {
-        let name = Path::new(&path).file_name().ok_or_else(|| format!("{path} has no name"))?;
+        let name = Path::new(&path)
+            .file_name()
+            .ok_or_else(|| format!("{path} does not have a file name"))?;
         let to = text(&folder.join(name));
         Ok((path, to))
     };
@@ -223,15 +227,15 @@ fn targets(paths: Vec<String>, to: &str) -> Outcome<Vec<(String, String)>> {
 fn new_name(path: &str, name: &str) -> Outcome<Step> {
     let mut parts = Path::new(name).components();
     let is_one = matches!(parts.next(), Some(Component::Normal(part)) if part == name);
-    // On Windows, a colon would write into a hidden part of a file.
+    // On Windows, a colon in the name would address an alternate data stream of a file.
     let is_one = is_one && parts.next().is_none() && !(cfg!(windows) && name.contains(':'));
     if !is_one {
-        return Err(format!("\u{201c}{name}\u{201d} cannot be a name"));
+        return Err(format!("{name:?} is not a valid file name"));
     }
     Ok(Step::Move { from: path.into(), to: text(&Path::new(path).with_file_name(name)) })
 }
 
-/// The paths without those in a folder that is also there.
+/// Returns the paths without those inside another path of the list.
 fn outer(paths: &[String]) -> Vec<String> {
     let is_in = |path: &str| {
         let mut above = Path::new(path).ancestors().skip(1);
@@ -240,7 +244,8 @@ fn outer(paths: &[String]) -> Vec<String> {
     paths.iter().filter(|path| !is_in(path)).cloned().collect()
 }
 
-/// The full path. It has no links, except that the last part can be one to a file.
+/// Returns the absolute path with all symbolic links resolved, except for a last component that
+/// links to a file.
 fn full(path: &str) -> Outcome<PathBuf> {
     let path = std::path::absolute(from_home(path)).map_err(|error| said(path.as_ref(), &error))?;
     let real = |path: &Path| dunce::canonicalize(path).ok();
@@ -252,14 +257,14 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// What two names for the same file have in common. On Windows, large and small letters are the
-/// same.
+/// Returns the form of a path for comparisons. On Windows, paths are not case-sensitive.
 fn key(path: &str) -> String {
     if cfg!(windows) { path.to_lowercase() } else { path.to_owned() }
 }
 
-/// The steps in an order in which each new name is free. What is deeper comes first, because the
-/// path of its folder can change after it. Names that go around in a circle need one in between.
+/// Orders the steps so that each target name is free when its step runs. Deeper paths come first,
+/// because a later step can rename their folder. If the target name belongs to a file that also
+/// moves, the file gets a temporary name in between, so that two files can swap names.
 fn in_order(steps: &[Step]) -> Vec<Step> {
     let mut folders = BTreeMap::<_, Vec<_>>::new();
     let mut order = Vec::new();
@@ -279,7 +284,7 @@ fn in_order(steps: &[Step]) -> Vec<Step> {
         for &(from, to) in moves {
             let step =
                 |from: &String, to: &String| Step::Move { from: from.clone(), to: to.clone() };
-            // Another case of the same name is free.
+            // A rename that changes only the case does not need a temporary name.
             if !leaving.contains(&key(to)) || key(from) == key(to) {
                 free.push(step(from, to));
                 continue;
@@ -296,8 +301,8 @@ fn in_order(steps: &[Step]) -> Vec<Step> {
     order
 }
 
-/// The path of what has a name now, as its folder writes it. Where large and small letters are the
-/// same, that can be the name in another case.
+/// Returns the path of the existing file or folder with this name, as spelled on the disk. On a
+/// case-insensitive file system, its case can differ from `path`.
 fn holder(path: &Path) -> Option<PathBuf> {
     if !is_there(path) {
         return None;
@@ -319,7 +324,7 @@ fn holder(path: &Path) -> Option<PathBuf> {
     Some(other.unwrap_or_else(|| path.into()))
 }
 
-/// Whether something has this name, which can be a link to nothing.
+/// Whether the path exists. A broken symbolic link counts as existing.
 pub fn is_there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
@@ -328,9 +333,9 @@ pub fn said(path: &Path, error: &io::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
-/// Gives a file or a folder another place on the same disk. It never replaces what is there.
+/// Moves a file or a folder on the same disk. If the target exists, it fails with `AlreadyExists`.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    // The name in another case, which no other file has.
+    // Both paths name the same file, and only the case changes.
     if from != to && holder(to).is_some_and(|path| path == from) {
         return fs::rename(from, to);
     }
@@ -340,7 +345,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
         use rustix::io::Errno;
 
         match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-            // Some file systems do not know this call.
+            // Some file systems do not support this flag, and old kernels do not have this call.
             Err(Errno::INVAL | Errno::NOSYS) => {}
             result => return result.map_err(io::Error::from),
         }
@@ -351,7 +356,8 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Copies a file, or a folder with all that is in it. The copy gets its name when it is complete.
+/// Copies a file, or a folder recursively. The copy is made in a temporary folder beside the
+/// target, and moves to `to` when it is complete.
 fn copy(from: &Path, to: &Path) -> Outcome<()> {
     let folder = to.parent().unwrap_or(Path::new(""));
     let place = tempfile::Builder::new().prefix(".text-editor-").tempdir_in(folder);
@@ -379,14 +385,15 @@ fn copy_whole(from: &Path, to: &Path) -> Outcome<Metadata> {
     } else if data.is_file() {
         fs::copy(from, to).map_err(said)?;
     } else {
-        return Err(format!("{} is not a file", from.display()));
+        return Err(format!("{} is not a regular file", from.display()));
     }
     Ok(data)
 }
 
-/// Gives a copy the rights and the time of its original, as far as the disk can.
+/// Copies the permissions and the modification time of the original, as far as the file system
+/// supports them.
 fn look_like(path: &Path, data: &Metadata) {
-    // On Windows, the copy of a file has both, and a folder cannot be opened.
+    // On Windows, `fs::copy` keeps both, and `File::open` fails for a folder.
     if cfg!(windows) || data.is_symlink() {
         return;
     }
@@ -576,7 +583,7 @@ mod tests {
         let _socket = std::os::unix::net::UnixListener::bind(place.at("sub/socket")).unwrap();
         let steps = place.plan(&place.copy(&["sub"], "other")).unwrap();
         let problem = place.works.run(&steps);
-        assert!(matches!(&problem, Err(Problem::System(text)) if text.ends_with("is not a file")));
+        assert!(matches!(&problem, Err(Problem::System(text)) if text.ends_with("a regular file")));
         assert!(!place.at("other").exists(), "nothing stays of a copy that failed");
         assert_eq!(fs::read_dir(place.at("")).unwrap().count(), 2);
     }
@@ -646,7 +653,7 @@ mod tests {
             return;
         }
         let work = place.rename(&[("a", "A")]);
-        assert_eq!(place.plan(&work), Err("/A is there already".replace('/', SLASH)));
+        assert_eq!(place.plan(&work), Err("/A already exists".replace('/', SLASH)));
         assert!(rename(&place.at("a"), &place.at("A")).is_err());
         assert_eq!(place.tree(), ["A", "a"]);
         // Both can change at once, where the system takes them for two names.
@@ -662,7 +669,7 @@ mod tests {
         link(&place.at(""), &place.at("link"), true).unwrap();
         for to in ["sub", "sub/deep", "link/sub/deep"] {
             for work in [place.copy(&["link/sub"], to), place.moved(&["link/sub"], to)] {
-                assert_eq!(place.plan(&work), Err("/link/sub cannot go into itself".into()));
+                assert_eq!(place.plan(&work), Err("The target is inside /link/sub".into()));
             }
         }
         place.run(&place.copy(&["link/sub/x"], "sub/deep"));
@@ -683,7 +690,7 @@ mod tests {
         let place = Place::new(&["a"]);
         let make = |name| Work::MakeFolder { path: place.path(name) };
         place.there_and_back(&make("x/y"), &["a", "x/", "x/y/"]);
-        assert_eq!(place.plan(&make("a")), Err("/a is there already".replace('/', SLASH)));
+        assert_eq!(place.plan(&make("a")), Err("/a already exists".replace('/', SLASH)));
         // An undo keeps what has come into the folder.
         let number = place.run(&make("x"));
         fs::write(place.at("x/new"), "x/new").unwrap();
@@ -700,19 +707,19 @@ mod tests {
         let place = Place::new(&["a", "b", "sub/", "sub/a", "to/"]);
         let problem = |work: &Work| place.plan(work).unwrap_err().replace(SLASH, "/");
         for (work, reason) in [
-            (place.copy(&["a"], "b"), "/b is there already"),
-            (place.copy(&["a"], "sub"), "/sub/a is there already"),
-            (place.moved(&["a"], ""), "/a is there already"),
-            (place.copy(&["a", "sub/a"], "to"), "Two of them would become /to/a"),
-            (place.copy(&["a", "b"], "new"), "There is no folder /new"),
-            (place.copy(&["a"], "new/a"), "There is no folder /new"),
-            (place.copy(&["sub"], "sub"), "/sub cannot go into itself"),
-            (place.moved(&["sub"], "sub/new"), "/sub cannot go into itself"),
-            (place.rename(&[("a", "b")]), "/b is there already"),
-            (place.rename(&[("a", "c"), ("b", "c")]), "Two of them would become /c"),
-            (place.rename(&[("a", "")]), "\u{201c}\u{201d} cannot be a name"),
-            (place.rename(&[("a", "..")]), "\u{201c}..\u{201d} cannot be a name"),
-            (place.rename(&[("a", "to/a")]), "\u{201c}to/a\u{201d} cannot be a name"),
+            (place.copy(&["a"], "b"), "/b already exists"),
+            (place.copy(&["a"], "sub"), "/sub/a already exists"),
+            (place.moved(&["a"], ""), "/a already exists"),
+            (place.copy(&["a", "sub/a"], "to"), "Two files would become /to/a"),
+            (place.copy(&["a", "b"], "new"), "The folder /new does not exist"),
+            (place.copy(&["a"], "new/a"), "The folder /new does not exist"),
+            (place.copy(&["sub"], "sub"), "The target is inside /sub"),
+            (place.moved(&["sub"], "sub/new"), "The target is inside /sub"),
+            (place.rename(&[("a", "b")]), "/b already exists"),
+            (place.rename(&[("a", "c"), ("b", "c")]), "Two files would become /c"),
+            (place.rename(&[("a", "")]), "\"\" is not a valid file name"),
+            (place.rename(&[("a", "..")]), "\"..\" is not a valid file name"),
+            (place.rename(&[("a", "to/a")]), "\"to/a\" is not a valid file name"),
         ] {
             assert_eq!(problem(&work), reason, "{work:?}");
         }
@@ -766,7 +773,7 @@ mod tests {
         let number = place.run(&place.delete(&["a", "b"]));
         fs::write(place.at("a"), "new").unwrap();
         let problem = place.works.take_back(number).unwrap_err();
-        assert!(matches!(&problem, Problem::System(text) if text.ends_with("is there already")));
+        assert!(matches!(&problem, Problem::System(text) if text.ends_with("already exists")));
         assert_eq!(place.tree(), ["a=new", "b"]);
         fs::remove_file(place.at("a")).unwrap();
         assert_eq!(place.works.take_back(number), Ok(Answer::Done));

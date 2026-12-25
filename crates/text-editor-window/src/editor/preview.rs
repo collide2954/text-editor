@@ -1,4 +1,4 @@
-//! A look at the file at the cursor of a listing, in the pane below it.
+//! The preview of the file at the cursor of a listing, in the pane below the listing.
 
 use text_editor_protocol::{Answer, Call, Problem};
 
@@ -9,13 +9,13 @@ use crate::path;
 
 #[derive(Debug, Default)]
 pub struct Preview {
-    /// The file that the user wants to see. The text of the one before stays until its text is there.
+    /// Path of the requested file. Until the response arrives, `text` has the previous file.
     path: String,
     pub text: Documentation,
 }
 
 impl Editor {
-    /// Starts the preview, or ends it.
+    /// Opens or closes the preview.
     pub(super) fn turn_preview(&mut self) {
         if self.cover == Some(Cover::Preview) {
             self.close_documentation();
@@ -26,7 +26,8 @@ impl Editor {
         }
     }
 
-    /// Asks for the file at the cursor when it is another one. The preview goes with its listing.
+    /// Requests the file at the cursor if it differs from the previewed one. Closes the preview if
+    /// the current buffer is not a listing.
     pub(super) fn follow_preview(&mut self) -> Option<Effect> {
         if self.cover != Some(Cover::Preview) {
             return None;
@@ -42,7 +43,7 @@ impl Editor {
         Some(self.send(Call::Read { path: path.clone() }, Waiting::Preview { path }))
     }
 
-    /// Lets the preview read its file again, which can have changed.
+    /// Clears the path, so that the preview reads the file again, which may have changed.
     pub(super) fn preview_again(&mut self) {
         if let Some(preview) = &mut self.preview {
             preview.path.clear();
@@ -57,7 +58,7 @@ impl Editor {
             Err(problem) => explain(&problem),
         };
         let text = Documentation::preview(path::name(path), &text);
-        // The same text keeps the place where the user reads.
+        // If the content is the same, the pane keeps its scroll position.
         if let Some(preview) = &mut self.preview
             && preview.path == path
             && !preview.text.is_same(&text)

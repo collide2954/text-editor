@@ -3,15 +3,15 @@ use std::ops::Range;
 use text_editor_protocol::Difference;
 use text_editor_text::{Change, Text};
 
-/// What Git calls a line that differs from the staged text.
+/// The status of a line that differs from the staged version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Novelty {
     New,
     Changed,
 }
 
-/// The lines that differ from the staged text. A change moves them at once, and the host corrects
-/// them soon.
+/// The lines that differ from the staged version. An edit shifts them immediately, and the
+/// host sends recomputed ones soon.
 #[derive(Clone, Debug, Default)]
 pub struct Differences {
     list: Vec<Difference>,
@@ -22,7 +22,7 @@ impl Differences {
         self.list = list;
     }
 
-    /// Moves the differences with a change of the text before it.
+    /// Shifts the differences with a change. `text` is the content before the change.
     pub fn follow(&mut self, text: &Text, change: &Change) {
         for edit in change.edits().iter().rev() {
             let (start, end) = (text.place(edit.range.start).line, text.place(edit.range.end).line);
@@ -42,7 +42,7 @@ impl Differences {
         self.list.retain(|found| found.removed > 0 || !found.lines.is_empty());
     }
 
-    /// What a line is, and whether old lines are gone before it.
+    /// Returns the status of a line, and whether lines were deleted before it.
     pub fn line(&self, line: usize) -> (Option<Novelty>, bool) {
         let first = self.list.partition_point(|found| found.lines.end < line);
         let mut found = (None, false);

@@ -1,8 +1,9 @@
-//! What a language server says about a name.
+//! Conversion of an LSP hover result to a title and documentation.
 
 use serde_json::Value;
 
-/// Splits the answer of a server into the line that names the item, and its documentation.
+/// Splits the contents of a hover result into the signature of the item, on one line, and its
+/// documentation.
 pub fn describe(contents: &Value, name: &str) -> (String, String) {
     let markdown = markdown(contents);
     let mut signature: Vec<Vec<&str>> = Vec::new();
@@ -33,7 +34,8 @@ pub fn describe(contents: &Value, name: &str) -> (String, String) {
     (title.trim().to_owned(), text.join("\n").trim_matches('\n').to_owned())
 }
 
-/// Servers write one text, a text with its kind, code with its language, or a list of these.
+/// Returns the contents of a hover result as Markdown. They are a string, a `MarkupContent`, code
+/// with its language, or a list of these.
 fn markdown(contents: &Value) -> String {
     if let Some(all) = contents.as_array() {
         return all.iter().map(markdown).collect::<Vec<_>>().join("\n\n");
@@ -49,7 +51,7 @@ fn title(signature: &[Vec<&str>], name: &str) -> Option<String> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let names = |line: &&str| line.split(|c| !is_word(c)).any(|word| word == name);
     let naming = |block: &Vec<_>| block.iter().position(names);
-    // Without the name, it is the last line that starts an item.
+    // If no line contains the name, the title is the last line that starts an item.
     let starts = |line: &&str| line.starts_with(is_word) && !line.starts_with("where");
     let starting = |block: &Vec<_>| block.iter().rposition(starts);
     let find = |line: &dyn Fn(&Vec<_>) -> Option<usize>| {
@@ -70,7 +72,8 @@ fn title(signature: &[Vec<&str>], name: &str) -> Option<String> {
     Some(title.trim_end_matches('{').to_owned())
 }
 
-/// Keeps the words of each link and drops its address, which is long. Code can look like a link.
+/// Replaces each Markdown link with its text, because URLs are long. Inline code is unchanged,
+/// because it can look like a link.
 fn without_links(line: &str) -> String {
     let is_code = |before: &str| before.matches('`').count() % 2 == 1;
     let (mut rest, mut kept) = (line, String::new());
@@ -85,7 +88,8 @@ fn without_links(line: &str) -> String {
     kept + rest
 }
 
-/// The bracket that ends an address. The address can have pairs of brackets in it.
+/// Returns the index of the `)` that ends the URL of a link. The URL can contain pairs of
+/// parentheses. If they are unbalanced, the first `)` ends it.
 fn closing(text: &str) -> Option<usize> {
     let mut open = 0;
     let end = text.char_indices().find_map(|(index, c)| {
@@ -100,7 +104,7 @@ fn closing(text: &str) -> Option<usize> {
     end.or_else(|| text.find(')'))
 }
 
-/// The bracket that is still open at the end.
+/// Returns the index of the last `[` without a matching `]`.
 fn opening(text: &str) -> Option<usize> {
     let mut closed = 0;
     text.char_indices().rev().find_map(|(index, c)| {

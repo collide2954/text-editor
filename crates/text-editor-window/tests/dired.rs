@@ -58,7 +58,7 @@ fn a_letter_changes_no_name() {
     session.press("z DEL C-k RET");
     assert_eq!(session.text(), before);
     session.press("z");
-    assert_eq!(session.editor.message(), "z has no command here");
+    assert_eq!(session.editor.message(), "z is undefined here");
     assert!(!session.editor.is_modified());
 }
 
@@ -77,7 +77,7 @@ fn enter_opens_a_file_or_a_folder() {
     assert_eq!(session.text(), "/home/work/src:\nlib.rs");
     assert_eq!(session.editor.name(), "src");
     session.press("M-< RET");
-    assert_eq!(session.editor.message(), "No file is on this line");
+    assert_eq!(session.editor.message(), "No file on this line");
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn the_folder_above_opens_with_the_cursor_on_the_old_one() {
     assert_eq!(here(&session), "work");
     show(&mut session, "/", vec![folder("home")]);
     session.press("^");
-    assert_eq!(session.editor.message(), "No folder is above this one");
+    assert_eq!(session.editor.message(), "No parent folder");
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn a_command_of_a_listing_needs_one() {
     session.press("M-x");
     session.write("dired-sort");
     session.press("RET");
-    assert_eq!(session.editor.message(), "This command works in a listing of dired");
+    assert_eq!(session.editor.message(), "This command works only in a dired listing");
 }
 
 #[test]

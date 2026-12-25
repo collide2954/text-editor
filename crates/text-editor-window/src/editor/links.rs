@@ -5,7 +5,7 @@ use super::{Editor, Effect, Opening, Waiting, explain};
 use crate::link::Link;
 
 impl Editor {
-    /// Goes into the pane below the file, and on to the place that a clicked link names.
+    /// Moves the keyboard focus to the pane below the file, and opens the link at the clicked cell.
     pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
         self.message.clear();
         self.enter_pane();
@@ -19,7 +19,8 @@ impl Editor {
         link.map_or_default(|link| self.follow_link(link))
     }
 
-    /// Opens the newest link of the terminal, and each time after that the one above.
+    /// Opens the last link in the terminal, and with each repetition the one above it. After the
+    /// first link, it starts again with the last one.
     pub(super) fn open_link(&mut self) -> Vec<Effect> {
         let Some(terminal) = &mut self.terminal else {
             self.message = "No terminal is open".into();
@@ -28,7 +29,7 @@ impl Editor {
         let last = terminal.followed.filter(|last| *last > 0).unwrap_or(terminal.links.len());
         let Some(link) = last.checked_sub(1).and_then(|next| terminal.links.get(next)).cloned()
         else {
-            self.message = "The terminal shows no place in a file".into();
+            self.message = "No file and line in the terminal output".into();
             return Vec::new();
         };
         terminal.followed = Some(last - 1);
@@ -63,7 +64,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Goes to a line of a file and remembers where the user was.
+    /// Jumps to a line and a column of a file, and saves the current position for `go-back`.
     pub(super) fn go_to_place(&mut self, index: usize, place: Place) {
         if self.prompt.is_some() {
             return;

@@ -4,18 +4,18 @@ use text_editor_protocol::{Grid, Run};
 
 use crate::screen::length;
 
-/// A place in a file that a program has written into the terminal, such as `a_test.go:7:3`.
+/// A position in a file in the output of the terminal, such as `a_test.go:7:3`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub row: usize,
     pub cells: Range<usize>,
     pub path: String,
-    /// The line and the column, which both count from one.
+    /// The line and the column, both counted from 1.
     pub line: usize,
     pub column: usize,
 }
 
-/// The links in a terminal, from the top to the bottom.
+/// Returns the links in a terminal, from top to bottom.
 pub fn links(grid: &Grid) -> Vec<Link> {
     let rows = grid.rows.iter().enumerate();
     rows.flat_map(|(row, runs)| {
@@ -26,7 +26,7 @@ pub fn links(grid: &Grid) -> Vec<Link> {
     .collect()
 }
 
-/// The letters of a row with their cells, and a space for each gap.
+/// Returns the characters of a row with their cells, and a space for each gap.
 fn letters(runs: &[Run]) -> Vec<(char, usize)> {
     let mut letters = Vec::new();
     let mut end = 0;
@@ -48,7 +48,8 @@ fn ends_word(letter: char) -> bool {
     letter.is_whitespace() || "\"'`()[]{}<>,;=|".contains(letter)
 }
 
-/// Reads a path with a line, and perhaps a column. More can follow after another colon.
+/// Parses a path with a line and an optional column. Other text can follow, such as a colon and a
+/// message.
 fn read(row: usize, word: &[(char, usize)]) -> Option<Link> {
     let text: String = word.iter().map(|(letter, _)| letter).collect();
     let mut colons = text.match_indices(':');
@@ -66,7 +67,8 @@ fn read(row: usize, word: &[(char, usize)]) -> Option<Link> {
     Some(Link { row, cells, path: path.to_owned(), line, column })
 }
 
-/// A number that starts a text, counted from one, and the rest after it.
+/// Parses a number of at least 1 at the start of a string, and returns it with the rest. Returns
+/// `None` if a letter follows directly.
 fn number(text: &str) -> Option<(usize, &str)> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let (number, rest) = text.split_at(digits);
@@ -74,7 +76,8 @@ fn number(text: &str) -> Option<(usize, &str)> {
     (!rest.starts_with(char::is_alphanumeric)).then_some((number, rest))
 }
 
-/// Whether a text ends with a name and an extension. This leaves out times, addresses and hosts.
+/// Whether a path ends with a file name and an extension. This excludes times, IP addresses, URLs
+/// and hosts such as `localhost`.
 fn names_file(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
     let Some((name, extension)) = name.rsplit_once('.') else { return false };

@@ -1,10 +1,10 @@
-//! The addresses of files as language servers write them.
+//! Conversion between file paths and the `file` URIs of LSP.
 
 use std::path::{Path, PathBuf};
 
 pub fn uri(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
-    // Windows writes a folder on the network as `//server/share` or `//?/UNC/server/share`.
+    // On Windows, a network path starts with `//server/share` or `//?/UNC/server/share`.
     let network = path.strip_prefix("//?/UNC/");
     let network = network.or_else(|| path.strip_prefix("//").filter(|path| !path.starts_with('?')));
     let path = network.or_else(|| path.strip_prefix("//?/")).unwrap_or(&path);
@@ -26,7 +26,7 @@ pub fn uri(path: &Path) -> String {
     uri
 }
 
-/// The file with an address, unless the address means something else.
+/// Returns the path of a `file` URI, or `None` if the URI is not a valid path on this system.
 pub fn file(uri: &str) -> Option<PathBuf> {
     let address = uri.strip_prefix("file://")?;
     let here = address.strip_prefix("localhost").filter(|path| path.starts_with('/'));
@@ -52,7 +52,7 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The path that Windows knows for the path of an address, such as `/c:/work` or `server/share`.
+/// Converts the decoded path of a URI, such as `/c:/work` or `server/share`, to a Windows path.
 fn windows(path: &str) -> String {
     let has_drive =
         matches!(path.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
@@ -61,7 +61,8 @@ fn windows(path: &str) -> String {
     format!("{network}{path}").replace('/', "\\")
 }
 
-/// Whether two paths mean one file. Servers on Windows write the drive in small letters.
+/// Whether two paths name the same file. On Windows, this ignores case, because servers write the
+/// drive letter in lowercase.
 pub fn same(one: &Path, other: &Path) -> bool {
     if cfg!(windows) { uri(one).eq_ignore_ascii_case(&uri(other)) } else { one == other }
 }

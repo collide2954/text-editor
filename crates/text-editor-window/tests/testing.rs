@@ -75,7 +75,7 @@ fn a_yes_to_the_program_runs_the_test_that_waited() {
     session.press("C-c t");
     session.answer(not_allowed());
     let bottom = session.editor.screen(20, 100).bottom;
-    assert_eq!(bottom, "The Go plugin wants to run go. C-c y allows it, C-c n does not.");
+    assert_eq!(bottom, "Allow the Go plugin to run go? C-c y for yes, C-c n for no");
     calls(&mut session);
     session.press("C-c y");
     let allow = Call::Allow { plugin: "go".into(), program: "go".into() };
@@ -89,11 +89,11 @@ fn a_no_runs_nothing_and_the_next_try_asks_again() {
     for _ in 0..2 {
         session.press("C-c T");
         session.answer(not_allowed());
-        assert!(session.editor.screen(20, 100).bottom.contains("wants to run go"));
+        assert!(session.editor.screen(20, 100).bottom.contains("plugin to run go?"));
         calls(&mut session);
         session.press("C-c n");
         assert_eq!(calls(&mut session), []);
-        assert_eq!(session.editor.message(), "The Go plugin does not run go");
+        assert_eq!(session.editor.message(), "The Go plugin is not allowed to run go");
     }
 }
 
@@ -101,7 +101,7 @@ fn a_no_runs_nothing_and_the_next_try_asks_again() {
 fn a_problem_with_the_test_is_told() {
     let mut session = Session::with("text");
     session.press("C-c t");
-    session.answer(Err(Problem::System("No test is at the cursor".into())));
-    assert_eq!(session.editor.message(), "No test is at the cursor");
+    session.answer(Err(Problem::System("No test at the cursor".into())));
+    assert_eq!(session.editor.message(), "No test at the cursor");
     assert!(session.editor.screen(20, 80).terminal.is_none());
 }

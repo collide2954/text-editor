@@ -163,7 +163,7 @@ fn a_name_without_documentation_gets_a_plain_message() {
     let mut session = Session::with("one();");
     session.press("C-h .");
     session.answer(Ok(Answer::Description { title: String::new(), text: String::new() }));
-    assert_eq!(session.editor.message(), "Nothing is known about this name");
+    assert_eq!(session.editor.message(), "No documentation found");
     session.press("C-h .");
     session.answer(Err(Problem::NoServer));
     assert_eq!(session.editor.message(), "No language server is ready for this file");

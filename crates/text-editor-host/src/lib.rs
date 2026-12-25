@@ -1,4 +1,4 @@
-//! The program beside the files.
+//! The host process, which reads and writes files and runs Git, language servers and shells.
 
 mod allowed;
 mod bin;
@@ -39,7 +39,7 @@ use terminal::Size;
 use terminals::Terminals;
 use work::Works;
 
-/// Answers the calls of one window until its connection ends. The folder is for the data of the
+/// Handles the requests of one window until its connection closes. `data` is the data folder of the
 /// host.
 pub fn serve(
     data: &Path,
@@ -99,7 +99,7 @@ fn list(folder: &Path) -> Result<Answer, Problem> {
     folders::read(folder).map(Answer::Folder).map_err(files::system)
 }
 
-/// The start of a text file, or what is in a folder.
+/// Returns the start of a text file, or the contents of a folder.
 fn preview(path: &Path) -> Result<Answer, Problem> {
     if path.is_dir() { list(path) } else { files::start(path).map(Answer::Text) }
 }
@@ -122,7 +122,8 @@ impl Host {
         Ok(())
     }
 
-    /// Looks at a file that was opened or saved, and at none that was closed.
+    /// Requests the Git state of a file that was opened or saved, and forgets a file that was
+    /// closed.
     fn look_after(&self, call: &Call, answer: &Answer) {
         match (call, answer) {
             (_, Answer::Opened { file, .. }) => {
@@ -140,7 +141,7 @@ impl Host {
         }
     }
 
-    /// Tells how a file is on the disk, and later what Git says about it.
+    /// Sends the line endings of a file and whether it is read-only, and requests its Git state.
     fn look(&self, file: FileId) {
         if let Some(kept) = self.files.kept(file) {
             let _ = self.sender.send(FromHost::Event(kept));
@@ -150,8 +151,8 @@ impl Host {
         }
     }
 
-    /// Does what a call asks. Without an answer, the call needs none, or it comes later from
-    /// another thread.
+    /// Runs a call and returns its answer. `None` means that the call does not need an answer, or
+    /// that another thread sends it later.
     fn run(&mut self, id: u64, call: &Call) -> Result<Option<Answer>, Problem> {
         let answer = match call {
             Call::Hello { version: VERSION } => {
@@ -229,7 +230,7 @@ impl Host {
             }
             Call::Locate { terminal, path } => {
                 let found = self.terminals.get(*terminal)?.locate(path);
-                let missing = || format!("{path} is not in the folder of the shell");
+                let missing = || format!("No file {path} in the folder of the shell");
                 let found = found.ok_or_else(|| Problem::System(missing()))?;
                 Answer::Path(found.to_string_lossy().into_owned())
             }
@@ -263,13 +264,13 @@ impl Host {
         }
     }
 
-    /// Finds an answer on a thread of its own, because a slow disk can take long.
+    /// Computes an answer on a separate thread, because a slow disk can take a long time.
     fn beside(&self, id: u64, find: impl FnOnce() -> Result<Answer, Problem> + Send + 'static) {
         let later = Later::new(id, self.sender.clone());
         thread::spawn(move || later.answer(find()));
     }
 
-    /// Asks the plugin of a file or its language server, which answer later.
+    /// Forwards a call to the plugin of a file or to its language server, which answers later.
     fn ask(&self, id: u64, file: FileId, call: Call) {
         let later = Later::new(id, self.sender.clone());
         let question = match call {

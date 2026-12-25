@@ -5,7 +5,7 @@ use crate::command::Command;
 use crate::question::Question;
 
 impl Editor {
-    /// Asks the host for the command that runs the test at the cursor, or all tests in the folder.
+    /// Requests the command that runs the test at the cursor, or every test in the folder.
     pub(super) fn test(&mut self, command: Command) -> Vec<Effect> {
         let Some(here) = self.here() else {
             self.message = "No file is open".into();
@@ -29,7 +29,8 @@ impl Editor {
         match result {
             Ok(Answer::Command(words)) => return self.run_in_terminal(file, words),
             Ok(_) => {}
-            // The user wants it now, so an old no does not count and no other question comes first.
+            // The user has just run the command, so an earlier refusal does not count, and this
+            // question comes before all others.
             Err(Problem::NotAllowed { plugin, name, program }) => {
                 let question = Question::Run { plugin, name, program };
                 self.asking.retain(|other| *other != question);
@@ -41,7 +42,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Runs a command in the terminal below a file, and leaves the keys where they are.
+    /// Runs a command in the terminal below a file, without moving the keyboard focus to it.
     fn run_in_terminal(&mut self, file: FileId, words: Vec<String>) -> Vec<Effect> {
         self.in_pane &= self.cover.is_none();
         self.cover = None;

@@ -177,9 +177,10 @@ fn a_package_that_does_not_fit_is_refused() {
     wrong.id = "other".into();
     let mut damaged = version(&rust());
     damaged.sha256 = text_editor_plugin::sha256(b"damaged");
-    for (version, bytes, reason) in
-        [(wrong, rust(), "its package has rust"), (damaged, b"damaged".to_vec(), "is damaged")]
-    {
+    for (version, bytes, reason) in [
+        (wrong, rust(), "its package contains the plugin rust"),
+        (damaged, b"damaged".to_vec(), "is damaged"),
+    ] {
         let calls = vec![
             Call::Plugins { active: vec![version] },
             Call::Package { bytes },

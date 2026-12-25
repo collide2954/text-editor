@@ -25,13 +25,14 @@ const SIZE: f32 = 14.0;
 const LINE: f32 = 20.0;
 const BAR: f32 = 24.0;
 const EDGE: f32 = 8.0;
-/// The strips beside the text.
+/// Width of the fringes, the strips with marks on the left and the right of the text.
 const FRINGE: f32 = 12.0;
-/// The cells of the numbers of the lines, and those between them and the text.
+/// Width of the line numbers, in cells.
 const NUMBER: usize = 5;
+/// Space between the line numbers and the text, in cells.
 const GAP: usize = 2;
 
-/// The grays of the window, and the colors that only code has.
+/// The color theme of the window: grays, and colors for the selection, diagnostics and code.
 #[derive(Clone, Copy, Debug)]
 pub struct Grays {
     pub page: Color,
@@ -50,7 +51,8 @@ pub struct Grays {
     comment: Color,
 }
 
-/// The first colors of a terminal, for a dark and for a light page.
+/// The 8 basic colors of a terminal, for the dark and for the light theme. The 8 bright colors are
+/// the same.
 const HUES: [[Color; 2]; 8] = [
     [color!(0x5f_5d_66), color!(0x24_1f_31)],
     [color!(0xff_6b_5e), color!(0xc0_1c_28)],
@@ -68,7 +70,7 @@ impl Grays {
     }
 
     fn hue(&self, hue: Hue) -> Color {
-        // The 6 steps of each part of the colors from 16 on.
+        // The 6 levels of each channel in the color cube, which has the indexes 16 to 231.
         let step = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
         match hue {
             Hue::Text => self.text,
@@ -109,8 +111,9 @@ impl Grays {
     }
 }
 
-/// The grays are those of libadwaita 1.10: the view, its text, dim text, a line under the pointer and
-/// the sidebar. The selection is its blue accent at 30%. The colors of code are not from there.
+/// The dark theme. The grays of both themes are from libadwaita 1.10: the view, its text, dimmed
+/// text, a hovered row, and the sidebar. The selection is its blue accent color at 30%
+/// opacity. The highlighting colors are not from libadwaita.
 pub const DARK: Grays = Grays {
     page: color!(0x1d_1d_20),
     text: color!(0xff_ff_ff),
@@ -145,7 +148,7 @@ pub const LIGHT: Grays = Grays {
     comment: color!(0x6a_69_6e),
 };
 
-/// What the user does in the window.
+/// The user input that [`Page`] reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Key(Key),
@@ -154,15 +157,16 @@ pub enum Input {
         cell: usize,
         extend: bool,
     },
-    /// The end of a click or of a selection.
+    /// The release of the left button, which ends a click or a selection.
     Release,
-    /// A middle click at a row and a cell of the file, or below it.
+    /// A middle click, at a row and a cell of the file, or `None` below the file.
     ClickMiddle(Option<(usize, usize)>),
     Wheel(isize),
     WheelInPane(isize),
-    /// A click into the pane below the file, at a row and a cell or on the bar above them.
+    /// A click in the pane below the file, at a row and a cell, or `None` on the mode line above
+    /// it.
     ClickPane(Option<(usize, usize)>),
-    /// The rows of the window, the cells of the file, and those of the full width.
+    /// The number of rows, and the widths of the file and of the window in cells.
     Size {
         rows: usize,
         cells: usize,
@@ -170,14 +174,14 @@ pub enum Input {
     },
 }
 
-/// The one widget of the window. It draws a screen and reports what the user does.
+/// The only widget of the window. It draws a [`Screen`] and reports the user input.
 #[derive(Debug)]
 pub struct Page<'a> {
     screen: &'a Screen,
     grays: Grays,
-    /// The pixels of the screen for each pixel of the window.
+    /// The scale factor of the window.
     scale: f32,
-    /// A moment in the middle of a movement, for a picture.
+    /// The state of the animations in a snapshot test.
     #[cfg(test)]
     moment: Option<Motion>,
 }
@@ -193,13 +197,14 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// The nearest place on a pixel of the screen. Between two of them, each letter needs a picture
-    /// of its own, and those take time.
+    /// Rounds a position to the nearest physical pixel. A glyph between two pixels must be
+    /// rasterized again, which takes time.
     fn on_pixel(&self, place: f32) -> f32 {
         (place * self.scale).round() / self.scale
     }
 
-    /// Where the cells of a row start. A listing has nothing beside its rows.
+    /// Returns the x position of the first cell of a row. A listing does not have line numbers or
+    /// fringes.
     fn row_start(&self, advance: f32) -> f32 {
         if self.screen.is_listing { EDGE } else { gutter(advance) }
     }
@@ -220,14 +225,15 @@ impl<'a> Page<'a> {
         self.screen.terminal.as_ref().or(leaving)
     }
 
-    /// The height of an open pane with its bar, also while the pane slides away.
+    /// Returns the height of the open pane with its mode line, also while the pane closes.
     fn open_height(&self) -> f32 {
         let height = self.documentation().map(|pane| pane.height);
         let height = height.or(self.terminal().map(|pane| pane.height));
         height.map_or(0.0, |rows| float(rows) * LINE + BAR)
     }
 
-    /// The height of the pane below the file with its bar, and whether the keys go there.
+    /// Returns the height of the pane below the file with its mode line, and whether the pane is
+    /// active.
     fn pane(&self) -> (f32, bool) {
         let terminal = self.screen.terminal.as_ref().map(|pane| (pane.height, pane.is_active));
         let documentation = self.screen.documentation.as_ref();
@@ -235,7 +241,7 @@ impl<'a> Page<'a> {
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
     }
 
-    /// The last line of the window, as far as it fits into some cells.
+    /// Returns the content of the minibuffer, truncated to `room` cells.
     fn bottom(&self, room: usize) -> String {
         let Screen { bottom, bottom_cursor, .. } = self.screen;
         match bottom_cursor {
@@ -244,7 +250,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// The input method that writes at the cursor and shows its choices beside it.
+    /// Returns the request for an input method, which opens its candidate window at the cursor.
     fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
         let (screen, advance) = (self.screen, state.advance);
         let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
@@ -260,8 +266,8 @@ impl<'a> Page<'a> {
             let cell = cell.copied().unwrap_or_default();
             (self.row_start(advance) + float(cell) * advance, float(row) * LINE)
         };
-        // The toolkit tells a place only when it changes, and an input method that opens later has
-        // not heard it. The other width counts as a change and rounds to the same one.
+        // iced sends the cursor area only when it changes, so an input method that opens later does
+        // not receive it. The other width counts as a change, and rounds to the same value.
         let width = if state.has_reopened { 2.25 } else { 2.0 };
         InputMethod::Enabled {
             cursor: Rectangle { x: bounds.x + x, y: bounds.y + y, width, height: LINE },
@@ -279,9 +285,9 @@ struct State {
     shift: bool,
     wheel: f32,
     motion: Motion,
-    /// What an input method has not finished yet.
+    /// The uncommitted text of an input method.
     preedit: Option<Preedit>,
-    /// It changes each time an input method opens.
+    /// Toggled each time an input method opens.
     has_reopened: bool,
 }
 
@@ -291,12 +297,13 @@ impl State {
         (whole(at.y / LINE), whole(cell.round()))
     }
 
-    /// The row and the cell in the pane below the file, unless the place is above it.
+    /// Returns the row and the cell in the pane below the file, or `None` above the pane. `y`
+    /// counts from the top of the pane.
     fn pane_cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         (y >= 0.0).then(|| (whole(y / LINE), whole((x - EDGE) / self.advance)))
     }
 
-    /// Follows an input method and returns the text that it has finished.
+    /// Updates `preedit` from an input method event, and returns the committed text.
     fn compose<'a>(&mut self, event: &'a input_method::Event) -> &'a str {
         self.has_reopened ^= matches!(event, input_method::Event::Opened);
         self.preedit = match event {
@@ -314,12 +321,12 @@ impl State {
     }
 }
 
-/// The cells of the last line of the window.
+/// Returns the width of the minibuffer in cells.
 fn bottom_cells(width: f32, advance: f32) -> usize {
     whole((width - 2.0 * EDGE) / advance)
 }
 
-/// The space before the text of a line.
+/// Returns the width of the left fringe, the line numbers and the gap before the text.
 fn gutter(advance: f32) -> f32 {
     FRINGE + float(NUMBER + GAP) * advance
 }
@@ -328,7 +335,7 @@ pub fn float(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it saturates")]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the cast saturates")]
 const fn whole(value: f32) -> usize {
     value as usize
 }
@@ -396,7 +403,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 if state.motion.follow(self.screen, rows, *now) {
                     shell.request_redraw_at(*now + FRAME);
                 }
-                // Without a request, no input method takes the next letter.
+                // Without a request, the input method is off, and the next key press arrives as a
+                // key event.
                 if !self.screen.wants_key {
                     shell.request_input_method(&self.input_method(state, bounds));
                 }
@@ -464,7 +472,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 state.wheel -= match delta {
                     mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
-                    // A touchpad counts the pixels of the screen.
+                    // A touchpad reports physical pixels.
                     mouse::ScrollDelta::Pixels { y, .. } => y / (LINE * self.scale),
                 };
                 let lines = whole(state.wheel.abs());
@@ -505,7 +513,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         let shift = self.on_pixel(motion.text() * LINE);
         let bar = brush.bounds.height - 2.0 * BAR - (height - hidden);
         if motion.moves_text() {
-            // The end of the rows moves with the pane, from one place at rest to the other.
+            // The lower edge of the text moves with the pane, between its positions without and
+            // with a pane.
             let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
             let end = self.on_pixel((float(*rows) - taken) * LINE);
             self.draw_gliding_rows(&mut brush, shift, end);
@@ -520,12 +529,12 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
     }
 }
 
-/// Draws at points of the window, whose letters are all as wide as the advance.
+/// Draws rectangles and monospaced text at positions in the window. Each cell is `advance` wide.
 struct Brush<'a, Renderer> {
     renderer: &'a mut Renderer,
     bounds: Rectangle,
     advance: f32,
-    /// How much covers what is below, from nothing to one.
+    /// The opacity of everything that is drawn, from 0 to 1.
     alpha: f32,
 }
 
@@ -548,15 +557,16 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
         }
     }
 
-    /// Writes a text that ends at the right edge.
+    /// Writes a right-aligned string.
     fn write_right(&mut self, content: &str, y: f32, color: Color) {
         let width = float(content.chars().count()) * self.advance;
         self.write(content, self.bounds.width - EDGE - width, y, color);
     }
 }
 
-/// The parts of a text with their cells. What does not take one cell comes from another font, whose
-/// letters are not as wide as the cells, so nothing else can follow it in its part.
+/// Splits a string into pieces, each with its first cell. A character that does not take exactly
+/// one cell is a separate piece, because the glyphs of its fallback font are not as wide as the
+/// cells.
 fn pieces(text: &str) -> Vec<(usize, &str)> {
     if text.is_ascii() {
         return vec![(0, text)];
@@ -576,12 +586,12 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
     pieces
 }
 
-/// The width of a bar for Git, and the height of the mark for deleted lines.
+/// Width of the bar for a Git change, and height of the mark for deleted lines.
 const GIT: f32 = 3.0;
-/// The width of the mark for deleted lines.
+/// Width of the mark for deleted lines.
 const DELETED: f32 = 8.0;
 const INSET: f32 = (BAR - LINE) / 2.0;
-/// The space around the text of the list.
+/// Padding on the left and the right of the completion list.
 const PAD: f32 = 6.0;
 
 impl Page<'_> {
@@ -598,7 +608,8 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the rows at some distance from their place, as far as they are above the end.
+    /// Draws the rows during an animation, with an offset from their final position. The rows are
+    /// clipped at `end`.
     fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, shift: f32, end: f32)
     where
         Renderer: text::Renderer<Font = Font>,
@@ -655,7 +666,8 @@ impl Page<'_> {
         }
     }
 
-    /// Draws an error or a warning on the left, Git on the right, and the cuts next to the text.
+    /// Draws the mark of an error or a warning on the left, the Git changes on the right, and the
+    /// marks of a cut line next to the text.
     fn draw_fringe<Renderer>(&self, brush: &mut Brush<'_, Renderer>, fringe: Fringe, y: f32)
     where
         Renderer: text::Renderer<Font = Font>,
@@ -688,7 +700,7 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the names that can go on at the cursor, over the text and as far as its end.
+    /// Draws the completion list at the cursor, over the text. The list is clipped at `end`.
     fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>, alpha: f32, shift: f32, end: f32)
     where
         Renderer: text::Renderer<Font = Font>,
@@ -706,7 +718,8 @@ impl Page<'_> {
         brush.renderer.start_layer(area);
         brush.alpha = alpha;
         if brush.alpha < 1.0 {
-            // One rectangle with its border, because the edge shines through a second one.
+            // One rectangle with a border, because a separate rectangle for the border would be
+            // visible through the transparent list.
             let color = grays.quiet.scale_alpha(brush.alpha);
             let border = Border { color, ..iced::border::width(1) };
             let frame = Quad { bounds, border, ..Quad::default() };
@@ -730,7 +743,7 @@ impl Page<'_> {
         brush.renderer.end_layer();
     }
 
-    /// Draws the line below a pane, dimmer without the cursor.
+    /// Draws a mode line, dimmed if its pane is not active.
     fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, y: f32, mode: &ModeLine)
     where
         Renderer: text::Renderer<Font = Font>,
@@ -752,8 +765,8 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the terminal or the documentation, and its bar. The end of a pane that slides is
-    /// hidden below the window.
+    /// Draws the terminal or the documentation with its mode line. While the pane opens or closes,
+    /// its lower part is below the edge of the window.
     fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, top: f32, hidden: f32)
     where
         Renderer: text::Renderer<Font = Font>,
@@ -809,14 +822,15 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the one line at the bottom. The hint in it can be on the way.
+    /// Draws the minibuffer. `hint_alpha` is the opacity of the hint, which can fade in.
     fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
     where
         Renderer: text::Renderer<Font = Font>,
     {
         let (screen, grays, advance) = (self.screen, self.grays, brush.advance);
         let (width, y) = (brush.bounds.width, brush.bounds.height - BAR);
-        // A pane that slides goes below this line, so it needs a layer of its own.
+        // An opening or closing pane extends behind the minibuffer, so the minibuffer needs its own
+        // layer.
         let area = Rectangle { y: brush.bounds.y + y, height: BAR, ..brush.bounds };
         brush.renderer.start_layer(area);
         brush.fill(0.0, y, width, BAR, grays.page);
@@ -836,7 +850,7 @@ impl Page<'_> {
     }
 }
 
-/// The parts of a hint with their cells, as far as they fit into some cells of one line.
+/// Returns the parts of a hint with their first cells, truncated to `room` cells in total.
 fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
     const GAP: usize = 3;
     let rest = cut(&hint.rest, room);
@@ -851,7 +865,7 @@ fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
         left = left.saturating_sub(cells(&end) + GAP);
         parts.push((room - cells(&end), end));
     }
-    // The end of a path tells more than its start.
+    // The end of a path is more useful than its start.
     let shorten = if hint.is_path { cut_start } else { cut };
     if left > 1 {
         parts.push((about_start, shorten(&hint.about, left)));

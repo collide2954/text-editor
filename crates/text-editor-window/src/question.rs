@@ -1,42 +1,44 @@
 use crate::releases::Release;
 
-/// A question that comes by itself. It waits in the line at the bottom without the keyboard, so
-/// that no typed letter is an answer.
+/// A question that appears in the minibuffer without a prompt. It does not take the keyboard focus,
+/// so that typed text never answers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
-    /// A plugin wants to run a program.
+    /// Allows a plugin to run a program.
     Run { plugin: String, name: String, program: String },
-    /// A file has a plugin that is not installed.
+    /// Installs the plugin for an open file.
     Install { id: String, name: String },
-    /// A plugin has a version after the old one.
+    /// Updates a plugin from the version `old` to a newer release.
     Update { release: Release, name: String, old: String },
 }
 
 impl Question {
-    /// What the user reads, with the keys for a yes and a no.
+    /// Returns the text of the question. `yes` and `no` are the keys that answer it.
     pub fn text(&self, yes: &str, no: &str) -> String {
         match self {
             Self::Run { name, program, .. } => {
-                format!("The {name} plugin wants to run {program}. {yes} allows it, {no} does not.")
+                format!("Allow the {name} plugin to run {program}? {yes} for yes, {no} for no")
             }
             Self::Install { name, .. } => format!(
-                "There is a plugin for {name}. {yes} downloads it from GitHub, {no} does not."
+                "Download and install the {name} plugin from GitHub? {yes} for yes, {no} for no"
             ),
             Self::Update { release, name, old } => format!(
-                "The {name} plugin {} can replace {old}. {yes} downloads it, {no} does not.",
+                "Update the {name} plugin from {old} to {}? {yes} for yes, {no} for no",
                 release.version
             ),
         }
     }
 
-    /// What the user reads after a no.
+    /// Returns the message that is shown after the answer no.
     pub fn refusal(&self) -> String {
         match self {
-            Self::Run { name, program, .. } => format!("The {name} plugin does not run {program}"),
-            Self::Install { name, .. } => {
-                format!("The {name} plugin is not installed. install-plugin gets it later.")
+            Self::Run { name, program, .. } => {
+                format!("The {name} plugin is not allowed to run {program}")
             }
-            Self::Update { name, old, .. } => format!("The {name} plugin stays at {old}"),
+            Self::Install { name, .. } => {
+                format!("The {name} plugin is not installed. Run install-plugin to install it")
+            }
+            Self::Update { name, old, .. } => format!("The {name} plugin remains at {old}"),
         }
     }
 }

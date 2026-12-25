@@ -106,7 +106,7 @@ fn the_host_ends_with_its_connection() {
     let folder = tempfile::tempdir().unwrap();
     let (connection, news) = start_in(folder.path());
     drop(connection);
-    assert_eq!(news.recv_timeout(LONG).unwrap(), News::Closed("The host has ended".into()));
+    assert_eq!(news.recv_timeout(LONG).unwrap(), News::Closed("The host process exited".into()));
 }
 
 #[test]
@@ -138,5 +138,5 @@ fn a_host_that_nobody_understands_is_ended_and_reported() {
     let Ok(News::Closed(reason)) = news.recv_timeout(Duration::from_secs(20)) else {
         panic!("the end is not told")
     };
-    assert_eq!(reason, "The connection to the host broke: the message is too long");
+    assert_eq!(reason, "The connection to the host failed: the message is too long");
 }

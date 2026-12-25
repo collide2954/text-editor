@@ -6,7 +6,7 @@ use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, TerminalId};
 use text_editor_window::{Download, Effect, PluginJob, PluginNews};
 
-const OFFER: &str = "There is a plugin for Rust. C-c y downloads it from GitHub, C-c n does not.";
+const OFFER: &str = "Download and install the Rust plugin from GitHub? C-c y for yes, C-c n for no";
 
 fn rust(version: &str) -> PluginVersion {
     PluginVersion { id: "rust".into(), version: version.into(), sha256: [7; 32] }
@@ -64,7 +64,7 @@ fn a_file_offers_its_plugin_and_nothing_happens_before_a_yes() {
     assert_eq!(session.editor.message(), "Downloading the Rust plugin");
     session.open(FileId(1), "/b.rs", "");
     press(&mut session, "C-c y");
-    assert_eq!(session.editor.message(), "Nothing asks for an answer");
+    assert_eq!(session.editor.message(), "No question to answer");
     assert_eq!(jobs(&mut session), []);
 }
 
@@ -72,7 +72,7 @@ fn a_file_offers_its_plugin_and_nothing_happens_before_a_yes() {
 fn a_no_to_an_offer_holds() {
     let mut session = with(Vec::new());
     press(&mut session, "C-c n");
-    let message = "The Rust plugin is not installed. install-plugin gets it later.";
+    let message = "The Rust plugin is not installed. Run install-plugin to install it";
     assert_eq!(session.editor.message(), message);
     press(&mut session, "x");
     session.open(FileId(1), "/b.rs", "");
@@ -94,7 +94,7 @@ fn questions_come_in_their_order() {
     session.editor.hear(Event::Asks { plugin, name, program });
     assert_eq!(bottom(&mut session), OFFER);
     press(&mut session, "C-c n x");
-    assert!(bottom(&mut session).starts_with("The A plugin wants to run b."));
+    assert!(bottom(&mut session).starts_with("Allow the A plugin to run b?"));
 }
 
 fn asks(program: &str) -> Event {
@@ -111,7 +111,7 @@ fn a_question_that_was_never_shown_gets_no_answer() {
     session.calls.clear();
     press(&mut session, "C-c y");
     assert_eq!(session.calls, []);
-    assert!(bottom(&mut session).starts_with("The A plugin wants to run two."));
+    assert!(bottom(&mut session).starts_with("Allow the A plugin to run two?"));
     hear(&mut session, PluginNews::Failed("something else".into()));
     press(&mut session, "C-c y");
     let allow = Call::Allow { plugin: "a".into(), program: "two".into() };
@@ -123,8 +123,8 @@ fn a_question_names_keys_that_work_in_the_terminal() {
     let mut session = with(Vec::new());
     press(&mut session, "C-x t");
     session.answer(Ok(Answer::Terminal { terminal: TerminalId(0) }));
-    let expected = "There is a plugin for Rust. M-x answer-yes downloads it from GitHub, \
-                    M-x answer-no does not.";
+    let expected = "Download and install the Rust plugin from GitHub? M-x answer-yes for yes, \
+                    M-x answer-no for no";
     assert_eq!(bottom(&mut session), expected);
     press(&mut session, "M-x");
     session.write("answer-yes");

@@ -17,12 +17,12 @@ const LONGEST_CONTENT: usize = 64 * 1024 * 1024;
 const MOST_FILES: usize = 200;
 const LONGEST_PATH: usize = 100;
 const MANIFEST: &str = "plugin.toml";
-/// The number for an unknown system in the head of a packed file.
+/// The code for an unknown operating system in a gzip header.
 const NO_SYSTEM: u8 = 255;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// The files of a plugin by their name. They are never written to the disk one by one.
+/// A plugin package with its files by name. The files are never extracted to the disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     pub manifest: Manifest,
@@ -30,32 +30,33 @@ pub struct Package {
 }
 
 impl Package {
-    /// Reads a package and refuses all that a plugin does not need.
+    /// Reads a package. It returns an error for everything that a plugin does not need, such as
+    /// links and unusual file names.
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let content = unpack(bytes)?;
         let mut files = BTreeMap::new();
-        // Without `raw`, an entry could give another one a longer name.
+        // Without `raw`, a GNU or PAX extension entry could change the name of the next entry.
         for entry in Archive::new(content.as_slice()).entries().map_err(damaged)?.raw(true) {
             let mut entry = entry.map_err(damaged)?;
             let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
             if !entry.header().entry_type().is_file() {
-                return Err(format!("{name:?} in the package is not a plain file"));
+                return Err(format!("{name:?} in the package is not a regular file"));
             }
             check_name(&name)?;
             let mut file = Vec::new();
             entry.read_to_end(&mut file).map_err(damaged)?;
             if file.len() as u64 != entry.size() {
-                return Err("the package ends too early".into());
+                return Err("the package is truncated".into());
             }
             if files.insert(name.clone(), file).is_some() {
-                return Err(format!("the package has {name} twice"));
+                return Err(format!("the package contains {name} twice"));
             }
             if files.len() > MOST_FILES {
                 return Err("the package has too many files".into());
             }
         }
-        let text = files.get(MANIFEST).ok_or("the package has no plugin.toml")?;
-        let text = std::str::from_utf8(text).map_err(|_| "its plugin.toml is not text")?;
+        let text = files.get(MANIFEST).ok_or("the package lacks plugin.toml")?;
+        let text = std::str::from_utf8(text).map_err(|_| "its plugin.toml is not UTF-8 text")?;
         let package = Self { manifest: Manifest::read(text)?, files };
         if let Some(grammar) = &package.manifest.grammar {
             package.file(&grammar.wasm)?;
@@ -68,15 +69,15 @@ impl Package {
     }
 
     pub fn file(&self, name: &str) -> Result<&[u8]> {
-        self.files.get(name).map(Vec::as_slice).ok_or_else(|| format!("the package has no {name}"))
+        self.files.get(name).map(Vec::as_slice).ok_or_else(|| format!("the package lacks {name}"))
     }
 
     pub fn text(&self, name: &str) -> Result<&str> {
-        std::str::from_utf8(self.file(name)?).map_err(|_| format!("{name} is not text"))
+        std::str::from_utf8(self.file(name)?).map_err(|_| format!("{name} is not UTF-8 text"))
     }
 }
 
-/// Makes a package. The same files always give the same bytes.
+/// Creates a package. The same files always produce the same bytes.
 pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<(Package, Vec<u8>)> {
     let writer = GzBuilder::new().operating_system(NO_SYSTEM);
     let mut archive = Builder::new(writer.write(Vec::new(), Compression::best()));
@@ -94,7 +95,7 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<(Package, Vec<u8>)> {
     Ok((Package::read(&packed)?, packed))
 }
 
-/// Packs all files of a folder.
+/// Packs all files in a folder and its subfolders.
 pub fn pack_folder(folder: &Path) -> Result<(Package, Vec<u8>)> {
     let mut files = BTreeMap::new();
     collect(folder, "", &mut files).map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -118,7 +119,7 @@ fn collect(
     Ok(())
 }
 
-/// The name of the file with a package.
+/// Returns the file name of a package.
 pub fn file_name(id: &str, version: &Version) -> String {
     format!("{id}-{version}.tar.gz")
 }
@@ -134,7 +135,7 @@ pub fn hex(hash: &[u8]) -> String {
     })
 }
 
-/// Reads a SHA-256 that is written as in [`hex`].
+/// Parses a SHA-256 of 64 hexadecimal digits, as [`hex`] writes it.
 pub fn unhex(text: &str) -> Option<[u8; 32]> {
     let mut hash = [0; 32];
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -154,10 +155,10 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut content = Vec::new();
     reader.read_to_end(&mut content).map_err(damaged)?;
     if content.len() > LONGEST_CONTENT {
-        return Err("the content of the package is too large".into());
+        return Err("the unpacked package is too large".into());
     }
     if !reader.into_inner().into_inner().is_empty() {
-        return Err("the package has something after its end".into());
+        return Err("the package has trailing data".into());
     }
     Ok(content)
 }
@@ -168,10 +169,10 @@ fn check_name(name: &str) -> Result<()> {
     if name.len() <= LONGEST_PATH && name.split('/').all(is_part) {
         return Ok(());
     }
-    Err(format!("the package has a file with the name {name:?}"))
+    Err(format!("the package has a file with the invalid name {name:?}"))
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "it is the function of a map_err")]
+#[expect(clippy::needless_pass_by_value, reason = "`map_err` passes the error by value")]
 fn damaged(error: std::io::Error) -> String {
     format!("the package is damaged: {error}")
 }

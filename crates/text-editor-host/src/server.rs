@@ -1,4 +1,4 @@
-//! A client of a language server.
+//! An LSP client that runs one language server.
 
 mod address;
 mod completion;
@@ -26,40 +26,43 @@ use crate::outlet::{Outlet, Tell};
 use address::uri;
 use place::Unit;
 
-/// How many older texts stay, for faults that belong to one of them.
+/// Maximum number of versions kept of each document, for diagnostics that refer to an older one.
 const OLD_TEXTS: usize = 100;
-/// How many lists of each file stay. The window can mean the list before one that it has not seen.
+/// Maximum number of completion lists kept for each file. A request can refer to the previous list
+/// when the window has not received the newest one yet.
 const LISTS: usize = 2;
-/// How long the complaints of a server can come after its end.
+/// Maximum time to wait for the rest of stderr after the server exits.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+/// JSON-RPC error code `MethodNotFound`.
 const NOT_KNOWN: i32 = -32601;
-/// The code of a question that the client took back.
+/// LSP error code `RequestCancelled`, for a request that the client canceled.
 const TAKEN_BACK: i32 = -32800;
-/// The codes of a server that dropped a question, since something changed or it had other work.
+/// LSP error codes `ContentModified` and `ServerCancelled`, for a request that the server dropped.
 const DROPPED: [i32; 2] = [-32801, -32802];
 
-/// What happens to a file with a language server.
+/// A message to the client thread, from the host or from the language server.
 #[derive(Debug)]
 pub enum Job {
-    /// The number counts the edits that the text has already.
+    /// The last field is the number of edits already applied to the text, which is the version of
+    /// the LSP document.
     Open(FileId, PathBuf, Text, u64),
-    /// A file that is open with another server. This one knows only its text on the disk.
+    /// A file that is open in another server. This server reads it only from the disk.
     OpenElsewhere(FileId, PathBuf, Text),
     Edit(FileId, Change),
     Save(FileId),
     Close(FileId),
     Ask(FileId, Question, Later),
-    /// A message of the server, or why there are no more.
+    /// A message from the server, or the error that ended the connection.
     Heard(Result<Value, String>),
     Stop,
 }
 
-/// What a user wants to know, at a position of a file.
+/// An LSP request about one file. An unnamed `usize` is a position, as a character offset.
 #[derive(Debug)]
 pub enum Question {
     Complete(usize),
-    /// What else an entry changes. The edits after this question wait for its answer, because the
-    /// server forgets its lists with each edit.
+    /// The additional edits of a completion, such as an import. Later edits are held back until the
+    /// response, because the server discards its completion lists after each edit.
     Import {
         list: u64,
         entry: usize,
@@ -67,13 +70,13 @@ pub enum Question {
     Define(usize),
     Describe(usize),
     Rename(usize, String),
-    /// Corrects the imports, and asks for the usual form if nothing is wrong with them.
+    /// Organizes the imports, or requests formatting if they are already correct.
     Organize,
     Format,
 }
 
 impl Question {
-    /// How long the server can think about it. A file that is saved waits for its form.
+    /// Timeout of the request. It is shorter for requests that hold back an edit or a save.
     const fn limit(&self) -> Duration {
         Duration::from_secs(match self {
             Self::Import { .. } | Self::Organize => 1,
@@ -82,23 +85,23 @@ impl Question {
         })
     }
 
-    /// Whether the answer has positions in other files too.
+    /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
         matches!(self, Self::Define(_) | Self::Rename(..))
     }
 }
 
-/// A running language server. It ends when this value goes away.
+/// A running language server. Dropping this value stops it.
 pub struct Server {
     jobs: Sender<Job>,
     outlet: Outlet,
-    /// The files that its answers lead to, as they come.
+    /// Receives the path of each file that a response refers to, unless it is open in this server.
     finds: Receiver<PathBuf>,
     found: BTreeSet<PathBuf>,
 }
 
 impl Server {
-    /// Starts the program in the folder of the project, on a thread of its own.
+    /// Starts the program in the project folder, on a separate thread.
     pub fn start(program: String, language: String, root: PathBuf, tell: Tell) -> Self {
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
@@ -108,14 +111,14 @@ impl Server {
         let (found, finds) = channel();
         thread::spawn(move || {
             if let Err(error) = run(&program, language, &root, heard, waiting, found, &tell) {
-                tell(Event::Notice(format!("{program} does not run: {error}")));
+                tell(Event::Notice(format!("{program} is not running: {error}")));
             }
         });
         Self { jobs, outlet, finds, found: BTreeSet::new() }
     }
 
-    /// Whether an answer led to this file, so that the server knows it. One that has ended knows
-    /// nothing.
+    /// Whether a response referred to this file, so that this server can handle it too. Returns
+    /// `false` after the server exits.
     pub fn has_found(&mut self, path: &Path) -> bool {
         loop {
             match self.finds.try_recv() {
@@ -130,7 +133,7 @@ impl Server {
         let _ = self.jobs.send(job);
     }
 
-    /// Lets no more faults come. The thread can still have some from before its end.
+    /// Drops all further events. The thread can still produce diagnostics before it exits.
     pub fn silence(&self) {
         self.outlet.close();
     }
@@ -170,7 +173,8 @@ fn run(
     result.map_err(|error| complaint().map_or(error, io::Error::other))
 }
 
-/// Reads all complaints of a server, and gives the last one after its end.
+/// Reads the stderr of a server on a separate thread. After the server exits, the returned function
+/// returns the last line.
 fn last_complaint(errors: impl Read + Send + 'static) -> impl FnOnce() -> Option<String> {
     let last = Arc::new(Mutex::new(None));
     let (is_open, end) = channel::<()>();
@@ -182,13 +186,14 @@ fn last_complaint(errors: impl Read + Send + 'static) -> impl FnOnce() -> Option
         drop(is_open);
     });
     move || {
-        // A program that the server has started can keep this open for ever.
+        // A child process of the server can keep stderr open forever.
         let _ = end.recv_timeout(LAST_WORDS);
         last.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
-/// The lines that a server writes about itself. It can end when nobody reads all of them.
+/// Returns the non-empty lines of stderr. Invalid UTF-8 is replaced and does not stop the iterator,
+/// because the server can fail when the pipe closes before all output is read.
 fn complaints(errors: impl Read) -> impl Iterator<Item = String> {
     let lines = BufReader::new(errors).split(b'\n').map_while(Result::ok);
     let lines = lines.map(|line| String::from_utf8_lossy(&line).trim_end().to_owned());
@@ -208,7 +213,8 @@ fn listen(output: impl Read + Send + 'static, heard: Sender<Job>) {
     });
 }
 
-/// The input of a program that takes its messages late without a wait here.
+/// The stdin of a process. A separate thread writes to it, so that a slow process does not block
+/// the client.
 struct Pipe(Sender<Vec<u8>>);
 
 impl Write for Pipe {
@@ -236,7 +242,7 @@ fn feed(mut input: impl Write + Send + 'static) -> Pipe {
 struct Open {
     uri: String,
     path: PathBuf,
-    /// The text after each of the last edits, with their number.
+    /// The last versions of the document, oldest first, each with its number of edits.
     texts: Vec<(u64, Text)>,
 }
 
@@ -246,7 +252,7 @@ impl Open {
     }
 }
 
-/// The items of the server behind the entries that the window got.
+/// The LSP items of a completion list that was sent to the window.
 struct List {
     number: u64,
     edits: u64,
@@ -254,11 +260,11 @@ struct List {
     items: Vec<Value>,
 }
 
-/// A question that the server has.
+/// A pending request.
 struct Waiting {
     file: FileId,
     question: Question,
-    /// The item of an older list that the server looks for in the text of now.
+    /// The item of an older completion list, to be found again in a list for the current text.
     sought: Option<Value>,
     later: Later,
     until: Instant,
@@ -270,12 +276,12 @@ impl Waiting {
     }
 }
 
-/// What a server told about itself in the greeting.
+/// The server capabilities from the `initialize` response.
 #[derive(Clone, Copy, Debug, Default)]
 struct Abilities {
-    /// It can say more about an entry than the list has.
+    /// The server supports `completionItem/resolve`.
     more: bool,
-    /// It corrects imports.
+    /// The server supports the code action `source.organizeImports`.
     imports: bool,
 }
 
@@ -285,19 +291,19 @@ struct Client<'a, Input, Tell> {
     found: Sender<PathBuf>,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
-    /// The files that are open with other servers, with their text of now.
+    /// The files that are open in other servers, with their current text.
     others: BTreeMap<FileId, (PathBuf, Text)>,
     unit: Unit,
     waiting: BTreeMap<u64, Waiting>,
     lists: BTreeMap<FileId, Vec<List>>,
-    /// The number of the last request. The greeting has the first one.
+    /// The ID of the last request. `initialize` has the ID 0.
     last: u64,
-    /// The server has answered the greeting. It takes nothing before.
+    /// The server has responded to `initialize`. It does not accept other messages before that.
     is_ready: bool,
     has: Abilities,
-    /// The server still reads the project, so it finds little.
+    /// The server is still loading the project, so its results are incomplete.
     is_busy: bool,
-    /// What the server last told about its own problems.
+    /// The last problem in the server status, or an empty string.
     trouble: String,
 }
 
@@ -329,7 +335,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             "rootUri": root,
             "workspaceFolders": [{ "uri": root, "name": "project" }],
             "capabilities": {
-                // With these, a rename that needs more than edits is known and can be refused.
+                // With these capabilities, the server lists the file operations of a rename, so
+                // that `changes` can refuse them.
                 "workspace": { "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],
@@ -358,7 +365,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     fn work(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
         let result = self.take_jobs(jobs);
         if result.is_err() {
-            // The server cannot take them back itself.
+            // The server can no longer clear its diagnostics itself.
             for (id, file) in &self.files {
                 let edits = file.newest().0;
                 (self.tell)(Event::Faults { file: *id, edits, faults: Vec::new() });
@@ -367,7 +374,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         result
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "the questions that are left end with it")]
+    #[expect(clippy::needless_pass_by_value, reason = "dropping it answers the queued requests")]
     fn take_jobs(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
         let mut held = VecDeque::new();
         loop {
@@ -386,7 +393,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Job::Stop) => return Ok(()),
                 Ok(Job::Heard(message)) => self.hear(&message.map_err(io::Error::other)?)?,
-                // It goes away without an answer, which tells the window that no server is ready.
+                // Dropping the request answers it with `Problem::NoServer`.
                 Ok(Job::Ask(..)) if !self.is_ready => {}
                 Ok(job) => held.push_back(job),
             }
@@ -423,7 +430,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let Some(file) = self.files.get_mut(&id) else { return Ok(()) };
                 let (edits, mut text) = file.newest();
                 let place = |position| self.unit.write(&text, position);
-                // From the end to the start, so that no edit moves the places of the next one.
+                // Last edit first, so that no edit shifts the positions of the next one.
                 let changes = change.edits().iter().rev().map(|edit| {
                     let (start, end) = (place(edit.range.start), place(edit.range.end));
                     json!({ "range": { "start": start, "end": end }, "text": edit.text })
@@ -465,7 +472,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
-            // A part of a rename breaks the program, and the user cannot see that files are missing.
+            // While the project loads, a rename can miss files. The user cannot see that, and an
+            // incomplete rename breaks the program.
             Question::Rename(..) if self.is_busy => return Ok(()),
             Question::Rename(position, name) => {
                 let mut parameters = at(position);
@@ -500,8 +508,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.write(json!({ "id": self.last, "method": method, "params": parameters }))
     }
 
-    /// Asks for the other changes of an entry. When the user typed on after the list, the server
-    /// first makes the list again.
+    /// Requests the additional edits of a completion. If the text has changed since the list, this
+    /// first requests a new list, to find the same item in it.
     fn import(&mut self, id: FileId, number: u64, entry: usize, later: Later) -> io::Result<()> {
         let Some(file) = self.files.get(&id) else { return Ok(()) };
         let (edits, text) = file.newest();
@@ -532,7 +540,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(())
     }
 
-    /// Drops the questions that have waited too long.
+    /// Cancels the requests that have timed out. After an `Organize`, it requests `Format` instead.
     fn give_up(&mut self) -> io::Result<()> {
         let now = Instant::now();
         let is_late = |waiting: &Waiting| {
@@ -546,8 +554,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.drop_questions(&Problem::Outdated, |waiting| waiting.until <= now)
     }
 
-    /// Answers some questions without the server. After an edit nobody knows whether the server
-    /// means the text before it or after it.
+    /// Cancels the matching requests and answers them with `problem`. This is necessary after an
+    /// edit, because a response could refer to the text before or after it.
     fn drop_questions(
         &mut self,
         problem: &Problem,
@@ -585,8 +593,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             waiting.later.answer(Err(Problem::Outdated));
             return Ok(());
         }
-        // The text is still the same, because an edit drops the question. So the server has read
-        // more of the project in the meantime.
+        // The text is unchanged, because an edit cancels the request. So the server has loaded more
+        // of the project in the meantime, and the same request can succeed now.
         if is_dropped(&message["error"])
             && !self.is_busy
             && !matches!(waiting.question, Question::Import { .. })
@@ -612,7 +620,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(())
     }
 
-    /// Turns what the server found into the answer for the window.
+    /// Converts the result of a request to the answer for the window.
     fn read(&mut self, id: u64, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
         let file = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?;
         let (edits, text) = file.newest();
@@ -642,7 +650,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         }
     }
 
-    /// Servers write one place, or a list of them. A link has the item and the name in it.
+    /// Converts the result of a definition request: a `Location`, or a list of `Location` or
+    /// `LocationLink`. In a link, `targetSelectionRange` is the range of the name.
     fn spots(&self, result: &Value) -> Result<Answer, Problem> {
         let mut spots = Vec::new();
         let places = result.as_array().map_or(std::slice::from_ref(result), Vec::as_slice);
@@ -667,7 +676,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(Answer::Spots(spots))
     }
 
-    /// What corrects the imports of a file, if they are wrong.
+    /// Returns the change that corrects the imports of a file, or `None` if there is none.
     fn organized(&self, id: FileId, result: &Value) -> Option<Change> {
         let changes = self.changes(imports::edits(result)?).ok()?;
         let own = self.files.get(&id)?.path.to_string_lossy();
@@ -675,12 +684,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         changes.into_iter().find(is_own).map(|file| file.change)
     }
 
-    /// Servers write a list of files with edits, or an older map from files to edits.
+    /// Converts a `WorkspaceEdit`. Its edits are in the list `documentChanges`, or in the older map
+    /// `changes`.
     fn changes(&self, result: &Value) -> Result<Vec<FileChange>, Problem> {
         let mut files = Vec::new();
         for change in result["documentChanges"].as_array().into_iter().flatten() {
             if change["kind"].is_string() {
-                let reason = "This name belongs to a file, which the editor cannot rename yet";
+                let reason = "This rename needs a file operation, which is not supported yet";
                 return Err(Problem::System(reason.into()));
             }
             files.push((change["textDocument"]["uri"].as_str(), &change["edits"]));
@@ -705,8 +715,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         changes.collect()
     }
 
-    /// The path of a file as the window knows it, its text as the server knows it, and what the
-    /// window has changed in that text without telling this server.
+    /// Returns the path of a file as the window uses it, the text that this server has, and the
+    /// unsaved changes that this server has not received.
     fn text_of(&self, path: &Path) -> Result<(String, Text, Change), Problem> {
         let open = |path: &Path| {
             let file = self.files.values().find(|file| address::same(&file.path, path))?;
@@ -760,12 +770,15 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(())
     }
 
-    /// Tells the user once about each problem that makes the server know too little.
+    /// Sends a notice for each new problem in the server status, because the results of the server
+    /// are then incomplete. A repeated status is ignored.
     fn note_trouble(&mut self, status: &Value) {
         let message = if status["health"] == "ok" { None } else { status["message"].as_str() };
         let trouble = message.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         if trouble != self.trouble && !trouble.is_empty() {
-            (self.tell)(Event::Notice(format!("The language server has a problem: {trouble}")));
+            (self.tell)(Event::Notice(format!(
+                "The language server reported a problem: {trouble}"
+            )));
         }
         self.trouble = trouble;
     }
@@ -799,7 +812,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.notify(method, parameters)
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "the callers make the value for it")]
+    #[expect(clippy::needless_pass_by_value, reason = "the callers create the value for this call")]
     fn notify(&mut self, method: &str, parameters: Value) -> io::Result<()> {
         self.write(json!({ "method": method, "params": parameters }))
     }
@@ -825,7 +838,7 @@ fn problem(error: &Value) -> Problem {
 }
 
 fn not_saved(path: &str) -> Problem {
-    Problem::System(format!("Save {path} first, because another project uses it too"))
+    Problem::System(format!("Save {path} first, because the language server reads it from disk"))
 }
 
 fn has_nothing(result: &Result<Answer, Problem>) -> bool {
@@ -844,7 +857,10 @@ fn receive(output: &mut impl BufRead) -> io::Result<Value> {
     loop {
         let mut line = String::new();
         if output.read_line(&mut line)? == 0 {
-            return Err(io::Error::new(ErrorKind::UnexpectedEof, "it has ended"));
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "it exited without an error message",
+            ));
         }
         match line.trim().split_once(':') {
             Some((name, value)) if name.eq_ignore_ascii_case("content-length") => {
@@ -854,13 +870,13 @@ fn receive(output: &mut impl BufRead) -> io::Result<Value> {
             None => break,
         }
     }
-    let length = length.ok_or_else(|| io::Error::other("a message has no length"))?;
+    let length = length.ok_or_else(|| io::Error::other("a message lacks Content-Length"))?;
     let mut body = Vec::new();
     output.take(length).read_to_end(&mut body)?;
     serde_json::from_slice(&body).map_err(io::Error::other)
 }
 
-/// Keeps Windows from opening a console for the program.
+/// Prevents Windows from opening a console window for the process.
 pub fn quiet(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
@@ -1490,7 +1506,7 @@ mod tests {
         let jobs =
             vec![ready(), status("ok", Value::Null), broken(), broken(), status("ok", Value::Null)];
         let (_, events) = talk(jobs);
-        let notice = "The language server has a problem: no library";
+        let notice = "The language server reported a problem: no library";
         assert_eq!(events, [Event::Notice(notice.into())]);
     }
 
@@ -1543,6 +1559,6 @@ mod tests {
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
         let _server = Server::start(missing, "rust".into(), std::env::temp_dir(), tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
-        assert!(notice.contains("does not run"), "{notice}");
+        assert!(notice.contains("is not running"), "{notice}");
     }
 }

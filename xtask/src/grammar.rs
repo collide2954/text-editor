@@ -30,7 +30,8 @@ pub fn check_all(plugins: &Path) -> Result<usize> {
     each_lock(plugins, |folder, lock| check(&folder.join("grammar"), lock))
 }
 
-/// Downloads the locked files again and leaves the old ones when a hash differs.
+/// Downloads the files in the lock files again. A download with a wrong hash does not replace the
+/// old file, and stops the task.
 pub fn fetch_all(plugins: &Path) -> Result<usize> {
     each_lock(plugins, |folder, lock| {
         let folder = folder.join("grammar");
@@ -69,7 +70,7 @@ fn check(folder: &Path, lock: &Lock) -> Result<usize> {
     for file in fs::read_dir(folder)? {
         let name = file?.file_name();
         if !lock.file.iter().any(|entry| *entry.name == *name) {
-            return Err(format!("{} is not in the lock", name.display()).into());
+            return Err(format!("{} is not in the lock file", name.display()).into());
         }
     }
     Ok(lock.file.len())

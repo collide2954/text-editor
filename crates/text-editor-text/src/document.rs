@@ -17,19 +17,20 @@ pub enum Motion {
     End,
 }
 
-/// The changes that a document refuses as a whole. Undo and a load always work.
+/// The changes that a document refuses. A change with one forbidden edit is refused as a whole.
+/// Undo, redo and `load` always work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lock {
     #[default]
     Open,
-    /// Each change that adds or removes a line break, and each one before this line.
+    /// Refuses changes that add or remove a line break, and changes before the line `from`.
     Lines {
         from: usize,
     },
     All,
 }
 
-/// A text with its selections and its history.
+/// A text buffer with its selections and its undo tree.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     text: Text,
@@ -67,8 +68,9 @@ impl Document {
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
 
-    /// Makes a change that comes from elsewhere. The selections stay on their text. The change is
-    /// undone with the step that it joins, if that is still the last one, or else alone.
+    /// Applies a change that the user did not type, such as formatting. The selections move with
+    /// their text. The change is added to the undo step `joins` if that is still the current step
+    /// without later ones, and otherwise becomes a separate step.
     pub fn change(&mut self, change: &Change, joins: Option<usize>) -> Change {
         let selections = self.selections.map(|selection| selection.after(change));
         self.columns.clear();
@@ -81,9 +83,9 @@ impl Document {
         change
     }
 
-    /// Puts a new text in place of the old one and forgets the history. The change leads from the old
-    /// text to the new one, so that the selections stay on their text. But a cursor stays before text
-    /// that is inserted exactly at it.
+    /// Replaces the text and clears the undo tree. `change` is the difference between the old and
+    /// the new text, and moves the selections with their text. A cursor at an insertion point
+    /// stays before the inserted text.
     pub fn load(&mut self, text: Text, change: &Change) {
         self.selections =
             self.selections.map(|selection| selection.after(change)).within(text.len());
@@ -92,12 +94,12 @@ impl Document {
         self.history = History::default();
     }
 
-    /// The number of the last step of the history.
+    /// Returns the number of the current undo step.
     pub const fn step(&self) -> usize {
         self.history.step()
     }
 
-    /// Whether the text holds the changes of a step, because it was not undone.
+    /// Whether the document contains the changes of an undo step, which an undo removes.
     pub fn has_step(&self, step: usize) -> bool {
         self.history.has_step(step)
     }
@@ -135,8 +137,8 @@ impl Document {
         self.take(without_overlap(edits.collect()))
     }
 
-    /// Changes the lines of the selections to comments with a sign, or back. The selections cover the
-    /// same letters after it, and the signs that are new.
+    /// Comments out the lines of the selections with the line comment prefix `sign`, or uncomments
+    /// them. The selections then cover the same text and the added prefixes.
     pub fn toggle_comment(&mut self, sign: &str) -> Change {
         let lines = comment::lines(&self.text, self.selections.iter());
         let edits = comment::toggle(&self.text, &lines, sign);
@@ -223,7 +225,8 @@ impl Document {
         })
     }
 
-    /// Removes parts of the text and returns them, or no text if the change is refused.
+    /// Applies edits and returns the text that they remove, or an empty string if the change is
+    /// refused.
     fn take(&mut self, edits: Vec<Edit>) -> (String, Change) {
         self.end_step();
         let text = self.covered(&edits);
@@ -294,7 +297,8 @@ impl Document {
     }
 }
 
-/// Joins the edits that meet. A cursor after a selection can delete across it, to before its start.
+/// Merges overlapping edits. For example, a cursor after a selection can delete a word that starts
+/// before the selection.
 fn without_overlap(edits: Vec<Edit>) -> Vec<Edit> {
     let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
     for mut edit in edits {

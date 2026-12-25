@@ -1,4 +1,4 @@
-//! The program that the user starts. It draws the window and connects it to a host.
+//! The `text-editor` executable, which draws the window and connects it to a host process.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
@@ -33,13 +33,14 @@ use desktop::Setting;
 use options::{Options, USAGE};
 use page::{DARK, FONT, Grays, Input, LIGHT, Page};
 
-/// The name of the launcher and of the icon, by which a desktop finds them for the window.
+/// The application ID of the window. The desktop uses it to find the launcher and the icon, whose
+/// files have the same name.
 #[cfg(target_os = "linux")]
 const ID: &str = "io.github.collide2954.TextEditor";
 
-/// How long a save waits for the usual form of a file.
+/// Maximum time that a save waits for the formatter.
 const LIMIT: Duration = Duration::from_millis(2500);
-/// How long the cursor rests on a name before its type shows.
+/// Delay before the minibuffer shows the type of the name at the cursor.
 const REST: Duration = Duration::from_millis(300);
 
 const FONTS: [&[u8]; 2] = [
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
     let data = match data_folder() {
         Ok(data) => data,
         Err(error) => {
-            eprintln!("There is no folder for the plugins: {error}");
+            eprintln!("Could not find the data folder: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -68,7 +69,7 @@ fn main() -> ExitCode {
     start(options, data)
 }
 
-#[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own start"))]
+#[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own entry point"))]
 fn start(options: Options, data: PathBuf) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings {
@@ -108,11 +109,12 @@ enum Message {
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
-    /// What the mouse has selected in any program, for the place of a middle click.
+    /// The position of a middle click, as in [`Input::ClickMiddle`], and the primary selection to
+    /// paste there.
     PastedAt(Option<(usize, usize)>, Option<String>),
     Desktop(Setting),
     Opened(window::Id),
-    /// The pixels of the screen for each pixel of the window.
+    /// The scale factor of the window.
     Scale(f32),
     CloseRequested,
     Focused,
@@ -171,7 +173,8 @@ impl App {
         };
         app.editor.set_formats(!options.no_format);
         app.editor.set_recent(&commands);
-        // The host needs the plugins before it opens a file, so that the colors come at once.
+        // The host receives the plugins before it opens a file, so that highlighting starts at
+        // once.
         let mut effects = app.editor.set_plugins(active);
         effects.extend(app.editor.open(options.first()));
         let tasks = [
@@ -192,7 +195,7 @@ impl App {
         }
     }
 
-    #[expect(clippy::unused_self, reason = "the toolkit hands over the program")]
+    #[expect(clippy::unused_self, reason = "iced requires this signature")]
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             #[cfg(windows)]
@@ -207,8 +210,9 @@ impl App {
         ])
     }
 
-    /// The colors of the title bar, which the program draws itself on GNOME. Windows draws its own,
-    /// and says nothing about a change of its mode to a program with a theme.
+    /// Returns the theme of the title bar on Linux, because the application draws the title bar
+    /// itself on GNOME. Windows draws its own title bar, and does not report a change of the mode
+    /// to a window with an explicit theme.
     fn theme(&self) -> Option<Theme> {
         let theme = if self.grays.is_light() { Theme::Light } else { Theme::Dark };
         cfg!(target_os = "linux").then_some(theme)

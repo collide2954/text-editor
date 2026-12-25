@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-/// The most differences that one search finds. Its time grows with their square.
+/// Maximum number of differences in one search. The run time grows with its square.
 pub const MOST_DIFFERENCES: usize = 50;
 
-/// The places of the items that two lists have in common, in the order of both. Lists with many
-/// differences are split at the items that each has once.
+/// Returns the index pairs of the items that two lists have in common, in ascending order. With
+/// more than `MOST_DIFFERENCES` differences, the lists are split at the items that occur once in
+/// each, as in a patience diff, and the result can be incomplete.
 pub fn matches<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
     between_ends(old, new, |old, new| shortest(old, new).unwrap_or_else(|| split(old, new)))
 }
 
-/// The start and the end that two lists have in common, with what a search finds between them.
+/// Matches the common prefix and the common suffix of two lists, and calls `search` for the items
+/// between them.
 fn between_ends<T: Eq>(
     old: &[T],
     new: &[T],
@@ -26,7 +28,7 @@ fn between_ends<T: Eq>(
     start.chain(middle).chain((0..last).map(|place| (end.0 + place, end.1 + place))).collect()
 }
 
-/// Searches each part between the items that both lists have once.
+/// Splits two lists at their anchors and searches each part.
 fn split<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -43,7 +45,8 @@ fn split<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
     found
 }
 
-/// The items that each list has once, without those that changed their order.
+/// Returns the index pairs of the items that occur once in each list. If their order differs, only
+/// the longest increasing subsequence is kept.
 fn anchors<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
     let once = |list: &[T]| {
         let mut places = HashMap::new();
@@ -58,7 +61,7 @@ fn anchors<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
         old.iter().filter_map(|item| Some((place(&old_places, item)?, place(&new_places, item)?)));
     let both: Vec<_> = both.collect();
 
-    // For each length, the chain in the order of both that ends first in the new list.
+    // For each length, the end of the increasing subsequence that ends earliest in the new list.
     let mut ends: Vec<usize> = Vec::new();
     let mut before = Vec::with_capacity(both.len());
     for (index, (_, j)) in both.iter().enumerate() {
@@ -76,12 +79,13 @@ fn anchors<T: Copy + Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
     chain
 }
 
-/// The longest list that two lists have in common, if they have few differences, after Myers.
-/// Each round allows one more difference and goes as far as it can on each diagonal.
+/// Finds the longest common subsequence of two lists with the Myers algorithm. Returns `None` if
+/// they have more than `MOST_DIFFERENCES` differences. Each round allows one more difference and
+/// extends each diagonal as far as possible.
 fn shortest<T: Eq>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize)>> {
     let most = MOST_DIFFERENCES.min(old.len() + new.len());
     let middle = most + 1;
-    // How far each diagonal goes in the old list.
+    // The furthest index in the old list on each diagonal.
     let mut far = vec![0; 2 * middle + 1];
     let mut rounds = Vec::new();
     for round in 0..=most {
@@ -101,7 +105,8 @@ fn shortest<T: Eq>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize)>> {
     None
 }
 
-/// Where a round starts on a diagonal, and whether it comes there with an item of the new list.
+/// Returns the index in the old list where a round starts on a diagonal, and whether the step to it
+/// is an insertion.
 fn step(far: &[usize], diagonal: usize, middle: usize, round: usize) -> (usize, bool) {
     let (before, after) = (far[diagonal - 1], far[diagonal + 1]);
     let is_new = diagonal == middle - round || diagonal != middle + round && before < after;

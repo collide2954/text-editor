@@ -15,15 +15,15 @@ use crate::painter::{self, Painter};
 use crate::plugin::Plugin;
 use crate::server::{self, Question, Server};
 
-/// What a server is known by: the plugin and the folder of the project.
+/// The plugin ID and the root folder of the project, which identify a language server.
 type Key = (String, PathBuf);
 
 struct File {
     path: PathBuf,
     text: Text,
-    /// The number of edits so far.
+    /// The number of edits since the file was opened.
     edits: u64,
-    /// The plugin and the folder, if a plugin takes the file.
+    /// The plugin ID and the project root, if a plugin supports the file.
     key: Option<Key>,
 }
 
@@ -33,17 +33,18 @@ impl File {
     }
 }
 
-/// The plugins of one window. Each starts with the first file that it takes.
+/// The plugins of one window. The highlighter and the language server of a plugin start with its
+/// first file.
 pub struct Plugins {
     all: BTreeMap<String, Plugin>,
-    /// What the window wants. A plugin can still wait for its package.
+    /// The versions that the window has chosen. Some of their packages can still be missing.
     active: Vec<PluginVersion>,
     packages: Packages,
     tell: Tell,
     allowed: Allowed,
     painters: BTreeMap<String, Painter>,
     servers: BTreeMap<Key, Server>,
-    /// All open files, since a plugin for them can come later.
+    /// All open files, because a plugin for them can be installed later.
     files: BTreeMap<FileId, File>,
 }
 
@@ -61,8 +62,8 @@ impl Plugins {
         }
     }
 
-    /// Uses these plugins from now on, and says which packages are missing. An old version goes on
-    /// until the package of the new one is there.
+    /// Activates these plugins and returns the hashes of the missing packages. An old version stays
+    /// active until the package of the new one arrives.
     pub fn choose(&mut self, active: Vec<PluginVersion>) -> Answer {
         let is_gone = |id: &&String| active.iter().all(|plugin| plugin.id != **id);
         let gone: Vec<_> = self.all.keys().filter(is_gone).cloned().collect();
@@ -83,10 +84,10 @@ impl Plugins {
         Answer::Lacking(lacking)
     }
 
-    /// Takes a package that was missing.
+    /// Loads and stores a package that was missing.
     pub fn take(&mut self, bytes: &[u8]) -> Result<Answer, Problem> {
         let hash = sha256(bytes);
-        // The window can have chosen another version since.
+        // The window can have chosen another version in the meantime.
         if let Some(version) = self.active.iter().find(|version| version.sha256 == hash).cloned() {
             self.load(&version, bytes);
             self.packages.add(bytes).map_err(system)?;
@@ -97,21 +98,25 @@ impl Plugins {
     fn load(&mut self, version: &PluginVersion, bytes: &[u8]) {
         let plugin = Plugin::read(bytes).and_then(|plugin| {
             let is_right = plugin.id == version.id;
-            if is_right { Ok(plugin) } else { Err(format!("its package has {}", plugin.id)) }
+            if is_right {
+                Ok(plugin)
+            } else {
+                Err(format!("its package contains the plugin {}", plugin.id))
+            }
         });
         match plugin {
             Ok(plugin) => self.replace(&version.id, Some(plugin)),
             Err(error) => {
                 let PluginVersion { id, version, .. } = version;
                 (self.tell)(Event::Notice(format!(
-                    "The plugin {id} {version} is refused: {error}"
+                    "Could not load the {id} plugin {version}: {error}"
                 )));
             }
         }
     }
 
-    /// Puts a plugin in the place of its old version, and hands it the open files. A server with
-    /// the same program goes on.
+    /// Replaces a plugin with a new version, or removes it, and updates the open files. The
+    /// language servers keep running if their configuration is the same.
     fn replace(&mut self, id: &str, new: Option<Plugin>) {
         let server = new.as_ref().and_then(|plugin| plugin.server.clone());
         let old = match new {
@@ -149,11 +154,13 @@ impl Plugins {
         }
     }
 
-    /// Lets a plugin run a program from now on.
+    /// Allows a plugin to run a program. If the program is its language server, the server starts
+    /// for the open files.
     pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
         let is_server = plugin.server.as_ref().is_some_and(|server| server.program == program);
-        // A new version can want another program than the one that the user has read.
+        // A new version of the plugin can need another program than the one that the user has
+        // approved.
         if !is_server && plugin.tests.as_ref().is_none_or(|tests| tests.program != program) {
             return Err(Problem::UnknownPlugin);
         }
@@ -169,7 +176,7 @@ impl Plugins {
         Ok(Answer::Done)
     }
 
-    /// Hands a call that worked to the plugin of its file.
+    /// Forwards a successful call to the plugin of its file.
     pub fn follow(&mut self, call: Call, answer: Answer) {
         match (call, answer) {
             (_, Answer::Opened { file, path, text }) => self.open(file, path.into(), &text),
@@ -186,7 +193,8 @@ impl Plugins {
         }
     }
 
-    /// Answers a question about a file later.
+    /// Sends a request to the language server of a file. Without a server, `later` is dropped,
+    /// which sends an error.
     pub fn ask(&self, file: FileId, question: Question, later: Later) {
         let key = self.files.get(&file).and_then(|file| file.key.as_ref());
         if let Some(server) = key.and_then(|key| self.servers.get(key)) {
@@ -194,14 +202,14 @@ impl Plugins {
         }
     }
 
-    /// Answers with the command that runs the test at a position, or all tests in the folder.
+    /// Replies with the command that runs the test at a position, or all tests in the folder.
     pub fn test(&self, id: FileId, at: Option<usize>, later: Later) {
         let tested = self.files.get(&id).and_then(|file| {
             let plugin = &self.all[&file.key.as_ref()?.0];
             Some((file, plugin, plugin.tests.clone()?))
         });
         let Some((file, plugin, tests)) = tested else {
-            let none = "No plugin tells how to run the tests of this file";
+            let none = "No plugin defines a test command for this file";
             return later.answer(Err(Problem::System(none.into())));
         };
         let program = tests.program;
@@ -212,7 +220,7 @@ impl Plugins {
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
-        let later = later.or(Problem::System("No test is at the cursor".into()));
+        let later = later.or(Problem::System("No test at the cursor".into()));
         let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let found = Box::new(move |test: &str| {
             let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
@@ -226,12 +234,12 @@ impl Plugins {
         self.join(id);
     }
 
-    /// The plugin that takes a file.
+    /// Returns the ID of the plugin that supports a file.
     fn owner(&self, path: &Path) -> Option<String> {
         self.all.values().find(|plugin| plugin.takes(path)).map(|plugin| plugin.id.clone())
     }
 
-    /// Hands a file to the plugin that takes it.
+    /// Assigns a file to the plugin that supports it.
     fn join(&mut self, id: FileId) {
         let Some(path) = self.files.get(&id).map(|file| file.path.clone()) else { return };
         let Some(plugin) = self.owner(&path) else { return };
@@ -255,8 +263,9 @@ impl Plugins {
         (self.tell)(Event::Language { file: id, language });
     }
 
-    /// Asks the user about the program for a file, unless it is allowed already. The window drops
-    /// a question of an old version, so a new version asks again.
+    /// Asks the user whether the language server of a file may run, unless its program is already
+    /// allowed. Returns whether it asked. The window discards the question of an old plugin
+    /// version, so a new version asks again.
     fn ask_first(&self, id: FileId) -> bool {
         let key = self.files.get(&id).and_then(|file| file.key.as_ref());
         let Some(Plugin { id: plugin, name, server: Some(server), .. }) =
@@ -272,7 +281,8 @@ impl Plugins {
         must_ask
     }
 
-    /// Takes a file away from its plugin, with all that the window shows of it.
+    /// Removes a file from its plugin, and clears its highlights, diagnostics and language in the
+    /// window.
     fn leave(&mut self, id: FileId) {
         self.paint(id, painter::Job::Close(id));
         self.tell_servers(|| server::Job::Close(id));
@@ -284,7 +294,7 @@ impl Plugins {
         }
     }
 
-    /// Gives a file the colors of its plugin.
+    /// Starts the highlighting of a file, if its plugin has a grammar.
     fn color(&mut self, id: FileId) {
         let Some(file) = self.files.get(&id) else { return };
         let Some((plugin, _)) = &file.key else { return };
@@ -296,8 +306,9 @@ impl Plugins {
         self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
     }
 
-    /// The folder of the server for a file. Without a server for its own folder, it is one that led
-    /// to the file, since a library needs no server of its own.
+    /// Returns the project root of the server for a file. If no server runs in `own`, but another
+    /// one has returned a position in this file, it returns the root of that server, because a
+    /// library does not need its own server.
     fn home(&mut self, plugin: &str, path: &Path, own: PathBuf) -> PathBuf {
         if self.servers.contains_key(&(plugin.to_owned(), own.clone())) {
             return own;
@@ -307,8 +318,8 @@ impl Plugins {
         found.cloned().unwrap_or(own)
     }
 
-    /// Ends the servers without files, except one. The user can come back to the last project, and
-    /// a server needs long to start.
+    /// Stops the servers without open files, except one. The user can return to the last project,
+    /// and a server takes a long time to start.
     fn end_unused(&mut self, except: &Key) {
         let files = &self.files;
         let is_used = |key: &_| files.values().any(|file| file.key.as_ref() == Some(key));
@@ -355,7 +366,8 @@ impl Plugins {
         }
     }
 
-    /// Tells every server, since an answer of one can be about a file of another.
+    /// Sends a job to every server, because one server can return positions in the files of
+    /// another.
     fn tell_servers(&self, job: impl Fn() -> server::Job) {
         for server in self.servers.values() {
             server.send(job());
@@ -363,7 +375,8 @@ impl Plugins {
     }
 }
 
-/// The nearest folder around a file with one of these names in it. The first name counts most.
+/// Returns the nearest parent folder with one of these names in it, or else the folder of the file.
+/// An earlier name takes precedence over a nearer folder.
 fn root(path: &Path, names: &[String]) -> PathBuf {
     let folder = path.parent().unwrap_or(path);
     let nearest = |name: &String| folder.ancestors().find(|folder| folder.join(name).exists());

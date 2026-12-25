@@ -1,4 +1,4 @@
-/// A plugin of this repository, as far as the editor has to know it to offer it.
+/// A plugin in this repository, with the data that the editor needs to offer its installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Known {
     pub id: &'static str,
@@ -11,14 +11,14 @@ pub const ALL: &[Known] = &[
     Known { id: "rust", name: "Rust", extensions: &["rs"] },
 ];
 
-/// The plugin for a file.
+/// Returns the plugin for the extension of a file name.
 pub fn for_file(name: &str) -> Option<Known> {
     let (stem, extension) = name.rsplit_once('.')?;
     let takes = |known: &&Known| !stem.is_empty() && known.extensions.contains(&extension);
     ALL.iter().find(takes).copied()
 }
 
-/// What the user calls a plugin.
+/// Returns the display name of a plugin, or its ID if the plugin is not in the list.
 pub fn name(id: &str) -> &str {
     ALL.iter().find(|known| known.id == id).map_or(id, |known| known.name)
 }

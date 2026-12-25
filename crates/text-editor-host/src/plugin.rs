@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use text_editor_plugin::{Package, ServerProgram, TestCommands, sha256};
 
-/// A parser in WebAssembly with the rules that name the parts of its tree.
+/// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
 pub struct Grammar {
     pub name: String,
     pub wasm: Vec<u8>,
     pub highlights: String,
-    /// The rules that find the tests of a file.
+    /// The query that finds the tests in a file.
     pub tests: Option<String>,
 }
 
@@ -17,7 +17,7 @@ pub struct Grammar {
 pub struct Plugin {
     pub id: String,
     pub name: String,
-    /// The SHA-256 of its package.
+    /// The SHA-256 of the package.
     pub hash: [u8; 32],
     extensions: Vec<String>,
     pub comment: Option<String>,

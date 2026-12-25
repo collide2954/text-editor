@@ -2,7 +2,7 @@ use iced::keyboard::key::{Named, Physical};
 use iced::keyboard::{Key as Pressed, Modifiers};
 use text_editor_window::{Key, Name};
 
-/// The keys that a press on the keyboard means. A press can type several letters.
+/// Converts a key press to the keys of the editor. One key press can type several characters.
 pub fn keys(
     key: &Pressed,
     modified: &Pressed,
@@ -12,11 +12,11 @@ pub fn keys(
 ) -> Vec<Key> {
     let (control, alt) = (modifiers.control(), modifiers.alt());
     let typed = text.filter(|text| !text.is_empty() && !text.contains(char::is_control));
-    // AltGr arrives as Ctrl with Alt, and its letters are text.
+    // AltGr is reported as Ctrl+Alt, so a key types text with both modifiers or with neither.
     if let Some(text) = typed.filter(|_| control == alt) {
         return text.chars().map(Key::character).collect();
     }
-    // Only the last key of a compose sequence brings its text.
+    // In a compose sequence, only the last key has text. The keys before it are ignored.
     let is_sign = !matches!(key, Pressed::Named(named) if *named != Named::Space);
     if is_sign && text.is_none() && !control && !alt {
         return Vec::new();
@@ -25,7 +25,7 @@ pub fn keys(
         let Some(name) = name(*named) else { return Vec::new() };
         (name, modifiers.shift())
     } else {
-        // Shift is part of a sign such as `<`, but not of a letter.
+        // Shift is part of a symbol such as `<`, but a separate modifier for a letter.
         let sign = match modified {
             Pressed::Character(text) => text.chars().next(),
             _ => None,

@@ -17,17 +17,19 @@ use text_editor_protocol::{Answer, Event, Grid, Hue, Problem, Run, TerminalId};
 use crate::later::Later;
 use crate::shell::line as command_line;
 
-/// The pause between two pictures, so that a flood of output stays below 250 of them a second.
+/// Pause between two frames, which limits continuous output to less than 250 frames per second.
 const PAUSE: Duration = Duration::from_millis(4);
-/// The longest time without a picture while more output comes. A flood never ends by itself.
+/// Maximum time without a new frame while more output arrives, because the output can be endless.
 const LONGEST_WAIT: Duration = Duration::from_millis(16);
 
-/// How often a command looks whether a new shell reads keys, and how long it waits for that.
+/// Interval between two checks whether a new shell reads keys, before the first command runs.
 const LOOK: Duration = Duration::from_millis(10);
+/// Maximum time that the first command waits for the new shell to read keys.
 const LONGEST_START: Duration = Duration::from_secs(2);
 
-/// The keys that empty the line of a shell, wherever the cursor is. On Windows they are `Ctrl+Home`
-/// and `Ctrl+End`, because an escape and the letter after it would count as one key.
+/// The keys that clear the input line of a shell for any cursor position: `Ctrl+E` and `Ctrl+U`. On
+/// Windows they are `Ctrl+Home` and `Ctrl+End` instead of `Escape`, because `Escape` and the
+/// character after it would be read as one key.
 const EMPTY: &str = if cfg!(windows) { "\u{1b}[1;5H\u{1b}[1;5F" } else { "\u{5}\u{15}" };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -40,11 +42,12 @@ enum Job {
     End,
 }
 
-/// A command for the shell of a terminal.
+/// A command to run in the shell of a terminal.
 struct Command {
     folder: PathBuf,
     words: Vec<String>,
-    /// Nobody has typed anything yet. What runs then belongs to the start of the shell.
+    /// Whether this is the first input of the terminal. A program that runs at this point belongs
+    /// to the startup of the shell.
     is_first: bool,
 }
 
@@ -74,7 +77,7 @@ impl Dimensions for Size {
     }
 }
 
-/// Sends what the emulator answers to the program, such as the place of the cursor.
+/// Sends the responses of the emulator to the program, such as the cursor position.
 #[derive(Clone)]
 struct Answers(Sender<Vec<u8>>);
 
@@ -86,12 +89,12 @@ impl EventListener for Answers {
     }
 }
 
-/// A shell in a terminal. It ends when this value goes away.
+/// A shell in a terminal. Dropping this value kills the shell.
 pub struct Terminal {
     jobs: SyncSender<Job>,
     input: Sender<Vec<u8>>,
     shell: Box<dyn ChildKiller + Send + Sync>,
-    /// The number of the process of the shell.
+    /// The process ID of the shell.
     number: Option<u32>,
     is_new: Cell<bool>,
 }
@@ -115,7 +118,7 @@ impl Terminal {
         let mut output = pair.master.try_clone_reader()?;
         let mut keyboard = pair.master.take_writer()?;
 
-        // A full queue makes the reader wait, and then the program too.
+        // A full queue blocks the reader thread, and then also the program that writes the output.
         let (jobs, waiting) = sync_channel(16);
         let (input, typed) = channel::<Vec<u8>>();
         thread::spawn(move || {
@@ -152,21 +155,21 @@ impl Terminal {
         let _ = self.input.send(bytes);
     }
 
-    /// Runs a command in a folder, unless another program runs.
+    /// Runs a command in a folder, unless another program is running.
     pub fn run(&self, folder: PathBuf, words: Vec<String>, later: Later) {
         let is_first = self.is_new.replace(false);
         let _ = self.jobs.send(Job::Run(Command { folder, words, is_first }, later));
     }
 
-    /// The path of a file that a program has named. Most programs start from the folder of the shell,
-    /// and some from one around it.
+    /// Returns the full path of a file in the output of a program. Most programs print paths
+    /// relative to the working directory of the shell, and some relative to a folder above it.
     pub fn locate(&self, name: &str) -> Option<PathBuf> {
         let folder = folder(self.number?)?;
         let found = folder.ancestors().map(|folder| folder.join(name)).find(|path| path.is_file());
         dunce::canonicalize(found?).ok()
     }
 
-    /// Answers with the program that runs besides the shell.
+    /// Answers with the name of the program that is running in the shell, if there is one.
     pub fn name_program(&self, later: Later) {
         let _ = self.jobs.send(Job::Program(later));
     }
@@ -178,7 +181,8 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // Nobody takes jobs after the end of the shell, and its number can belong to another one.
+        // If the channel is closed, the shell has exited, and its process ID can belong to another
+        // process.
         if self.jobs.send(Job::End).is_ok() {
             let _ = self.shell.kill();
         }
@@ -186,25 +190,26 @@ impl Drop for Terminal {
 }
 
 struct Shell<'a> {
-    /// The number of its process.
+    /// The process ID of the shell.
     number: Option<u32>,
     terminal: &'a dyn MasterPty,
 }
 
 impl Shell<'_> {
-    /// The line that the shell has to read for a command.
+    /// Returns the input that runs a command in the shell.
     fn line(&self, command: &Command) -> Result<String, Problem> {
         if let Some(program) = self.program().filter(|_| !command.is_first) {
-            return Err(Problem::System(format!("{program} runs in the terminal")));
+            return Err(Problem::System(format!("{program} is running in the terminal")));
         }
         let folder = Some(command.folder.as_path()).filter(|folder| !self.is_in(folder));
         let line = command_line(folder, &command.words).map_err(|word| {
-            Problem::System(format!("The shell cannot take a command with {word:?}"))
+            Problem::System(format!("Could not run the command: {word:?} cannot be quoted"))
         })?;
         Ok(format!("{}{line}\r", if command.is_first { "" } else { EMPTY }))
     }
 
-    /// Whether the shell is in a folder, if the system tells it.
+    /// Whether `folder` is the working directory of the shell. Returns `false` if the system does
+    /// not provide the working directory.
     #[cfg(unix)]
     fn is_in(&self, folder: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -221,8 +226,8 @@ impl Shell<'_> {
         false
     }
 
-    /// Whether the shell takes each key by itself. Before that, the terminal shows a typed line, and
-    /// the shell shows it again.
+    /// Whether the shell has turned off canonical mode, to read each key. Before that, the terminal
+    /// echoes a typed line, and the shell then shows it again.
     #[cfg(unix)]
     fn reads_keys(&self) -> bool {
         let lines = rustix::termios::LocalModes::ICANON.bits();
@@ -234,7 +239,7 @@ impl Shell<'_> {
         true
     }
 
-    /// The program that has the keyboard, unless it is the shell.
+    /// Returns the name of the foreground program, unless it is the shell.
     #[cfg(unix)]
     fn program(&self) -> Option<String> {
         let leader = u32::try_from(self.terminal.process_group_leader()?).ok()?;
@@ -245,7 +250,7 @@ impl Shell<'_> {
         Some(name.map_or_else(|_| "A program".into(), |name| name.trim().to_owned()))
     }
 
-    /// The newest program that the shell has started and that still runs.
+    /// Returns the name of the newest child process of the shell that is still running.
     #[cfg(windows)]
     fn program(&self) -> Option<String> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -260,7 +265,7 @@ impl Shell<'_> {
     }
 }
 
-/// The folder of a process.
+/// Returns the working directory of a process.
 #[cfg(unix)]
 fn folder(process: u32) -> Option<PathBuf> {
     dunce::canonicalize(format!("/proc/{process}/cwd")).ok()
@@ -338,12 +343,13 @@ fn show(
     tell(Event::Ended { terminal: id });
 }
 
-/// How long the program can hold its picture back until it is whole.
+/// Returns the time at which synchronized output expires, if the program has started it. The parser
+/// buffers the output until then.
 fn held_until(parser: &Processor) -> Option<Instant> {
     parser.sync_timeout().sync_timeout()
 }
 
-/// Waits for a job, or for the end of the time.
+/// Waits for the next job. Returns `None` if `until` passes first.
 fn next(jobs: &Receiver<Job>, until: Option<Instant>) -> Result<Option<Job>, RecvTimeoutError> {
     let Some(until) = until else {
         return jobs.recv().map(Some).map_err(|_| RecvTimeoutError::Disconnected);
@@ -382,7 +388,7 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
         }
         let at = number(column);
         let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        // The emulator keeps a tab as one cell, with empty cells after it.
+        // The emulator stores a tab in one cell, with empty cells after it.
         let shown = if cell.c == '\t' { ' ' } else { cell.c };
         if shown == ' ' && back == Hue::Page {
             continue;

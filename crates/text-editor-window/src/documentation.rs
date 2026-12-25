@@ -1,7 +1,7 @@
 use crate::mode::{self, ModeLine};
 use crate::screen::length;
 
-/// A text to read in the pane below the file.
+/// A read-only document in the pane below the file.
 #[derive(Clone, Debug, Default)]
 pub struct Documentation {
     name: String,
@@ -12,32 +12,33 @@ pub struct Documentation {
     top: usize,
 }
 
-/// The pane of a text as the window draws it.
+/// The visible part of a read-only document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentationPane {
     pub lines: Vec<String>,
-    /// What stands beside the lines in a list of choices, and the cell where it starts.
+    /// The text beside each line in a list of completions, such as key bindings.
     pub details: Vec<String>,
+    /// The cell where `details` starts.
     pub detail_cell: usize,
     pub chosen: Option<usize>,
-    /// The number of rows that the pane takes.
+    /// The height of the pane in rows.
     pub height: usize,
     pub mode: ModeLine,
 }
 
 impl Documentation {
-    /// All that is known about a name.
+    /// Creates the `*help*` buffer with the documentation of a name.
     pub fn help(title: &str, text: &str) -> Self {
         let text = format!("{title}\n\n{text}").trim().replace('\t', "    ");
         Self { name: "*help*".into(), language: "Help", text, ..Self::default() }
     }
 
-    /// The choices of a prompt.
+    /// Creates the `*Completions*` buffer with the completions of a prompt.
     pub fn completions(text: String) -> Self {
         Self { name: "*Completions*".into(), language: "Completions", text, ..Self::default() }
     }
 
-    /// A look at a file.
+    /// Creates the preview of a file.
     pub fn preview(name: &str, text: &str) -> Self {
         let text = text.replace('\t', "    ");
         Self { name: name.into(), language: "Preview", text, ..Self::default() }
@@ -56,7 +57,7 @@ impl Documentation {
         }
     }
 
-    /// Breaks the lines for a pane with this many cells in a row.
+    /// Wraps the lines at `width` cells, and limits the scroll position to the last page.
     pub fn fit(&mut self, width: usize, height: usize) {
         let width = width.max(1);
         if self.width != width {
@@ -79,7 +80,7 @@ impl Documentation {
     }
 }
 
-/// Breaks a line between its words, and a word only when it is longer than a row.
+/// Wraps a line between words. A word is split only if it is longer than a row.
 fn wrapped(line: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0;

@@ -159,7 +159,7 @@ fn an_unknown_chord_says_so_and_types_nothing() {
     let mut session = Session::with("");
     session.press("C-x q");
     assert_eq!(session.text(), "");
-    assert_eq!(session.editor.message(), "C-x q has no command");
+    assert_eq!(session.editor.message(), "C-x q is undefined");
 }
 
 #[test]
@@ -268,6 +268,6 @@ fn shift_with_a_movement_selects_and_a_movement_alone_ends_it() {
 #[test]
 fn a_host_that_ends_is_named_in_the_bottom_line() {
     let mut session = Session::with("");
-    session.editor.disconnect("The host has ended");
-    assert_eq!(session.editor.message(), "The host has ended");
+    session.editor.disconnect("The host process exited");
+    assert_eq!(session.editor.message(), "The host process exited");
 }

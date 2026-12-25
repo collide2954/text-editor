@@ -1,4 +1,4 @@
-//! What is in a folder.
+//! Folder listings, with the columns of `ls -l`.
 
 use std::fs::{self, DirEntry, FileType, Metadata};
 use std::io;
@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use text_editor_protocol::{Folder, Item, ItemKind};
 
-/// Reads a folder. What disappears in the meantime is left out.
+/// Reads a folder. It skips entries that are deleted in the meantime.
 pub fn read(path: &Path) -> io::Result<Folder> {
     let path = dunce::canonicalize(path)?;
     let people = People::read();
@@ -22,7 +22,7 @@ fn item(entry: &DirEntry, people: &People) -> Option<Item> {
     let data = match entry.metadata() {
         Ok(data) => data,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        // Without the right to look at it, only the name is known.
+        // Without permission to read the metadata, only the name and the type are known.
         Err(_) => {
             let mode = format!("{}?????????", letter(&kind));
             let (owner, group) = (String::new(), String::new());
@@ -60,7 +60,7 @@ fn kind(path: &Path, kind: FileType) -> ItemKind {
     }
 }
 
-/// The first letter of the rights.
+/// Returns the character for the file type, which is the first one of the mode.
 const fn letter(kind: &ItemKind) -> char {
     match kind {
         ItemKind::File => '-',
@@ -99,7 +99,7 @@ fn mode(kind: &ItemKind, data: &Metadata) -> String {
     mode
 }
 
-/// The rights as Emacs shows them on Windows.
+/// Returns the mode in the form that Emacs shows on Windows.
 #[cfg(not(unix))]
 fn mode(kind: &ItemKind, data: &Metadata) -> String {
     let write = if data.permissions().readonly() { '-' } else { 'w' };
@@ -107,7 +107,7 @@ fn mode(kind: &ItemKind, data: &Metadata) -> String {
     format!("{}{}", letter(kind), format!("r{write}{run}").repeat(3))
 }
 
-/// The names of the users and the groups by their numbers.
+/// The user names and the group names with their numeric IDs.
 #[cfg(unix)]
 struct People {
     users: Vec<(u32, String)>,
@@ -117,7 +117,7 @@ struct People {
 #[cfg(unix)]
 impl People {
     fn read() -> Self {
-        // Fedora Silverblue has the names of the system in /usr/lib.
+        // Fedora Silverblue keeps the system users and groups in `/usr/lib`.
         let read = |name: &str| {
             let lists = ["/etc", "/usr/lib"].map(|folder| fs::read(Path::new(folder).join(name)));
             lists
@@ -129,7 +129,7 @@ impl People {
         Self { users: read("passwd"), groups: read("group") }
     }
 
-    /// The number of links, the owner and the group.
+    /// Returns the number of hard links, the owner and the group.
     fn of(&self, data: &Metadata) -> (u64, String, String) {
         use std::os::unix::fs::MetadataExt;
 
@@ -141,7 +141,7 @@ impl People {
     }
 }
 
-/// The numbers and the names in a list such as `/etc/passwd`.
+/// Parses the IDs and the names in a file such as `/etc/passwd`.
 #[cfg(unix)]
 fn names(list: &str) -> Vec<(u32, String)> {
     let person = |line: &str| {
@@ -161,7 +161,7 @@ impl People {
         Self
     }
 
-    #[expect(clippy::unused_self, reason = "on Linux, it has the names")]
+    #[expect(clippy::unused_self, reason = "the Unix version reads the names from `self`")]
     const fn of(&self, _: &Metadata) -> (u64, String, String) {
         (1, String::new(), String::new())
     }

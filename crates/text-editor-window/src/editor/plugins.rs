@@ -8,14 +8,14 @@ use crate::plugins::{Download, PluginJob, PluginNews};
 use crate::question::Question;
 
 impl Editor {
-    /// Takes the plugins that are active from now on, and tells the host. Before the first time, the
-    /// editor offers none.
+    /// Replaces the list of active plugins, and sends it to the host. Before the first call, the
+    /// editor does not offer to install a plugin.
     pub fn set_plugins(&mut self, plugins: Vec<PluginVersion>) -> Vec<Effect> {
         let find = |plugins: &[PluginVersion], id: &str| {
             plugins.iter().find(|plugin| plugin.id == id).cloned()
         };
         let before = self.plugins.take().unwrap_or_default();
-        // The host asks again about the program of a new version.
+        // The host sends a new question about the program of a new plugin version.
         self.asking.retain(|question| match question {
             Question::Install { id, .. } => find(&plugins, id).is_none(),
             Question::Update { release, old, .. } => {
@@ -27,10 +27,10 @@ impl Editor {
         vec![self.send(Call::Plugins { active: plugins }, Waiting::Plugins)]
     }
 
-    /// Hands over the packages that the host lacks.
+    /// Starts a job for each package that is missing on the host, to read it.
     pub(super) fn receive_lacking(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
         match result {
-            // What this window no longer has is of no use to the host either.
+            // The host does not need a package that is no longer active in this window.
             Ok(Answer::Lacking(hashes)) => {
                 let active = self.plugins.iter().flatten();
                 let lacking = active.filter(|plugin| hashes.contains(&plugin.sha256));
@@ -44,7 +44,7 @@ impl Editor {
         }
     }
 
-    /// Takes what the thread with the plugins has to say.
+    /// Handles a message from the plugin threads.
     pub fn hear_plugins(&mut self, news: PluginNews) -> Vec<Effect> {
         match news {
             PluginNews::Active { plugins, message } => {
@@ -74,7 +74,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Asks about the plugin for a file that was opened.
+    /// Offers to install the plugin for a file name, unless it is active or being downloaded.
     pub(super) fn offer(&mut self, name: &str) {
         let Some(Known { id, name, .. }) = catalog::for_file(name) else { return };
         let Some(plugins) = &self.plugins else { return };
@@ -92,7 +92,7 @@ impl Editor {
     }
 
     pub(super) fn look_for_updates(&mut self) -> Vec<Effect> {
-        self.message = "Looking for new versions of the plugins".into();
+        self.message = "Checking for new plugin versions".into();
         vec![Effect::Plugins(PluginJob::Download(Download::Look))]
     }
 
@@ -100,11 +100,11 @@ impl Editor {
         if self.plugins.as_ref().is_none_or(Vec::is_empty) {
             self.message = "No plugin is installed".into();
         } else {
-            self.ask("Go back to the last version of plugin: ".into(), Purpose::RestorePlugin);
+            self.ask("Restore the previous version of plugin: ".into(), Purpose::RestorePlugin);
         }
     }
 
-    /// The identifiers of the plugins that a prompt offers, with what the user reads beside them.
+    /// Returns the IDs of the plugins that match the input of a prompt, each with a short detail.
     pub(super) fn plugin_choices(&self, purpose: &Purpose, input: &str) -> Vec<(String, String)> {
         let active = self.plugins.as_deref().unwrap_or_default();
         let version =
@@ -130,7 +130,7 @@ impl Editor {
         found
     }
 
-    /// Starts what the user wants with the plugin that a prompt has offered.
+    /// Installs the plugin that was selected in a prompt, or restores its previous version.
     pub(super) fn choose_plugin(&mut self, purpose: &Purpose, id: &str) -> Vec<Effect> {
         if *purpose == Purpose::InstallPlugin {
             return self.install(id.into());
@@ -140,7 +140,7 @@ impl Editor {
         plugin.map(|plugin| Effect::Plugins(job(plugin))).into_iter().collect()
     }
 
-    /// Installs a plugin that can be newer than this editor.
+    /// Installs a plugin that is not in the catalog, because it can be newer than this editor.
     pub(super) fn install_unknown(&mut self, id: &str) -> Vec<Effect> {
         if is_id(id) {
             return self.install(id.into());

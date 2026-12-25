@@ -277,7 +277,7 @@ fn a_command_waits_for_no_other_program() {
         Call::Run { terminal, file: FILE, words }
     };
     let Err(Problem::System(text)) = session.ask(run(&["git"])) else { panic!("it runs") };
-    assert_eq!(text.to_lowercase(), format!("{name} runs in the terminal"));
+    assert_eq!(text.to_lowercase(), format!("{name} is running in the terminal"));
 }
 
 #[test]
@@ -302,8 +302,8 @@ fn a_named_file_is_found_from_the_folder_of_the_shell() {
         ("a/d.go", path("a/d.go")),
         ("../../c.go", path("c.go")),
         (whole.to_str().unwrap(), path("a/d.go")),
-        ("e.go", Err(Problem::System("e.go is not in the folder of the shell".into()))),
-        ("b", Err(Problem::System("b is not in the folder of the shell".into()))),
+        ("e.go", Err(Problem::System("No file e.go in the folder of the shell".into()))),
+        ("b", Err(Problem::System("No file b in the folder of the shell".into()))),
     ] {
         let call = Call::Locate { terminal, path: name.into() };
         assert_eq!(session.ask(call), expected, "{name}");
@@ -349,7 +349,7 @@ fn a_command_cannot_type_keys() {
     let terminal = TerminalId(0);
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
     let words = vec!["git".to_owned(), "a\rb".to_owned()];
-    let expected = Problem::System("The shell cannot take a command with \"a\\rb\"".into());
+    let expected = Problem::System("Could not run the command: \"a\\rb\" cannot be quoted".into());
     assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Err(expected));
 }
 

@@ -225,7 +225,7 @@ fn the_bottom_line_shows_the_prompt_the_chord_or_the_message() {
     press(&mut editor, "C-x");
     assert_eq!(editor.screen(5, 40).bottom, "C-x-");
     press(&mut editor, "q");
-    assert_eq!(editor.screen(5, 40).bottom, "C-x q has no command");
+    assert_eq!(editor.screen(5, 40).bottom, "C-x q is undefined");
     press(&mut editor, "M-x s a v e");
     let screen = editor.screen(5, 40);
     assert_eq!(screen.bottom, "M-x save");

@@ -1,4 +1,4 @@
-//! Work on files from a listing: the plan, the question, the work itself and its undo.
+//! The file operations of a listing, with their plan, confirmation, execution and undo.
 
 use text_editor_protocol::{Answer, Call, FileId, Problem, Step, Work};
 
@@ -18,17 +18,17 @@ pub enum Kind {
     MakeFolder,
 }
 
-/// Work that the user wants in a listing.
+/// A file operation that was requested in a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     kind: Kind,
     /// The path of the listing.
     listing: String,
-    /// The name of the only file, or the number of files.
+    /// The name of a single file, or the number of files.
     what: String,
 }
 
-/// Work that is done.
+/// A completed file operation.
 #[derive(Clone, Debug)]
 pub struct Past {
     work: u64,
@@ -54,7 +54,7 @@ impl Task {
             Kind::Move => format!("Moving {what}"),
             Kind::Delete => format!("Moving {what} to the recycle bin"),
             Kind::Rename => format!("Renaming {what}"),
-            Kind::MakeFolder => format!("Making {what}"),
+            Kind::MakeFolder => format!("Creating {what}"),
         }
     }
 
@@ -65,7 +65,7 @@ impl Task {
             Kind::Move => format!("Moved {what}"),
             Kind::Delete => format!("Moved {what} to the recycle bin"),
             Kind::Rename => format!("Renamed {what}"),
-            Kind::MakeFolder => format!("Made {what}"),
+            Kind::MakeFolder => format!("Created {what}"),
         }
     }
 
@@ -75,8 +75,8 @@ impl Task {
             Kind::Copy => format!("the copy of {what}"),
             Kind::Move => format!("the move of {what}"),
             Kind::Delete => format!("the deletion of {what}"),
-            Kind::Rename => format!("the new name of {what}"),
-            Kind::MakeFolder => format!("the new folder {what}"),
+            Kind::Rename => format!("the rename of {what}"),
+            Kind::MakeFolder => format!("the creation of {what}"),
         }
     }
 }
@@ -87,7 +87,7 @@ impl Waiting {
     }
 }
 
-/// The name of the only path, or the number of them.
+/// Returns the file name of a single path, or the number of paths.
 fn what(paths: &[String]) -> String {
     match paths {
         [path] => path::name(path).to_owned(),
@@ -95,8 +95,9 @@ fn what(paths: &[String]) -> String {
     }
 }
 
-/// Where each moved path went, or came from in an undo, with the number of folders around it. What
-/// is deeper got its new name before the folders around it, so it comes first here, too.
+/// Returns the depth, the old path and the new path of each move. The host moves a path before the
+/// folders around it, so the deepest path comes first. In an undo, the old and the new path are
+/// swapped and the order is reversed.
 fn moves(steps: &[Step], is_undo: bool) -> Vec<(usize, &str, &str)> {
     let mut moves: Vec<_> = steps
         .iter()
@@ -114,12 +115,13 @@ fn moves(steps: &[Step], is_undo: bool) -> Vec<(usize, &str, &str)> {
     moves
 }
 
-/// Where a path is after some moves, if one of them was for it or for a folder around it.
+/// Returns the path of a file after some moves, or `None` if they changed neither the file nor a
+/// folder around it.
 fn after(moves: &[(usize, &str, &str)], path: &str) -> Option<String> {
     let mut now = path.to_owned();
     let mut last = None;
     for (depth, from, to) in moves {
-        // Two files of one folder can have changed places.
+        // Two files in a folder may have swapped their names, so only one move applies per depth.
         if last != Some(depth)
             && let Some(new) = path::moved(&now, from, to)
         {
@@ -131,11 +133,11 @@ fn after(moves: &[(usize, &str, &str)], path: &str) -> Option<String> {
 }
 
 impl Editor {
-    /// Runs a command that works on the files of the shown listing.
+    /// Runs a command that changes files in the current listing.
     pub(super) fn work(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::DiredMakeFolder => {
-                self.ask("Make folder: ".into(), Purpose::MakeFolder);
+                self.ask("Create folder: ".into(), Purpose::MakeFolder);
                 return Vec::new();
             }
             Command::DiredFinishNames => return self.finish_names(),
@@ -144,7 +146,7 @@ impl Editor {
         let mark = if command == Command::DiredDeleteFlagged { FLAG } else { MARK };
         let mut paths = self.file().listing.as_ref().map_or_default(|all| all.marked(mark));
         if paths.is_empty() && mark == FLAG {
-            self.message = "No file has the mark D".into();
+            self.message = "No file is flagged for deletion".into();
             return Vec::new();
         }
         if paths.is_empty() {
@@ -164,7 +166,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Goes on with a copy or a move after the user has written where to.
+    /// Requests the plan of a copy or a move to the destination from the prompt.
     pub(super) fn send_files(
         &mut self,
         kind: Kind,
@@ -184,8 +186,8 @@ impl Editor {
         self.plan(Kind::MakeFolder, typed.to_owned(), Work::MakeFolder { path })
     }
 
-    /// Asks the host what a work would do. The prompt takes the keys at once, so that no letter
-    /// before the question is an answer to it.
+    /// Requests the plan of a file operation. For a copy, a move or a deletion, the prompt opens
+    /// before the response, so that a `y` that was typed before the question does not confirm it.
     fn plan(&mut self, kind: Kind, what: String, work: Work) -> Vec<Effect> {
         if !matches!(kind, Kind::MakeFolder | Kind::Rename) {
             self.ask(String::new(), Purpose::Work { task: None });
@@ -240,14 +242,14 @@ impl Editor {
         }
     }
 
-    /// Ends the look at a plan and returns its steps.
+    /// Removes the plan from the listing and returns its steps.
     pub(super) fn take_plan(&mut self, task: &Task) -> Vec<Step> {
         let index = self.with_path(&task.listing);
         let listing = index.and_then(|index| self.files[index].listing.as_mut());
         listing.and_then(|listing| listing.take_plan()).unwrap_or_default()
     }
 
-    /// Moves through the listing while its plan waits for an answer.
+    /// Moves the cursor in the listing while its plan waits for confirmation.
     pub(super) fn read_plan(&mut self, key: Key) {
         let command = self.keys.get([key].as_slice()).copied();
         if let Some(command @ (Command::Up | Command::Down | Command::PageUp | Command::PageDown)) =
@@ -257,7 +259,7 @@ impl Editor {
         }
     }
 
-    /// Does the work with the plan that the user has seen.
+    /// Runs the confirmed plan.
     pub(super) fn start(&mut self, task: Task) -> Vec<Effect> {
         let steps = self.take_plan(&task);
         self.run_steps(task, steps)
@@ -284,7 +286,7 @@ impl Editor {
             }
         };
         self.message = match problem {
-            Some(problem) => format!("Only a part is done. {problem}"),
+            Some(problem) => format!("Only partly done. {problem}"),
             None => task.done(),
         };
         if let Some(index) = index {
@@ -305,8 +307,8 @@ impl Editor {
         effects
     }
 
-    /// Shows the new state of the disk after some moves. The cursor goes to a new path, or else it
-    /// stays with its file.
+    /// Refreshes the listing after a file operation, and reopens each open file that has moved. The
+    /// cursor moves to the path `new`, or else stays on its file.
     fn after_work(
         &mut self,
         listing: &str,
@@ -338,7 +340,7 @@ impl Editor {
         effects
     }
 
-    /// Goes on with a file at its new place. The host has opened it there as another file.
+    /// Changes an open file to its new path, where the host has opened it with a new ID.
     pub(super) fn receive_moved(
         &mut self,
         old: FileId,
@@ -361,7 +363,7 @@ impl Editor {
         effects
     }
 
-    /// Shows the new names, or gives them when the user has seen them.
+    /// Requests the plan for the edited names, or runs it if it is already shown.
     fn finish_names(&mut self) -> Vec<Effect> {
         let path = self.file().path().to_owned();
         let Some(listing) = &mut self.file_mut().listing else { return Vec::new() };
@@ -380,7 +382,7 @@ impl Editor {
         self.plan(Kind::Rename, what, Work::Rename { names })
     }
 
-    /// Shows the plan for the new names, if they are still the same.
+    /// Shows the plan for the edited names, unless they have changed since the request.
     fn show_new_names(&mut self, task: &Task, steps: Vec<Step>) {
         let index = self.with_path(&task.listing);
         let Some(index) = index.filter(|&index| self.files[index].is_typed()) else { return };
@@ -391,12 +393,12 @@ impl Editor {
         });
         if planned.eq(listing.new_names()) {
             listing.show_plan(steps);
-            self.message = format!("C-c C-c renames {}, C-c C-k stops", task.what);
+            self.message = format!("C-c C-c renames {}, C-c C-k cancels", task.what);
         }
     }
 
-    /// Takes back the last change of the marks, or else the last work in this listing. It asks
-    /// before it goes to older work or to work in another listing.
+    /// Undoes the last change of the marks, or else the last file operation in this listing. Before
+    /// it undoes an older operation or one in another listing, it opens a prompt.
     pub(super) fn undo_in_listing(&mut self) -> Vec<Effect> {
         let Some(listing) = &mut self.file_mut().listing else { return Vec::new() };
         if listing.take_marks_back() {
@@ -407,7 +409,7 @@ impl Editor {
         let last = self.past.iter().rev().find(is_own).map(|past| past.work);
         let left = || self.past.iter().rev().filter(|past| !past.is_undone);
         let Some(past) = left().find(is_own).or_else(|| left().next()) else {
-            self.message = "There is nothing to undo in this listing".into();
+            self.message = "Nothing to undo".into();
             return Vec::new();
         };
         if Some(past.work) == last {
@@ -440,10 +442,10 @@ impl Editor {
         if let Err(problem) = result {
             past.is_undone = false;
             self.message = explain(&problem);
-            // A part can be back, and the files tell.
+            // The host may have undone some of the steps, so the listing is refreshed.
             return self.after_work(&task.listing, &[], None);
         }
-        self.message = format!("Undone: {}", task.noun());
+        self.message = format!("Undid {}", task.noun());
         let deleted = steps.iter().find_map(|step| match step {
             Step::Delete { path } => Some(path.clone()),
             _ => None,
@@ -451,10 +453,10 @@ impl Editor {
         self.after_work(&task.listing, &moves(&steps, true), deleted)
     }
 
-    /// What is asked before the editor ends while files are on their way.
+    /// Returns the warning for the quit prompt while a file operation is running.
     pub(super) fn running_work(&self) -> Option<String> {
         let runs = self.waiting.values().any(Waiting::is_work);
-        runs.then(|| "Work on files still runs".into())
+        runs.then(|| "A file operation is still running".into())
     }
 }
 

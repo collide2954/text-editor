@@ -6,20 +6,19 @@ use std::time::Duration;
 
 use iced::theme::Mode;
 
-/// What the settings of the desktop say about the look of a window.
+/// A desktop setting for the appearance of windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     Mode(Mode),
-    /// Whether things may move.
     Animations(bool),
 }
 
-/// How long the start waits for the mode.
+/// Maximum time that the start of the editor waits for the mode.
 #[cfg(not(windows))]
 const PATIENCE: Duration = Duration::from_millis(200);
 
-/// Tells the settings of the desktop, and tells them again after each change, from a thread of its
-/// own. Returns the mode if it comes soon, so that the first picture has the right colors.
+/// Reports the desktop settings now and after each change, from a separate thread. Returns the mode
+/// if it arrives within [`PATIENCE`], so that the first frame has the right colors.
 #[cfg(not(windows))]
 pub fn watch(tell: impl Fn(Setting) + Send + 'static) -> Option<Mode> {
     let (sender, first) = mpsc::channel();
@@ -43,8 +42,9 @@ pub fn watch(tell: impl Fn(Setting) + Send + 'static) -> Option<Mode> {
     None
 }
 
-/// The toolkit tells the mode on Windows. On Linux it reports none for each new window, which is
-/// also what it says for the light style of GNOME.
+/// Reports the mode and whether animations are on. On Windows, iced reports the mode. On Linux,
+/// iced reports [`Mode::None`] for each new window, and also for the light style of GNOME, so the
+/// mode is read with `mundy`.
 #[cfg(not(windows))]
 fn follow(tell: impl Fn(Setting)) {
     use iced::futures::executor::block_on_stream;
@@ -71,7 +71,7 @@ fn follow(tell: impl Fn(Setting) + Send + 'static) -> windows::core::Result<()> 
             Ok(())
         },
     ))?;
-    // The changes arrive only as long as the settings are there.
+    // `UISettings` reports changes only until it is dropped, so this function never returns.
     loop {
         thread::park();
     }

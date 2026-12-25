@@ -109,7 +109,7 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     let mut editor = editor("");
     editor.hear(asks());
     editor.hear(asks());
-    let question = "The Rust plugin wants to run rust-analyzer. C-c y allows it, C-c n does not.";
+    let question = "Allow the Rust plugin to run rust-analyzer? C-c y for yes, C-c n for no";
     assert_eq!(editor.screen(9, 80).bottom, question);
     let effects = press(&mut editor, "C-c y");
     let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
@@ -121,7 +121,7 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     press(&mut editor, "x");
     editor.hear(asks());
     assert_eq!(press(&mut editor, "C-c n"), []);
-    assert_eq!(editor.message(), "The Rust plugin does not run rust-analyzer");
+    assert_eq!(editor.message(), "The Rust plugin is not allowed to run rust-analyzer");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn a_no_holds_until_the_program_ends() {
     assert_eq!(editor.screen(9, 80).bottom, "");
     let other = Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "other".into() };
     editor.hear(other);
-    assert!(editor.screen(9, 80).bottom.starts_with("The Rust plugin wants to run other."));
+    assert!(editor.screen(9, 80).bottom.starts_with("Allow the Rust plugin to run other?"));
 }
 
 #[test]
@@ -145,5 +145,5 @@ fn a_typed_letter_never_answers_a_plugin() {
         assert!(!matches!(request.call, Call::Allow { .. }));
     }
     assert_eq!(editor.document().text().to_string(), "yn\ny");
-    assert!(editor.screen(9, 80).bottom.starts_with("The Rust plugin wants"));
+    assert!(editor.screen(9, 80).bottom.starts_with("Allow the Rust plugin to run"));
 }

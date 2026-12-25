@@ -1,6 +1,7 @@
 //! The recycle bin of the system.
 //!
-//! A file only gets another place on the same disk, there and back, so nothing here deletes one.
+//! A file is only renamed on the same disk, into the recycle bin and back, so this module never
+//! deletes a user's file.
 
 use std::env;
 use std::fs;
@@ -9,20 +10,20 @@ use std::path::{Path, PathBuf};
 
 use crate::work::{Outcome, is_there, rename, said};
 
-/// The recycle bin, or a folder in its place for a test.
+/// The recycle bin of the system, or a folder that replaces it in a test.
 #[derive(Debug)]
 pub struct Bin {
     folder: Option<PathBuf>,
 }
 
-/// Something in the recycle bin.
+/// A file or a folder in the recycle bin.
 #[derive(Debug)]
 pub struct Kept {
-    /// Where it was.
+    /// The original path.
     path: PathBuf,
-    /// Where it is now.
+    /// The path in the recycle bin.
     held: PathBuf,
-    /// The file that tells the bin about it.
+    /// The metadata file of the recycle bin, with the original path and the deletion time.
     note: PathBuf,
 }
 
@@ -36,7 +37,8 @@ impl Bin {
         Self { folder: Some(folder) }
     }
 
-    /// Whether the bin takes a file or a folder, and else the reason. It changes nothing.
+    /// Checks whether a file or a folder can go into the recycle bin, and returns the reason if
+    /// not. It changes nothing.
     pub fn check(&self, path: &Path) -> Outcome<()> {
         self.place(path).map(drop)
     }
@@ -44,13 +46,13 @@ impl Bin {
     pub fn put(&self, path: &Path) -> Outcome<Kept> {
         let place = self.place(path)?;
         let path = place.path.clone();
-        place.prepare().map_err(|error| format!("The recycle bin does not work: {error}"))?;
+        place.prepare().map_err(|error| format!("Could not write to the recycle bin: {error}"))?;
         for number in 1.. {
             let (held, note) = place.names(number);
             let mut file = match fs::File::create_new(&note) {
                 Ok(file) => file,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(format!("The recycle bin does not work: {error}")),
+                Err(error) => return Err(format!("Could not write to the recycle bin: {error}")),
             };
             let text = place.note();
             let written = file.write_all(&text).and_then(|()| rename(&path, &held));
@@ -64,21 +66,21 @@ impl Bin {
         Err("The recycle bin is full".into())
     }
 
-    /// Puts something back where it was.
+    /// Moves a file or a folder back to its original path.
     pub fn restore(kept: &Kept) -> Outcome<()> {
         let name = kept.path.display();
         if !is_there(&kept.held) {
             return Err(format!("{name} is no longer in the recycle bin"));
         }
         if is_there(&kept.path) {
-            return Err(format!("{name} is there already"));
+            return Err(format!("{name} already exists"));
         }
         rename(&kept.held, &kept.path).map_err(|error| said(&kept.path, &error))?;
         let _ = fs::remove_file(&kept.note);
         Ok(())
     }
 
-    /// The bin for a path.
+    /// Finds the recycle bin for a path.
     fn place(&self, path: &Path) -> Outcome<Place> {
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(format!("{} cannot be deleted", path.display()));
@@ -91,26 +93,27 @@ impl Bin {
         };
         let bin = dunce::canonicalize(&bin).unwrap_or(bin);
         if path.starts_with(&bin) {
-            return Err(format!("{} is in the recycle bin already", path.display()));
+            return Err(format!("{} is already in the recycle bin", path.display()));
         }
         if bin.starts_with(&path) {
-            return Err(format!("The recycle bin is in {}", path.display()));
+            return Err(format!("The recycle bin is inside {}", path.display()));
         }
         Ok(Place { bin, top, path })
     }
 }
 
-/// The bin for one path.
+/// A path and the recycle bin for it.
 struct Place {
     bin: PathBuf,
-    /// The folder from which the bin counts its paths, if it is not the root.
-    #[cfg_attr(not(unix), expect(dead_code, reason = "Windows counts all paths from the root"))]
+    /// The base folder of the paths in the metadata files, if they are relative.
+    #[cfg_attr(not(unix), expect(dead_code, reason = "the paths are absolute on Windows"))]
     top: Option<PathBuf>,
     path: PathBuf,
 }
 
-/// The bin of a folder by the rules of freedesktop.org: the one in the home folder, or for another
-/// disk the one at the top of it. The second path is the top.
+/// Finds the recycle bin for a folder by the trash specification of freedesktop.org. It is in the
+/// home folder, or for another disk in the top folder of that disk. The second path is that top
+/// folder.
 #[cfg(unix)]
 fn find(folder: &Path) -> Outcome<(PathBuf, Option<PathBuf>)> {
     let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
@@ -126,7 +129,7 @@ fn find_beside(home: Option<PathBuf>, folder: &Path) -> Outcome<(PathBuf, Option
 
     let disk = |path: &Path| fs::metadata(path).ok().map(|data| data.dev());
     let own = disk(folder);
-    // What is not there yet comes into the nearest folder that is.
+    // A recycle bin that does not exist yet will be created in its nearest existing parent folder.
     let nearest = |path: &Path| path.ancestors().find(|path| path.exists()).map(PathBuf::from);
     let can_write = |path: &Path| {
         nearest(path).is_some_and(|path| access(path, Access::WRITE_OK | Access::EXEC_OK).is_ok())
@@ -158,11 +161,12 @@ impl Place {
         folder.create(self.bin.join("info"))
     }
 
-    /// Where the path goes, and where the note about it goes.
+    /// Returns the path in the recycle bin and the path of the metadata file.
     fn names(&self, number: u32) -> (PathBuf, PathBuf) {
         let name = Path::new(self.path.file_name().unwrap_or_default());
         let end = name.extension().map(|end| format!(".{}", end.to_string_lossy()));
-        // A long name leaves no room for the end of the note.
+        // A file name has at most 255 bytes, so a long one is truncated to leave space for
+        // `.trashinfo`.
         let end = end.filter(|end| end.len() < 40).unwrap_or_default();
         let start = name.to_string_lossy();
         let start = start.strip_suffix(&end).unwrap_or(&start);
@@ -193,14 +197,14 @@ impl Place {
     }
 }
 
-/// The time on the clock of this place.
+/// Returns the local time.
 #[cfg(unix)]
 fn now() -> jiff::civil::DateTime {
     jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now())
 }
 
-/// The bin of the disk of a folder. Windows makes one for each disk of the computer, and none for a
-/// folder in the network or for a stick.
+/// Finds the recycle bin on the disk of a folder. Windows creates one on each internal disk, but
+/// not on a network drive or a USB stick.
 #[cfg(windows)]
 fn find(folder: &Path) -> Outcome<(PathBuf, Option<PathBuf>)> {
     use std::path::{Component, Prefix};
@@ -215,7 +219,8 @@ fn find(folder: &Path) -> Outcome<(PathBuf, Option<PathBuf>)> {
     Ok((bins.join(user), None))
 }
 
-/// The number of the user, which names their part of the bin.
+/// Returns the security identifier (SID) of the user, which is the name of their folder in the
+/// recycle bin.
 #[cfg(windows)]
 fn user() -> Option<String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -233,7 +238,8 @@ impl Place {
         fs::create_dir_all(&self.bin)
     }
 
-    /// Where the path goes, and where the note about it goes: two names that differ in one letter.
+    /// Returns the path in the recycle bin and the path of the metadata file. The names differ only
+    /// in their start, `$R` or `$I`.
     fn names(&self, number: u32) -> (PathBuf, PathBuf) {
         const LETTERS: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
@@ -248,8 +254,9 @@ impl Place {
         (self.bin.join(format!("$R{name}{end}")), self.bin.join(format!("$I{name}{end}")))
     }
 
-    /// The note as Windows 10 writes it: the version 2, the size, the time in steps of 100
-    /// nanoseconds since 1601, and the path with its length and a zero at the end.
+    /// Returns the metadata file in the format of Windows 10. It has the format version 2, the
+    /// size, the deletion time in units of 100 nanoseconds since 1601, and the null-terminated path
+    /// after its length.
     fn note(&self) -> Vec<u8> {
         use std::os::windows::ffi::OsStrExt;
 
@@ -268,7 +275,7 @@ impl Place {
     }
 }
 
-/// The number of bytes in a file, or in all files of a folder.
+/// Returns the size of a file in bytes, or the total size of all files in a folder.
 #[cfg(windows)]
 fn size(path: &Path) -> u64 {
     let Ok(data) = fs::symlink_metadata(path) else { return 0 };

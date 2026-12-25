@@ -197,7 +197,7 @@ fn a_work_is_planned_and_then_done() {
     let done = Answer::Worked { work: 0, problem: None };
     assert_eq!(ask(Call::Work { steps }), Ok(done));
     assert!(Path::new(&path).is_dir());
-    let problem = Problem::System(format!("{path} is there already"));
+    let problem = Problem::System(format!("{path} already exists"));
     assert_eq!(ask(Call::Plan { work }), Err(problem));
     assert!(matches!(ask(Call::TakeBack { work: 0 }), Err(Problem::System(_))), "a new host");
 }

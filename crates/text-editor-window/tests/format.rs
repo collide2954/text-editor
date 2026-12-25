@@ -212,11 +212,11 @@ fn without_its_host_the_editor_saves_nothing_and_says_so() {
     session.press("x");
     let format = save(&mut session);
     session.reply(format, Err(Problem::NoServer));
-    session.editor.disconnect("The host has ended");
+    session.editor.disconnect("The host process exited");
     session.press("C-x C-s");
-    assert_eq!(session.editor.message(), "The host has ended, so a.rs is not saved");
+    assert_eq!(session.editor.message(), "The host process exited, so a.rs is not saved");
     session.press("C-x C-f / b RET");
-    assert_eq!(session.editor.message(), "The host has ended");
+    assert_eq!(session.editor.message(), "The host process exited");
     session.effects.clear();
     session.press("C-x C-c y");
     assert_eq!(session.effects, [Effect::Quit]);

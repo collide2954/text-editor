@@ -4,10 +4,10 @@ use super::prompts::Purpose;
 use super::{Cover, Editor, Effect, Opening, Waiting};
 use crate::file::File;
 
-/// What has a name and shows in a pane.
+/// A named buffer that a pane can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Buffer {
-    /// The place of an open file.
+    /// The index of an open file.
     File(usize),
     Terminal,
     Help,
@@ -31,7 +31,8 @@ impl Editor {
         vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
     }
 
-    /// Takes a file that the host has opened, and says where it is.
+    /// Adds a file that the host has opened, and returns its index. If the path is already open,
+    /// the old file is kept and the new one is closed on the host.
     pub(super) fn add(&mut self, id: FileId, path: String, text: &str) -> (usize, Vec<Effect>) {
         let Some(index) = self.with_path(&path) else {
             let file = File::new(id, path, text);
@@ -64,7 +65,7 @@ impl Editor {
         (file.view.rows, file.view.cells) = (view.rows, view.cells);
     }
 
-    /// The other files that match a text, with the best one first.
+    /// Returns the indexes of the other files that match the input, with the best match first.
     pub(super) fn others(&self, input: &str) -> Vec<usize> {
         let input = input.to_lowercase();
         let name = |index: usize| self.files[index].label().to_lowercase();
@@ -87,11 +88,12 @@ impl Editor {
         if self.buffers("").is_empty() {
             self.message = "No other file is open".into();
         } else {
-            self.ask("Go to: ".into(), Purpose::SwitchFile);
+            self.ask("Switch to: ".into(), Purpose::SwitchFile);
         }
     }
 
-    /// What matches a text, except for the place where the user is. The best one is the first.
+    /// Returns the buffers that match the input, without the current one and with the best match
+    /// first.
     pub(super) fn buffers(&self, input: &str) -> Vec<Buffer> {
         let mut found: Vec<_> = self.others(input).into_iter().map(Buffer::File).collect();
         let input = input.to_lowercase();
@@ -130,13 +132,13 @@ impl Editor {
         }
     }
 
-    /// The path of a file, or what else a buffer is.
+    /// Returns the path of a file, or the description of any other buffer.
     pub(super) fn about(&self, buffer: Buffer) -> &str {
         match buffer {
             Buffer::File(index) => self.files[index].path(),
-            Buffer::Terminal => "The shell below the file",
-            Buffer::Help => "The last documentation of a name",
-            Buffer::Completions => "The last list of all choices",
+            Buffer::Terminal => "The terminal below the file",
+            Buffer::Help => "The last documentation shown",
+            Buffer::Completions => "The last list of completions",
         }
     }
 
@@ -154,7 +156,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Shows the file that was opened during a prompt.
+    /// Shows the file that was opened during a prompt, after the prompt has closed.
     pub(super) fn show_late(&mut self) {
         if self.prompt.is_none()
             && let Some(index) = self.late.take().and_then(|path| self.with_path(&path))
@@ -164,7 +166,7 @@ impl Editor {
     }
 
     pub(super) fn close(&mut self, file: Option<FileId>) -> Vec<Effect> {
-        // What is no file is only closed where the user is.
+        // Without an ID, this closes the current buffer, which is a listing or `*scratch*`.
         let old = file.map_or(Some(self.current), |file| self.index(file));
         let is_there =
             |old: &usize| !self.files[*old].is_scratch() || self.files[*old].is_modified();
@@ -187,7 +189,7 @@ impl Editor {
         effects
     }
 
-    /// What is asked before unsaved changes are lost.
+    /// Returns the warning about unsaved changes for the quit prompt, if there are any.
     pub(super) fn unsaved(&self) -> Option<String> {
         let mut unsaved = self.files.iter().filter(|file| file.is_modified());
         let first = unsaved.next()?;

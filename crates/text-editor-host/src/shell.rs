@@ -1,9 +1,9 @@
-//! What a shell reads as one command.
+//! Quoting of commands for the shell.
 
 use std::path::Path;
 
-/// The line that runs a program in a folder, or else the word that the shell cannot take. A folder
-/// comes only when the shell is somewhere else.
+/// Returns the command line that runs a program in a folder. The error is the word that cannot be
+/// quoted. `folder` is `None` if the shell is already in the folder.
 pub fn line(folder: Option<&Path>, words: &[String]) -> Result<String, String> {
     let quote = if cfg!(windows) { for_windows } else { for_unix };
     let quoted = |word: &str| {
@@ -17,9 +17,9 @@ pub fn line(folder: Option<&Path>, words: &[String]) -> Result<String, String> {
     Ok(format!("{go} {folder} && {words}"))
 }
 
-/// A word for all shells that know single quotes. A backslash stays outside, since not every shell
-/// reads it the same way inside.
-#[expect(clippy::unnecessary_wraps, reason = "the other shell cannot take every word")]
+/// Quotes a word for every shell that supports single quotes. A backslash is placed outside the
+/// quotes, because shells interpret it differently inside them.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as `for_windows`, which can fail")]
 fn for_unix(word: &str) -> Option<String> {
     if is_simple(word, "-_./:@+,") {
         return Some(word.to_owned());
@@ -35,7 +35,8 @@ fn for_unix(word: &str) -> Option<String> {
     Some(format!("'{inner}'"))
 }
 
-/// A word for `cmd`, which reads variables even between quotes.
+/// Quotes a word for `cmd`, which expands variables even inside quotes. Returns `None` for a word
+/// with `"` or `%`, and for a word that needs quotes and ends with a backslash.
 fn for_windows(word: &str) -> Option<String> {
     if is_simple(word, r"-_./:@+\") {
         return Some(word.to_owned());

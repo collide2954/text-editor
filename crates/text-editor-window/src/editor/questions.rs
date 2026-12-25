@@ -5,32 +5,34 @@ use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
 
 impl Editor {
-    /// Asks without the keyboard, and never the same thing again after a no.
+    /// Queues a question that does not take the keyboard focus, unless it is already in the queue
+    /// or was refused before.
     pub(super) fn raise(&mut self, question: Question) {
         if !self.asking.contains(&question) && !self.refused.contains(&question) {
             self.asking.push_back(question);
         }
     }
 
-    /// The question for the line at the bottom, unless something else has the line.
+    /// Returns the question for the minibuffer, unless a prompt, a key sequence or a message is
+    /// shown there.
     pub(super) fn shown_question(&mut self) -> Option<String> {
         if self.prompt.is_some() || !self.pending.is_empty() || !self.message.is_empty() {
             return None;
         }
         let question = self.asking.front()?;
         self.seen = Some(question.clone());
-        // A program in the terminal gets the other keys.
+        // In the terminal, the program receives `C-c`.
         let in_terminal = self.in_pane && !self.in_documentation();
         let (yes, no) =
             if in_terminal { ("M-x answer-yes", "M-x answer-no") } else { ("C-c y", "C-c n") };
         Some(question.text(yes, no))
     }
 
-    /// Takes the question that the user has read. One that something else covered shows up now, and
-    /// waits for the next answer.
+    /// Removes and returns the first question, if the minibuffer has shown it. A question that was
+    /// hidden until now is shown instead, and waits for another answer.
     fn take_question(&mut self) -> Option<Question> {
         if self.asking.is_empty() {
-            self.message = "Nothing asks for an answer".into();
+            self.message = "No question to answer".into();
             return None;
         }
         self.message.clear();
@@ -63,7 +65,7 @@ impl Editor {
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
         let Some(question) = self.take_question() else { return Vec::new() };
         self.message = question.refusal();
-        // The user asks for updates with a command, and can do it again.
+        // `update-plugins` can offer the same update again.
         if !matches!(question, Question::Update { .. }) {
             self.refused.push(question);
         }

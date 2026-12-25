@@ -1,4 +1,4 @@
-//! The window without its drawing: keys, commands, prompts and the open file.
+//! The state of the window, without its rendering: key bindings, commands, prompts and open files.
 
 mod catalog;
 mod colors;

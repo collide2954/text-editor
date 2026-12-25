@@ -77,7 +77,7 @@ impl Project {
     fn open(&self, file: &str) -> Session {
         let mut session = self.start(file);
         session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
-        session.wait("question", |screen| screen.bottom.contains("wants to run"));
+        session.wait("question", |screen| screen.bottom.contains("plugin to run"));
         session.press("C-c y");
         session
     }

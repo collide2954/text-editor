@@ -11,14 +11,15 @@ use crate::compare::Comparer;
 use crate::files::decode;
 use crate::later::Later;
 
-/// The most bytes of a staged text that is compared.
+/// The maximum size in bytes of a staged version that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
 
-/// What Git tells its editor about the repository and the author of a commit.
+/// The environment variables in which Git passes the repository and the author of a commit to its
+/// editor.
 const OF_ONE_COMMIT: [&str; 5] =
     ["GIT_DIR", "GIT_WORK_TREE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"];
 
-/// What Git does with a file and its repository.
+/// A Git command that changes the repository of a file.
 #[derive(Debug)]
 pub enum Action {
     Stage,
@@ -33,7 +34,7 @@ enum Job {
     Standings(PathBuf, Later),
 }
 
-/// Runs Git on a thread of its own, one command after the other. A hook can take long.
+/// Runs Git commands one after the other on a separate thread, because a hook can take a long time.
 #[derive(Debug)]
 pub struct Git {
     jobs: Sender<Job>,
@@ -57,12 +58,12 @@ impl Git {
         Self { jobs }
     }
 
-    /// Answers the call with this number later.
+    /// Queues an action. The reply to the request `id` follows when the action ends.
     pub fn start(&self, id: u64, path: PathBuf, action: Action) {
         let _ = self.jobs.send(Job::Act(id, path, action));
     }
 
-    /// Tells the state of the repository of a file, once the other work is done.
+    /// Requests the branch and the staged version of a file. The other jobs in the queue run first.
     pub fn look(&self, file: FileId, path: PathBuf) {
         let _ = self.jobs.send(Job::Look(file, path));
     }
@@ -71,7 +72,7 @@ impl Git {
         let _ = self.jobs.send(Job::Forget(file));
     }
 
-    /// Tells how Git sees all that is in a folder, once the other work is done.
+    /// Queues a request for the branch and the `git status` of a folder.
     pub fn standings(&self, folder: PathBuf, later: Later) {
         let _ = self.jobs.send(Job::Standings(folder, later));
     }
@@ -80,11 +81,11 @@ impl Git {
 struct Watch<Tell> {
     tell: Tell,
     comparer: Comparer,
-    /// Every file that it has looked at and that is still open.
+    /// The open files whose Git state was requested.
     open: BTreeMap<FileId, PathBuf>,
-    /// The files to look at.
+    /// The files whose branch and staged version must be read again.
     looks: BTreeMap<FileId, PathBuf>,
-    /// The number of the staged text of each file, as the comparer knows it.
+    /// The blob ID of the staged version that the comparer has for each file.
     staged: BTreeMap<FileId, String>,
 }
 
@@ -99,7 +100,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             match job {
                 Ok(Job::Act(id, path, action)) => {
                     reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
-                    // A commit is news for the other files of the repository too.
+                    // A commit also changes the state of the other files in the repository.
                     self.looks.clone_from(&self.open);
                 }
                 Ok(Job::Look(file, path)) => {
@@ -123,7 +124,8 @@ impl<Tell: Fn(Event)> Watch<Tell> {
         }
     }
 
-    /// Looks at the files of one folder together, since each start of Git takes a while.
+    /// Updates the waiting files of one folder together, because each Git process takes time to
+    /// start.
     fn look_into_a_folder(&mut self) {
         let Some(folder) = self.looks.values().next().map(|path| folder(path).to_owned()) else {
             return;
@@ -155,8 +157,8 @@ fn folder(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
-/// The numbers of the staged texts of some files in a folder, by their names. A file in a conflict
-/// has none.
+/// Returns the blob IDs of the staged versions of some files in a folder, by file name. A file with
+/// a merge conflict is left out.
 fn staged<'a>(
     folder: &Path,
     files: impl Iterator<Item = &'a PathBuf> + Clone,
@@ -176,14 +178,14 @@ fn staged<'a>(
     Ok(list.split('\0').filter_map(entry).collect())
 }
 
-/// A staged text with the line ends of an open file.
+/// Returns a staged version, with its line endings converted as in an open file.
 fn content(folder: &Path, number: &str) -> Option<String> {
     let text = output(folder, |git| only_look(git).args(["cat-file", "blob", number])).ok()?;
     let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
     Some(text)
 }
 
-/// How Git sees all that is in a folder. The look writes nothing and starts no hook.
+/// Runs `git status` in a folder. The command does not write to the index or start a hook.
 fn standings(folder: &Path) -> Result<Vec<Standing>, String> {
     let prefix = git(folder, |git| git.args(["rev-parse", "--show-prefix"]))?;
     let prefix = prefix.trim_end_matches(['\r', '\n']);
@@ -196,14 +198,15 @@ fn standings(folder: &Path) -> Result<Vec<Standing>, String> {
         let mut signs = entry.chars();
         let signs = [signs.next()?, signs.next()?];
         let path = entry.get(3..)?;
-        // The folder itself can be in a new or ignored one.
+        // If this folder or one of its parents is untracked or ignored, Git reports only that one.
+        // The path is then empty, which stands for this folder.
         let path = path.strip_prefix(prefix).unwrap_or_default().trim_end_matches('/');
         Some(Standing { path: path.to_owned(), signs })
     };
     Ok(list.split('\0').filter_map(standing).collect())
 }
 
-/// The current branch, or the start of the current commit if it is on none.
+/// Returns the current branch, or the short commit hash if `HEAD` is detached.
 fn branch(folder: &Path) -> Option<String> {
     let name =
         git(folder, |git| only_look(git).args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
@@ -227,9 +230,10 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
     }
 }
 
-/// A look is not asked for, so it starts no program that the repository names.
+/// Configures a command that the user did not request, so that it does not start a program from the
+/// configuration of the repository.
 fn only_look(git: &mut Command) -> &mut Command {
-    // A clone can lack a text, and Git would ask its server for it.
+    // In a partial clone, Git would download a missing blob from the server.
     git.args(["-c", "core.fsmonitor=false"]).env("GIT_NO_LAZY_FETCH", "1")
 }
 
@@ -237,27 +241,29 @@ fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Str
     output(folder, fill).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// What a command of Git prints, or the first line of what went wrong.
+/// Runs Git and returns its output, or the first line of its error message.
 fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());
-    // No window shows a question of Git, so it fails instead.
+    // The editor cannot show a password prompt of Git, so the command fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
-    // Git gives it to an editor for the message of a commit, and it fits only that repository.
+    // Git sets this variable for the editor of a commit message, and it is valid only in that
+    // repository.
     command.env_remove("GIT_INDEX_FILE");
-    // Only the programs that Git starts have this. Elsewhere, the others are a wish of the user.
+    // Git sets `GIT_EXEC_PATH` for the programs that it starts. Without it, the other variables are
+    // settings of the user, so Git must receive them.
     if env::var_os("GIT_EXEC_PATH").is_some() {
         for name in OF_ONE_COMMIT {
             command.env_remove(name);
         }
     }
     let output = fill(crate::server::quiet(&mut command)).output();
-    let output = output.map_err(|error| format!("Git does not run: {error}"))?;
+    let output = output.map_err(|error| format!("Could not start Git: {error}"))?;
     if output.status.success() {
         return Ok(output.stdout);
     }
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let all = text(&output.stderr) + "\n" + &text(&output.stdout);
     let first = all.lines().find(|line| !line.trim().is_empty() && !line.starts_with("On branch"));
-    Err(first.unwrap_or("Git failed without a word").to_owned())
+    Err(first.unwrap_or("Git failed without an error message").to_owned())
 }

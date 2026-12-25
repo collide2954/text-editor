@@ -263,7 +263,7 @@ fn a_running_program_is_named_and_ends_only_after_a_yes() {
     session.press("C-x k y");
     assert_eq!(session.calls.len(), 1);
     session.answer(Ok(Answer::Program(Some("cargo".into()))));
-    let label = "cargo runs in the terminal. End it? (y/n) ";
+    let label = "cargo is running in the terminal. Stop it? (y/n) ";
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("x n");
     assert_eq!((session.editor.prompt(), session.calls.len()), (None, 1));

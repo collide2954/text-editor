@@ -6,7 +6,7 @@ use text_editor_plugin::{hex, sha256};
 
 use crate::files::write_whole;
 
-/// The packages that windows have sent, as files with their hash as the name.
+/// The stored packages that windows have sent. The file name of each package is its SHA-256.
 #[derive(Debug)]
 pub struct Packages {
     folder: PathBuf,
@@ -17,7 +17,7 @@ impl Packages {
         Self { folder: folder.join("packages") }
     }
 
-    /// A package, unless it is missing or damaged.
+    /// Returns a package, unless it is missing or damaged.
     pub fn get(&self, hash: &[u8; 32]) -> Option<Vec<u8>> {
         fs::read(self.path(hash)).ok().filter(|bytes| sha256(bytes) == *hash)
     }

@@ -39,7 +39,7 @@ fn marked_lines_become_comments_and_the_next_move_ends_the_mark() {
 
 #[test]
 fn a_file_without_a_sign_says_why_nothing_happens() {
-    let message = "No plugin tells how a comment starts in this file";
+    let message = "No plugin defines a line comment prefix for this file";
     let mut session = with_sign("a", None);
     session.press("M-;");
     assert_eq!((session.text().as_str(), session.editor.message()), ("a", message));

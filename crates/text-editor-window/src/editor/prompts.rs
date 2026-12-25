@@ -30,18 +30,18 @@ pub enum Purpose {
     CloseChanged {
         file: Option<FileId>,
     },
-    /// The program is not known until the host has answered, and no letter counts before.
+    /// `program` is `None` until the host responds, and until then no answer is accepted.
     EndTerminal {
         program: Option<String>,
     },
     QuitAnyway,
-    /// Where files go.
+    /// The destination of a copy or a move.
     Target {
         kind: Kind,
         paths: Vec<String>,
     },
     MakeFolder,
-    /// The work is not known until the host has a plan, and no letter counts before.
+    /// `task` is `None` until the host sends the plan, and until then `y` is ignored.
     Work {
         task: Option<Task>,
     },
@@ -64,15 +64,15 @@ impl Purpose {
     }
 }
 
-/// What the user writes in the line at the bottom of the window.
+/// A prompt in the minibuffer with its input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
     pub label: String,
     pub input: String,
     pub(super) purpose: Purpose,
-    /// The place of the choice that RET takes.
+    /// The index of the completion that `RET` accepts.
     chosen: usize,
-    /// The first row of the pane with all choices, if it is open.
+    /// The first visible row of the `*Completions*` pane, if it is open.
     top: Option<usize>,
 }
 
@@ -89,7 +89,7 @@ impl Prompt {
         self.top.is_some()
     }
 
-    /// Goes back to the best choice after a change of the text.
+    /// Selects the best match again after a change of the input.
     fn start_again(&mut self) {
         self.chosen = 0;
         self.top = self.top.map(|_| 0);
@@ -103,11 +103,12 @@ enum Goal {
     Plugin(String),
 }
 
-/// Something that a prompt offers.
+/// A completion in a prompt.
 #[derive(Clone, Debug)]
 struct Choice {
     name: String,
-    /// The keys of a command, or what tells a file from another one with its name.
+    /// The key binding of a command, the path of a file whose name is not unique, or the version
+    /// or the file extensions of a plugin.
     detail: String,
     help: String,
     goal: Goal,
@@ -118,15 +119,15 @@ impl Editor {
         self.prompt = Some(Prompt::new(label, String::new(), purpose));
     }
 
-    /// Asks the next question that waits, unless there is a prompt.
+    /// Opens the next prompt in the queue, unless a prompt is already open.
     pub(super) fn ask_next(&mut self) {
         if self.prompt.is_none() {
             self.prompt = self.questions.pop_front();
         }
     }
 
-    /// The commands that match the text in the prompt, with the best one first, and the last used
-    /// one first among equals.
+    /// Returns the commands that match the input of the prompt, with the best match first. Among
+    /// equal matches, the last used command comes first.
     pub fn choices(&self) -> Vec<Command> {
         let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
             return Vec::new();
@@ -144,13 +145,13 @@ impl Editor {
         found
     }
 
-    /// Takes the names of the commands that the user ran with `M-x`, with the last one first.
+    /// Sets the commands that were run with `M-x`, by their names, with the latest first.
     pub fn set_recent(&mut self, names: &[String]) {
         let command = |name: &String| Command::ALL.iter().find(|command| command.name() == name);
         self.recent = names.iter().filter_map(command).copied().collect();
     }
 
-    /// All that the prompt offers, in an order that stays while the user moves through it.
+    /// Returns the completions of the prompt. Their order does not depend on the selected one.
     fn offered(&self) -> Vec<Choice> {
         let Some(Prompt { input, purpose, .. }) = &self.prompt else { return Vec::new() };
         match purpose {
@@ -195,7 +196,8 @@ impl Editor {
         }
     }
 
-    /// What the prompt offers, each with a detail such as its keys. The first one is what RET takes.
+    /// Returns the completions of the prompt, each with a detail such as its key binding. The first
+    /// one is the one that `RET` accepts.
     pub fn offers(&self) -> Vec<(String, String)> {
         let mut choices = self.offered();
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
@@ -205,7 +207,7 @@ impl Editor {
         choices.into_iter().map(|choice| (choice.name, choice.detail)).collect()
     }
 
-    /// The choice that RET takes, for the line at the bottom.
+    /// Returns the completion that `RET` accepts, for the minibuffer.
     pub(super) fn hint(&self) -> Option<Hint> {
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
@@ -213,7 +215,7 @@ impl Editor {
         let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
         let is_path = matches!(choice.goal, Goal::Buffer(_));
         let parts = [choice.detail.as_str(), choice.help.as_str()];
-        // The detail of a file is its path again.
+        // The detail of a file repeats the path in `help`.
         let parts = parts.into_iter().skip(usize::from(is_path)).filter(|part| !part.is_empty());
         Some(Hint {
             rest: rest.unwrap_or_else(|| format!(" \u{2192} {}", choice.name)),
@@ -225,7 +227,7 @@ impl Editor {
         })
     }
 
-    /// The pane with all choices, if it is open.
+    /// Returns the `*Completions*` pane, if it is open.
     pub(super) fn completions_pane(&self, height: usize) -> Option<DocumentationPane> {
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
@@ -246,7 +248,7 @@ impl Editor {
         })
     }
 
-    /// Goes to the next choice or to the one before, and around at the ends.
+    /// Selects the next or the previous completion, and wraps around at the ends.
     fn choose(&mut self, forward: bool) {
         let count = self.offered().len().max(1);
         let height = self.pane_height();
@@ -263,7 +265,8 @@ impl Editor {
         }
     }
 
-    /// Writes the letters that all choices have in common, or else opens the pane with them.
+    /// Completes the only match, or the common prefix of several matches. If the input already has
+    /// that prefix, this opens the `*Completions*` pane.
     fn complete_prompt(&mut self) {
         let choices = self.offered();
         if let [only] = choices.as_slice() {
@@ -289,7 +292,7 @@ impl Editor {
         }
     }
 
-    /// Writes the name of the only choice, or its path if other files have the same name.
+    /// Completes the name of the only match, or its path if other files have the same name.
     fn complete_to(&mut self, only: &Choice) {
         let path = match only.goal {
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
@@ -315,7 +318,7 @@ impl Editor {
         }
     }
 
-    /// Closes the pane with the choices of a prompt that has ended. Its text stays as a buffer.
+    /// Closes the `*Completions*` pane of a prompt that has closed. The buffer is kept.
     fn close_completions(&mut self, pane: Option<DocumentationPane>) {
         let Some(pane) = pane else { return };
         self.file_mut().follows = true;
@@ -324,7 +327,7 @@ impl Editor {
         }
     }
 
-    /// The text of all choices, if their pane is open.
+    /// Saves the completions in the `*Completions*` buffer, if their pane is open.
     fn keep_completions(&mut self) {
         if self.prompt.as_ref().is_none_or(|prompt| prompt.top.is_none()) {
             return;
@@ -339,7 +342,7 @@ impl Editor {
         self.completions = Some(Documentation::completions(text));
     }
 
-    /// Hands a key to the prompt, and closes the pane with its choices when it ends.
+    /// Passes a key to the prompt, and closes the `*Completions*` pane if the prompt closes.
     pub(super) fn press_in_prompt(&mut self, key: Key) -> Vec<Effect> {
         let pane = self.completions_pane(self.pane_height());
         self.keep_completions();
@@ -381,7 +384,8 @@ impl Editor {
         Vec::new()
     }
 
-    /// Puts the first line of a pasted text into the prompt, if there is one.
+    /// Inserts the first line of the pasted string into the prompt, unless the prompt is a
+    /// question. Returns whether a prompt is open.
     pub(super) fn paste_in_prompt(&mut self, text: &str) -> bool {
         let Some(prompt) = &mut self.prompt else { return false };
         if !prompt.purpose.is_question() {
@@ -391,7 +395,7 @@ impl Editor {
         true
     }
 
-    /// Takes a letter as the answer to a question of a command that the user has run.
+    /// Handles a key as the answer to a yes or no question of a command.
     fn answer(&mut self, key: Key) -> Vec<Effect> {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
@@ -416,7 +420,8 @@ impl Editor {
         Vec::new()
     }
 
-    /// Leaves all as it was before a question. A file that was to close after a save stays open.
+    /// Cancels the operation that a question was about. A file that was to close after a save stays
+    /// open.
     fn stay(&mut self, purpose: Option<&Purpose>) {
         match purpose {
             Some(Purpose::Overwrite { file }) => {
@@ -467,8 +472,8 @@ impl Editor {
     }
 }
 
-/// The cell in which the details of some choices start in a list, and each detail in its column
-/// with the description after it.
+/// Returns the cell where the details start in a list of completions, and each detail with its
+/// description, padded so that the descriptions align.
 fn described(choices: &[Choice]) -> (usize, Vec<String>) {
     let longest = |part: fn(&Choice) -> &str| {
         choices.iter().map(|choice| length(part(choice))).max().unwrap_or_default()
@@ -481,7 +486,7 @@ fn described(choices: &[Choice]) -> (usize, Vec<String>) {
     (name + 2, choices.iter().map(about).collect())
 }
 
-/// The start that two texts have in common.
+/// Returns the common prefix of two strings.
 fn start<'a>(one: &'a str, other: &str) -> &'a str {
     let same = one.chars().zip(other.chars()).take_while(|(one, other)| one == other);
     &one[..same.map(|(letter, _)| letter.len_utf8()).sum()]

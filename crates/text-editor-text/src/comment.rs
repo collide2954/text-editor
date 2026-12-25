@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::{Edit, Selection, Text};
 
-/// The lines that selections touch. A selection that ends before the first letter of a line leaves
-/// that line out.
+/// Returns the lines that the selections cover. A selection of several lines that ends in the first
+/// column does not include its last line.
 pub fn lines(text: &Text, selections: impl Iterator<Item = Selection>) -> BTreeSet<usize> {
     let lines = selections.flat_map(|selection| {
         let range = selection.range();
@@ -14,8 +14,8 @@ pub fn lines(text: &Text, selections: impl Iterator<Item = Selection>) -> BTreeS
     lines.collect()
 }
 
-/// The edits that change lines to comments. When all of them are comments, they change them back.
-/// Lines without letters count only when there are no others.
+/// Returns the edits that comment out the lines, or uncomment them if all of them are comments.
+/// Blank lines are skipped, unless all lines are blank. `sign` is the line comment prefix.
 pub fn toggle(text: &Text, lines: &BTreeSet<usize>, sign: &str) -> Vec<Edit> {
     let lines = lines.iter().map(|&line| {
         let content = text.line(line).unwrap_or_default();
@@ -42,8 +42,8 @@ pub fn toggle(text: &Text, lines: &BTreeSet<usize>, sign: &str) -> Vec<Edit> {
     lines.iter().map(|(start, _, _)| edit(start)).collect()
 }
 
-/// Whether a line starts with a sign that can go. Documentation such as `///` and `//!` would be
-/// broken without its first part, so it counts as text.
+/// Whether a line starts with a removable line comment prefix. Doc comments such as `///` and `//!`
+/// count as code, because they would be invalid without the prefix.
 fn is_comment(letters: &str, sign: &str) -> bool {
     let Some(after) = letters.strip_prefix(sign) else { return false };
     let next = after.chars().next();

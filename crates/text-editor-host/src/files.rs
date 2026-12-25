@@ -10,13 +10,14 @@ use text_editor_text::{Change, Text};
 
 type Result = std::result::Result<Answer, Problem>;
 
-/// How many links in a row lead to a new file, as on Linux.
+/// The maximum number of symbolic links that `new_path` follows, which is also the limit of Linux.
 const MOST_LINKS: usize = 40;
 
-/// The most bytes of a file. It has to fit into one message to the window, together with its path.
+/// The maximum size of a file in bytes. The file and its path must fit into one message to the
+/// window.
 const LONGEST: u64 = LONGEST_FRAME as u64 - 64 * 1024;
 
-/// What tells one state of a file on disk from the next.
+/// The size and the modification time of a file, to detect changes by other programs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
     length: u64,
@@ -27,7 +28,7 @@ struct Stamp {
 struct File {
     path: PathBuf,
     text: Text,
-    /// The text that was last read or written.
+    /// The content that was last read from the disk or written to it.
     on_disk: Text,
     windows_line_ends: bool,
     stamp: Option<Stamp>,
@@ -64,15 +65,16 @@ impl Files {
         Ok(Answer::Opened { file, path: shown, text })
     }
 
-    /// Opens a file again after a move. Only its path is new. When the disk has another text than
-    /// the one that was last read or written, the next save finds that out, as without the move.
+    /// Reopens a file at its new path after a move, with the content that was last read or written.
+    /// If the disk has another version, the next save reports it, as it would without the move.
     pub fn reopen(&mut self, old: FileId, path: &str) -> Result {
         let path = Path::new(path);
         let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let old = self.file(old)?;
         let (on_disk, windows_line_ends) = (old.on_disk.clone(), old.windows_line_ends);
         let now = stamp(&path).map_err(system)?;
-        // A move to another disk can round the time.
+        // A move to another disk can round the modification time, so this also compares the
+        // content.
         let is_same =
             now.is_none() || now == old.stamp || read(&path).is_ok_and(|now| now == on_disk);
         let stamp = if is_same { now } else { old.stamp };
@@ -94,7 +96,7 @@ impl Files {
         if !overwrite && stamp(&file.path).map_err(system)? != file.stamp {
             return Err(Problem::ChangedOnDisk);
         }
-        // A new file would take the place of one that nobody may write into.
+        // The save replaces the file by a rename, which would also overwrite a read-only file.
         if is_read_only(&file.path) {
             return Err(Problem::System("This file is read-only, so it was not saved".into()));
         }
@@ -114,7 +116,7 @@ impl Files {
         self.open.get(&file).map(|file| file.path.clone()).ok_or(Problem::UnknownFile)
     }
 
-    /// How a file is on the disk now.
+    /// Returns the line endings and the current read-only state of a file as an event.
     pub fn kept(&self, id: FileId) -> Option<Event> {
         let File { path, windows_line_ends, .. } = self.open.get(&id)?;
         Some(Event::Kept {
@@ -137,13 +139,14 @@ impl Files {
     }
 }
 
-/// Puts the home folder in the place of a `~` that starts a path, as a shell does.
+/// Replaces a `~` at the start of a path with the home folder, as a shell does.
 pub fn from_home(path: &str) -> PathBuf {
     let rest = Path::new(path).strip_prefix("~").ok();
     rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
 }
 
-/// The path that a file has once it is there. A link can lead to it, or to its folder.
+/// Returns the path that a missing file will have when it is created. It resolves a broken symbolic
+/// link to the file, and the links in the path of its folder.
 fn new_path(path: &Path) -> io::Result<PathBuf> {
     let mut path = std::path::absolute(path)?;
     for _ in 0..MOST_LINKS {
@@ -157,12 +160,13 @@ fn new_path(path: &Path) -> io::Result<PathBuf> {
     })
 }
 
-/// Whether a file is there and this program may not write into it. Other programs do not see the
-/// question as a write.
+/// Whether the file exists and the host is not allowed to write to it. Programs that watch the file
+/// do not see this check as a write.
 fn is_read_only(path: &Path) -> bool {
     #[cfg(unix)]
     let asked = rustix::fs::access(path, rustix::fs::Access::WRITE_OK).map_err(io::Error::from);
-    // Only Windows itself can tell all rights. It reports no write when nothing was written.
+    // On Windows, only an attempt to open the file covers all permissions. Windows does not report
+    // a write when nothing was written.
     #[cfg(not(unix))]
     let asked = fs::OpenOptions::new().write(true).open(path);
     asked.is_err_and(|error| {
@@ -170,7 +174,7 @@ fn is_read_only(path: &Path) -> bool {
     })
 }
 
-/// The text of a file on the disk, as the window gets it when it opens the file.
+/// Returns the text of a file on the disk, decoded as in `Files::open`.
 pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
     let (text, _) = decode(content(path)?)?;
     Ok(Text::from(text.as_str()))
@@ -178,9 +182,9 @@ pub fn read(path: &Path) -> std::result::Result<Text, Problem> {
 
 fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
     let kind = fs::metadata(path).map_err(system)?.file_type();
-    // A pipe can wait for its other end for ever, and a device can go on without an end.
+    // A read from a pipe can block forever, and a device can return endless data.
     if !kind.is_file() && !kind.is_dir() {
-        return Err(Problem::System("This is a pipe or a device, and not a file".into()));
+        return Err(Problem::System("This is a pipe or a device, not a file".into()));
     }
     let mut bytes = Vec::new();
     let file = fs::File::open(path).map_err(system)?;
@@ -191,10 +195,10 @@ fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
     Ok(bytes)
 }
 
-/// The first part of a text file, which is all of it when it is not long.
+/// Returns the start of a text file, up to 256 KiB.
 pub fn start(path: &Path) -> std::result::Result<String, Problem> {
     const MOST: u64 = 256 * 1024;
-    // A read of something else can wait forever.
+    // A read from a pipe or a device can block forever.
     if !fs::metadata(path).map_err(system)?.is_file() {
         return Err(Problem::NotText);
     }
@@ -210,7 +214,8 @@ pub fn start(path: &Path) -> std::result::Result<String, Problem> {
     decode(bytes).map(|(text, _)| text)
 }
 
-/// Turns the bytes of a file into its text, and tells whether its lines ended like on Windows.
+/// Decodes the UTF-8 content of a file. If all line breaks are `\r\n`, it converts them to `\n` and
+/// returns `true` with the text.
 pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
     let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
     let windows_line_ends = has_only_windows_line_ends(&text);
@@ -231,7 +236,8 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
     }
 }
 
-/// Writes a new file beside the old one and puts it in its place, so a crash leaves one of the two.
+/// Writes a temporary file in the same folder and renames it to `path`, so that a crash leaves
+/// either the old or the new content.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let mut new = tempfile::Builder::new();
@@ -243,7 +249,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut new = new.prefix(".text-editor-").tempfile_in(folder)?;
     new.write_all(bytes)?;
     if let Ok(old) = fs::metadata(path) {
-        // The group comes first, because a new group can take rights away.
+        // A change of the group can clear permission bits, so the permissions are set after it.
         #[cfg(unix)]
         let _ = std::os::unix::fs::fchown(
             new.as_file(),
@@ -259,11 +265,12 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives a new file the further rights and the notes of the old one, as far as the system lets it.
+/// Copies the extended attributes of the old file, such as access control lists, as far as the
+/// system allows it.
 #[cfg(target_os = "linux")]
 fn copy_attributes(old: &Path, new: &fs::File) {
     use rustix::fs::{XattrFlags, fsetxattr, getxattr, listxattr};
-    // Linux allows no longer list and no longer value.
+    // Linux limits the list of names and each value to 64 KiB.
     let (mut names, mut value) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
     let length = listxattr(old, &mut names[..]).unwrap_or_default();
     for name in names[..length].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
@@ -273,7 +280,7 @@ fn copy_attributes(old: &Path, new: &fs::File) {
     }
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "it is the function of a map_err")]
+#[expect(clippy::needless_pass_by_value, reason = "`map_err` passes the error by value")]
 pub fn system(error: io::Error) -> Problem {
     Problem::System(error.to_string())
 }

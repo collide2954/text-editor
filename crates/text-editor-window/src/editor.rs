@@ -42,25 +42,25 @@ use rename::Renaming;
 use save::Together;
 use work::{Past, Task};
 
-/// What the window has to do for the editor.
+/// A side effect that the window performs for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Send(Request),
     Copy(String),
     Paste,
-    /// Offers what the mouse has selected for a middle click in any program.
+    /// Sets the primary selection, which a middle click pastes in any program.
     OfferSelection(String),
     Quit,
-    /// Calls [`Editor::give_up`] with the number of a call after a while.
+    /// Calls [`Editor::give_up`] with this call ID after a timeout.
     Limit(u64),
-    /// Goes to the thread with the plugins.
+    /// Sends a job to the plugin threads.
     Plugins(PluginJob),
-    /// Keeps the last command of `M-x` for the next start.
+    /// Stores the last `M-x` command, so that the next session lists it first.
     Remember(Command),
 }
 
-/// Whether the host has to look at the files once the keys go to one, because the user can have
-/// worked with Git in the terminal.
+/// Whether [`Editor::look`] is due when the keyboard focus returns from the terminal to a file. A
+/// command in the terminal may have changed files or the state of Git.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Look {
     #[default]
@@ -68,7 +68,7 @@ enum Look {
     Due,
 }
 
-/// A text to read that covers the terminal.
+/// The read-only document that covers the terminal pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cover {
     Help,
@@ -76,7 +76,7 @@ enum Cover {
     Preview,
 }
 
-/// What happens with a file after the host has opened it.
+/// The action after the host has opened a file.
 #[derive(Clone, Debug)]
 enum Opening {
     Show,
@@ -90,7 +90,7 @@ enum Opening {
         change: Change,
         old: String,
     },
-    /// An open file has moved here.
+    /// The opened path is the new path of `file`, which was moved or renamed.
     Moved {
         file: FileId,
     },
@@ -109,10 +109,10 @@ enum Waiting {
     Import {
         file: FileId,
         revision: u64,
-        /// The step of the history that put the entry into the text.
+        /// The undo step that inserted the completion.
         step: usize,
     },
-    /// The line with the type of a name.
+    /// The type of a name, for the minibuffer.
     Title(Here),
     Documentation(Here),
     Changes {
@@ -142,7 +142,7 @@ enum Waiting {
         file: FileId,
         revision: u64,
         text: Text,
-        /// The step of the history that corrected the imports.
+        /// The undo step that corrected the imports.
         step: Option<usize>,
     },
     Stage {
@@ -155,56 +155,57 @@ enum Waiting {
         file: FileId,
         command: Command,
     },
-    /// The line and the column that a link of the terminal names.
+    /// The line and the column of a link in the terminal.
     Link(Place),
-    /// The packages that the host lacks.
+    /// The response lists the plugin packages that are missing on the host.
     Plugins,
-    /// Only a failure of the call is of interest.
+    /// The response is ignored, unless it is an error.
     Nothing,
-    /// The answer comes too late, whatever it is.
+    /// The call has timed out, and any response is ignored.
     GivenUp,
 }
 
 #[derive(Debug)]
 pub struct Editor {
-    /// There is always one.
+    /// The open files. Never empty.
     files: Vec<File>,
     current: usize,
-    /// How often a file was shown.
+    /// Counter that increases each time a file is shown.
     turn: u64,
     marking: bool,
     prompt: Option<Prompt>,
     message: String,
     keys: HashMap<Vec<Key>, Command>,
-    /// The keys that go first in a listing.
+    /// The key bindings in a listing, which take precedence over `keys`.
     listing_keys: HashMap<Vec<Key>, Command>,
-    /// The keys that go first in a listing with names that change.
+    /// The key bindings in a listing with editable names, which take precedence over `keys`.
     name_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
     formats: bool,
     together: Together,
-    /// The saves that the editor waits for before it quits.
+    /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
     renaming: Renaming,
-    /// Where the user was before each jump, with the last one at the end.
+    /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
-    /// The commands of `M-x`, with the last one first.
+    /// The commands that were run with `M-x`, with the latest first.
     recent: Vec<Command>,
     asking: VecDeque<Question>,
-    /// The last question that was on the screen.
+    /// The last question that the minibuffer showed.
     seen: Option<Question>,
-    /// The questions with a no. They do not come again.
+    /// The refused questions, which are not asked again.
     refused: Vec<Question>,
-    /// The command that needs a yes to a question, and runs again after it.
+    /// The question that blocks a command, and the command, which runs again after a yes.
     after_yes: Option<(Question, Command)>,
-    /// The active plugins, once they are known.
+    /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
-    /// The plugins that are on their way.
+    /// The IDs of the plugins that are being downloaded.
     downloading: Vec<String>,
-    /// The path of what was opened during a prompt. It shows when the prompt is gone.
+    /// Path of the file or the folder that was opened during a prompt. It is shown after the prompt
+    /// closes.
     late: Option<String>,
     list: Option<List>,
     asked: Option<Asked>,
@@ -212,21 +213,21 @@ pub struct Editor {
     title: Option<(Here, String)>,
     terminal: Option<Terminal>,
     help: Option<Documentation>,
-    /// The choices of the last prompt that showed them all.
+    /// The `*Completions*` buffer, from the last prompt that opened it.
     completions: Option<Documentation>,
     preview: Option<Preview>,
     cover: Option<Cover>,
-    /// The work on files that is done, with the last one at the end.
+    /// The completed file operations, with the latest at the end.
     past: Vec<Past>,
-    /// The keys go to the pane below the file.
+    /// Whether the pane below the file has the keyboard focus.
     in_pane: bool,
     look: Look,
-    /// Why the host is gone, once it is.
+    /// The reason for the closed connection to the host, or `None` while it is open.
     ended: Option<String>,
-    /// The last pane, until the next key.
+    /// The closed pane, kept for its closing animation until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
-    /// The rows and cells of the window for the file and the terminal.
+    /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
 
@@ -311,28 +312,28 @@ impl Editor {
         self.file().is_modified()
     }
 
-    /// The last part of the path of the open file.
+    /// Returns the file name of the current file.
     pub fn name(&self) -> &str {
         self.file().name()
     }
 
-    /// The keys of a chord that is not complete yet.
+    /// Returns the keys of an incomplete key sequence, such as `C-x`.
     pub fn pending(&self) -> String {
         shown(&self.pending)
     }
 
-    /// Lets the text glide and the panes slide, or not.
+    /// Turns the animations on or off.
     pub const fn set_motion(&mut self, is_on: bool) {
         self.tracker.is_on = is_on;
     }
 
-    /// Shows the final state of all that moves.
+    /// Ends all running animations.
     fn stop_motion(&mut self) {
         self.tracker.stop();
         self.leaving = None;
     }
 
-    /// Takes the size of the window. A terminal is as wide as the window.
+    /// Sets the size of the window, and resizes the terminal, which is as wide as the window.
     pub fn set_size(&mut self, rows: usize, cells: usize) -> Vec<Effect> {
         self.size = (rows, cells);
         let (rows, cells) = self.terminal_size();
@@ -356,7 +357,7 @@ impl Editor {
         height(self.size.0)
     }
 
-    /// What a window with this many rows and cells of text shows.
+    /// Returns the content of the window for a text area with this many rows and cells.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         let (height, is_active) = (height(rows), self.in_pane);
         let width = self.size.1;
@@ -425,7 +426,8 @@ impl Editor {
         file.view.scroll(lines, file.document.text());
     }
 
-    /// Puts the cursor at a row and a cell of the screen.
+    /// Moves the cursor to a row and a cell of the text area. With `extend`, this extends the
+    /// selection.
     pub fn click(&mut self, row: usize, cell: usize, extend: bool) -> Vec<Effect> {
         let file = self.file();
         let head = file.position(row, cell);
@@ -440,7 +442,7 @@ impl Editor {
         self.look_after_panes()
     }
 
-    /// Ends a selection with the mouse.
+    /// Handles the release of the mouse button, which sets the primary selection.
     pub fn release(&self) -> Vec<Effect> {
         let document = self.document();
         if document.selections().iter().all(Selection::is_empty) {
@@ -449,8 +451,8 @@ impl Editor {
         vec![Effect::OfferSelection(document.copy())]
     }
 
-    /// Pastes at a row and a cell of the screen, or else into the pane. An open prompt takes the
-    /// text in any case.
+    /// Pastes at a row and a cell of the text area, or if `place` is `None`, into the pane below
+    /// the file. In both cases, an open prompt receives the string instead.
     pub fn paste_at(&mut self, place: Option<(usize, usize)>, text: &str) -> Vec<Effect> {
         let mut effects = Vec::new();
         if self.prompt.is_none() {
@@ -463,8 +465,8 @@ impl Editor {
         effects
     }
 
-    /// Looks again when the keys have gone from the terminal to a file, whatever the way, and keeps
-    /// the preview with its file.
+    /// Runs [`Editor::look`] if the keyboard focus has moved from the terminal to a file for any
+    /// reason, and updates the preview to the file at the cursor.
     fn look_after_panes(&mut self) -> Vec<Effect> {
         self.note_terminal();
         let mut effects = Vec::new();
@@ -481,7 +483,9 @@ impl Editor {
         }
     }
 
-    /// Asks for what another program can have done, when the user comes back to the window.
+    /// Refreshes the listing, and requests a new check of the open files and their repositories.
+    /// The window calls this when it receives the focus, because another program may have changed
+    /// them.
     pub fn look(&mut self) -> Vec<Effect> {
         let mut effects = self.refresh();
         if self.files.iter().any(|file| file.id().is_some()) {
@@ -561,7 +565,7 @@ impl Editor {
                 Vec::new()
             }
             ([_], Some(_)) if self.in_listing() => {
-                self.message = format!("{key} has no command here");
+                self.message = format!("{key} is undefined here");
                 Vec::new()
             }
             ([_], Some(character)) => {
@@ -573,7 +577,7 @@ impl Editor {
             }
             _ if chord.last() == Some(&CANCEL) => Vec::new(),
             _ => {
-                self.message = format!("{} has no command", shown(&chord));
+                self.message = format!("{} is undefined", shown(&chord));
                 Vec::new()
             }
         }
@@ -706,7 +710,7 @@ impl Editor {
         Vec::new()
     }
 
-    /// Takes what the host tells by itself.
+    /// Handles an event, which the host sends without a request.
     pub fn hear(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Colors { file, edits, first, removed, lines } => {
@@ -743,7 +747,7 @@ impl Editor {
                 self.raise(Question::Run { plugin, name, program });
             }
             Event::Terminal { terminal: id, grid } => {
-                // The first pictures can arrive before the answer with the number.
+                // The first frames can arrive before the response with the terminal ID.
                 if let Some(terminal) = &mut self.terminal
                     && terminal.id.is_none_or(|own| own == id)
                 {
@@ -751,7 +755,7 @@ impl Editor {
                 }
             }
             Event::Ended { terminal: id } => {
-                // A shell can end before the answer with its number arrives.
+                // A shell can end before the response with its terminal ID arrives.
                 let is_own = |own: TerminalId| own == id;
                 if self.terminal.as_ref().is_some_and(|terminal| terminal.id.is_none_or(is_own)) {
                     self.close_terminal();
@@ -784,7 +788,7 @@ impl Editor {
         self.start_terminal()
     }
 
-    /// Starts a shell, unless one runs.
+    /// Starts a shell, unless one is already running.
     fn start_terminal(&mut self) -> Vec<Effect> {
         if self.terminal.is_some() {
             return Vec::new();
@@ -795,11 +799,11 @@ impl Editor {
         vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
     }
 
-    /// Asks the host for the program in the terminal. The prompt takes the keys at once, so that none
-    /// of them reaches the program.
+    /// Requests the name of the program that runs in the terminal. The prompt opens before the
+    /// response, so that no key reaches the program in the meantime.
     fn ask_for_program(&mut self) -> Vec<Effect> {
         let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
-            self.message = "The terminal still starts".into();
+            self.message = "The terminal is still starting".into();
             return Vec::new();
         };
         self.ask(String::new(), Purpose::EndTerminal { program: None });
@@ -814,7 +818,7 @@ impl Editor {
         self.prompt = None;
         let effects = match result {
             Ok(Answer::Program(Some(program))) => {
-                let label = format!("{program} runs in the terminal. End it? (y/n) ");
+                let label = format!("{program} is running in the terminal. Stop it? (y/n) ");
                 self.ask(label, Purpose::EndTerminal { program: Some(program) });
                 Vec::new()
             }
@@ -829,7 +833,7 @@ impl Editor {
         effects
     }
 
-    /// Ends the shell. The pane goes when the host says that the shell has ended.
+    /// Ends the shell. The pane closes when the host reports that the shell has ended.
     fn end_terminal(&mut self) -> Vec<Effect> {
         let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
             return Vec::new();
@@ -874,13 +878,13 @@ impl Editor {
                 self.tracker.glide();
                 self.file_mut().document.select(&Selections::new(vec![cursor]));
             }
-            None => self.message = "Nothing is wrong".into(),
+            None => self.message = "No errors or warnings".into(),
         }
     }
 
     pub fn disconnect(&mut self, reason: &str) {
         self.last_saves.clear();
-        // No answer comes for a save that runs.
+        // A running save no longer gets a response.
         for file in &mut self.files {
             file.saving = None;
         }
@@ -944,8 +948,8 @@ impl Editor {
             Command::CloseFile if self.is_modified() => {
                 let (file, unsaved) = (self.file().id(), self.file().not_saved());
                 let label = match file {
-                    Some(_) => "Save it (s), drop the changes (d) or stay (n)?",
-                    None => "Drop it (d) or stay (n)?",
+                    Some(_) => "Save it (s), discard the changes (d) or cancel (n)?",
+                    None => "Discard it (d) or cancel (n)?",
                 };
                 self.ask(format!("{unsaved}. {label} "), Purpose::CloseChanged { file });
             }
@@ -1051,13 +1055,13 @@ impl Editor {
         effects
     }
 
-    /// Changes the lines of the selections to comments, or back.
+    /// Comments out the selected lines, or uncomments them.
     fn toggle_comment(&mut self) -> Vec<Effect> {
         self.marking = false;
         let file = self.file_mut();
         let Some(sign) = file.language.as_ref().and_then(|language| language.comment.as_ref())
         else {
-            self.message = "No plugin tells how a comment starts in this file".into();
+            self.message = "No plugin defines a line comment prefix for this file".into();
             return Vec::new();
         };
         let change = file.document.toggle_comment(sign);
@@ -1097,7 +1101,8 @@ impl Editor {
         effects
     }
 
-    /// Moves what belongs to the text at the cursor with a change.
+    /// Updates the positions of the completion list, of its pending request and of the tab stops
+    /// after a change.
     fn follow(&mut self, change: &Change) {
         if let Some(list) = &mut self.list {
             list.follow(change);
@@ -1110,7 +1115,8 @@ impl Editor {
         }
     }
 
-    /// Makes a change that comes from the host, and not from the keys.
+    /// Applies a change that was not typed, such as formatting. The line from `View::still_line`
+    /// keeps its row. The change can join an undo step.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let file = &mut self.files[index];
         let old = file.view.still_line(&file.document);
@@ -1135,7 +1141,7 @@ impl Editor {
     }
 }
 
-/// The keys that the editor keeps while the user types in a terminal.
+/// The keys that the editor handles itself while the terminal has the keyboard focus.
 const KEPT: [Key; 3] = [
     Key { control: true, ..Key::character('x') },
     Key { alt: true, ..Key::character('x') },
@@ -1150,18 +1156,18 @@ fn shown(keys: &[Key]) -> String {
 
 fn explain(problem: &Problem) -> String {
     match problem {
-        Problem::Version { host } => format!("The host speaks version {host} of the protocol"),
-        Problem::NoHello => "The host expects a greeting first".into(),
-        Problem::UnknownFile => "The host does not know this file".into(),
-        Problem::UnknownTerminal => "The host does not know this terminal".into(),
-        Problem::UnknownPlugin => "The host does not know this plugin".into(),
+        Problem::Version { host } => format!("The host uses protocol version {host}"),
+        Problem::NoHello => "The host requires a handshake first".into(),
+        Problem::UnknownFile => "The file is not open on the host".into(),
+        Problem::UnknownTerminal => "The terminal is not open on the host".into(),
+        Problem::UnknownPlugin => "The plugin is not active on the host".into(),
         Problem::NotAllowed { name, program, .. } => {
-            format!("The {name} plugin may not run {program}")
+            format!("The {name} plugin is not allowed to run {program}")
         }
         Problem::NoServer => "No language server is ready for this file".into(),
-        Problem::Outdated => "The text changed in the meantime".into(),
+        Problem::Outdated => "The request expired, because of an edit or a timeout".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),
-        Problem::BadChange => "The host refused a change. Save under a new name".into(),
+        Problem::BadChange => "The host rejected an invalid change".into(),
         Problem::ChangedOnDisk => "The file changed on disk".into(),
         Problem::System(text) => text.clone(),
     }

@@ -86,7 +86,7 @@ fn marks_are_set_and_go_away() {
     session.press("* /");
     assert_eq!(marks(&mut session), "*   ");
     session.press("M-< m");
-    assert_eq!(session.editor.message(), "No file is on this line");
+    assert_eq!(session.editor.message(), "No file on this line");
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn an_undo_takes_marks_back_one_by_one() {
     session.press("C-/ C-/");
     assert_eq!(marks(&mut session), "    ");
     session.press("C-/");
-    assert_eq!(session.editor.message(), "There is nothing to undo in this listing");
+    assert_eq!(session.editor.message(), "Nothing to undo");
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn a_reason_against_a_work_is_shown() {
 fn flagged_files_are_deleted_together() {
     let mut session = listing();
     session.press("x");
-    assert_eq!(session.editor.message(), "No file has the mark D");
+    assert_eq!(session.editor.message(), "No file is flagged for deletion");
     session.press("m d p d x");
     let steps = vec![delete("a.rs")];
     let work = plan(&mut session, Ok(steps));
@@ -278,14 +278,14 @@ fn a_new_name_takes_the_cursor_and_the_open_file_along() {
 fn a_new_folder_is_made_at_once() {
     let mut session = listing();
     session.press("+");
-    assert_eq!(bottom(&mut session), "Make folder: ");
+    assert_eq!(bottom(&mut session), "Create folder: ");
     session.write("new");
     session.press("RET");
     let step = Step::MakeFolder { path: path("new") };
     let work = plan(&mut session, Ok(vec![step.clone()]));
     assert_eq!(work, Work::MakeFolder { path: path("new") });
     assert_eq!(finish(&mut session, Ok(worked(0))), [step]);
-    assert_eq!(session.editor.message(), "Made new");
+    assert_eq!(session.editor.message(), "Created new");
     renew(&mut session, &["a", "new"]);
     assert_eq!(here(&session), "new");
 }
@@ -317,11 +317,11 @@ fn an_undo_brings_deleted_files_back() {
     session.press("C-/");
     assert_eq!(undone(&session), 7);
     session.answer(Ok(Answer::Done));
-    assert_eq!(session.editor.message(), "Undone: the deletion of a.rs");
+    assert_eq!(session.editor.message(), "Undid the deletion of a.rs");
     renew(&mut session, &["a.rs", "b9.rs"]);
     assert_eq!(here(&session), "a.rs");
     session.press("C-/");
-    assert_eq!(session.editor.message(), "There is nothing to undo in this listing");
+    assert_eq!(session.editor.message(), "Nothing to undo");
 }
 
 #[test]
@@ -330,8 +330,8 @@ fn an_undo_that_fails_can_be_tried_again() {
     session.press("n");
     delete_here(&mut session, "a.rs", 7);
     session.press("C-/");
-    session.answer(Err(Problem::System("a.rs is there already".into())));
-    assert_eq!(session.editor.message(), "a.rs is there already");
+    session.answer(Err(Problem::System("a.rs already exists".into())));
+    assert_eq!(session.editor.message(), "a.rs already exists");
     session.press("C-/");
     assert_eq!(undone(&session), 7);
 }
@@ -378,7 +378,7 @@ fn a_part_of_a_work_is_told_and_can_be_undone() {
     session.press("y");
     let problem = Some("b9.rs: No space left".to_owned());
     finish(&mut session, Ok(Answer::Worked { work: 3, problem }));
-    assert_eq!(session.editor.message(), "Only a part is done. b9.rs: No space left");
+    assert_eq!(session.editor.message(), "Only partly done. b9.rs: No space left");
     session.press("C-/");
     assert_eq!(undone(&session), 3);
 }
@@ -389,7 +389,7 @@ fn the_editor_asks_before_it_quits_during_a_copy() {
     session.press("n C b RET");
     plan(&mut session, Ok(vec![copy("a.rs", "b")]));
     session.press("y C-x C-c");
-    assert_eq!(bottom(&mut session), "Work on files still runs. Quit anyway? (y/n) ");
+    assert_eq!(bottom(&mut session), "A file operation is still running. Quit anyway? (y/n) ");
     session.press("n");
     finish(&mut session, Ok(worked(0)));
     session.press("C-x C-c");
@@ -410,7 +410,7 @@ fn rename() -> Session {
 fn names_change_as_text() {
     let mut session = listing();
     session.press("n C-x C-q");
-    assert_eq!(session.editor.message(), "C-c C-c shows the new names, C-c C-k stops");
+    assert_eq!(session.editor.message(), "C-c C-c shows the renames, C-c C-k cancels");
     let mode = session.editor.screen(20, 60).mode.to_string();
     assert_eq!(mode, "U:---  work  All  (Editable Dired)");
     session.write("x");
@@ -436,7 +436,7 @@ fn new_names_are_shown_first_and_given_after_a_second_time() {
     let work = plan(&mut session, Ok(steps.clone()));
     let new = |old, new: &str| (path(old), new.to_owned());
     assert_eq!(work, Work::Rename { names: vec![new("a.rs", "xa.rs"), new("b9.rs", "yb9.rs")] });
-    assert_eq!(session.editor.message(), "C-c C-c renames 2 files, C-c C-k stops");
+    assert_eq!(session.editor.message(), "C-c C-c renames 2 files, C-c C-k cancels");
     let shown = lines(&mut session);
     assert_eq!(shown[2], "  a.rs    \u{2192} xa.rs");
     assert_eq!(shown[3], "  b9.rs   \u{2192} yb9.rs");
@@ -450,7 +450,7 @@ fn new_names_are_shown_first_and_given_after_a_second_time() {
     renew(&mut session, &["b10.rs", "xa.rs", "yb9.rs"]);
     assert_eq!(here(&session), "yb9.rs");
     session.press("z");
-    assert_eq!(session.editor.message(), "z has no command here");
+    assert_eq!(session.editor.message(), "z is undefined here");
     session.press("C-/");
     assert_eq!(undone(&session), 0);
 }
@@ -477,11 +477,11 @@ fn names_that_stop_are_the_old_ones() {
     session.press("C-c C-k");
     assert_eq!(names(&mut session), ["src", "a.rs", "b9.rs", "b10.rs"]);
     session.press("z");
-    assert_eq!(session.editor.message(), "z has no command here");
+    assert_eq!(session.editor.message(), "z is undefined here");
     session.press("C-x C-q C-c C-c");
     assert_eq!(session.editor.message(), "No name has changed");
     session.press("z");
-    assert_eq!(session.editor.message(), "z has no command here");
+    assert_eq!(session.editor.message(), "z is undefined here");
 }
 
 #[test]
@@ -492,8 +492,8 @@ fn a_folder_that_is_read_again_keeps_the_names_that_change() {
     renew(&mut session, &["other"]);
     assert_eq!(names(&mut session), ["src", "xa.rs", "b9.rs", "b10.rs"]);
     session.press("C-c C-c");
-    plan(&mut session, Err("/home/work/xa.rs is there already"));
-    assert_eq!(session.editor.message(), "/home/work/xa.rs is there already");
+    plan(&mut session, Err("/home/work/xa.rs already exists"));
+    assert_eq!(session.editor.message(), "/home/work/xa.rs already exists");
     assert_eq!(names(&mut session)[1], "xa.rs", "the user can write another name");
     session.press("C-c C-k");
     renew(&mut session, &["other"]);

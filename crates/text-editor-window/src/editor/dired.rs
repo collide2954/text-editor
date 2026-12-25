@@ -11,29 +11,29 @@ use crate::key::Key;
 use crate::listing::{FLAG, Line, Listing, MARK};
 use crate::path;
 
-/// What happens with a folder after the host has read it.
+/// The action after the host has read a folder.
 #[derive(Clone, Debug)]
 pub enum Reading {
-    /// It shows, with the cursor on a path in it.
+    /// Shows the folder, with the cursor on the path `on`.
     Show { on: Option<String> },
-    /// It is news for the listing with the first path. The second one is the folder itself, or one
-    /// that is open in place.
+    /// Updates the listing with the path `listing`. `folder` is its own folder or one that is
+    /// expanded in it.
     Renew { listing: String, folder: String },
 }
 
 impl Editor {
-    /// Whether the keys go to a listing, and not into its names.
+    /// Returns whether a listing has the keyboard focus and its names are read-only.
     pub(super) fn in_listing(&self) -> bool {
         !self.in_pane && self.file().listing.as_ref().is_some_and(|listing| !listing.is_typed())
     }
 
-    /// The keys that go before those of a file.
+    /// Returns the key bindings of the listing, which take precedence over the usual ones.
     pub(super) fn own_keys(&self) -> Option<&HashMap<Vec<Key>, Command>> {
         let listing = self.file().listing.as_ref().filter(|_| !self.in_pane)?;
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
 
-    /// The folder where the user is.
+    /// Returns the listed folder, or else the folder of the current file.
     pub(super) fn folder(&self) -> Option<&str> {
         let file = self.file();
         match &file.listing {
@@ -50,7 +50,7 @@ impl Editor {
         self.ask(label, Purpose::ListFolder);
     }
 
-    /// Lists the folder that the user wrote, or else the present one.
+    /// Lists the folder from the prompt, or the current folder if the input is empty.
     pub(super) fn list_typed(&mut self, typed: &str) -> Vec<Effect> {
         let folder = self.folder();
         let wanted = match (typed, folder) {
@@ -61,19 +61,20 @@ impl Editor {
         self.list(wanted, None)
     }
 
-    /// Lists a folder in the present pane, with the cursor on a path in it.
+    /// Lists a folder in the current pane, with the cursor on the path `on`.
     fn list(&mut self, folder: String, on: Option<String>) -> Vec<Effect> {
         vec![self.send(Call::List { path: folder }, Waiting::Folder(Reading::Show { on }))]
     }
 
-    /// Lists the folder around the present file or listing, with the cursor on that.
+    /// Lists the parent folder of the current file or listing, with the cursor on this file or
+    /// folder.
     pub(super) fn list_around(&mut self) -> Vec<Effect> {
         let here = self.file().path().to_owned();
         match path::folder(&here) {
             Some(folder) => self.list(folder.to_owned(), Some(here)),
             None if here.is_empty() => self.list(".".into(), None),
             None => {
-                self.message = "No folder is above this one".into();
+                self.message = "No parent folder".into();
                 Vec::new()
             }
         }
@@ -90,7 +91,7 @@ impl Editor {
                 self.renew(&listing, |listing| listing.receive(folder, items));
                 Vec::new()
             }
-            // Another program can have removed a folder that is open in place.
+            // Another program may have removed an expanded folder.
             (Reading::Renew { listing, folder }, Err(_)) if listing != folder => {
                 self.renew(&listing, |listing| {
                     listing.fold(&folder);
@@ -105,7 +106,8 @@ impl Editor {
         }
     }
 
-    /// Shows a folder that the host has read, in its old listing if there is one.
+    /// Shows a folder that the host has read. If the folder already has a listing, this updates it,
+    /// unless its names are editable.
     pub(super) fn show_folder(&mut self, folder: Folder, on: Option<String>) -> Vec<Effect> {
         let path = folder.path.clone();
         let old = self.with_path(&path);
@@ -130,7 +132,8 @@ impl Editor {
         index.map_or_default(|index| self.read_again(index, old.is_none()))
     }
 
-    /// Asks for all that the host knows about a listing, except for what it has just told.
+    /// Requests the Git status of a listing, and unless the listing is new, the contents of its
+    /// expanded folders. The caller reads the listed folder itself.
     fn read_again(&mut self, index: usize, is_new: bool) -> Vec<Effect> {
         let Some(listing) = &self.files[index].listing else { return Vec::new() };
         let path = listing.path().to_owned();
@@ -148,12 +151,12 @@ impl Editor {
         self.send(Call::List { path: folder }, Waiting::Folder(reading))
     }
 
-    /// Reads the shown listing again, if there is one.
+    /// Refreshes the current listing. Does nothing if the pane shows a file.
     pub(super) fn refresh(&mut self) -> Vec<Effect> {
         self.refresh_at(self.current)
     }
 
-    /// Reads a listing again. While its names change, nothing else in it does.
+    /// Refreshes a listing, unless its names are editable.
     pub(super) fn refresh_at(&mut self, index: usize) -> Vec<Effect> {
         let file = &self.files[index];
         if file.listing.is_none() || file.is_typed() {
@@ -172,32 +175,32 @@ impl Editor {
         }
     }
 
-    /// Changes the listing with a path, if it is still there and its names do not change.
+    /// Changes the listing with this path, if it is still open and its names are read-only.
     fn renew(&mut self, path: &str, change: impl FnOnce(&mut Listing)) {
         if let Some(index) = self.with_path(path).filter(|&index| !self.files[index].is_typed()) {
             self.files[index].change_listing(change);
         }
     }
 
-    /// The file at the cursor.
+    /// Returns the file at the cursor, or shows a message if the line does not have one.
     pub(super) fn here_in_listing(&mut self) -> Option<Line> {
         let line = self.file().line_here().cloned();
         if line.is_none() {
-            self.message = "No file is on this line".into();
+            self.message = "No file on this line".into();
         }
         line
     }
 
-    /// Runs a command of a listing.
+    /// Runs a `dired` command.
     pub(super) fn run_in_listing(&mut self, command: Command) -> Vec<Effect> {
         if self.file().listing.is_none() || self.in_pane {
-            self.message = "This command works in a listing of dired".into();
+            self.message = "This command works only in a dired listing".into();
             return Vec::new();
         }
         let is_for_names = matches!(command, Command::DiredFinishNames | Command::DiredStopNames);
         if is_for_names != self.file().is_typed() {
             let message =
-                if is_for_names { "C-x C-q starts the change of names" } else { FIRST_NAMES };
+                if is_for_names { "Press C-x C-q first to edit the names" } else { FIRST_NAMES };
             message.clone_into(&mut self.message);
             return Vec::new();
         }
@@ -216,7 +219,7 @@ impl Editor {
             Command::DiredEditNames => {
                 self.marking = false;
                 self.file_mut().edit_names();
-                self.message = "C-c C-c shows the new names, C-c C-k stops".into();
+                self.message = "C-c C-c shows the renames, C-c C-k cancels".into();
             }
             Command::DiredStopNames => {
                 self.file_mut().stop_names();
@@ -237,14 +240,15 @@ impl Editor {
                 let mut is_hidden = false;
                 self.change_shown(|listing| is_hidden = listing.hide_ignored());
                 let state = if is_hidden { "hidden" } else { "shown" };
-                self.message = format!("What Git ignores is {state}");
+                self.message = format!("Ignored files are {state}");
             }
             _ => return self.work(command),
         }
         Vec::new()
     }
 
-    /// Marks the file at the cursor and goes to the next one, or marks all selected ones.
+    /// Marks the file at the cursor and moves to the next line, or marks each selected file. `None`
+    /// removes the marks.
     fn mark_here(&mut self, mark: Option<char>) {
         self.marking = false;
         let file = self.file();
@@ -260,7 +264,7 @@ impl Editor {
         } else {
             text.place(selection.head).line
         };
-        // A selection up to the start of a line does not have the line.
+        // A selection that ends at the start of a line does not include that line.
         let is_out = last.line > first.line && last.column == 0;
         let lines = first.line..last.line + usize::from(!is_out);
         self.change_shown(|listing| listing.mark(lines, mark));
@@ -276,7 +280,7 @@ impl Editor {
             Some(line) if line.is_folder() => self.list(line.path, None),
             Some(line) => match line.item.kind {
                 ItemKind::Other => {
-                    self.message = format!("{} is not a file with text", line.item.name);
+                    self.message = format!("{} is not a regular file", line.item.name);
                     Vec::new()
                 }
                 _ => self.open(&line.path),
@@ -285,7 +289,7 @@ impl Editor {
         }
     }
 
-    /// Opens the folder at the cursor in place, or closes it.
+    /// Expands the folder at the cursor in place, or collapses it.
     fn unfold_here(&mut self) -> Vec<Effect> {
         let Some(line) = self.here_in_listing() else { return Vec::new() };
         if !line.is_folder() {
@@ -303,10 +307,10 @@ impl Editor {
     }
 }
 
-const FIRST_NAMES: &str = "First end the change of names with C-c C-c or C-c C-k";
+const FIRST_NAMES: &str = "Apply (C-c C-c) or discard (C-c C-k) the edited names first";
 
 impl File {
-    /// A listing of a folder, with the cursor on its first file.
+    /// Creates the listing of a folder, with the cursor on its first file.
     pub fn of_folder(folder: Folder) -> Self {
         let mut file = Self::default();
         file.listing = Some(Box::new(Listing::new(folder)));
@@ -316,12 +320,12 @@ impl File {
         file
     }
 
-    /// Whether the names of the listing change as text.
+    /// Returns whether the names in the listing are editable.
     pub fn is_typed(&self) -> bool {
         self.listing.as_ref().is_some_and(|listing| listing.is_typed())
     }
 
-    /// Lets the user change the names as text.
+    /// Makes the names in the listing editable.
     fn edit_names(&mut self) {
         let text = self.document.text().clone();
         if let Some(listing) = &mut self.listing {
@@ -331,13 +335,13 @@ impl File {
         }
     }
 
-    /// Brings the old names back.
+    /// Restores the old names and makes the listing read-only.
     fn stop_names(&mut self) {
         self.keep_names();
         self.change_listing(|_| {});
     }
 
-    /// Ends the change of names, and leaves the new ones in the text until the host has read the
+    /// Makes the listing read-only. The document keeps the edited names until the host has read the
     /// folder again.
     pub fn keep_names(&mut self) {
         if let Some(listing) = &mut self.listing {
@@ -346,7 +350,8 @@ impl File {
         }
     }
 
-    /// Changes the listing. The cursor stays on its file, or else on its line, unless it has a goal.
+    /// Changes the listing. The cursor moves to `Listing::goal` if that path is in the listing.
+    /// Otherwise it stays on its file, or on its line if the file is gone.
     pub fn change_listing(&mut self, change: impl FnOnce(&mut Listing)) {
         let line = self.line_number();
         let Some(listing) = &mut self.listing else { return };
@@ -363,7 +368,7 @@ impl File {
         self.follows = true;
     }
 
-    /// Writes the names of the listing into the text, and says whether that changed it.
+    /// Writes the names of the listing into the document. Returns whether the document changed.
     fn write_listing(&mut self) -> bool {
         let Some(listing) = &self.listing else { return false };
         let text = listing.text();
@@ -382,19 +387,19 @@ impl File {
         self.follows = true;
     }
 
-    /// Puts the cursor on the file with a path, if it is there.
+    /// Moves the cursor to the file with this path, if it is in the listing.
     pub fn go_to(&mut self, path: &str) {
         if let Some(line) = self.listing.as_ref().and_then(|listing| listing.find(path)) {
             self.put_cursor(line);
         }
     }
 
-    /// The line of the text with the cursor.
+    /// Returns the zero-based line number of the cursor.
     fn line_number(&self) -> usize {
         self.document.text().place(self.cursor()).line
     }
 
-    /// The file of the listing at the cursor.
+    /// Returns the file of the listing at the cursor.
     pub fn line_here(&self) -> Option<&Line> {
         self.listing.as_ref()?.line(self.line_number())
     }

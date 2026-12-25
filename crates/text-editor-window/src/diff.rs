@@ -3,13 +3,14 @@ use std::ops::Range;
 
 use text_editor_text::{Change, Edit, MOST_DIFFERENCES, Text, matches};
 
-/// How many changed parts before and after the cursor are compared word by word.
+/// Number of hunks before and after the cursor that are compared word by word.
 const DETAILED: usize = 100;
-/// The most bytes of a part that is compared word by word.
+/// Maximum size of a hunk that is compared word by word, in bytes.
 const LONGEST: usize = 20_000;
 
-/// The same change with small edits, so that a cursor keeps its place in the text. Far from the
-/// cursor, an edit replaces full lines. A change outside the text is nothing.
+/// Splits a change into small edits with the same result, so that a cursor keeps its position in
+/// the text. A long hunk, or one far from `cursor`, becomes a single edit of whole lines. Returns
+/// `None` if the change is outside the text.
 pub fn smallest(change: &Change, text: &Text, cursor: usize) -> Option<Change> {
     if change.edits().last().is_some_and(|edit| edit.range.end > text.len()) {
         return None;
@@ -40,8 +41,8 @@ pub fn smallest(change: &Change, text: &Text, cursor: usize) -> Option<Change> {
     Change::new(edits).ok()
 }
 
-/// Splits two lists of lines into parts that belong together. A line of which only the spaces
-/// changed is still the same line.
+/// Aligns two lists of lines, and returns the pairs of ranges that correspond. Lines that differ
+/// only in whitespace count as the same line.
 fn line_parts(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     let mut parts = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -60,7 +61,7 @@ fn line_parts(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     parts
 }
 
-/// A number for each line that does not depend on its spaces.
+/// Returns a hash of each line that ignores whitespace.
 fn letters(lines: &[&str]) -> Vec<u64> {
     let number = |line: &&str| {
         let mut hasher = DefaultHasher::new();
@@ -88,7 +89,7 @@ fn length(parts: &[&str]) -> usize {
     parts.iter().map(|part| part.chars().count()).sum()
 }
 
-/// Splits a text into names, spaces and single signs.
+/// Splits a string into names, runs of spaces and tabs, and single other characters.
 fn words(text: &str) -> Vec<&str> {
     let is_name = |character: char| character.is_alphanumeric() || character == '_';
     let is_space = |character| matches!(character, ' ' | '\t');

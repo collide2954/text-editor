@@ -2,7 +2,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Tells values after a while, from one thread for all of them.
+/// Timers that deliver a value after a delay. One thread serves all of them.
 pub struct Alarms<T> {
     sender: Sender<(Instant, T)>,
 }
@@ -25,7 +25,8 @@ impl<T: Send + 'static> Alarms<T> {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                // After a delay, several alarms can be due, and some still on the way.
+                // If `tell` blocks for a while, several timers can be due, and some of them can
+                // still be in the channel.
                 waiting.extend(receiver.try_iter());
                 waiting.sort_by_key(|(time, _)| *time);
                 let now = Instant::now();

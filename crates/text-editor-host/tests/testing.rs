@@ -76,7 +76,7 @@ fn command(words: &[&str]) -> Answer {
 }
 
 fn no_test() -> Problem {
-    Problem::System("No test is at the cursor".into())
+    Problem::System("No test at the cursor".into())
 }
 
 fn one(name: &str) -> Answer {
@@ -150,7 +150,7 @@ fn the_program_for_tests_needs_a_yes_of_its_own() {
 #[test]
 fn a_file_without_test_commands_says_so() {
     let data = tempfile::tempdir().unwrap();
-    let none = Err(Problem::System("No plugin tells how to run the tests of this file".into()));
+    let none = Err(Problem::System("No plugin defines a test command for this file".into()));
     for name in ["a.rs", "a.txt"] {
         let mut calls = bring(&rust()).to_vec();
         calls.push(open(data.path(), name, "#[test]\nfn a() {}\n"));

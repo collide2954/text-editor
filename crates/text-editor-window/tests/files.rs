@@ -141,7 +141,7 @@ fn a_file_with_unsaved_changes_stays_or_drops_them() {
     let mut session = two_files();
     session.press("x C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    let question = "b.rs is not saved. Save it (s), drop the changes (d) or stay (n)? ";
+    let question = "b.rs is not saved. Save it (s), discard the changes (d) or cancel (n)? ";
     assert_eq!(label, question);
     session.press("y x n");
     assert_eq!((session.text().as_str(), session.editor.prompt()), ("xthree", None));
@@ -306,7 +306,7 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     assert_eq!(session.text(), "x");
     session.press("C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    assert_eq!(label, "*scratch* is not saved. Drop it (d) or stay (n)? ");
+    assert_eq!(label, "*scratch* is not saved. Discard it (d) or cancel (n)? ");
     session.calls.clear();
     session.press("s d");
     assert_eq!((session.editor.name(), session.calls.len()), ("b.rs", 0));

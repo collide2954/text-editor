@@ -5,13 +5,13 @@ use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Here, Opening, Revisions, Waiting, explain};
 use crate::file::Meeting;
 
-/// What a new name has done so far.
+/// The progress of a rename across files.
 #[derive(Debug, Default)]
 pub struct Renaming {
     files: usize,
-    /// The files among them that had other changes before.
+    /// The number of `files` that already had unsaved changes.
     unsaved: usize,
-    /// The files that the host still opens.
+    /// The number of files that the host has yet to open.
     opening: usize,
     missed: Vec<String>,
 }
@@ -66,7 +66,7 @@ impl Editor {
         effects
     }
 
-    /// Puts the new name into a file that was opened for it.
+    /// Applies a rename to a file that was opened for it.
     pub(super) fn name_opened(&mut self, index: usize, change: &Change, old: &str) -> Vec<Effect> {
         self.renaming.opening = self.renaming.opening.saturating_sub(1);
         let effects = self.put_name(index, change, 0, old);
@@ -80,7 +80,7 @@ impl Editor {
         self.tell_names();
     }
 
-    /// Changes the names in a file, if the text still has the old name in each place.
+    /// Applies a rename to a file, if the old name is still at each position.
     fn put_name(&mut self, index: usize, change: &Change, revision: u64, old: &str) -> Vec<Effect> {
         let file = &self.files[index];
         let text = file.document.text();
@@ -97,7 +97,7 @@ impl Editor {
         self.change(index, &change, None)
     }
 
-    /// Tells what a new name has done, as soon as each file is there.
+    /// Shows the result of a rename after the host has opened every file.
     fn tell_names(&mut self) {
         if self.renaming.opening > 0 {
             return;
@@ -110,11 +110,11 @@ impl Editor {
         };
         let before = match unsaved {
             0 => String::new(),
-            _ => format!(", {unsaved} of them not saved before"),
+            _ => format!(", {unsaved} with earlier unsaved changes"),
         };
         let but = match missed.as_slice() {
             [] => String::new(),
-            _ => format!(". The text did not fit in {}", missed.join(", ")),
+            _ => format!(". Could not change {}", missed.join(", ")),
         };
         self.message = done + &before + &but;
     }
