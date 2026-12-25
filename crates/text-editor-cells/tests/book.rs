@@ -21,11 +21,12 @@ fn run(book: &mut Book, cells: &[usize]) {
     }
 }
 
-/// A letter for each cell: new, fresh or old.
+/// A letter for each cell: new, fresh, failed or old.
 fn state(book: &Book) -> String {
     let letter = |(_, status)| match status {
         Status::New => 'n',
         Status::Fresh => 'f',
+        Status::Failed => 'x',
         Status::Old => 'o',
     };
     book.statuses().map(letter).collect()
@@ -254,18 +255,20 @@ fn a_cell_that_failed_is_due_and_so_is_what_needs_it() {
     run(&mut book, &[0, 1, 2, 0]);
     let first = ids(&book)[0];
     book.fail(first);
-    assert_eq!((state(&book), due(&book)), ("oof".into(), vec![0, 1]));
+    assert_eq!((state(&book), due(&book)), ("xof".into(), vec![0, 1]));
     run(&mut book, &[0, 1]);
     assert_eq!((state(&book), due(&book)), ("fff".into(), vec![]));
 }
 
 #[test]
-fn a_cell_that_failed_while_it_was_away_comes_back_old() {
+fn a_cell_can_fail_while_it_is_away() {
     let mut book = book(&["a = 1", "b = 1"]);
     run(&mut book, &[0, 1]);
     let first = ids(&book)[0];
     book.update(&script(&["b = 1"]));
     book.fail(first);
     book.update(&script(&["a = 1", "b = 1"]));
+    assert_eq!(state(&book), "xf");
+    book.update(&script(&["a = 2", "b = 1"]));
     assert_eq!(state(&book), "of");
 }

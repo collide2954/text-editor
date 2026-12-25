@@ -16,6 +16,8 @@ pub enum Status {
     /// The cell never ran.
     New,
     Fresh,
+    /// The cell failed, and would fail again.
+    Failed,
     Old,
 }
 
@@ -145,7 +147,7 @@ impl Book {
         known.run = Some(Run { number, since, code, inputs, is_over: false, has_failed: false });
     }
 
-    /// Notes that the last run of a cell did not reach its end.
+    /// Notes that the last run of a cell did not reach the end of its code.
     pub fn fail(&mut self, id: CellId) {
         let mut known = self.cells.iter_mut().chain(&mut self.gone);
         if let Some(run) = known.find(|known| known.id == id).and_then(|known| known.run.as_mut()) {
@@ -175,13 +177,16 @@ impl Book {
                 None => Status::New,
                 Some(run)
                     if !run.is_over
-                        && !run.has_failed
                         && run.code == cell.code
                         && run.inputs == wanted
                         && wanted.values().all(|number| fresh.contains(number)) =>
                 {
-                    fresh.insert(run.number);
-                    Status::Fresh
+                    if run.has_failed {
+                        Status::Failed
+                    } else {
+                        fresh.insert(run.number);
+                        Status::Fresh
+                    }
                 }
                 Some(_) => Status::Old,
             };
