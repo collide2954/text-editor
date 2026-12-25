@@ -413,6 +413,7 @@ impl Editor {
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
+            bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             hint,
             leaving: self.leaving.clone(),
             terminal,

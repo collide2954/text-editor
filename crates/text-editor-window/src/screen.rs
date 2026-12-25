@@ -99,6 +99,9 @@ pub struct Screen {
     pub mode: ModeLine,
     /// The content of the minibuffer.
     pub bottom: String,
+    /// The length in bytes of the label at the start of `bottom`, which stays visible when a long
+    /// input is truncated.
+    pub bottom_label: usize,
     pub bottom_cursor: Option<usize>,
     pub terminal: Option<TerminalPane>,
     /// The read-only document that covers the terminal.

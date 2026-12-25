@@ -247,12 +247,21 @@ impl<'a> Page<'a> {
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
     }
 
-    /// Returns the content of the minibuffer, truncated to `room` cells.
+    /// Returns the content of the minibuffer, truncated to `room` cells. The label of a prompt stays
+    /// visible, unless almost no room remains for the input. The end of a question is more useful
+    /// than its start.
     fn bottom(&self, room: usize) -> String {
-        let Screen { bottom, bottom_cursor, .. } = self.screen;
-        match bottom_cursor {
-            Some(_) => cut_start(bottom, room.saturating_sub(1)),
-            None => cut(bottom, room),
+        const LEAST: usize = 8;
+        let Screen { bottom, bottom_label, bottom_cursor, .. } = self.screen;
+        if bottom_cursor.is_none() {
+            return cut(bottom, room);
+        }
+        let room = room.saturating_sub(1);
+        match bottom.split_at_checked(*bottom_label) {
+            Some((label, input)) if !input.is_empty() && cells(label) + LEAST <= room => {
+                format!("{label}{}", cut_start(input, room - cells(label)))
+            }
+            _ => cut_start(bottom, room),
         }
     }
 
@@ -960,6 +969,24 @@ pub mod tests {
     }
 
     #[test]
+    fn a_long_input_keeps_the_label_of_its_prompt() {
+        let bottom = |label: &str, input: &str, room| {
+            let bottom = format!("{label}{input}");
+            let screen = Screen { bottom, bottom_label: label.len(), ..screen() };
+            Page::new(&screen, DARK, 2.0).bottom(room)
+        };
+        assert_eq!(bottom("Open file: ", "/a/b", 16), "Open file: /a/b");
+        assert_eq!(bottom("\u{e9}: ", "/a/long/path", 13), "\u{e9}: \u{2026}ong/path");
+        assert_eq!(bottom("Open file: ", "/a/long/path", 20), "Open file: \u{2026}ng/path");
+        // In a very narrow window, the input is more useful than the label.
+        assert_eq!(bottom("Open file: ", "/a/long/path", 19), "\u{2026}ile: /a/long/path");
+        assert_eq!(bottom("Quit anyway? (y/n) ", "", 15), "\u{2026}nyway? (y/n) ");
+        for room in 0..40 {
+            assert!(cells(&bottom("Open file: ", "/a/long/path", room)) <= room.max(2), "{room}");
+        }
+    }
+
+    #[test]
     fn a_long_path_keeps_its_end() {
         let about = "/a/long/way/one/mod.rs".into();
         let hint = Hint { rest: ".rs".into(), about, is_path: true, count: 1, ..Hint::default() };
@@ -993,7 +1020,9 @@ pub mod tests {
 
     /// A line at the bottom that is too long.
     fn with_long_line() -> Screen {
-        Screen { bottom: format!("Open file: {}", "/a/long/path".repeat(6)), ..screen() }
+        let label = "Open file: ";
+        let bottom = format!("{label}{}", "/a/long/path".repeat(6));
+        Screen { bottom, bottom_label: label.len(), ..screen() }
     }
 
     fn mode() -> ModeLine {
@@ -1038,6 +1067,7 @@ pub mod tests {
             rows,
             mode: mode(),
             bottom: "M-x sa".into(),
+            bottom_label: 4,
             bottom_cursor: Some(6),
             hint: Some(hint()),
             ..Screen::default()
