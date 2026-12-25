@@ -34,6 +34,12 @@ pub enum Call {
     Open {
         path: String,
     },
+    /// Opens a file again at the path that it has after a move. The new file starts with the text
+    /// that was last read or written, and a newer one on the disk still needs a question.
+    Reopen {
+        file: FileId,
+        path: String,
+    },
     Edit {
         file: FileId,
         change: Change,

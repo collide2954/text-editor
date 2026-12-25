@@ -12,7 +12,7 @@ pub struct Place {
 }
 
 /// A text in which each position counts characters from the start.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Text {
     rope: Rope,
 }

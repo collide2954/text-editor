@@ -253,7 +253,8 @@ fn a_new_name_takes_the_cursor_and_the_open_file_along() {
     assert_eq!(here(&session), "z.rs");
 
     // The file opens again at its new place, with the text that is not saved.
-    let open = session.last(|call| *call == Call::Open { path: path("z.rs") });
+    let reopen = Call::Reopen { file: FileId(4), path: path("z.rs") };
+    let open = session.last(|call| *call == reopen);
     session.reply(open, Ok(opened(5, "z.rs")));
     let calls: Vec<_> = session.calls.iter().rev().take(2).map(|call| call.call.clone()).collect();
     assert!(calls.contains(&Call::Close { file: FileId(4) }), "{calls:?}");

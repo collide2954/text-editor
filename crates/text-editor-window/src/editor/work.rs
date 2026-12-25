@@ -332,7 +332,8 @@ impl Editor {
         let files =
             self.files.iter().filter_map(|file| Some((file.id()?, after(moves, file.path())?)));
         for (file, path) in files.collect::<Vec<_>>() {
-            effects.push(self.send(Call::Open { path }, Waiting::Open(Opening::Moved { file })));
+            let call = Call::Reopen { file, path };
+            effects.push(self.send(call, Waiting::Open(Opening::Moved { file })));
         }
         effects
     }

@@ -165,24 +165,14 @@ impl Host {
                 self.beside(id, move || list(&path));
                 return Ok(None);
             }
+            Call::Reopen { file, path } => self.files.reopen(*file, path)?,
             Call::Read { path } => {
                 let path = from_home(path);
                 self.beside(id, move || preview(&path));
                 return Ok(None);
             }
-            Call::Plan { work } => {
-                let (works, work) = (self.works.clone(), work.clone());
-                self.beside(id, move || works.plan(&work));
-                return Ok(None);
-            }
-            Call::Work { steps } => {
-                let (works, steps) = (self.works.clone(), steps.clone());
-                self.beside(id, move || works.run(&steps));
-                return Ok(None);
-            }
-            Call::TakeBack { work } => {
-                let (works, work) = (self.works.clone(), *work);
-                self.beside(id, move || works.take_back(work));
+            Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => {
+                self.work(id, call.clone());
                 return Ok(None);
             }
             Call::Standings { folder } => {
@@ -252,6 +242,16 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    fn work(&self, id: u64, call: Call) {
+        let works = self.works.clone();
+        match call {
+            Call::Plan { work } => self.beside(id, move || works.plan(&work)),
+            Call::Work { steps } => self.beside(id, move || works.run(&steps)),
+            Call::TakeBack { work } => self.beside(id, move || works.take_back(work)),
+            _ => {}
+        }
     }
 
     /// Finds an answer on a thread of its own, because a slow disk can take long.

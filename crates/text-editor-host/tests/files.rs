@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use text_editor_host::serve;
+use text_editor_host::{Files, serve};
 use text_editor_protocol::{
     Answer, Call, FileId, FromHost, LONGEST_FRAME, Problem, Reply, Request, VERSION, read, write,
 };
@@ -143,7 +143,6 @@ fn a_closed_file_is_unknown() {
 
 #[test]
 fn a_file_that_another_program_changed_is_not_overwritten() {
-    use text_editor_host::Files;
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("a.txt");
     fs::write(&path, "mine").unwrap();
@@ -157,6 +156,56 @@ fn a_file_that_another_program_changed_is_not_overwritten() {
     assert_eq!(files.save(file, true), Ok(Answer::Done));
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
     assert_eq!(files.save(file, false), Ok(Answer::Done));
+}
+
+/// Opens a file, does something to it and moves it, and opens it again as the first window does.
+fn moved(then: impl Fn(&Path)) -> (TempDir, PathBuf, Files, FileId, String) {
+    let folder = TempDir::new().unwrap();
+    let old = folder.path().join("a.txt");
+    fs::write(&old, "a\r\n").unwrap();
+    let mut files = Files::default();
+    files.open(old.to_str().unwrap()).unwrap();
+    then(&old);
+    let path = folder.path().join("b.txt");
+    let _ = fs::rename(&old, &path);
+    let opened = files.reopen(FileId(0), path.to_str().unwrap()).unwrap();
+    let Answer::Opened { file, text, .. } = opened else { panic!("{opened:?}") };
+    files.edit(file, &Change::new(vec![Edit::new(0..0, "x")]).unwrap()).unwrap();
+    (folder, path, files, file, text)
+}
+
+#[test]
+fn a_moved_file_goes_on_as_before() {
+    let (_folder, path, mut files, file, text) = moved(|_| {});
+    assert_eq!((file, text.as_str()), (FileId(1), "a\n"));
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+    assert_eq!(fs::read(&path).unwrap(), b"xa\r\n");
+}
+
+#[test]
+fn a_moved_file_does_not_replace_a_newer_text() {
+    let (_folder, path, mut files, file, text) = moved(|old| fs::write(old, "newer").unwrap());
+    assert_eq!(text, "a\n", "the window still has the text from before");
+    assert_eq!(files.save(file, false), Err(Problem::ChangedOnDisk));
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
+    assert_eq!(files.save(file, true), Ok(Answer::Done));
+    assert_eq!(fs::read(&path).unwrap(), b"xa\r\n");
+}
+
+#[test]
+fn a_moved_file_with_another_time_and_the_same_text_is_not_newer() {
+    let (_folder, _, mut files, file, _) = moved(|old| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(old).unwrap().set_modified(time).unwrap();
+    });
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+}
+
+#[test]
+fn a_file_that_is_gone_at_its_new_place_can_be_saved_there() {
+    let (_folder, path, mut files, file, _) = moved(|old| fs::remove_file(old).unwrap());
+    assert_eq!(files.save(file, false), Ok(Answer::Done));
+    assert_eq!(fs::read(&path).unwrap(), b"xa\r\n");
 }
 
 #[cfg(unix)]
@@ -274,7 +323,6 @@ fn a_new_file_in_a_linked_folder_keeps_its_path_after_the_save() {
 #[test]
 fn a_look_at_a_file_is_no_write_for_other_programs() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
-    use text_editor_host::Files;
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("a.txt");
     fs::write(&path, "one").unwrap();

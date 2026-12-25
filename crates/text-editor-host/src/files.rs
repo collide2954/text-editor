@@ -27,6 +27,8 @@ struct Stamp {
 struct File {
     path: PathBuf,
     text: Text,
+    /// The text that was last read or written.
+    on_disk: Text,
     windows_line_ends: bool,
     stamp: Option<Stamp>,
 }
@@ -56,7 +58,28 @@ impl Files {
         let file = FileId(self.next);
         self.next += 1;
         let shown = path.to_string_lossy().into_owned();
-        let state = File { path, text: Text::from(text.as_str()), windows_line_ends, stamp };
+        let on_disk = Text::from(text.as_str());
+        let state = File { path, text: on_disk.clone(), on_disk, windows_line_ends, stamp };
+        self.open.insert(file, state);
+        Ok(Answer::Opened { file, path: shown, text })
+    }
+
+    /// Opens a file again after a move. Only its path is new. When the disk has another text than
+    /// the one that was last read or written, the next save finds that out, as without the move.
+    pub fn reopen(&mut self, old: FileId, path: &str) -> Result {
+        let path = Path::new(path);
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let old = self.file(old)?;
+        let (on_disk, windows_line_ends) = (old.on_disk.clone(), old.windows_line_ends);
+        let now = stamp(&path).map_err(system)?;
+        // A move to another disk can round the time.
+        let is_same =
+            now.is_none() || now == old.stamp || read(&path).is_ok_and(|now| now == on_disk);
+        let stamp = if is_same { now } else { old.stamp };
+        let file = FileId(self.next);
+        self.next += 1;
+        let (shown, text) = (path.to_string_lossy().into_owned(), on_disk.to_string());
+        let state = File { path, text: on_disk.clone(), on_disk, windows_line_ends, stamp };
         self.open.insert(file, state);
         Ok(Answer::Opened { file, path: shown, text })
     }
@@ -78,6 +101,7 @@ impl Files {
         let text = file.text.to_string();
         let text = if file.windows_line_ends { text.replace('\n', "\r\n") } else { text };
         write_whole(&file.path, text.as_bytes()).map_err(system)?;
+        file.on_disk = file.text.clone();
         file.stamp = stamp(&file.path).map_err(system)?;
         Ok(Answer::Done)
     }
