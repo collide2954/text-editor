@@ -44,6 +44,22 @@ fn with_help() -> Session {
 }
 
 #[test]
+fn an_input_method_does_not_take_the_letter_of_a_command_or_an_answer() {
+    let wants_key = |keys: &str| {
+        let mut session = with_help();
+        session.press(keys);
+        screen(&mut session).wants_key
+    };
+    // The keys go to the documentation first, where q closes it.
+    for keys in ["C-g", "C-x", "C-x o C-x", "C-x o a C-x C-c"] {
+        assert!(wants_key(keys), "{keys}");
+    }
+    for keys in ["C-x o", "C-x C-f", "C-x o C-x C-f", "C-x o M-x"] {
+        assert!(!wants_key(keys), "{keys}");
+    }
+}
+
+#[test]
 fn the_choices_stand_behind_the_text_with_their_keys() {
     let mut session = session();
     session.press("M-x g i t");

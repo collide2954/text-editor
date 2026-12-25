@@ -64,6 +64,10 @@ impl Prompt {
         Self { label, input, purpose, chosen: 0, top: None }
     }
 
+    pub(super) const fn is_question(&self) -> bool {
+        self.purpose.is_question()
+    }
+
     pub(super) const fn has_pane(&self) -> bool {
         self.top.is_some()
     }

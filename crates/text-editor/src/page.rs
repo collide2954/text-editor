@@ -1,3 +1,4 @@
+use iced::advanced::input_method::{self, InputMethod, Preedit, Purpose};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::text::{self, Paragraph as _};
@@ -217,6 +218,41 @@ impl<'a> Page<'a> {
         let pane = terminal.or(documentation.map(|pane| (pane.height, pane.mode.is_active)));
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
     }
+
+    /// The last line of the window, as far as it fits into some cells.
+    fn bottom(&self, room: usize) -> String {
+        let Screen { bottom, bottom_cursor, .. } = self.screen;
+        match bottom_cursor {
+            Some(_) => cut_start(bottom, room.saturating_sub(1)),
+            None => cut(bottom, room),
+        }
+    }
+
+    /// The input method that writes at the cursor and shows its choices beside it.
+    fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
+        let (screen, advance) = (self.screen, state.advance);
+        let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
+        let (x, y) = if screen.bottom_cursor.is_some() {
+            let line = self.bottom(bottom_cells(bounds.width, advance));
+            (EDGE + float(cells(&line)) * advance, bounds.height - BAR + INSET)
+        } else if let Some((row, cell)) = terminal.and_then(|pane| pane.grid.cursor) {
+            let top = bounds.height - BAR - self.open_height();
+            (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE)
+        } else {
+            let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
+            let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
+            let cell = cell.copied().unwrap_or_default();
+            (gutter(advance) + float(cell) * advance, float(row) * LINE)
+        };
+        // The toolkit tells a place only when it changes, and an input method that opens later has
+        // not heard it. The other width counts as a change and rounds to the same one.
+        let width = if state.has_reopened { 2.25 } else { 2.0 };
+        InputMethod::Enabled {
+            cursor: Rectangle { x: bounds.x + x, y: bounds.y + y, width, height: LINE },
+            purpose: if terminal.is_some() { Purpose::Terminal } else { Purpose::Normal },
+            preedit: state.preedit.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -227,6 +263,10 @@ struct State {
     shift: bool,
     wheel: f32,
     motion: Motion,
+    /// What an input method has not finished yet.
+    preedit: Option<Preedit>,
+    /// It changes each time an input method opens.
+    has_reopened: bool,
 }
 
 impl State {
@@ -234,6 +274,28 @@ impl State {
         let cell = (at.x - gutter(self.advance)) / self.advance;
         (whole(at.y / LINE), whole(cell.round()))
     }
+
+    /// Follows an input method and returns the text that it has finished.
+    fn compose<'a>(&mut self, event: &'a input_method::Event) -> &'a str {
+        self.has_reopened ^= matches!(event, input_method::Event::Opened);
+        self.preedit = match event {
+            input_method::Event::Preedit(content, selection) => Some(Preedit {
+                content: content.clone(),
+                selection: selection.clone(),
+                text_size: Some(Pixels(SIZE)),
+            }),
+            _ => None,
+        };
+        match event {
+            input_method::Event::Commit(text) => text,
+            _ => "",
+        }
+    }
+}
+
+/// The cells of the last line of the window.
+fn bottom_cells(width: f32, advance: f32) -> usize {
+    whole((width - 2.0 * EDGE) / advance)
 }
 
 /// The space before the text of a line.
@@ -313,6 +375,17 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 if state.motion.follow(self.screen, rows, *now) {
                     shell.request_redraw_at(*now + FRAME);
                 }
+                // Without a request, no input method takes the next letter.
+                if !self.screen.wants_key {
+                    shell.request_input_method(&self.input_method(state, bounds));
+                }
+            }
+            Event::InputMethod(event) => {
+                let text = state.compose(event).chars();
+                for character in text.filter(|character| !character.is_control()) {
+                    shell.publish(Input::Key(Key::character(character)));
+                }
+                shell.request_redraw();
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
@@ -685,16 +758,11 @@ impl Page<'_> {
         let area = Rectangle { y: brush.bounds.y + y, height: BAR, ..brush.bounds };
         brush.renderer.start_layer(area);
         brush.fill(0.0, y, width, BAR, grays.page);
-        let room = whole((width - 2.0 * EDGE) / advance);
-        let has_cursor = screen.bottom_cursor.is_some();
-        let line = if has_cursor {
-            cut_start(&screen.bottom, room.saturating_sub(1))
-        } else {
-            cut(&screen.bottom, room)
-        };
+        let room = bottom_cells(width, advance);
+        let line = self.bottom(room);
         brush.write(&line, EDGE, y + INSET, grays.text);
         let cell = cells(&line);
-        if has_cursor {
+        if screen.bottom_cursor.is_some() {
             brush.fill(EDGE + float(cell) * advance, y + INSET, 2.0, LINE, grays.text);
         }
         brush.alpha = hint_alpha;
@@ -1115,25 +1183,38 @@ pub mod tests {
 
         /// Shows a screen some milliseconds after the start, and says when the next frame comes.
         fn frame(&mut self, screen: &Screen, time: u64) -> Option<Duration> {
+            self.show(screen, time).0
+        }
+
+        /// Shows a screen, and also says what the input method gets to know.
+        fn show(&mut self, screen: &Screen, time: u64) -> (Option<Duration>, InputMethod) {
             let now = self.start + Duration::from_millis(time);
+            let state = self.send(screen, Event::Window(window::Event::RedrawRequested(now)));
+            let user_interface::State::Updated { redraw_request, input_method, .. } = state else {
+                panic!()
+            };
+            let next = match redraw_request {
+                window::RedrawRequest::At(next) => Some(next - now),
+                window::RedrawRequest::NextFrame => Some(Duration::ZERO),
+                window::RedrawRequest::Wait => None,
+            };
+            (next, input_method)
+        }
+
+        fn send(&mut self, screen: &Screen, event: Event) -> user_interface::State {
             let cache = self.cache.take().unwrap();
             let page = Element::from(Page::new(screen, DARK, 2.0));
             let size = Size::new(480.0, 200.0);
             let mut window = UserInterface::build(page, size, cache, &mut self.renderer);
             let (state, _) = window.update(
-                &[Event::Window(window::Event::RedrawRequested(now))],
+                &[event],
                 mouse::Cursor::Unavailable,
                 &mut self.renderer,
                 &mut iced::advanced::clipboard::Null,
                 &mut Vec::new(),
             );
             self.cache = Some(window.into_cache());
-            let user_interface::State::Updated { redraw_request, .. } = state else { panic!() };
-            match redraw_request {
-                window::RedrawRequest::At(next) => Some(next - now),
-                window::RedrawRequest::NextFrame => Some(Duration::ZERO),
-                window::RedrawRequest::Wait => None,
-            }
+            state
         }
     }
 
@@ -1167,6 +1248,56 @@ pub mod tests {
         window.point_at(at);
         window.simulate(events);
         window.into_messages().collect()
+    }
+
+    #[test]
+    fn an_input_method_writes_at_the_cursor() {
+        let place = |screen: &Screen| {
+            let (_, method) = Window::new().show(screen, 0);
+            let InputMethod::Enabled { cursor, purpose, .. } = method else { panic!("{method:?}") };
+            (cursor.position(), purpose)
+        };
+        let advance = 8.4;
+        let assert_at = |screen: &Screen, x: f32, y: f32, wanted: Purpose| {
+            let (at, purpose) = place(screen);
+            assert!((at.x - x).abs() < 1.0 && (at.y - y).abs() < 0.01, "{at:?} is not {x}, {y}");
+            assert_eq!(purpose, wanted);
+        };
+        assert_at(&screen(), EDGE + 6.0 * advance, 200.0 - BAR + INSET, Purpose::Normal);
+        let in_text = Screen { bottom_cursor: None, ..screen() };
+        assert_at(&in_text, gutter(advance) + 8.0 * advance, LINE, Purpose::Normal);
+        let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
+        assert_at(&with_terminal(), EDGE, top + 2.0 * LINE, Purpose::Terminal);
+    }
+
+    #[test]
+    fn an_input_method_learns_the_place_again_when_it_opens() {
+        let mut window = Window::new();
+        let area = |window: &mut Window| match window.show(&screen(), 0).1 {
+            InputMethod::Enabled { cursor, .. } => cursor,
+            InputMethod::Disabled => panic!("there is no input method"),
+        };
+        let first = area(&mut window);
+        assert_eq!(area(&mut window), first);
+        window.send(&screen(), Event::InputMethod(input_method::Event::Opened));
+        let second = area(&mut window);
+        assert_ne!(second, first);
+        assert_eq!(Rectangle { width: second.width.round(), ..second }, first);
+    }
+
+    #[test]
+    fn a_letter_of_a_command_does_not_go_to_an_input_method() {
+        let screen = Screen { wants_key: true, ..screen() };
+        assert_eq!(Window::new().show(&screen, 0).1, InputMethod::Disabled);
+    }
+
+    #[test]
+    fn an_input_method_types_what_it_commits() {
+        let preedit = input_method::Event::Preedit("ni".into(), None);
+        let commit = input_method::Event::Commit("\u{4f60}\u{597d}\n".into());
+        let events = [preedit, commit].map(Event::InputMethod);
+        let inputs = reported(&screen(), Point::ORIGIN, events);
+        assert_eq!(inputs, ['\u{4f60}', '\u{597d}'].map(|sign| Input::Key(Key::character(sign))));
     }
 
     #[test]

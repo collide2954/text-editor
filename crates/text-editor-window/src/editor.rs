@@ -323,6 +323,10 @@ impl Editor {
             has_names: list.is_some(),
             has_choices: hint.is_some(),
         });
+        let wants_key = match &self.prompt {
+            Some(prompt) => prompt.is_question(),
+            None => !self.pending.is_empty() || self.in_documentation(),
+        };
         let file = self.file();
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
@@ -347,6 +351,7 @@ impl Editor {
             terminal,
             documentation,
             list,
+            wants_key,
             moves,
         }
     }

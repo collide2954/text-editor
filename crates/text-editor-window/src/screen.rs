@@ -100,6 +100,8 @@ pub struct Screen {
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
     pub hint: Option<Hint>,
+    /// The next letter is a key of a command or an answer, and not a text.
+    pub wants_key: bool,
     pub moves: Moves,
 }
 
