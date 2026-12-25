@@ -563,3 +563,10 @@ fn a_question_of_the_window_ends_the_search_at_its_match() {
     session.press("C-g M-,");
     assert_eq!(head(&session), 1);
 }
+
+#[test]
+fn a_word_with_a_capital_that_has_no_single_lowercase_letter_is_found() {
+    let mut session = session("\u{130}zmir");
+    session.press("C-s C-w");
+    assert_eq!(note(&mut session), "1 of 1");
+}

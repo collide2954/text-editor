@@ -272,8 +272,11 @@ impl Editor {
             // Otherwise a backward search would skip the word at the cursor.
             search.from = start..end;
         }
-        if !Query::is_case_sensitive(input, search.is_regex) {
-            word = word.to_lowercase();
+        let lower = word.to_lowercase();
+        // The two lowercase characters of `İ` do not match it, so a word with it keeps its case.
+        let is_same_length = lower.chars().count() == word.chars().count();
+        if is_same_length && !Query::is_case_sensitive(input, search.is_regex) {
+            word = lower;
         }
         input.push_str(&if search.is_regex { Query::escape(&word) } else { word });
         self.search_again();
