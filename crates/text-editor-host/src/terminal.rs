@@ -221,7 +221,7 @@ impl Shell<'_> {
         let line = command_line(folder, &command.words).map_err(|word| {
             Problem::System(format!("Could not run the command: {word:?} cannot be quoted"))
         })?;
-        Ok(format!("{}{line}\r", if command.is_first { "" } else { EMPTY }))
+        Ok(format!("{EMPTY}{line}\r"))
     }
 
     /// Whether `folder` is the working directory of the shell. Returns `false` if the system does

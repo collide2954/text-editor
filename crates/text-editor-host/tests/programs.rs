@@ -29,9 +29,12 @@ struct Session {
 
 impl Session {
     fn open(path: &Path) -> Self {
+        Self::start(path, Command::new(env!("CARGO_BIN_EXE_text-editor-host")))
+    }
+
+    fn start(path: &Path, mut host: Command) -> Self {
         let (sender, news) = channel();
         let data = tempfile::tempdir().unwrap();
-        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         host.env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
@@ -282,6 +285,37 @@ fn a_new_shell_shows_its_first_command_once() {
     assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
     session.wait_for("git-core");
     assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
+}
+
+/// Opens a new file, and starts a shell that needs a second before it reads keys.
+#[cfg(unix)]
+fn with_slow_shell(folder: &Path) -> Session {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = folder.join("slow");
+    fs::write(&shell, "#!/bin/sh\nsleep 1\nexec bash --norc --noprofile -i\n").unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("SHELL", &shell);
+    let mut session = Session::start(&folder.join("new.txt"), host);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
+    session
+}
+
+/// Such as the keys of a user who runs a test and then switches to the terminal.
+#[cfg(unix)]
+#[test]
+fn keys_typed_while_a_new_shell_starts_do_not_change_its_first_command() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = with_slow_shell(folder.path());
+    let terminal = TerminalId(0);
+    let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
+    session.send(Call::Run { terminal, file: FILE, words });
+    session.send(Call::Type { terminal, bytes: "x".into() });
+    // The shell shows the folder of Git, or that it has not found the command.
+    while !["git-core", "found"].iter().any(|text| shown(&session.shown).contains(text)) {
+        session.next_news();
+    }
+    assert!(!shown(&session.shown).contains("found"), "{}", shown(&session.shown));
 }
 
 #[test]
