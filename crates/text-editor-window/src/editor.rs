@@ -452,7 +452,7 @@ impl Editor {
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
         let bottom = match &self.prompt {
-            Some(prompt) => format!("{}{}", prompt.label, prompt.input.replace('\t', "    ")),
+            Some(prompt) => format!("{}{}", prompt.label, spaced(&prompt.input)),
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
@@ -466,7 +466,10 @@ impl Editor {
             rows: rows(lines),
             is_listing: file.listing.is_some(),
             mode: file.mode(!is_active),
-            bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
+            bottom_cursor: self
+                .prompt
+                .as_ref()
+                .map(|prompt| length(&prompt.label) + length(&spaced(prompt.before()))),
             bottom,
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             note,
@@ -1276,6 +1279,11 @@ impl Editor {
 const KEPT: [Key; 3] = [
     Key { control: true, ..Key::character('x') },
     Key { alt: true, ..Key::character('x') },
+/// Replaces each tab in the input of a prompt with spaces, for the minibuffer.
+fn spaced(input: &str) -> String {
+    input.replace('\t', "    ")
+}
+
     Key { control: true, shift: true, ..Key::character('v') },
 ];
 

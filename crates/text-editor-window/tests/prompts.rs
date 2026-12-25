@@ -404,3 +404,54 @@ fn git_is_asked_whenever_the_keys_go_from_the_terminal_to_a_file() {
         assert_eq!(looks(&session), 1, "{way}");
     }
 }
+
+#[test]
+fn the_input_of_a_prompt_has_the_editing_keys_of_a_file() {
+    let edited = |keys: &str| {
+        let mut session = session();
+        session.press("C-x C-w");
+        session.write("one two");
+        session.press(keys);
+        let cursor = screen(&mut session).bottom_cursor.unwrap() - "Save as: ".len();
+        (session.editor.prompt().unwrap().input.clone(), cursor)
+    };
+    for (keys, input, cursor) in [
+        ("x", "/one twox", 9),
+        ("C-a x", "x/one two", 1),
+        ("home x end y", "x/one twoy", 10),
+        ("C-a C-k x", "x", 1),
+        ("M-b C-k", "/one ", 5),
+        ("left left DEL", "/one wo", 5),
+        ("C-b C-b C-d", "/one to", 6),
+        ("C-b C-f x", "/one twox", 9),
+        ("M-DEL", "/one ", 5),
+        ("C-DEL S-DEL", "/one", 4),
+        ("M-< right M-d", "/ two", 1),
+        ("C-left C-right", "/one two", 8),
+    ] {
+        assert_eq!(edited(keys), (input.to_owned(), cursor), "{keys}");
+    }
+}
+
+#[test]
+fn a_cut_in_a_prompt_goes_to_the_clipboard_and_a_paste_to_its_cursor() {
+    let mut session = session();
+    session.press("C-x C-w a b C-b C-k");
+    assert_eq!(session.effects, [Effect::Copy("b".into())]);
+    session.press("C-a C-y");
+    assert_eq!(session.effects.last(), Some(&Effect::Paste));
+    session.editor.paste("x\ty\nz");
+    assert_eq!(session.editor.prompt().unwrap().input, "x\ty/a");
+    // A tab in the input takes four cells.
+    assert_eq!(screen(&mut session).bottom_cursor, Some("Save as: x    y".len()));
+}
+
+#[test]
+fn an_edit_inside_the_input_looks_for_the_choices_again() {
+    let mut session = session();
+    session.press("M-x s t a g e right C-a g i t -");
+    assert_eq!(session.editor.prompt().unwrap().input, "git-stage");
+    assert_eq!(names(&mut session), ["git-stage"]);
+    session.press("C-k g TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "git-g");
+}

@@ -97,6 +97,10 @@ editing, these are the main ones:
 | `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
+A prompt in the minibuffer has the same keys for movement and editing as a file, such as `C-a`, `C-k` and
+`M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
+or a path from `~`, replaces the folder.
+
 The pane below the file shows the terminal, `*help*`, `*Completions*` or a preview. The last three are
 read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in a file, and `q` closes
 them.

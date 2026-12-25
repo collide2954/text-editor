@@ -296,24 +296,34 @@ impl<'a> Page<'a> {
         cut(&self.screen.note, room / 2)
     }
 
-    /// Returns the content of the minibuffer before its note, truncated to `room` cells in total. The
-    /// label of a prompt stays visible, unless almost no room remains for the input. The end of a
-    /// question is more useful than its start.
-    fn bottom(&self, room: usize) -> String {
+    /// Returns the content of the minibuffer before its note, truncated to `room` cells in total, and
+    /// the cell of its cursor. The label of a prompt stays visible, unless almost no room remains for
+    /// the input. A long question loses its middle, because it starts with the name of a file and ends
+    /// with the answers.
+    fn bottom(&self, room: usize) -> (String, usize) {
         const LEAST: usize = 8;
         const GAP: usize = 3;
         let Screen { bottom, bottom_label, bottom_cursor, note, .. } = self.screen;
         let taken = if note.is_empty() { 0 } else { cells(&self.note(room)) + GAP };
         let room = room.saturating_sub(taken);
-        if bottom_cursor.is_none() {
-            return cut(bottom, room);
-        }
+        let Some(cursor) = *bottom_cursor else {
+            let line = cut(bottom, room);
+            let end = cells(&line);
+            return (line, end);
+        };
         let room = room.saturating_sub(1);
         match bottom.split_at_checked(*bottom_label) {
-            Some((label, input)) if !input.is_empty() && cells(label) + LEAST <= room => {
-                format!("{label}{}", cut_start(input, room - cells(label)))
+            Some((question, "")) => {
+                let line = cut_middle(question, room);
+                let end = cells(&line);
+                (line, end)
             }
-            _ => cut_start(bottom, room),
+            Some((label, input)) if cells(label) + LEAST <= room => {
+                let start = cells(label);
+                let (input, cell) = around(input, cursor.saturating_sub(start), room - start);
+                (format!("{label}{input}"), start + cell)
+            }
+            _ => around(bottom, cursor, room),
         }
     }
 
@@ -361,8 +371,8 @@ impl<'a> Page<'a> {
         let (screen, advance) = (self.screen, state.advance);
         let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
         let (x, y) = if screen.bottom_cursor.is_some() {
-            let line = self.bottom(bottom_cells(bounds.width, advance));
-            (EDGE + float(cells(&line)) * advance, bounds.height - BAR + INSET)
+            let (_, cell) = self.bottom(bottom_cells(bounds.width, advance));
+            (EDGE + float(cell) * advance, bounds.height - BAR + INSET)
         } else if let Some((row, cell)) = terminal.and_then(|pane| pane.grid.cursor) {
             let top = bounds.height - BAR - self.open_height();
             (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE)
@@ -804,7 +814,7 @@ impl Page<'_> {
             brush.fill(x, y + LINE - 2.0, float(cells.len()) * advance, 1.0, grays.quiet);
         }
         for cursor in &row.cursors {
-            brush.fill(start + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
+            brush.fill(bar_at(start, *cursor, advance), y, 2.0, LINE, cursor_color);
         }
     }
 
@@ -958,7 +968,7 @@ impl Page<'_> {
                 brush.fill(x, top + y - 2.0, width, 1.0, grays.quiet);
             }
             if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
-                let (x, y) = (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE);
+                let (x, y) = (bar_at(EDGE, cell.into(), advance), top + f32::from(row) * LINE);
                 let has_keys = *is_active && self.screen.bottom_cursor.is_none();
                 let color = if has_keys { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, LINE, color);
@@ -980,11 +990,11 @@ impl Page<'_> {
         brush.renderer.start_layer(area);
         brush.fill(0.0, y, width, BAR, grays.page);
         let room = bottom_cells(width, advance);
-        let line = self.bottom(room);
+        let (line, cursor) = self.bottom(room);
         brush.write(&line, EDGE, y + INSET, grays.text);
         let cell = cells(&line);
         if screen.bottom_cursor.is_some() {
-            brush.fill(EDGE + float(cell) * advance, y + INSET, 2.0, LINE, grays.text);
+            brush.fill(bar_at(EDGE, cursor, advance), y + INSET, 2.0, LINE, grays.text);
         }
         brush.write_right(&self.note(room), y + INSET, grays.quiet);
         brush.alpha = hint_alpha;
@@ -994,6 +1004,33 @@ impl Page<'_> {
         brush.alpha = 1.0;
         brush.renderer.end_layer();
     }
+}
+
+/// Returns the left edge of the cursor bar before a cell. The bar covers the last pixel of the cell
+/// before it and the first pixel of its own, so that both letters stay legible.
+fn bar_at(start: f32, cell: usize, advance: f32) -> f32 {
+    start + float(cell) * advance - 1.0
+}
+
+/// Returns the part of a line around its cursor that fits into `room` cells, and the cell of the
+/// cursor in it.
+fn around(line: &str, cursor: usize, room: usize) -> (String, usize) {
+    let end = cells(line);
+    let start = cut(line, (cursor + room / 2).max(room).min(end));
+    let shown = cut_start(&start, room);
+    let cell = cursor.saturating_sub(cells(&start).saturating_sub(cells(&shown)));
+    (shown, cell)
+}
+
+/// Truncates the middle of a string that is wider than `room`, with a third of the room for its
+/// start.
+fn cut_middle(text: &str, room: usize) -> String {
+    let start = cut(text, room / 3);
+    if cells(text) <= room || start.is_empty() {
+        return cut_start(text, room);
+    }
+    let end = cut_start(text, room - cells(&start) + 1);
+    format!("{start}{}", end.strip_prefix('\u{2026}').unwrap_or(&end))
 }
 
 /// Returns the parts of a hint with their first cells, truncated to `room` cells in total.
@@ -1095,17 +1132,42 @@ pub mod tests {
     fn a_long_input_keeps_the_label_of_its_prompt() {
         let bottom = |label: &str, input: &str, room| {
             let bottom = format!("{label}{input}");
-            let screen = Screen { bottom, bottom_label: label.len(), ..screen() };
-            Page::new(&screen, DARK, 2.0).bottom(room)
+            let bottom_cursor = Some(cells(&bottom));
+            let screen = Screen { bottom, bottom_label: label.len(), bottom_cursor, ..screen() };
+            let (line, cursor) = Page::new(&screen, DARK, 2.0).bottom(room);
+            assert_eq!(cursor, cells(&line));
+            line
         };
         assert_eq!(bottom("Open file: ", "/a/b", 16), "Open file: /a/b");
         assert_eq!(bottom("\u{e9}: ", "/a/long/path", 13), "\u{e9}: \u{2026}ong/path");
         assert_eq!(bottom("Open file: ", "/a/long/path", 20), "Open file: \u{2026}ng/path");
         // In a very narrow window, the input is more useful than the label.
         assert_eq!(bottom("Open file: ", "/a/long/path", 19), "\u{2026}ile: /a/long/path");
-        assert_eq!(bottom("Quit anyway? (y/n) ", "", 15), "\u{2026}nyway? (y/n) ");
+        assert_eq!(bottom("Quit anyway? (y/n) ", "", 15), "Qui\u{2026}ay? (y/n) ");
+        assert_eq!(bottom("Quit anyway? (y/n) ", "", 20), "Quit anyway? (y/n) ");
         for room in 0..40 {
             assert!(cells(&bottom("Open file: ", "/a/long/path", room)) <= room.max(2), "{room}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_in_a_long_input_stays_in_sight() {
+        let label = "File: ";
+        let input = "/a/long/path/to/b.rs";
+        let bottom = |cursor: usize| {
+            let bottom_cursor = Some(label.len() + cursor);
+            let bottom = format!("{label}{input}");
+            let screen = Screen { bottom, bottom_label: label.len(), bottom_cursor, ..screen() };
+            Page::new(&screen, DARK, 2.0).bottom(17)
+        };
+        assert_eq!(bottom(20), ("File: \u{2026}h/to/b.rs".into(), 16));
+        assert_eq!(bottom(18), ("File: \u{2026}h/to/b.rs".into(), 14));
+        assert_eq!(bottom(8), ("File: \u{2026}ong/path\u{2026}".into(), 11));
+        assert_eq!(bottom(0), ("File: /a/long/p\u{2026}".into(), 6));
+        for cursor in 1..20 {
+            let (line, cell) = bottom(cursor);
+            let next = line.chars().nth(cell).unwrap();
+            assert_eq!(input.chars().nth(cursor), Some(next), "{cursor}: {line}");
         }
     }
 
@@ -1146,7 +1208,8 @@ pub mod tests {
     fn with_long_line() -> Screen {
         let label = "Open file: ";
         let bottom = format!("{label}{}", "/a/long/path".repeat(6));
-        Screen { bottom, bottom_label: label.len(), ..screen() }
+        let bottom_cursor = Some(cells(&bottom));
+        Screen { bottom, bottom_label: label.len(), bottom_cursor, ..screen() }
     }
 
     fn mode() -> ModeLine {
@@ -1558,7 +1621,7 @@ pub mod tests {
     #[test]
     fn a_long_input_leaves_the_note_in_sight() {
         let mut screen = with_matches();
-        let bottom = |screen: &Screen, room| Page::new(screen, DARK, 2.0).bottom(room);
+        let bottom = |screen: &Screen, room| Page::new(screen, DARK, 2.0).bottom(room).0;
         assert_eq!(bottom(&screen, 40), "Search: let u8");
         assert_eq!(bottom(&screen, 20), "\u{2026}h: let u8");
         screen.note = "0123456789".repeat(9);

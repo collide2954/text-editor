@@ -1,5 +1,6 @@
 use text_editor_plugin::is_id;
 use text_editor_protocol::FileId;
+use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::files::Buffer;
 use super::search::Search;
@@ -105,6 +106,8 @@ pub struct Prompt {
     pub label: String,
     pub input: String,
     pub(super) purpose: Purpose,
+    /// The number of characters after the cursor, which is 0 at the end of the input.
+    after: usize,
     /// The index of the completion that `RET` accepts.
     chosen: usize,
     /// The first visible row of the `*Completions*` pane, if it is open.
@@ -113,7 +116,47 @@ pub struct Prompt {
 
 impl Prompt {
     pub(super) const fn new(label: String, input: String, purpose: Purpose) -> Self {
-        Self { label, input, purpose, chosen: 0, top: None }
+        Self { label, input, after: 0, purpose, chosen: 0, top: None }
+    }
+
+    /// Returns the input before the cursor.
+    pub(super) fn before(&self) -> &str {
+        let after = self.input.chars().rev().take(self.after).map(char::len_utf8).sum::<usize>();
+        &self.input[..self.input.len() - after]
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.input.insert_str(self.before().len(), text);
+        self.start_again();
+    }
+
+    /// Runs a command for movement or editing on the input, with the same result as on a line of a
+    /// file. Returns the text for the clipboard, which is empty for most commands.
+    fn edit(&mut self, command: Command) -> String {
+        let mut document = Document::new(Text::from(self.input.as_str()));
+        let cursor = Selection::cursor(self.before().chars().count());
+        document.select(&Selections::new(vec![cursor]));
+        let mut cut = String::new();
+        match command {
+            Command::DeleteLeft => drop(document.delete_backward()),
+            Command::DeleteRight => drop(document.delete_forward()),
+            Command::DeleteWordLeft => drop(document.delete_word_backward()),
+            Command::DeleteWordRight => drop(document.delete_word_forward()),
+            Command::CutToEndOfLine => (cut, _) = document.kill_line(),
+            _ => {
+                if let Some(motion) = command.motion() {
+                    document.move_to(motion, false);
+                }
+            }
+        }
+        let text = document.text();
+        self.after = text.len() - document.selections().primary().head;
+        let input = text.to_string();
+        if input != self.input {
+            self.input = input;
+            self.start_again();
+        }
+        cut
     }
 
     pub(super) const fn is_question(&self) -> bool {
@@ -338,8 +381,8 @@ impl Editor {
         let Some(first) = fitting.first() else { return };
         let common = fitting.iter().fold(first.as_str(), |common, name| start(common, name));
         if common.len() > prompt.input.len() && common.contains(&prompt.input) {
-            prompt.input = common.to_owned();
-            prompt.start_again();
+            let common = common.to_owned();
+            self.write_in_prompt(&common);
         } else if prompt.top.is_none() {
             prompt.top = Some((prompt.chosen + 1).saturating_sub(height));
             self.file_mut().follows = true;
@@ -371,6 +414,7 @@ impl Editor {
         if let Some(prompt) = &mut self.prompt {
             text.clone_into(&mut prompt.input);
             prompt.start_again();
+            prompt.after = 0;
         }
     }
 
@@ -422,23 +466,30 @@ impl Editor {
         if prompt.purpose.is_question() {
             return self.answer(key);
         }
-        match (key.name, key.typed()) {
-            (Name::Enter, _) => return self.finish_prompt(),
-            (Name::Tab, _) => self.complete_prompt(),
-            (Name::Down | Name::Right, _) => self.choose(true),
-            (Name::Up | Name::Left, _) => self.choose(false),
-            (Name::Character('n'), None) if key.control => self.choose(true),
-            (Name::Character('p'), None) if key.control => self.choose(false),
-            (Name::Backspace, _) => {
-                prompt.input.pop();
-                prompt.start_again();
+        if let Some(character) = key.typed() {
+            prompt.insert(character.encode_utf8(&mut [0; 4]));
+            return Vec::new();
+        }
+        let bound = |key: Key| self.keys.get([key].as_slice()).copied();
+        let command = bound(key).or_else(|| bound(Key { shift: false, ..key }));
+        // Without completions, the arrow keys move the cursor.
+        let is_arrow = matches!(key.name, Name::Left | Name::Right) && !key.control && !key.alt;
+        let chooses = is_arrow && !self.offered().is_empty();
+        match command {
+            Some(Command::NewLine) => return self.finish_prompt(),
+            Some(Command::Indent | Command::Outdent) => self.complete_prompt(),
+            Some(Command::Down) => self.choose(true),
+            Some(Command::Up) => self.choose(false),
+            Some(Command::Right) if chooses => self.choose(true),
+            Some(Command::Left) if chooses => self.choose(false),
+            Some(Command::Paste) => return vec![Effect::Paste],
+            Some(command) => {
+                let cut = self.prompt.as_mut().map_or_default(|prompt| prompt.edit(command));
+                if !cut.is_empty() {
+                    return vec![Effect::Copy(cut)];
+                }
             }
-            (_, Some(character)) => {
-                prompt.input.push(character);
-                prompt.start_again();
-            }
-            (Name::Character('y'), None) if key.control => return vec![Effect::Paste],
-            _ => {}
+            None => {}
         }
         Vec::new()
     }
@@ -448,8 +499,7 @@ impl Editor {
     pub(super) fn paste_in_prompt(&mut self, text: &str) -> bool {
         let Some(prompt) = &mut self.prompt else { return false };
         if !prompt.purpose.is_question() {
-            prompt.input.extend(text.lines().next());
-            prompt.start_again();
+            prompt.insert(text.lines().next().unwrap_or_default());
         }
         self.search_again();
         true
