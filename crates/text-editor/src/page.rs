@@ -11,7 +11,7 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
-    Screen, TerminalPane, Tone, cells, cut, cut_start, rest,
+    Screen, Scrollback, TerminalPane, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -270,10 +270,12 @@ impl<'a> Page<'a> {
         }
         let lines = if state.wheel < 0.0 { -lines } else { lines };
         state.wheel = state.wheel.fract();
-        Some(match self.screen.documentation {
-            Some(_) if is_below => Input::WheelInPane(lines),
-            _ => Input::Wheel(lines),
-        })
+        let Screen { documentation, terminal, .. } = self.screen;
+        // The alternate screen cannot scroll, so there the wheel scrolls the file.
+        let scrolls = |pane: &TerminalPane| pane.grid.scrollback != Scrollback::AlternateScreen;
+        let has_scroll = documentation.is_some() || terminal.as_ref().is_some_and(scrolls);
+        let input = if is_below && has_scroll { Input::WheelInPane } else { Input::Wheel };
+        Some(input(lines))
     }
 
     /// Returns the content of the minibuffer, truncated to `room` cells.
@@ -742,6 +744,10 @@ impl Page<'_> {
             let x = start + float(mark.cells.start) * advance;
             brush.fill(x, y + LINE - 2.0, float(mark.cells.len()) * advance, 2.0, color);
         }
+        for cells in &row.links {
+            let x = start + float(cells.start) * advance;
+            brush.fill(x, y + LINE - 2.0, float(cells.len()) * advance, 1.0, grays.quiet);
+        }
         for cursor in &row.cursors {
             brush.fill(start + float(*cursor) * advance, y, 2.0, LINE, cursor_color);
         }
@@ -872,8 +878,10 @@ impl Page<'_> {
                 brush.write(detail, details, top + float(row) * LINE, color);
             }
             self.draw_mode(brush, bar, mode);
-            if mode.is_active {
-                brush.write_right("q closes it", bar + INSET, grays.quiet);
+            let room = bottom_cells(brush.bounds.width, advance);
+            let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
+            if mode.is_active && has_room {
+                brush.write_right(pane.key_help, bar + INSET, grays.quiet);
             }
         } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
         {
@@ -1040,6 +1048,7 @@ pub mod tests {
             chosen: Some(1),
             height: 3,
             mode: completions,
+            key_help: "",
         };
         let mut screen = Screen { documentation: Some(pane), ..screen() };
         screen.hint = Some(Hint { rest: "ve-all".into(), place: 2, has_pane: true, ..hint() });
@@ -1172,9 +1181,32 @@ pub mod tests {
             is_active: true,
             ..ModeLine::default()
         };
-        let documentation =
-            DocumentationPane { rows, height: 3, mode: help, ..DocumentationPane::default() };
+        let key_help = "q closes it";
+        let documentation = DocumentationPane {
+            rows,
+            height: 3,
+            mode: help,
+            key_help,
+            ..DocumentationPane::default()
+        };
         Screen { documentation: Some(documentation), terminal: None, ..with_terminal() }
+    }
+
+    /// The output of a terminal as text, with a link to a line of a file.
+    fn with_output() -> Screen {
+        let mut screen = with_documentation();
+        let pane = screen.documentation.as_mut().unwrap();
+        let mut rows = ["$ cargo check", "  --> src/main.rs:10:9", "$"].map(Row::plain).to_vec();
+        rows[1].links.push(6..22);
+        rows[1].is_current = true;
+        rows[1].cursors = vec![2, 12];
+        pane.rows = rows;
+        pane.mode.name = "*terminal*".into();
+        pane.mode.part = "Bot".into();
+        pane.mode.place = Some((2, 13));
+        pane.mode.language = "Terminal text".into();
+        pane.key_help = "q returns to the shell";
+        screen
     }
 
     /// A line with a name, and the names that can go on below it.
@@ -1372,6 +1404,7 @@ pub mod tests {
             ("terminal", with_terminal(), 480.0, 220.0),
             ("link", with_link(), 480.0, 220.0),
             ("documentation", with_documentation(), 480.0, 220.0),
+            ("output", with_output(), 720.0, 220.0),
             ("list", with_list(), 600.0, 200.0),
             ("place", with_place(), 600.0, 200.0),
             ("marks", with_marks(), 560.0, 200.0),
@@ -1660,5 +1693,20 @@ pub mod tests {
         let events = [scroll(-3.0 * LINE), scroll(-LINE), scroll(2.0 * LINE)];
         let inputs = reported(&screen(), Point::new(100.0, 30.0), events);
         assert_eq!(inputs, [Input::Wheel(1), Input::Wheel(1), Input::Wheel(-1)]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_pane_below_it() {
+        let delta = mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 };
+        let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
+        let at = |screen: &Screen, y| reported(screen, Point::new(100.0, y), [wheel.clone()]);
+        let below = 200.0 - 2.0 * BAR - LINE;
+        for screen in [with_terminal(), with_documentation(), with_completions()] {
+            assert_eq!(at(&screen, below), [Input::WheelInPane(-3)]);
+            assert_eq!(at(&screen, 30.0), [Input::Wheel(-3)]);
+        }
+        let mut screen = with_terminal();
+        screen.terminal.as_mut().unwrap().grid.scrollback = Scrollback::AlternateScreen;
+        assert_eq!(at(&screen, below), [Input::Wheel(-3)]);
     }
 }

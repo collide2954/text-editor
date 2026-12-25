@@ -234,7 +234,9 @@ impl App {
                 return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
-            Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
+            Message::Input(Input::WheelInPane(lines)) => {
+                effects = self.editor.scroll_pane(lines);
+            }
             Message::Input(Input::ClickPane(place)) => effects = self.editor.click_pane(place),
             Message::Input(Input::SelectInPane { row, cell }) => {
                 self.editor.select_in_pane(row, cell);

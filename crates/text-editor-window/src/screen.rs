@@ -52,6 +52,8 @@ pub struct Row {
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
     pub faults: Vec<Mark>,
+    /// The cells of links to a line of a file, in the output of the terminal.
+    pub links: Vec<Range<usize>>,
     pub is_current: bool,
     pub fringe: Fringe,
     /// The pieces of a line in a listing, which replace `parts`.
@@ -249,7 +251,7 @@ impl View {
     }
 
     /// Returns the visible cells of a line that a range covers. A line ending counts as one cell.
-    fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
+    pub fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
         let (start, end) = (text.line_start(line), text.line_end(line));
         if range.is_empty() || range.start > end || range.end <= start {
             return None;

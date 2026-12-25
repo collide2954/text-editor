@@ -18,12 +18,18 @@ pub struct Link {
 /// Returns the links in a terminal, from top to bottom.
 pub fn links(grid: &Grid) -> Vec<Link> {
     let rows = grid.rows.iter().enumerate();
-    rows.flat_map(|(row, runs)| {
-        let letters = letters(runs);
-        let words = letters.split(|(letter, _)| ends_word(*letter));
-        words.filter_map(|word| read(row, word)).collect::<Vec<_>>()
-    })
-    .collect()
+    rows.flat_map(|(row, runs)| find(row, &letters(runs))).collect()
+}
+
+/// Returns the links in a line of text. Their `cells` are columns, and their `row` is 0.
+pub fn links_in(line: &str) -> Vec<Link> {
+    let letters = line.chars().enumerate().map(|(column, letter)| (letter, column));
+    find(0, &letters.collect::<Vec<_>>())
+}
+
+fn find(row: usize, letters: &[(char, usize)]) -> Vec<Link> {
+    let words = letters.split(|(letter, _)| ends_word(*letter));
+    words.filter_map(|word| read(row, word)).collect()
 }
 
 /// Returns the characters of a row with their cells, and a space for each gap.

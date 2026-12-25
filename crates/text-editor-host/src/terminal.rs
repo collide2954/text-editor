@@ -12,7 +12,9 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use text_editor_protocol::{Answer, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, TerminalId};
+use text_editor_protocol::{
+    Answer, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
+};
 
 use crate::later::Later;
 use crate::shell::line as command_line;
@@ -392,7 +394,11 @@ fn grid(term: &Term<Answers>) -> Grid {
         cursor: mode.contains(TermMode::SHOW_CURSOR).then_some(place),
         has_application_arrows: mode.contains(TermMode::APP_CURSOR),
         has_bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
-        has_alternate_screen: mode.contains(TermMode::ALT_SCREEN),
+        scrollback: match term.grid().history_size() {
+            _ if mode.contains(TermMode::ALT_SCREEN) => Scrollback::AlternateScreen,
+            0 => Scrollback::Empty,
+            _ => Scrollback::HasLines,
+        },
     }
 }
 
@@ -534,13 +540,16 @@ mod tests {
     }
 
     #[test]
-    fn a_program_with_a_screen_of_its_own_is_reported() {
+    fn the_scrollback_and_the_alternate_screen_are_reported() {
         let small = size(3, 10);
-        assert!(!grid(&after(small, "text")).has_alternate_screen);
-        let term = after(small, "text\u{1b}[?1049h\u{1b}[Hvim");
-        assert!(grid(&term).has_alternate_screen);
-        assert_eq!(text(&term), "vim");
-        assert!(!grid(&after(small, "\u{1b}[?1049h\u{1b}[?1049l")).has_alternate_screen);
+        let shown = |output: &str| grid(&after(small, output)).scrollback;
+        assert_eq!(shown("text"), Scrollback::Empty);
+        let lines = "1\r\n2\r\n3\r\n4";
+        assert_eq!(shown(lines), Scrollback::HasLines);
+        let vim = format!("{lines}\u{1b}[?1049h\u{1b}[Hvim");
+        assert_eq!(shown(&vim), Scrollback::AlternateScreen);
+        assert_eq!(text(&after(small, &vim)), "vim");
+        assert_eq!(shown(&format!("{vim}\u{1b}[?1049l")), Scrollback::HasLines);
     }
 
     #[test]

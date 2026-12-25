@@ -2,11 +2,13 @@ use text_editor_protocol::{Answer, Call, Problem};
 use text_editor_text::{Place, Selection, Selections};
 
 use super::{Editor, Effect, Opening, Waiting, explain};
+use crate::documentation::Documentation;
 use crate::link::Link;
 
 impl Editor {
     /// Moves the keyboard focus to the pane below the file. In a read-only document, this moves the
-    /// cursor to the clicked cell. In the terminal, it opens the link at the cell.
+    /// cursor to the clicked cell, and [`Editor::release`] then opens a link there. In the
+    /// terminal, this opens the link at the cell.
     pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
         self.message.clear();
         self.enter_pane();
@@ -42,6 +44,17 @@ impl Editor {
         let anchor = if extend { covering.document.selections().primary().anchor } else { head };
         covering.document.select(&Selections::new(vec![Selection { anchor, head }]));
         covering.marking = false;
+        self.pressed = covering.link_at(head).filter(|_| anchor == head);
+    }
+
+    /// Opens the link at the cursor in the output of the terminal, or else the first one in the
+    /// line.
+    pub(super) fn open_link_here(&mut self) -> Vec<Effect> {
+        if let Some(link) = self.covering().and_then(Documentation::link_here) {
+            return self.follow_link(link);
+        }
+        self.message = "No file and line in this line of the output".into();
+        Vec::new()
     }
 
     /// Opens the last link in the terminal, and with each repetition the one above it. After the
@@ -61,8 +74,9 @@ impl Editor {
         self.follow_link(link)
     }
 
-    fn follow_link(&mut self, link: Link) -> Vec<Effect> {
+    pub(super) fn follow_link(&mut self, link: Link) -> Vec<Effect> {
         let Some(terminal) = self.terminal.as_ref().and_then(|terminal| terminal.id) else {
+            self.message = "No terminal is open".into();
             return Vec::new();
         };
         let place = Place { line: link.line - 1, column: link.column - 1 };

@@ -3,7 +3,7 @@ use text_editor_protocol::FileId;
 use super::files::Buffer;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, TERMINAL_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
@@ -157,7 +157,7 @@ impl Editor {
         match purpose {
             Purpose::RunCommand => {
                 let choice = |command: Command| {
-                    let mut keys = DEFAULT_KEYS.iter().chain(LISTING_KEYS);
+                    let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(LISTING_KEYS);
                     let keys = keys.find(|(_, bound)| *bound == command);
                     Choice {
                         name: command.name().into(),
@@ -245,6 +245,7 @@ impl Editor {
                 part: mode::part(top, height, choices.len()),
                 ..Documentation::completions("").mode()
             },
+            key_help: "",
         })
     }
 

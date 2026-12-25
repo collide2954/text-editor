@@ -2,9 +2,10 @@
 
 use text_editor_text::Document;
 
-use super::Editor;
+use super::output::Output;
 use super::preview::Preview;
 use super::prompts::Prompt;
+use super::{Editor, Effect};
 use crate::command::Command;
 use crate::documentation::Documentation;
 use crate::file::File;
@@ -16,6 +17,8 @@ pub enum Cover {
     Help,
     Completions,
     Preview,
+    /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.
+    Output,
 }
 
 /// The read-only documents that the pane below the file can show.
@@ -25,6 +28,7 @@ pub struct Covers {
     /// The `*Completions*` buffer, from the last prompt that opened it.
     pub completions: Option<Documentation>,
     pub preview: Option<Preview>,
+    pub output: Output,
 }
 
 impl Covers {
@@ -33,6 +37,7 @@ impl Covers {
             Cover::Help => self.help.as_ref(),
             Cover::Completions => self.completions.as_ref(),
             Cover::Preview => self.preview.as_ref().map(|preview| &preview.text),
+            Cover::Output => self.output.text.as_ref(),
         }
     }
 
@@ -41,6 +46,7 @@ impl Covers {
             Cover::Help => self.help.as_mut(),
             Cover::Completions => self.completions.as_mut(),
             Cover::Preview => self.preview.as_mut().map(|preview| &mut preview.text),
+            Cover::Output => self.output.text.as_mut(),
         }
     }
 }
@@ -95,12 +101,17 @@ impl Editor {
         self.file_mut().follows = true;
     }
 
-    /// Closes the pane with the document. `*help*` and `*Completions*` are kept as buffers.
+    /// Closes the pane with the document. `*help*` and `*Completions*` are kept as buffers. The
+    /// output of the terminal returns to the shell, which keeps the keyboard focus.
     pub(super) fn close_documentation(&mut self) {
+        let is_output = self.cover == Some(Cover::Output);
         let pane = self.covering().map(|covering| covering.pane(true));
         self.leaving = pane.filter(|_| self.terminal.is_none()).map(Pane::Documentation);
         self.cover = None;
-        self.in_pane = false;
+        self.in_pane &= is_output && self.terminal.is_some();
+        if is_output {
+            self.covers.output = Output::default();
+        }
         self.file_mut().follows = true;
     }
 
@@ -111,7 +122,7 @@ impl Editor {
         match cover {
             Some(Cover::Help) => self.covers.help = None,
             Some(Cover::Completions) => self.covers.completions = None,
-            Some(Cover::Preview) | None => {}
+            Some(Cover::Preview | Cover::Output) | None => {}
         }
     }
 
@@ -119,21 +130,42 @@ impl Editor {
         self.in_pane && self.cover.is_some()
     }
 
-    pub fn scroll_pane(&mut self, lines: isize) {
+    /// Scrolls the pane below the file. In the terminal, a turn of the mouse wheel upwards opens the
+    /// output as text.
+    pub fn scroll_pane(&mut self, lines: isize) -> Vec<Effect> {
         if self.prompt.as_ref().is_some_and(Prompt::has_pane) {
             self.scroll_completions(lines);
-            return;
-        }
-        if let Some(covering) = self.covering_mut() {
+        } else if matches!(self.cover, None | Some(Cover::Output)) {
+            return self.scroll_terminal(lines);
+        } else if let Some(covering) = self.covering_mut() {
             covering.scroll(lines);
         }
+        Vec::new()
     }
 
-    /// Whether the read-only document has the keyboard focus and refuses a command, which needs a
-    /// file.
-    pub(super) const fn refuses(&self, command: Command) -> bool {
-        self.in_documentation() && command.works_on_text() && !command.only_reads()
+    /// Runs a command that the read-only document does not run like a file. Returns `None` if the
+    /// command works as usual.
+    pub(super) fn run_in_documentation(&mut self, command: Command) -> Option<Vec<Effect>> {
+        let is_there = self.covering().is_some();
+        if !self.in_documentation() || is_there && command.only_reads() {
+            return None;
+        }
+        match command {
+            Command::Cancel if is_there => return None,
+            Command::Cancel => {}
+            Command::NewLine if self.cover == Some(Cover::Output) => {
+                return Some(self.open_link_here());
+            }
+            _ if command.works_on_text() => self.refuse(),
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    /// Shows the message for a key or a command that would change the read-only document.
+    pub(super) fn refuse(&mut self) {
+        let returns = self.cover == Some(Cover::Output) && self.terminal.is_some();
+        let key = if returns { "return to the shell" } else { "close this pane" };
+        self.message = format!("Press q to {key}, or C-x o to switch to the file");
     }
 }
-
-pub const LEAVE: &str = "Press q to close this pane, or C-x o to switch to the file";

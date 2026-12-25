@@ -4,6 +4,7 @@ mod description;
 mod dired;
 mod files;
 mod links;
+mod output;
 mod plugins;
 mod preview;
 mod prompts;
@@ -21,10 +22,12 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS, TERMINAL_KEYS};
 use crate::completion::{List, Places};
+use crate::documentation::DocumentationPane;
 use crate::file::{File, Kept};
 use crate::key::{Key, Name};
+use crate::link::Link;
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
 use crate::question::Question;
@@ -36,7 +39,7 @@ use definition::Revisions;
 use dired::Reading;
 pub use prompts::Prompt;
 use prompts::Purpose;
-use reading::{Cover, Covers, Focused, LEAVE};
+use reading::{Cover, Covers, Focused};
 use rename::Renaming;
 use save::Together;
 use work::{Past, Task};
@@ -142,6 +145,8 @@ enum Waiting {
     Commit,
     Terminal,
     Program,
+    /// The text of the terminal.
+    Output,
     Test {
         file: FileId,
         command: Command,
@@ -171,6 +176,8 @@ pub struct Editor {
     listing_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in a listing with editable names, which take precedence over `keys`.
     name_keys: HashMap<Vec<Key>, Command>,
+    /// The key bindings in the terminal and in its output, which take precedence over `keys`.
+    terminal_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
@@ -205,6 +212,8 @@ pub struct Editor {
     terminal: Option<Terminal>,
     covers: Covers,
     cover: Option<Cover>,
+    /// The link in the output of the terminal where the mouse button is pressed.
+    pressed: Option<Link>,
     /// The completed file operations, with the latest at the end.
     past: Vec<Past>,
     /// Whether the pane below the file has the keyboard focus.
@@ -238,6 +247,7 @@ impl Default for Editor {
             keys: read(DEFAULT_KEYS),
             listing_keys: read(LISTING_KEYS),
             name_keys: read(NAME_KEYS),
+            terminal_keys: read(TERMINAL_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -262,6 +272,7 @@ impl Default for Editor {
             terminal: None,
             covers: Covers::default(),
             cover: None,
+            pressed: None,
             past: Vec::new(),
             in_pane: false,
             look: Look::Done,
@@ -352,6 +363,12 @@ impl Editor {
             covering.fit(width, height);
             Some(covering.pane(is_active))
         });
+        let documentation = documentation.map(|pane| match self.cover {
+            Some(Cover::Output) if self.terminal.is_some() => {
+                DocumentationPane { key_help: "q returns to the shell", ..pane }
+            }
+            _ => pane,
+        });
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
             grid: terminal.grid.clone(),
@@ -428,10 +445,12 @@ impl Editor {
         self.look_after_panes()
     }
 
-    /// Handles the release of the mouse button, which sets the primary selection.
+    /// Handles the release of the mouse button, which sets the primary selection. Without a
+    /// selection, it opens the link where the button was pressed.
     pub fn release(&mut self) -> Vec<Effect> {
+        let pressed = self.pressed.take();
         if self.focused().document.selections().iter().all(Selection::is_empty) {
-            return Vec::new();
+            return pressed.map_or_default(|link| self.follow_link(link));
         }
         vec![Effect::OfferSelection(self.copied())]
     }
@@ -503,6 +522,7 @@ impl Editor {
         self.stop_motion();
         self.message.clear();
         self.last_saves.clear();
+        self.pressed = None;
         self.file_mut().follows = true;
         *self.focused().follows = true;
         if self.prompt.is_some() {
@@ -547,7 +567,7 @@ impl Editor {
         let chord = std::mem::take(&mut self.pending);
         match (chord.as_slice(), key.typed()) {
             ([_], Some(_)) if self.in_documentation() => {
-                self.message = LEAVE.into();
+                self.refuse();
                 Vec::new()
             }
             ([_], Some(_)) if self.in_listing() => {
@@ -577,7 +597,7 @@ impl Editor {
             return Vec::new();
         }
         if self.in_documentation() {
-            self.message = LEAVE.into();
+            self.refuse();
             return Vec::new();
         }
         if self.in_pane {
@@ -683,6 +703,7 @@ impl Editor {
                 return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (Some(Waiting::Output), result) => self.receive_output(result),
             (Some(Waiting::Test { file, command }), result) => {
                 return self.receive_test(file, command, result);
             }
@@ -753,6 +774,9 @@ impl Editor {
     }
 
     fn close_terminal(&mut self) {
+        if self.cover == Some(Cover::Output) && self.covering().is_none() {
+            self.cover = None;
+        }
         let is_covered = self.cover.is_some() || self.prompt.as_ref().is_some_and(Prompt::has_pane);
         if let Some(Prompt { purpose: Purpose::EndTerminal { .. }, .. }) = self.prompt {
             self.prompt = None;
@@ -884,9 +908,8 @@ impl Editor {
     }
 
     fn run_with(&mut self, command: Command, extend: bool) -> Vec<Effect> {
-        if self.refuses(command) {
-            self.message = LEAVE.into();
-            return Vec::new();
+        if let Some(effects) = self.run_in_documentation(command) {
+            return effects;
         }
         if let Some(effects) = self.run_in_list(command, extend) {
             return effects;
@@ -958,6 +981,7 @@ impl Editor {
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::OpenTerminal => return self.open_terminal(),
+            Command::ReadTerminal => return self.read_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Undo if self.in_listing() => return self.undo_in_listing(),
             Command::Quit => match self.unsaved().or_else(|| self.running_work()) {

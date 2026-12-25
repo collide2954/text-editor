@@ -145,7 +145,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
 #[test]
 fn tab_completes_a_single_choice_from_its_middle() {
     let mut session = session();
-    session.press("M-x t e r m TAB");
+    session.press("M-x n - t e r m TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "open-terminal");
     session.press("TAB");
     assert_eq!(screen(&mut session).documentation, None);

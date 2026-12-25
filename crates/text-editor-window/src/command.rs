@@ -54,6 +54,7 @@ commands! {
     Commit "git-commit" "Commits the staged changes."
     StageFile "git-stage" "Stages the saved file."
     OpenTerminal "open-terminal" "Opens a terminal below the file, or moves to it."
+    ReadTerminal "read-terminal" "Shows the terminal output as text for movement, search and copies, or returns to the shell."
     RunTest "run-test" "Runs the test at the cursor in the terminal."
     RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
     OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
@@ -166,6 +167,7 @@ impl Command {
                 | Self::StageFile
                 | Self::Commit
                 | Self::OpenTerminal
+                | Self::ReadTerminal
                 | Self::OtherPane
                 | Self::OpenLink
                 | Self::RunTest
@@ -224,6 +226,9 @@ pub const NAME_KEYS: &[(&str, Command)] = &[
     ("RET", Command::Down),
     ("TAB", Command::Down),
 ];
+
+/// The keys in the terminal, and in its output while that is open as text.
+pub const TERMINAL_KEYS: &[(&str, Command)] = &[("C-x C-j", Command::ReadTerminal)];
 
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),

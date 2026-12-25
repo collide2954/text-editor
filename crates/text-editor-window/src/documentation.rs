@@ -1,7 +1,10 @@
-use text_editor_text::{Document, Lock, Selection, Selections, Text};
+use std::ops::Range;
+
+use text_editor_text::{Document, Lock, Motion, Selection, Selections, Text};
 
 use crate::colors::Colors;
 use crate::differences::Differences;
+use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
 use crate::screen::{Row, View, width};
 
@@ -16,6 +19,8 @@ enum Wrap {
     Never,
     /// The line is wrapped between words. A word is split only if it is longer than a row.
     Words,
+    /// The line is wrapped at any character, as in a terminal.
+    Characters,
 }
 
 /// A read-only document in the pane below the file.
@@ -26,6 +31,8 @@ pub struct Documentation {
     /// The text without the line breaks of the wrapping.
     text: Text,
     wrap: Wrap,
+    /// Whether the text can contain links to a line of a file.
+    has_links: bool,
     /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
     width: usize,
     /// The positions in `document` of the line breaks of the wrapping.
@@ -57,6 +64,8 @@ pub struct DocumentationPane {
     /// The height of the pane in rows.
     pub height: usize,
     pub mode: ModeLine,
+    /// The description of the key that closes the pane.
+    pub key_help: &'static str,
 }
 
 impl DocumentationPane {
@@ -81,6 +90,14 @@ impl Documentation {
     /// Creates the preview of a file.
     pub fn preview(name: &str, text: &str) -> Self {
         Self::new(name, "Preview", Wrap::Never, text)
+    }
+
+    /// Creates the text of the scrollback and the screen of the terminal, with the cursor at its
+    /// end.
+    pub fn output(text: &str) -> Self {
+        let mut output = Self::new("*terminal*", "Terminal text", Wrap::Characters, text);
+        output.document.move_to(Motion::End, false);
+        Self { has_links: true, ..output }
     }
 
     fn new(name: &str, language: &'static str, wrap: Wrap, text: &str) -> Self {
@@ -124,6 +141,11 @@ impl Documentation {
         self.view.top = self.view.top.saturating_add_signed(lines).min(last);
     }
 
+    /// Whether the view shows the last page.
+    pub fn is_at_end(&self) -> bool {
+        self.view.top + self.view.rows >= self.document.text().line_count()
+    }
+
     /// Returns the position in `document` at a row and a cell of the pane.
     pub fn position(&self, row: usize, cell: usize) -> usize {
         self.view.position(self.document.text(), row, cell)
@@ -147,25 +169,70 @@ impl Documentation {
             ..self.mode()
         };
         let rows = self.rows();
-        DocumentationPane { rows, height, mode, ..DocumentationPane::default() }
+        let key_help = "q closes it";
+        DocumentationPane { rows, height, mode, key_help, ..DocumentationPane::default() }
     }
 
     fn rows(&self) -> Vec<Row> {
         let (view, document) = (&self.view, &self.document);
         let differences = Differences::default();
         let mut rows = view.rows(view.lines(), document, &Colors::default(), &[], &differences);
+        if self.has_links {
+            self.mark_links(&mut rows);
+        }
         if self.wrap != Wrap::Never {
             // Spaces after the last word of a row can go beyond the edge of the pane.
             for row in &mut rows {
                 for cursor in &mut row.cursors {
                     *cursor = (*cursor).min(self.width.saturating_sub(1));
                 }
-                for cells in &mut row.selected {
+                for cells in row.selected.iter_mut().chain(&mut row.links) {
                     cells.end = cells.end.min(self.width);
                 }
             }
         }
         rows
+    }
+
+    /// Adds the cells of the links to the rows. A link can continue in the next row.
+    fn mark_links(&self, rows: &mut [Row]) {
+        let shown = self.document.text();
+        // The rows of a wrapped line have the same links.
+        let mut last = None;
+        for row in rows {
+            let line = row.line - 1;
+            let source = self.text.place(self.source(shown.line_start(line))).line;
+            let (_, links) = match last.take().filter(|(line, _)| *line == source) {
+                Some(found) => last.insert(found),
+                None => {
+                    last.insert((source, links_in(&self.text.line(source).unwrap_or_default())))
+                }
+            };
+            let start = self.text.line_start(source);
+            for Range { start: first, end } in links.iter().map(|link| link.cells.clone()) {
+                let cells = self.laid(start + first)..self.laid(start + end - 1) + 1;
+                row.links.extend(self.view.covered(shown, line, &cells));
+            }
+        }
+    }
+
+    /// Returns the link at a position in `document`, or directly before it.
+    pub fn link_at(&self, position: usize) -> Option<Link> {
+        let (column, mut links) = self.links_around(position)?;
+        links.find(|link| link.cells.contains(&column) || link.cells.end == column)
+    }
+
+    /// Returns the link at the cursor, or else the first one in the line of the cursor.
+    pub fn link_here(&self) -> Option<Link> {
+        let head = self.document.selections().primary().head;
+        self.link_at(head).or_else(|| self.links_around(head)?.1.next())
+    }
+
+    /// Returns the column of a position in its line of `text`, and the links in this line.
+    fn links_around(&self, position: usize) -> Option<(usize, impl Iterator<Item = Link>)> {
+        let place = self.text.place(self.source(position));
+        let line = self.text.line(place.line).filter(|_| self.has_links)?;
+        Some((place.column, links_in(&line).into_iter()))
     }
 
     /// Updates `document` and `breaks` after a change of the width.
@@ -201,16 +268,18 @@ impl Documentation {
     /// Returns the columns of a line where its rows start, except the first one.
     fn row_starts(&self, line: &str) -> Vec<usize> {
         let mut starts = Vec::new();
-        if self.wrap == Wrap::Never {
-            return starts;
-        }
-        // The last cell of a row is free, for the cursor at the end of the row.
-        let room = self.width.saturating_sub(1).max(1);
+        let room = match self.wrap {
+            Wrap::Never => return starts,
+            // The last cell of a row is free, for the cursor at the end of the row.
+            Wrap::Words => self.width.saturating_sub(1),
+            Wrap::Characters => self.width,
+        };
+        let room = room.max(1);
         // The width of the row in cells, and the start and the width of its last word.
         let (mut used, mut word, mut word_cells) = (0, 0, 0);
         for (column, character) in line.chars().enumerate() {
             let cells = width(character, used);
-            if character == ' ' || character == '\t' {
+            if self.wrap == Wrap::Words && matches!(character, ' ' | '\t') {
                 used += cells;
                 (word, word_cells) = (column + 1, 0);
                 continue;

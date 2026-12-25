@@ -42,4 +42,4 @@ pub use screen::{Fringe, Hint, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
 pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::data_folder;
-pub use text_editor_protocol::{Grid, Hue, Kind, Run};
+pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

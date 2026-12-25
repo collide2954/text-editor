@@ -393,6 +393,17 @@ pub struct Standing {
     pub signs: [char; 2],
 }
 
+/// The state of the lines above the screen of a terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scrollback {
+    #[default]
+    Empty,
+    HasLines,
+    /// The program uses the alternate screen, as `vim` and `less` do. It has only the lines of the
+    /// screen.
+    AlternateScreen,
+}
+
 /// The screen of a terminal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
@@ -404,8 +415,7 @@ pub struct Grid {
     pub has_application_arrows: bool,
     /// Whether the program turned on bracketed paste.
     pub has_bracketed_paste: bool,
-    /// Whether the program uses the alternate screen, as `vim` and `less` do.
-    pub has_alternate_screen: bool,
+    pub scrollback: Scrollback,
 }
 
 /// Adjacent characters with the same style.

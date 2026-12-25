@@ -29,7 +29,10 @@ impl Editor {
 
     /// Returns the key bindings of the listing, which take precedence over the usual ones.
     pub(super) fn own_keys(&self) -> Option<&HashMap<Vec<Key>, Command>> {
-        let listing = self.file().listing.as_ref().filter(|_| !self.in_pane)?;
+        if self.in_pane {
+            return self.in_terminal().then_some(&self.terminal_keys);
+        }
+        let listing = self.file().listing.as_ref()?;
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
 
