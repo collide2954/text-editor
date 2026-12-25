@@ -187,6 +187,35 @@ fn a_pipe_does_not_hold_the_host_up() {
     assert!(matches!(&results[1], Err(Problem::System(_))));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_file_behind_a_link_leaves_the_link() {
+    use std::os::unix::fs::symlink;
+    let folder = TempDir::new().unwrap();
+    fs::create_dir(folder.path().join("real")).unwrap();
+    let link = folder.path().join("link.txt");
+    symlink("real/new.txt", &link).unwrap();
+    ask(vec![HELLO, open(&link), edit(0..0, "a"), SAVE]);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(folder.path().join("real/new.txt")).unwrap(), "a");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_in_a_linked_folder_keeps_its_path_after_the_save() {
+    use std::os::unix::fs::symlink;
+    let folder = TempDir::new().unwrap();
+    fs::create_dir(folder.path().join("real")).unwrap();
+    symlink("real", folder.path().join("link")).unwrap();
+    let path = folder.path().join("link/new.txt");
+    let results = ask(vec![HELLO, open(&path), SAVE, open(&path)]);
+    let path = |result: &Result<_, _>| match result {
+        Ok(Answer::Opened { path, .. }) => String::clone(path),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(path(&results[1]), path(&results[3]));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_look_at_a_file_is_no_write_for_other_programs() {

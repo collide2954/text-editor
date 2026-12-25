@@ -10,6 +10,9 @@ use text_editor_text::{Change, Text};
 
 type Result = std::result::Result<Answer, Problem>;
 
+/// How many links in a row lead to a new file, as on Linux.
+const MOST_LINKS: usize = 40;
+
 /// The most bytes of a file. It has to fit into one message to the window, together with its path.
 const LONGEST: u64 = LONGEST_FRAME as u64 - 64 * 1024;
 
@@ -45,7 +48,7 @@ impl Files {
                 (path, stamp, bytes)
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                (std::path::absolute(path).map_err(system)?, None, Vec::new())
+                (new_path(&path).map_err(system)?, None, Vec::new())
             }
             Err(error) => return Err(system(error)),
         };
@@ -110,6 +113,20 @@ impl Files {
 fn from_home(path: &str) -> PathBuf {
     let rest = Path::new(path).strip_prefix("~").ok();
     rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
+}
+
+/// The path that a file has once it is there. A link can lead to it, or to its folder.
+fn new_path(path: &Path) -> io::Result<PathBuf> {
+    let mut path = std::path::absolute(path)?;
+    for _ in 0..MOST_LINKS {
+        let Ok(target) = fs::read_link(&path) else { break };
+        path = path.parent().map_or_else(|| target.clone(), |folder| folder.join(&target));
+    }
+    let folder = path.parent().and_then(|folder| dunce::canonicalize(folder).ok());
+    Ok(match (folder, path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path,
+    })
 }
 
 /// Whether a file is there and this program may not write into it. Other programs do not see the
