@@ -180,10 +180,16 @@ impl Document {
     /// Breaks the line at each cursor and indents the new line by the brackets of the code. A pair of
     /// brackets around the cursor gets an indented line between them. `unit` is the indentation
     /// unit. `syntax` returns the syntax at a place, where the end of a line stands for its line
-    /// break.
-    pub fn new_line(&mut self, unit: &str, syntax: impl Fn(Place) -> Syntax) -> Change {
+    /// break. Unless `is_code` is set, an empty line is followed by another empty line.
+    pub fn new_line(
+        &mut self,
+        unit: &str,
+        is_code: bool,
+        syntax: impl Fn(Place) -> Syntax,
+    ) -> Change {
         let ranges = self.selections.iter().map(Selection::range);
-        let edits = ranges.map(|range| indent::new_line(&self.text, &syntax, &range, unit));
+        let new_line = |range| indent::new_line(&self.text, &syntax, &range, unit, is_code);
+        let edits = ranges.map(new_line);
         let edits = without_overlap(edits.collect());
         let Ok(change) = Change::new(edits) else { return Change::default() };
         let after = self.selections.map(|selection| {

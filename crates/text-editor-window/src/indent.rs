@@ -21,7 +21,8 @@ impl File {
 
     pub fn new_line(&mut self) -> Change {
         let unit = self.indent_unit();
-        self.document.new_line(&unit, |place| self.colors.syntax(place))
+        let is_code = self.language.is_some();
+        self.document.new_line(&unit, is_code, |place| self.colors.syntax(place))
     }
 
     /// Indents the lines of the selections. A file without a language is not code, so this adds one

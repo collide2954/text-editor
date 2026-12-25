@@ -47,6 +47,17 @@ fn a_block_is_indented_while_it_is_typed() {
 }
 
 #[test]
+fn a_line_break_on_an_empty_line_stays_in_its_block() {
+    let text = "a {\n    b\n\n    c\n}";
+    let mut session = code(text, None);
+    session.press("down down RET d");
+    assert_eq!(session.text(), "a {\n    b\n\n    d\n    c\n}");
+    let mut session = Session::with(text);
+    session.press("down down RET d");
+    assert_eq!(session.text(), "a {\n    b\n\nd\n    c\n}");
+}
+
+#[test]
 fn the_unit_comes_from_the_file_or_else_from_the_plugin() {
     for (text, plugin, expected) in [
         ("a {", None, "a {\n    "),

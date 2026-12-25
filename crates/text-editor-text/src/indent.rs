@@ -51,12 +51,14 @@ pub fn indent_unit(text: &Text) -> Option<String> {
 /// Returns the edit that replaces a range with a line break. The new line starts with the
 /// indentation of the line, and with one more unit after an opening bracket. The matching closing
 /// bracket directly after the range moves to a line of its own. The edit also removes the
-/// whitespace around the range.
+/// whitespace around the range. In code, an empty line counts with the indentation from
+/// `indent`.
 pub fn new_line(
     text: &Text,
     syntax: &impl Fn(Place) -> Syntax,
     range: &Range<usize>,
     unit: &str,
+    is_code: bool,
 ) -> Edit {
     let line = text.place(range.start).line;
     let before = text.slice(text.line_start(line)..range.start);
@@ -64,7 +66,12 @@ pub fn new_line(
     let start = range.start - (length(&before) - length(before.trim_end()));
     let end = range.end + (length(&after) - length(after.trim_start()));
 
-    let own = indentation(text, line);
+    let is_empty = before.is_empty() && after.is_empty();
+    let own = if is_code && is_empty && !starts_in_prose(text, syntax, line) {
+        wanted(text, syntax, line, unit, &BTreeMap::new())
+    } else {
+        indentation(text, line)
+    };
     let opening = last_opening(text, syntax, range.start);
     let closing =
         after.trim_start().chars().next().filter(|character| opening_of(*character).is_some());

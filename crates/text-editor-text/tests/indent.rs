@@ -80,7 +80,11 @@ fn after(text: &str, edit: impl Fn(&mut Document, &dyn Fn(Place) -> Syntax) -> C
 }
 
 fn enter(text: &str) -> String {
-    after(text, |document, syntax| document.new_line(UNIT, syntax))
+    after(text, |document, syntax| document.new_line(UNIT, false, syntax))
+}
+
+fn enter_in_code(text: &str) -> String {
+    after(text, |document, syntax| document.new_line(UNIT, true, syntax))
 }
 
 fn close(text: &str, bracket: char) -> String {
@@ -147,6 +151,19 @@ fn a_new_line_leaves_no_spaces_at_the_end_of_a_line() {
     assert_eq!(enter("  |  a"), "\n    |a");
     assert_eq!(enter("|    a"), "\n    |a");
     assert_eq!(enter("a|  "), "a\n|");
+}
+
+#[test]
+fn a_new_line_after_an_empty_one_is_indented_in_code_only() {
+    let text = "a {\n    b {\n    }\n|\n    c\n}";
+    assert_eq!(enter_in_code(text), "a {\n    b {\n    }\n\n    |\n    c\n}");
+    assert_eq!(enter(text), "a {\n    b {\n    }\n\n|\n    c\n}");
+    assert_eq!(enter_in_code("a {\n|\n}"), "a {\n\n    |\n}");
+    assert_eq!(enter_in_code("a {\n    b\n}\n|"), "a {\n    b\n}\n\n|");
+    assert_eq!(enter_in_code("|"), "\n|");
+    assert_eq!(enter_in_code("    |"), "\n    |");
+    // A line with letters after the cursor keeps its own indentation.
+    assert_eq!(enter_in_code("    a\n|b"), "    a\n\n|b");
 }
 
 #[test]
@@ -255,7 +272,7 @@ proptest! {
             0 => document.indent(UNIT, &syntax),
             1 => document.add_indent(UNIT),
             2 => document.remove_indent(UNIT),
-            3 => document.new_line(UNIT, &syntax),
+            3 => document.new_line(UNIT, text.len() % 2 == 0, &syntax),
             _ => document.insert_closing('}', &syntax),
         };
         let mut copy = before.text().clone();
