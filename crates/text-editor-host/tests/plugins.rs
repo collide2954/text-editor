@@ -43,10 +43,10 @@ fn colors(said: &[FromHost]) -> (Vec<Vec<Span>>, u64) {
 
 fn questions(said: &[FromHost]) -> Vec<&str> {
     let programs = said.iter().filter_map(|message| match message {
-        FromHost::Event(Event::Asks { program, .. }) => Some(program.as_str()),
+        FromHost::Event(Event::Asks { programs, .. }) => Some(programs),
         _ => None,
     });
-    programs.collect()
+    programs.flatten().map(String::as_str).collect()
 }
 
 fn notices(said: &[FromHost]) -> Vec<&str> {
@@ -103,7 +103,8 @@ fn a_new_version_colors_the_open_files_again() {
 #[test]
 fn a_new_version_with_another_program_asks_again() {
     let data = tempfile::tempdir().unwrap();
-    let allow = |program: &str| Call::Allow { plugin: "rust".into(), program: program.into() };
+    let allow =
+        |program: &str| Call::Allow { plugin: "rust".into(), programs: vec![program.into()] };
     let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();
     calls.extend([open(data.path(), "1;"), allow(PROGRAM)]);
     calls.extend(bring(&variant("1.0.1", PROGRAM, NUMBERS)));

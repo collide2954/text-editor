@@ -629,8 +629,8 @@ impl Editor {
                     self.files[index].language = name;
                 }
             }
-            Event::Asks { plugin, name, program } => {
-                self.raise(Question::Run { plugin, name, program });
+            Event::Asks { plugin, name, programs } => {
+                self.raise(Question::Run { plugin, name, programs });
             }
             Event::Terminal { terminal: id, grid } => {
                 // The first pictures can arrive before the answer with the number.

@@ -130,8 +130,13 @@ fn two_servers_do_not_tell_the_same_error_twice() {
     assert_eq!(tell(&mut editor, 0, 2, hint), (2, 1, "unknown".into()));
 }
 
+fn asks_for(programs: &[&str]) -> Event {
+    let programs = programs.iter().map(|program| (*program).into()).collect();
+    Event::Asks { plugin: "rust".into(), name: "Rust".into(), programs }
+}
+
 fn asks() -> Event {
-    Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "rust-analyzer".into() }
+    asks_for(&["rust-analyzer"])
 }
 
 #[test]
@@ -145,7 +150,7 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
     assert_eq!(
         request.call,
-        Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }
+        Call::Allow { plugin: "rust".into(), programs: vec!["rust-analyzer".into()] }
     );
     assert_eq!(press(&mut editor, "C-c y"), []);
     press(&mut editor, "x");
@@ -155,14 +160,28 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
 }
 
 #[test]
+fn one_yes_covers_all_programs_of_a_plugin() {
+    let mut editor = editor("");
+    editor.hear(asks_for(&["a", "b c", "d"]));
+    let question = "The Rust plugin wants to run a, b c and d. C-c y allows it, C-c n does not.";
+    assert_eq!(editor.screen(9, 80).bottom, question);
+    let effects = press(&mut editor, "C-c y");
+    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
+    let programs = ["a", "b c", "d"].map(str::to_owned).to_vec();
+    assert_eq!(request.call, Call::Allow { plugin: "rust".into(), programs });
+    editor.hear(asks_for(&["a", "b"]));
+    press(&mut editor, "C-c n");
+    assert_eq!(editor.message(), "The Rust plugin does not run a or b");
+}
+
+#[test]
 fn a_no_holds_until_the_program_ends() {
     let mut editor = editor("");
     editor.hear(asks());
     press(&mut editor, "C-c n x");
     editor.hear(asks());
     assert_eq!(editor.screen(9, 80).bottom, "");
-    let other = Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "other".into() };
-    editor.hear(other);
+    editor.hear(asks_for(&["other"]));
     assert!(editor.screen(9, 80).bottom.starts_with("The Rust plugin wants to run other."));
 }
 

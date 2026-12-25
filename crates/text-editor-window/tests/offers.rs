@@ -90,15 +90,15 @@ fn a_file_without_a_plugin_or_with_an_active_one_offers_nothing() {
 #[test]
 fn questions_come_in_their_order() {
     let mut session = with(Vec::new());
-    let (plugin, name, program) = ("a".into(), "A".into(), "b".into());
-    session.editor.hear(Event::Asks { plugin, name, program });
+    let (plugin, name, programs) = ("a".into(), "A".into(), vec!["b".into()]);
+    session.editor.hear(Event::Asks { plugin, name, programs });
     assert_eq!(bottom(&mut session), OFFER);
     press(&mut session, "C-c n x");
     assert!(bottom(&mut session).starts_with("The A plugin wants to run b."));
 }
 
 fn asks(program: &str) -> Event {
-    Event::Asks { plugin: "a".into(), name: "A".into(), program: program.into() }
+    Event::Asks { plugin: "a".into(), name: "A".into(), programs: vec![program.into()] }
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_question_that_was_never_shown_gets_no_answer() {
     assert!(bottom(&mut session).starts_with("The A plugin wants to run two."));
     hear(&mut session, PluginNews::Failed("something else".into()));
     press(&mut session, "C-c y");
-    let allow = Call::Allow { plugin: "a".into(), program: "two".into() };
+    let allow = Call::Allow { plugin: "a".into(), programs: vec!["two".into()] };
     assert_eq!(session.calls[0].call, allow);
 }
 

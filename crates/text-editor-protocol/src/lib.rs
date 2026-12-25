@@ -53,10 +53,10 @@ pub enum Call {
     Package {
         bytes: Vec<u8>,
     },
-    /// Lets a plugin run a program.
+    /// Lets a plugin run the programs that it asked for.
     Allow {
         plugin: String,
-        program: String,
+        programs: Vec<String>,
     },
     /// Looks at the open files and their repositories again. The host does this by itself for a
     /// file that it opens or saves, and after its own work with Git.
@@ -185,12 +185,13 @@ pub enum Event {
         file: FileId,
         name: Option<String>,
     },
-    /// A plugin wants to run a program on the host for the first time.
+    /// A plugin wants to run programs on the host for the first time.
     Asks {
         plugin: String,
         /// What the user calls the plugin.
         name: String,
-        program: String,
+        /// Each program as the user reads it.
+        programs: Vec<String>,
     },
     Terminal {
         terminal: TerminalId,

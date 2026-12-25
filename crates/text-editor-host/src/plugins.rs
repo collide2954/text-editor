@@ -148,14 +148,17 @@ impl Plugins {
         }
     }
 
-    /// Lets a plugin run a program from now on.
-    pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
+    /// Lets a plugin run programs from now on.
+    pub fn allow(&mut self, id: &str, programs: &[String]) -> Result<Answer, Problem> {
         let server = self.all.get(id).and_then(|plugin| plugin.server.as_ref());
-        // A new version can want another program than the one that the user has read.
-        if server.is_none_or(|server| server.program != program) {
+        // A new version can want other programs than those that the user has read.
+        let wants = |program: &String| server.is_some_and(|server| server.program == *program);
+        if !programs.iter().all(wants) {
             return Err(Problem::UnknownPlugin);
         }
-        self.allowed.add(id, program).map_err(system)?;
+        for program in programs {
+            self.allowed.add(id, program).map_err(system)?;
+        }
         let files = self.files.iter().filter(|(_, file)| file.is_of(id));
         let files: Vec<_> = files.map(|(file, _)| *file).collect();
         for file in files {
@@ -228,7 +231,7 @@ impl Plugins {
         let must_ask = !self.allowed.has(plugin, &server.program);
         if must_ask {
             let (plugin, name) = (plugin.clone(), name.clone());
-            (self.tell)(Event::Asks { plugin, name, program: server.program.clone() });
+            (self.tell)(Event::Asks { plugin, name, programs: vec![server.program.clone()] });
         }
         must_ask
     }
@@ -416,7 +419,7 @@ done
             let program = program.to_str().unwrap().to_owned();
             rust.server.as_mut().unwrap().program.clone_from(&program);
             plugins.replace("rust", Some(rust));
-            plugins.allow("rust", &program).unwrap();
+            plugins.allow("rust", &[program]).unwrap();
             Self { folder, plugins }
         }
 
@@ -510,7 +513,7 @@ done
         old.server.as_mut().unwrap().program = program.to_str().unwrap().into();
         new.server.as_mut().unwrap().program = "other".into();
         plugins.replace("rust", Some(old));
-        plugins.allow("rust", program.to_str().unwrap()).unwrap();
+        plugins.allow("rust", &[program.to_str().unwrap().into()]).unwrap();
         plugins.open(FileId(0), file, "a");
         let has_faults =
             |event: &Event| matches!(event, Event::Faults { faults, .. } if !faults.is_empty());

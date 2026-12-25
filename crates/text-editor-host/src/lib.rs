@@ -155,7 +155,7 @@ impl Host {
             Call::Close { file } => self.files.close(*file)?,
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
-            Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
+            Call::Allow { plugin, programs } => self.plugins.allow(plugin, programs)?,
             Call::Look => {
                 self.files.all().for_each(|file| self.look(file));
                 return Ok(None);

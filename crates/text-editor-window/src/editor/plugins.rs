@@ -164,8 +164,8 @@ mod tests {
     fn with_questions() -> Editor {
         let mut editor = Editor::default();
         editor.set_plugins(active("1.0.0"));
-        let (plugin, name, program) = ("a".into(), "A".into(), "b".into());
-        editor.hear(Event::Asks { plugin, name, program });
+        let (plugin, name, programs) = ("a".into(), "A".into(), vec!["b".into()]);
+        editor.hear(Event::Asks { plugin, name, programs });
         let releases = vec![(release("a", "1.1.0"), "1.0.0".into())];
         let (plugins, message) = (active("1.0.0"), String::new());
         editor.hear_plugins(PluginNews::Newer { plugins, releases, message });

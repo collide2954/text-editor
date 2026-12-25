@@ -130,7 +130,7 @@ impl Session {
 
     fn allow(&mut self) {
         assert_eq!(
-            self.ask(Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }),
+            self.ask(Call::Allow { plugin: "rust".into(), programs: vec!["rust-analyzer".into()] }),
             Ok(Answer::Done)
         );
     }
