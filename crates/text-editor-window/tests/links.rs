@@ -79,6 +79,23 @@ fn a_link_to_an_open_file_needs_no_second_one() {
 }
 
 #[test]
+fn a_click_on_a_mode_line_focuses_its_pane() {
+    let mut session = with_results();
+    let is_active = |session: &mut Session| {
+        let screen = session.editor.screen(20, 80);
+        assert_ne!(screen.mode.is_active, screen.terminal.as_ref().unwrap().is_active);
+        screen.terminal.unwrap().is_active
+    };
+    session.editor.click_pane(None);
+    assert!(is_active(&mut session));
+    let effects = session.editor.click_mode();
+    session.take(effects);
+    assert!(!is_active(&mut session));
+    // The keys leave the terminal, as after a click into the text. The cursor stays.
+    assert_eq!((last(&session), cursor(&session)), (Some(&Call::Look), 1));
+}
+
+#[test]
 fn a_click_beside_a_link_enters_the_terminal() {
     let mut session = with_results();
     for (row, cell) in [(0, 2), (1, 3), (1, 15), (2, 17), (9, 0)] {

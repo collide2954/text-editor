@@ -1,0 +1,41 @@
+use text_editor_protocol::{Answer, Call, Problem};
+
+use super::prompts::Purpose;
+use super::{Editor, Effect, Waiting};
+
+impl Editor {
+    /// Quits, but first asks about unsaved files and running file operations, and then about the
+    /// program in the terminal.
+    pub(super) fn ask_to_quit(&mut self) -> Vec<Effect> {
+        let Some(unsaved) = self.unsaved().or_else(|| self.running_work()) else {
+            return self.ask_about_program();
+        };
+        self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
+        Vec::new()
+    }
+
+    /// Requests the name of the program that runs in the terminal. The prompt opens before the
+    /// response, as in [`Editor::ask_for_program`]. Without a terminal or a host, this quits.
+    pub(super) fn ask_about_program(&mut self) -> Vec<Effect> {
+        let terminal = self.terminal.as_ref().and_then(|terminal| terminal.id);
+        let Some(terminal) = terminal.filter(|_| self.ended.is_none()) else {
+            return self.quit();
+        };
+        self.ask(String::new(), Purpose::QuitWithProgram { program: None });
+        let limit = Effect::Limit(self.next_call);
+        vec![self.send(Call::Program { terminal }, Waiting::LastProgram), limit]
+    }
+
+    /// Asks about the program, or quits if none runs or the host does not answer.
+    pub(super) fn receive_last_program(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
+        let waits = Purpose::QuitWithProgram { program: None };
+        if self.prompt.as_ref().is_none_or(|prompt| prompt.purpose != waits) {
+            return Vec::new();
+        }
+        self.prompt = None;
+        let Ok(Answer::Program(Some(program))) = result else { return self.quit() };
+        let label = format!("{program} runs in the terminal. Quit anyway? (y/n) ");
+        self.ask(label, Purpose::QuitWithProgram { program: Some(program) });
+        Vec::new()
+    }
+}

@@ -1,3 +1,4 @@
+use text_editor_plugin::is_id;
 use text_editor_protocol::FileId;
 
 use super::files::Buffer;
@@ -35,6 +36,10 @@ pub enum Purpose {
         program: Option<String>,
     },
     QuitAnyway,
+    /// `program` is `None` until the host responds, as in `EndTerminal`.
+    QuitWithProgram {
+        program: Option<String>,
+    },
     /// The destination of a copy or a move.
     Target {
         kind: Kind,
@@ -58,6 +63,7 @@ impl Purpose {
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
+                | Self::QuitWithProgram { .. }
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
         )
@@ -87,6 +93,16 @@ impl Prompt {
 
     pub(super) const fn has_pane(&self) -> bool {
         self.top.is_some()
+    }
+
+    /// Whether the prompt accepts only one of its completions. The ID of a plugin that is not in
+    /// the catalog is also accepted.
+    fn needs_choice(&self) -> bool {
+        match self.purpose {
+            Purpose::RunCommand | Purpose::SwitchFile | Purpose::RestorePlugin => true,
+            Purpose::InstallPlugin => !is_id(&self.input),
+            _ => false,
+        }
     }
 
     /// Selects the best match again after a change of the input.
@@ -127,20 +143,24 @@ impl Editor {
     }
 
     /// Returns the commands that match the input of the prompt, with the best match first. Among
-    /// equal matches, the last used command comes first.
+    /// equal matches, the last used command comes first. A name in Emacs matches only from its
+    /// start, so that the list stays short.
     pub fn choices(&self) -> Vec<Command> {
         let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
             return Vec::new();
         };
-        let mut found: Vec<_> = Command::ALL
-            .iter()
-            .copied()
-            .filter(|command| input.split_whitespace().all(|part| command.name().contains(part)))
-            .collect();
+        let has_parts =
+            |command: Command| input.split_whitespace().all(|part| command.name().contains(part));
+        let is_alias = |command: Command| command.aliases(input).next().is_some();
+        let all = Command::ALL.iter().copied();
+        let mut found: Vec<_> =
+            all.filter(|command| has_parts(*command) || is_alias(*command)).collect();
         found.sort_by_key(|command| {
             let name = command.name();
+            let is_exact = name == input || command.aliases(input).any(|alias| alias == input);
             let age = self.recent.iter().position(|recent| recent == command);
-            (name != input, !name.starts_with(input), age.unwrap_or(usize::MAX))
+            let is_part = !name.starts_with(input) && !is_alias(*command);
+            (name != input, !is_exact, !name.starts_with(input), is_part, age.unwrap_or(usize::MAX))
         });
         found
     }
@@ -207,11 +227,15 @@ impl Editor {
         choices.into_iter().map(|choice| (choice.name, choice.detail)).collect()
     }
 
-    /// Returns the completion that `RET` accepts, for the minibuffer.
+    /// Returns the completion that `RET` accepts, for the minibuffer. If nothing matches in a
+    /// prompt with completions, the hint is empty and its count is 0.
     pub(super) fn hint(&self) -> Option<Hint> {
         let prompt = self.prompt.as_ref()?;
+        let has_pane = prompt.has_pane();
         let choices = self.offered();
-        let choice = choices.get(prompt.chosen)?;
+        let Some(choice) = choices.get(prompt.chosen) else {
+            return prompt.needs_choice().then(|| Hint { has_pane, ..Hint::default() });
+        };
         let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
         let is_path = matches!(choice.goal, Goal::Buffer(_));
         let parts = [choice.detail.as_str(), choice.help.as_str()];
@@ -223,7 +247,7 @@ impl Editor {
             is_path,
             place: prompt.chosen + 1,
             count: choices.len(),
-            has_pane: prompt.has_pane(),
+            has_pane,
         })
     }
 
@@ -295,8 +319,10 @@ impl Editor {
     /// Completes the name of the only match, or its path if other files have the same name.
     fn complete_to(&mut self, only: &Choice) {
         let path = match only.goal {
+            // The input can be a longer name from Emacs.
+            Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            _ => String::new(),
+            Goal::Plugin(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -400,7 +426,8 @@ impl Editor {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
-            (Some('y'), Purpose::QuitAnyway) => return self.quit(),
+            (Some('y'), Purpose::QuitAnyway) => return self.ask_about_program(),
+            (Some('y'), Purpose::QuitWithProgram { program: Some(_) }) => return self.quit(),
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
             (Some('s'), Purpose::CloseChanged { file: Some(file) }) => {
                 return self.save_and_close(*file);
@@ -408,7 +435,10 @@ impl Editor {
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
             (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
             (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
-            (Some('n'), Purpose::EndTerminal { program: None }) => {}
+            (
+                Some('n'),
+                Purpose::EndTerminal { program: None } | Purpose::QuitWithProgram { program: None },
+            ) => {}
             (Some('n'), _) => {
                 self.stay(Some(&prompt.purpose));
                 return Vec::new();

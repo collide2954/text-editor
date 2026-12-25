@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use text_editor_plugin::sha256;
+use text_editor_plugin::{ServerProgram, sha256};
 use text_editor_protocol::{Answer, Call, Event, FileId, Language, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
@@ -33,6 +34,29 @@ impl File {
     }
 }
 
+/// The restarts of a language server after its unexpected ends.
+#[derive(Default)]
+struct Restarts {
+    times: Vec<Instant>,
+    /// The server ended too often, and stays off.
+    is_off: bool,
+}
+
+impl Restarts {
+    /// The maximum number of restarts within [`Self::SPAN`].
+    const MOST: usize = 3;
+    const SPAN: Duration = Duration::from_secs(600);
+
+    /// Counts a restart, or turns the server off if too many came before.
+    fn count(&mut self, now: Instant) {
+        self.times.retain(|time| now.duration_since(*time) < Self::SPAN);
+        self.is_off = self.is_off || self.times.len() >= Self::MOST;
+        if !self.is_off {
+            self.times.push(now);
+        }
+    }
+}
+
 /// The plugins of one window. The highlighter and the language server of a plugin start with its
 /// first file.
 pub struct Plugins {
@@ -44,6 +68,7 @@ pub struct Plugins {
     allowed: Allowed,
     painters: BTreeMap<String, Painter>,
     servers: BTreeMap<Key, Server>,
+    restarts: BTreeMap<Key, Restarts>,
     /// All open files, because a plugin for them can be installed later.
     files: BTreeMap<FileId, File>,
 }
@@ -58,6 +83,7 @@ impl Plugins {
             allowed: Allowed::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
+            restarts: BTreeMap::new(),
             files: BTreeMap::new(),
         }
     }
@@ -131,6 +157,7 @@ impl Plugins {
             }
         }
         if !keeps_server {
+            self.restarts.retain(|(plugin, _), _| plugin != id);
             self.servers.retain(|(plugin, _), server| {
                 let stays = plugin != id;
                 if !stays {
@@ -181,7 +208,10 @@ impl Plugins {
         match (call, answer) {
             (_, Answer::Opened { file, path, text }) => self.open(file, path.into(), &text),
             (Call::Edit { file, change }, _) => self.edit(file, change),
-            (Call::Save { file, .. }, _) => self.tell_servers(|| server::Job::Save(file)),
+            (Call::Save { file, .. }, _) => {
+                self.restart(file);
+                self.tell_servers(|| server::Job::Save(file));
+            }
             (Call::Close { file }, _) => {
                 self.paint(file, painter::Job::Close(file));
                 self.tell_servers(|| server::Job::Close(file));
@@ -220,11 +250,13 @@ impl Plugins {
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
-        let later = later.or(Problem::System("No test at the cursor".into()));
+        let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
         let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let found = Box::new(move |test: &str| {
-            let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
-            later.answer(Ok(command(tests.one.iter().map(put).collect())));
+        let found = Box::new(move |test: Result<&str, String>| {
+            later.answer(test.map_err(Problem::System).map(|test| {
+                let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+                command(tests.one.iter().map(put).collect())
+            }));
         });
         self.paint(id, painter::Job::Test(id, position, found));
     }
@@ -327,6 +359,7 @@ impl Plugins {
     }
 
     fn edit(&mut self, id: FileId, change: Change) {
+        self.restart(id);
         if let Some(file) = self.files.get_mut(&id) {
             let _ = change.apply(&mut file.text);
             file.edits += 1;
@@ -336,18 +369,15 @@ impl Plugins {
     }
 
     fn serve(&mut self, id: FileId) {
-        let Some(file) = self.files.get(&id) else { return };
-        let Some(key) = file.key.clone() else { return };
-        let Some(server) = self.all[&key.0].server.clone() else { return };
-        if !self.servers.contains_key(&key) {
-            let tell = Arc::clone(&self.tell);
-            let new = Server::start(server.program, server.language, key.1.clone(), tell);
-            let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| *other != key);
-            for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
-                new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
-            }
-            self.servers.insert(key.clone(), new);
+        let Some(key) = self.files.get(&id).and_then(|file| file.key.clone()) else { return };
+        if self.all[&key.0].server.is_none() {
+            return;
         }
+        let is_off = self.restarts.get(&key).is_some_and(|restarts| restarts.is_off);
+        if !is_off && !self.servers.contains_key(&key) {
+            self.start(&key);
+        }
+        let Some(file) = self.files.get(&id) else { return };
         for (other, server) in &self.servers {
             let (path, text) = (file.path.clone(), file.text.clone());
             server.send(if *other == key {
@@ -357,6 +387,45 @@ impl Plugins {
             });
         }
         self.end_unused(&key);
+    }
+
+    /// Starts a language server, which receives the open files of all other servers.
+    fn start(&mut self, key: &Key) {
+        let Some(server) = self.all[&key.0].server.clone() else { return };
+        let tell = Arc::clone(&self.tell);
+        let new = Server::start(server.program, server.language, key.1.clone(), tell);
+        let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| other != key);
+        for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
+            new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
+        }
+        self.servers.insert(key.clone(), new);
+    }
+
+    /// Restarts the language server of a file with all of its files, if it has ended unexpectedly.
+    /// After [`Restarts::MOST`] restarts in a short time, the server stays off.
+    fn restart(&mut self, id: FileId) {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        let key = key.filter(|key| self.servers.get(*key).is_some_and(Server::has_ended)).cloned();
+        let Some(key) = key else { return };
+        let Some(ServerProgram { program, .. }) = &self.all[&key.0].server else { return };
+        let restarts = self.restarts.entry(key.clone()).or_default();
+        if restarts.is_off {
+            return;
+        }
+        restarts.count(Instant::now());
+        if restarts.is_off {
+            let ends = Restarts::MOST + 1;
+            return (self.tell)(Event::Notice(format!(
+                "{program} ended {ends} times and stays off until you restart the editor"
+            )));
+        }
+        (self.tell)(Event::Notice(format!("{program} ended and was restarted")));
+        self.start(&key);
+        let own = self.files.iter().filter(|(_, file)| file.key.as_ref() == Some(&key));
+        for (id, file) in own {
+            let (path, text) = (file.path.clone(), file.text.clone());
+            self.servers[&key].send(server::Job::Open(*id, path, text, file.edits));
+        }
     }
 
     fn paint(&self, id: FileId, job: painter::Job) {
@@ -405,7 +474,7 @@ mod tests {
         plugins.replace("rust", Some(rust()));
         let is_color =
             |event: &Event| matches!(event, Event::Colors { lines, .. } if lines[0].len() == 1);
-        let long = std::time::Duration::from_secs(60);
+        let long = Duration::from_secs(60);
         while !is_color(&told.recv_timeout(long).unwrap()) {}
     }
 
@@ -432,17 +501,11 @@ mod tests {
     #[cfg(unix)]
     impl Projects {
         fn new(target: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            let folder = tempfile::tempdir().unwrap();
-            for name in ["a", "b", "c"] {
-                fs::create_dir(folder.path().join(name)).unwrap();
-                fs::write(folder.path().join(name).join("Cargo.toml"), "").unwrap();
-                fs::write(folder.path().join(name).join("lib.rs"), "ab\nab\n").unwrap();
-            }
             let place = r#"{"line":1,"character":0}"#;
-            let target = path(&folder, target);
-            let script = format!(
-                r#"#!/bin/sh
+            let script = |folder: &tempfile::TempDir| {
+                let target = path(folder, target);
+                format!(
+                    r#"#!/bin/sh
 while read -r _ length; do
     read -r _
     body=$(dd bs=1 count="${{length%?}}" 2>/dev/null)
@@ -452,12 +515,28 @@ while read -r _ length; do
     printf 'Content-Length: %d\r\n\r\n%s' "${{#answer}}" "$answer"
 done
 "#,
-                target.display()
-            );
+                    target.display()
+                )
+            };
+            Self::with(script, |_| {})
+        }
+
+        /// The projects with another server, which the function returns for their folder.
+        fn with(
+            script: impl Fn(&tempfile::TempDir) -> String,
+            tell: impl Fn(Event) + Send + Sync + 'static,
+        ) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = tempfile::tempdir().unwrap();
+            for name in ["a", "b", "c"] {
+                fs::create_dir(folder.path().join(name)).unwrap();
+                fs::write(folder.path().join(name).join("Cargo.toml"), "").unwrap();
+                fs::write(folder.path().join(name).join("lib.rs"), "ab\nab\n").unwrap();
+            }
             let program = folder.path().join("server");
-            fs::write(&program, script).unwrap();
+            fs::write(&program, script(&folder)).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-            let mut plugins = Plugins::new(&folder.path().join("data"), |_| {});
+            let mut plugins = Plugins::new(&folder.path().join("data"), tell);
             let mut rust = rust();
             rust.grammar = None;
             let program = program.to_str().unwrap().to_owned();
@@ -479,6 +558,11 @@ done
             self.plugins.follow(Call::Close { file: FileId(file) }, Answer::Done);
         }
 
+        fn save(&mut self, file: u32) {
+            let save = Call::Save { file: FileId(file), overwrite: false };
+            self.plugins.follow(save, Answer::Done);
+        }
+
         fn define(&self, file: u32) -> Result<Answer, Problem> {
             let (sender, replies) = std::sync::mpsc::channel();
             self.plugins.ask(FileId(file), Question::Define(0), Later::new(1, sender));
@@ -491,7 +575,7 @@ done
         /// Asks until the server runs.
         fn find(&self, file: u32) -> Result<Answer, Problem> {
             let ask = || {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10));
                 self.define(file)
             };
             let mut results = std::iter::repeat_with(ask).take(2000);
@@ -563,10 +647,124 @@ done
             |event: &Event| matches!(event, Event::Faults { faults, .. } if !faults.is_empty());
         while !has_faults(&told.recv().unwrap()) {}
         plugins.replace("rust", Some(new));
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(1));
         let rest: Vec<_> = told.try_iter().collect();
         let last = rest.iter().rfind(|event| matches!(event, Event::Faults { .. }));
         assert!(!has_faults(last.unwrap()));
+    }
+
+    #[test]
+    fn a_server_restarts_three_times_in_ten_minutes() {
+        let start = Instant::now();
+        let mut restarts = Restarts::default();
+        let mut count = |minutes: u64| {
+            restarts.count(start + Duration::from_secs(60 * minutes));
+            !restarts.is_off
+        };
+        let results = [0, 1, 9, 10, 11, 18, 40, 41].map(&mut count);
+        assert_eq!(results, [true, true, true, true, true, false, false, false]);
+    }
+
+    /// The projects with a server that logs its messages and fails at a save. The function waits
+    /// for its next notice.
+    #[cfg(unix)]
+    fn with_failing_server() -> (Projects, impl Fn() -> String) {
+        let script = |folder: &tempfile::TempDir| {
+            format!(
+                r#"#!/bin/sh
+while read -r _ length; do
+    read -r _
+    body=$(dd bs=1 count="${{length%?}}" 2>/dev/null)
+    printf '%s\n' "$body" >> '{}'
+    case $body in
+        *'Document/didSave'*) echo 'out of memory' >&2; exit 1 ;;
+        '{{"id":'*) id=${{body#*:}}; answer='{{"id":'${{id%%,*}}',"result":null}}'
+            printf 'Content-Length: %d\r\n\r\n%s' "${{#answer}}" "$answer" ;;
+    esac
+done
+"#,
+                folder.path().join("log").display()
+            )
+        };
+        let (sender, told) = std::sync::mpsc::channel();
+        let projects = Projects::with(script, move |event| {
+            let _ = sender.send(event);
+        });
+        let program = format!("{} ", projects.folder.path().join("server").display());
+        let notice = move || {
+            let mut events = std::iter::from_fn(|| told.recv_timeout(Duration::from_secs(60)).ok());
+            let text = events.find_map(|event| match event {
+                Event::Notice(text) => Some(text),
+                _ => None,
+            });
+            text.unwrap().strip_prefix(&program).unwrap().to_owned()
+        };
+        (projects, notice)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ended_restarts_with_its_files_at_the_next_edit() {
+        let (mut projects, notice) = with_failing_server();
+        fs::write(projects.folder.path().join("a/b.rs"), "cd").unwrap();
+        for (file, name) in ["a/lib.rs", "a/b.rs", "b/lib.rs"].into_iter().enumerate() {
+            projects.open(file.try_into().unwrap(), name);
+        }
+        let change =
+            |text: &str| Change::new(vec![text_editor_text::Edit::new(0..0, text)]).unwrap();
+        projects.plugins.edit(FileId(0), change("x"));
+        assert_ne!(projects.find(0), Err(Problem::NoServer));
+        projects.save(0);
+        assert_eq!(notice(), "is not running: out of memory");
+        fs::remove_file(projects.folder.path().join("log")).unwrap();
+        // An edit in another project does not concern this server.
+        projects.plugins.edit(FileId(2), change("x"));
+        assert_eq!(projects.define(0), Err(Problem::NoServer));
+        projects.plugins.edit(FileId(1), change("y"));
+        assert_eq!(notice(), "ended and was restarted");
+        assert_ne!(projects.find(0), Err(Problem::NoServer));
+        let log = fs::read_to_string(projects.folder.path().join("log")).unwrap();
+        let parts = |part: &str| -> Vec<_> {
+            log.lines().filter(|line| line.contains(part)).map(str::to_owned).collect()
+        };
+        let opened = parts("didOpen");
+        assert_eq!(opened.len(), 2);
+        assert!(opened[0].contains(r#""text":"xab\nab\n""#), "{opened:?}");
+        assert!(opened[0].contains(r#""version":1"#), "{opened:?}");
+        assert!(opened[1].contains(r#""text":"cd""#), "{opened:?}");
+        let changed = parts("a/b.rs").into_iter().filter(|line| line.contains("didChange"));
+        assert_eq!(changed.count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ends_too_often_stays_off() {
+        let (mut projects, notice) = with_failing_server();
+        projects.open(0, "a/lib.rs");
+        projects.open(1, "b/lib.rs");
+        projects.save(0);
+        assert_eq!(notice(), "is not running: out of memory");
+        for _ in 0..3 {
+            projects.save(0);
+            assert_eq!(notice(), "ended and was restarted");
+            assert_eq!(notice(), "is not running: out of memory");
+        }
+        projects.save(0);
+        let off = "ended 4 times and stays off until you restart the editor";
+        assert_eq!(notice(), off);
+        projects.save(0);
+        // Not even closing all its files starts it again.
+        projects.close(0);
+        projects.close(1);
+        projects.open(2, "b/lib.rs");
+        projects.open(3, "a/lib.rs");
+        assert_ne!(projects.find(2), Err(Problem::NoServer));
+        assert_eq!(projects.define(3), Err(Problem::NoServer));
+        // The server of the other project has its own count.
+        projects.save(2);
+        assert_eq!(notice(), "is not running: out of memory");
+        projects.save(2);
+        assert_eq!(notice(), "ended and was restarted");
     }
 
     #[cfg(unix)]

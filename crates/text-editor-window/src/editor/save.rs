@@ -89,9 +89,13 @@ impl Editor {
     }
 
     /// Handles the timeout of a call. A file that waits for the formatter is saved without
-    /// formatting.
+    /// formatting, and an editor that waits for the program in the terminal quits.
     pub fn give_up(&mut self, call: u64) -> Vec<Effect> {
         match self.waiting.remove(&call) {
+            Some(Waiting::LastProgram) => {
+                self.waiting.insert(call, Waiting::GivenUp);
+                self.receive_last_program(Ok(Answer::Program(None)))
+            }
             Some(Waiting::Format { file, .. }) => {
                 self.waiting.insert(call, Waiting::GivenUp);
                 self.write(file, false)

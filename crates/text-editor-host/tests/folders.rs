@@ -219,3 +219,26 @@ fn the_start_of_a_file_is_read_without_opening_it() {
     let inside = folder(Call::Read { path: text(place.path()) });
     assert_eq!(inside.items.len(), 3);
 }
+
+#[test]
+fn a_preview_that_ends_in_a_line_break_has_no_carriage_return() {
+    const MOST: usize = 256 * 1024;
+    let place = tempfile::tempdir().unwrap();
+    let read = |content: String| {
+        let path = place.path().join("a.txt");
+        fs::write(&path, content).unwrap();
+        match ask(Call::Read { path: text(&path) }) {
+            Ok(Answer::Text(text)) => text,
+            other => panic!("{other:?}"),
+        }
+    };
+    let lines = MOST / 3;
+    assert_eq!(MOST - 1, lines * 3);
+    // The limit is between the two characters of the last line break.
+    let cut = read("a\r\n".repeat(lines) + "\r\nb");
+    assert!(!cut.contains('\r'));
+    assert_eq!(cut, "a\n".repeat(lines));
+    // Without the limit, a carriage return belongs to the text.
+    let whole = "a".repeat(MOST - 1) + "\r";
+    assert_eq!(read(whole.clone()), whole);
+}

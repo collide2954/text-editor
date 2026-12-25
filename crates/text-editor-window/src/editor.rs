@@ -8,6 +8,7 @@ mod plugins;
 mod preview;
 mod prompts;
 mod questions;
+mod quit;
 mod rename;
 mod save;
 mod testing;
@@ -28,7 +29,7 @@ use crate::key::{Key, Name};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
 use crate::question::Question;
-use crate::screen::{Pane, Screen, length};
+use crate::screen::{Pane, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
 pub use definition::Here;
@@ -151,6 +152,8 @@ enum Waiting {
     Commit,
     Terminal,
     Program,
+    /// The program in the terminal, before the editor quits.
+    LastProgram,
     Test {
         file: FileId,
         command: Command,
@@ -398,7 +401,7 @@ impl Editor {
             None if !self.pending.is_empty() => format!("{}-", self.pending()),
             None if self.message.is_empty() => {
                 let title = || self.title_here().unwrap_or_default().to_owned();
-                question.or_else(|| file.fault_here()).unwrap_or_else(title)
+                question.or_else(|| self.fault_here()).unwrap_or_else(title)
             }
             None => self.message.clone(),
         };
@@ -410,6 +413,7 @@ impl Editor {
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
+            bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             hint,
             leaving: self.leaving.clone(),
             terminal,
@@ -697,6 +701,7 @@ impl Editor {
                 return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
             (Some(Waiting::Test { file, command }), result) => {
                 return self.receive_test(file, command, result);
             }
@@ -872,6 +877,17 @@ impl Editor {
         vec![self.send(call, Waiting::Commit)]
     }
 
+    /// Returns the diagnostic at the cursor for the minibuffer, with the number of the others on the
+    /// line. A long message is truncated, so that the number stays visible.
+    fn fault_here(&self) -> Option<String> {
+        let (message, others) = self.file().fault_here()?;
+        if others == 0 {
+            return Some(message);
+        }
+        let more = format!(" (+{others} more)");
+        Some(cut(&message, self.size.1.saturating_sub(length(&more))) + &more)
+    }
+
     fn next_fault(&mut self) {
         match self.file().next_fault() {
             Some(cursor) => {
@@ -975,12 +991,7 @@ impl Editor {
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Undo if self.in_listing() => return self.undo_in_listing(),
-            Command::Quit => match self.unsaved().or_else(|| self.running_work()) {
-                Some(unsaved) => {
-                    self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
-                }
-                None => return vec![Effect::Quit],
-            },
+            Command::Quit => return self.ask_to_quit(),
             Command::Cancel => {
                 self.marking = false;
                 self.places = None;

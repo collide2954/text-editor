@@ -81,6 +81,15 @@ impl List {
         self.chosen = (self.chosen + if forward { 1 } else { count - 1 }) % count;
     }
 
+    /// Selects the completion in a visible row, and returns whether there is one.
+    pub fn choose_row(&mut self, row: usize) -> bool {
+        let is_there = self.top + row < self.matching.len();
+        if is_there {
+            self.chosen = self.top + row;
+        }
+        is_there
+    }
+
     /// Selects the completion that was selected in an older list, unless that was its best match.
     /// Otherwise, or if this list does not contain the completion, the best match stays selected.
     pub fn keep_choice(&mut self, old: &Self) {

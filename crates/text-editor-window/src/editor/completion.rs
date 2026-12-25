@@ -137,6 +137,18 @@ impl Editor {
         None
     }
 
+    /// Accepts the completion in a visible row of the list.
+    pub fn click_list(&mut self, row: usize) -> Vec<Effect> {
+        if !self.list.as_mut().is_some_and(|list| list.choose_row(row)) {
+            return Vec::new();
+        }
+        self.stop_motion();
+        self.message.clear();
+        let effects = self.accept();
+        self.leave_places();
+        effects
+    }
+
     /// Inserts the selected completion, and requests its import, which is added later.
     fn accept(&mut self) -> Vec<Effect> {
         let list = self.list.take();

@@ -197,19 +197,24 @@ fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
 
 /// Returns the start of a text file, up to 256 KiB.
 pub fn start(path: &Path) -> std::result::Result<String, Problem> {
-    const MOST: u64 = 256 * 1024;
+    const MOST: usize = 256 * 1024;
     // A read from a pipe or a device can block forever.
     if !fs::metadata(path).map_err(system)?.is_file() {
         return Err(Problem::NotText);
     }
     let mut bytes = Vec::new();
-    let mut file = fs::File::open(path).map_err(system)?.take(MOST);
-    file.read_to_end(&mut bytes).map_err(system)?;
-    if let Err(error) = std::str::from_utf8(&bytes)
-        && error.error_len().is_none()
-        && file.limit() == 0
-    {
-        bytes.truncate(error.valid_up_to());
+    let file = fs::File::open(path).map_err(system)?;
+    file.take(MOST as u64 + 1).read_to_end(&mut bytes).map_err(system)?;
+    if bytes.len() > MOST {
+        // Without its `\n`, a `\r` at the end would count as a character of the text, and the other
+        // line breaks would keep theirs.
+        let is_in_line_break = bytes.ends_with(b"\r\n");
+        bytes.truncate(MOST - usize::from(is_in_line_break));
+        if let Err(error) = std::str::from_utf8(&bytes)
+            && error.error_len().is_none()
+        {
+            bytes.truncate(error.valid_up_to());
+        }
     }
     decode(bytes).map(|(text, _)| text)
 }

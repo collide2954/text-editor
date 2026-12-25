@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
@@ -27,40 +27,55 @@ struct Entry {
 }
 
 pub fn check_all(plugins: &Path) -> Result<usize> {
-    each_lock(plugins, |folder, lock| check(&folder.join("grammar"), lock))
+    check_locks(&locks(plugins)?)
 }
 
-/// Downloads the files in the lock files again. A download with a wrong hash does not replace the
-/// old file, and stops the task.
+fn check_locks(locks: &[(PathBuf, Lock)]) -> Result<usize> {
+    locks.iter().map(|(folder, lock)| check(folder, lock)).sum()
+}
+
+/// Downloads the files in the lock files again. A download that fails or has a wrong hash stops the
+/// task before it replaces a file.
 pub fn fetch_all(plugins: &Path) -> Result<usize> {
-    each_lock(plugins, |folder, lock| {
-        let folder = folder.join("grammar");
-        fs::create_dir_all(&folder)?;
-        for entry in &lock.file {
-            let curl =
-                Command::new("curl").args(["-fsSL", "--proto", "=https", &entry.url]).output()?;
-            if !curl.status.success() {
-                return Err(format!("{}: the download failed", entry.url).into());
-            }
-            verify(entry, &curl.stdout)?;
-            fs::write(folder.join(&entry.name), curl.stdout)?;
+    fetch(plugins, |url| {
+        let curl = Command::new("curl").args(["-fsSL", "--proto", "=https", url]).output()?;
+        if !curl.status.success() {
+            return Err(format!("{url}: the download failed").into());
         }
-        check(&folder, lock)
+        Ok(curl.stdout)
     })
 }
 
-fn each_lock(plugins: &Path, work: impl Fn(&Path, &Lock) -> Result<usize>) -> Result<usize> {
-    let mut files = 0;
+fn fetch(plugins: &Path, download: impl Fn(&str) -> Result<Vec<u8>>) -> Result<usize> {
+    let locks = locks(plugins)?;
+    let mut files = Vec::new();
+    for (folder, lock) in &locks {
+        for entry in &lock.file {
+            let bytes = download(&entry.url)?;
+            verify(entry, &bytes)?;
+            files.push((folder, &entry.name, bytes));
+        }
+    }
+    for (folder, name, bytes) in files {
+        fs::create_dir_all(folder)?;
+        fs::write(folder.join(name), bytes)?;
+    }
+    check_locks(&locks)
+}
+
+/// Returns each lock file, with the folder that its files belong in.
+fn locks(plugins: &Path) -> Result<Vec<(PathBuf, Lock)>> {
+    let mut locks = Vec::new();
     for folder in fs::read_dir(plugins)? {
         let folder = folder?.path();
         let path = folder.join("grammar.lock.toml");
         if path.is_file() {
             let lock: Lock = toml::from_str(&fs::read_to_string(path)?)?;
             println!("{} {} ({}, {})", lock.name, lock.version, lock.license, lock.commit);
-            files += work(&folder, &lock)?;
+            locks.push((folder.join("grammar"), lock));
         }
     }
-    Ok(files)
+    Ok(locks)
 }
 
 fn check(folder: &Path, lock: &Lock) -> Result<usize> {
@@ -92,17 +107,22 @@ mod tests {
 
     fn plugin(content: &str, locked: &str) -> tempfile::TempDir {
         let plugins = tempfile::tempdir().unwrap();
-        let grammar = plugins.path().join("any/grammar");
+        add(plugins.path(), "any", content, locked);
+        plugins
+    }
+
+    /// Adds a plugin with one file, which has the URL `https://{name}`.
+    fn add(plugins: &Path, name: &str, content: &str, locked: &str) {
+        let grammar = plugins.join(name).join("grammar");
         fs::create_dir_all(&grammar).unwrap();
         fs::write(grammar.join("a.wasm"), content).unwrap();
         let sha256 = format!("{:x}", Sha256::digest(locked));
         let lock = format!(
             "name = 'a'\nversion = '1'\ncommit = 'c'\nlicense = 'MIT'\n\
-             [[file]]\nname = 'a.wasm'\nurl = 'https://x'\nsize = {}\nsha256 = '{sha256}'\n",
+             [[file]]\nname = 'a.wasm'\nurl = 'https://{name}'\nsize = {}\nsha256 = '{sha256}'\n",
             locked.len()
         );
-        fs::write(plugins.path().join("any/grammar.lock.toml"), lock).unwrap();
-        plugins
+        fs::write(plugins.join(name).join("grammar.lock.toml"), lock).unwrap();
     }
 
     #[test]
@@ -122,5 +142,25 @@ mod tests {
         let plugins = plugin("same", "same");
         fs::write(plugins.path().join("any/grammar/b.wasm"), "b").unwrap();
         assert!(check_all(plugins.path()).is_err());
+    }
+
+    #[test]
+    fn a_wrong_download_changes_no_file() {
+        let plugins = tempfile::tempdir().unwrap();
+        for name in ["one", "two", "three"] {
+            add(plugins.path(), name, "old", "new");
+        }
+        let content = |name: &str| {
+            fs::read_to_string(plugins.path().join(name).join("grammar/a.wasm")).unwrap()
+        };
+        for wrong in ["https://one", "https://two", "https://three"] {
+            let fetched = fetch(plugins.path(), |url| {
+                Ok(if url == wrong { b"bad".to_vec() } else { b"new".to_vec() })
+            });
+            assert!(fetched.unwrap_err().to_string().starts_with("a.wasm: expected "));
+            assert_eq!(["one", "two", "three"].map(content), ["old"; 3]);
+        }
+        assert_eq!(fetch(plugins.path(), |_| Ok(b"new".to_vec())).unwrap(), 3);
+        assert_eq!(["one", "two", "three"].map(content), ["new"; 3]);
     }
 }

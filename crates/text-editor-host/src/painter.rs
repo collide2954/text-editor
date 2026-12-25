@@ -29,9 +29,12 @@ pub enum Job {
     Edit(FileId, Change),
     /// Removes the highlights of a file.
     Close(FileId),
-    /// Calls the function with the name of the test at a position, if there is one.
-    Test(FileId, usize, Box<dyn FnOnce(&str) + Send>),
+    /// Calls the function with the name of the test at a position.
+    Test(FileId, usize, Found),
 }
+
+/// A function that receives the name of a test, or the reason why there is none.
+pub type Found = Box<dyn FnOnce(Result<&str, String>) + Send>;
 
 /// The highlighter thread for the files of one grammar.
 pub struct Painter {
@@ -46,8 +49,13 @@ impl Painter {
         let own = outlet.clone();
         thread::spawn(move || {
             if let Err(error) = paint(&grammar, &waiting, &|event| own.tell(event)) {
-                let name = &grammar.name;
-                own.tell(Event::Notice(format!("Could not load the {name} grammar: {error}")));
+                let reason = format!("Could not load the {} grammar: {error}", grammar.name);
+                own.tell(Event::Notice(reason.clone()));
+                for job in waiting {
+                    if let Job::Test(_, _, found) = job {
+                        found(Err(reason.clone()));
+                    }
+                }
             }
         });
         Self { jobs, outlet }
@@ -259,7 +267,9 @@ fn kind(name: &str) -> Option<Kind> {
 
 fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Result<(), String> {
     let mut brush = Brush::new(grammar)?;
-    let mut files: BTreeMap<FileId, Painted> = BTreeMap::new();
+    let failure = format!("The {} grammar failed or timed out", grammar.name);
+    // A file is `None` after the grammar failed for it.
+    let mut files: BTreeMap<FileId, Option<Painted>> = BTreeMap::new();
     while let Ok(first) = jobs.recv() {
         // Fast typing can queue several edits. One parse covers all of them.
         let mut waiting = Vec::new();
@@ -268,19 +278,18 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             let id = match job {
                 Job::Open(id, text, edits) => {
                     let (tree, lines) = (None, Lines::new());
-                    files.insert(
-                        id,
-                        Painted { text, tree, edits, lines, is_new: true, above: 0, below: 0 },
-                    );
+                    let is_new = true;
+                    let new = Painted { text, tree, edits, lines, is_new, above: 0, below: 0 };
+                    files.insert(id, Some(new));
                     id
                 }
                 Job::Edit(id, change) => {
-                    let Some(file) = files.get_mut(&id) else { continue };
+                    let Some(Some(file)) = files.get_mut(&id) else { continue };
                     follow(file, &change);
                     id
                 }
                 Job::Close(id) => {
-                    if let Some(file) = files.remove(&id) {
+                    if let Some(file) = files.remove(&id).flatten() {
                         tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
                     }
                     continue;
@@ -296,14 +305,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             }
         }
         for id in waiting {
-            let Some(file) = files.get_mut(&id) else { continue };
+            let Some(Some(file)) = files.get_mut(&id) else { continue };
             let Some(lines) = brush.lines(file) else {
                 tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
-                files.remove(&id);
-                let name = &grammar.name;
-                tell(Event::Notice(format!(
-                    "The {name} grammar failed or timed out, so highlighting is off in this file"
-                )));
+                files.insert(id, None);
+                tell(Event::Notice(format!("{failure}, so highlighting is off in this file")));
                 continue;
             };
             let event = difference(id, file.edits, &file.lines, &lines, file.is_new);
@@ -311,10 +317,14 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             file.is_new = false;
             tell(event);
         }
-        if let Some((id, position, found)) = wanted
-            && let Some(name) = files.get(&id).and_then(|file| brush.test(file, position))
-        {
-            found(&name);
+        if let Some((id, position, found)) = wanted {
+            let name = match files.get(&id) {
+                Some(None) => Err(format!("{failure}, so the tests of this file are unknown")),
+                Some(Some(file)) => Ok(brush.test(file, position)),
+                None => Ok(None),
+            };
+            let name = name.and_then(|name| name.ok_or_else(|| "No test at the cursor".into()));
+            found(name.as_deref().map_err(Clone::clone));
         }
     }
     Ok(())
@@ -382,7 +392,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::tests::{hanging, rust};
+    use crate::plugin::tests::{failing, hanging, rust};
 
     const PARTS: [&str; 13] = [
         "",
@@ -415,6 +425,40 @@ mod tests {
         assert!(brush.lines(&mut painted(text.clone())).is_none());
         brush.limit = LONGEST_READ;
         assert!(brush.lines(&mut painted(text)).is_some());
+    }
+
+    /// Returns the notices for a file with an edit, and the answer for its tests.
+    fn test_in(grammar: Arc<Grammar>) -> (Vec<Event>, Result<String, String>) {
+        let (sender, told) = channel();
+        let (answer, answers) = channel();
+        let painter = Painter::start(grammar, Arc::new(move |event| sender.send(event).unwrap()));
+        painter.send(Job::Open(FileId(0), Text::from(START), 0));
+        let change = Change::new(vec![Edit::new(0..0, "//\n")]).unwrap();
+        painter.send(Job::Edit(FileId(0), change));
+        let found = move |name: Result<&str, String>| {
+            answer.send(name.map(str::to_owned)).unwrap();
+        };
+        painter.send(Job::Test(FileId(0), 0, Box::new(found)));
+        let answer = answers.recv().unwrap();
+        let notices = told.try_iter().filter(|event| matches!(event, Event::Notice(_)));
+        (notices.collect(), answer)
+    }
+
+    #[test]
+    fn a_failed_grammar_is_the_reason_for_no_test() {
+        let (notices, answer) = test_in(rust().grammar.unwrap());
+        assert_eq!((notices, answer), (Vec::new(), Err("No test at the cursor".into())));
+        let failure = "The rust grammar failed or timed out, so ";
+        let (notices, answer) = test_in(failing().grammar.unwrap());
+        let off = format!("{failure}highlighting is off in this file");
+        assert_eq!(notices, [Event::Notice(off)]);
+        assert_eq!(answer, Err(format!("{failure}the tests of this file are unknown")));
+        let mut grammar = rust().grammar.unwrap();
+        Arc::get_mut(&mut grammar).unwrap().wasm.clear();
+        let (notices, answer) = test_in(grammar);
+        let reason = answer.unwrap_err();
+        assert!(reason.starts_with("Could not load the rust grammar: "), "{reason}");
+        assert_eq!(notices, [Event::Notice(reason)]);
     }
 
     #[test]

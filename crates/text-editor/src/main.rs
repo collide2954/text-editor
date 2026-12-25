@@ -235,6 +235,8 @@ impl App {
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
             Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
+            Message::Input(Input::ClickList(row)) => effects = self.editor.click_list(row),
+            Message::Input(Input::ClickMode) => effects = self.editor.click_mode(),
             Message::Input(Input::ClickPane(place)) => effects = self.editor.click_pane(place),
             Message::Input(Input::Size { rows, cells, width }) => {
                 self.size = (rows, cells);

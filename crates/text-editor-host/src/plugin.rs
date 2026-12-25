@@ -75,12 +75,22 @@ pub mod tests {
 
     /// The same plugin with a scanner that never returns.
     pub fn hanging() -> Plugin {
+        // No variables, a loop that starts again, and nothing.
+        with_scanner(&[0, 3, 0x40, 0x0c, 0, 0x0b, 0])
+    }
+
+    /// The same plugin with a scanner that fails.
+    pub fn failing() -> Plugin {
+        // No variables, and code that must not run.
+        with_scanner(&[0, 0])
+    }
+
+    fn with_scanner(code: &[u8]) -> Plugin {
         let mut plugin = rust();
         let grammar = Arc::get_mut(plugin.grammar.as_mut().unwrap()).unwrap();
         let body = scanner(&grammar.wasm);
-        // No variables, a loop that starts again, nothing, and the end.
         grammar.wasm[body.clone()].fill(1);
-        grammar.wasm[body.start..body.start + 7].copy_from_slice(&[0, 3, 0x40, 0x0c, 0, 0x0b, 0]);
+        grammar.wasm[body.start..body.start + code.len()].copy_from_slice(code);
         grammar.wasm[body.end - 1] = 0x0b;
         plugin
     }

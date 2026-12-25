@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use text_editor_plugin::{Head, LONGEST_PACKAGE, Package, Version, file_name, sha256, unhex};
-use ureq::http::Uri;
+use ureq::http::{HeaderMap, StatusCode, Uri};
 use ureq::{Agent, Error};
 
 /// URL of the release list, which contains every plugin. No setting changes it.
@@ -109,7 +109,8 @@ impl<'a> Visit<'a> {
     pub fn new(source: Source<'a>) -> Self {
         // `get` follows the redirects, because it checks each URL first.
         let config = Agent::config_builder().max_redirects(0).user_agent("text-editor");
-        let config = config.timeout_connect(Some(CONNECT));
+        // As an error, a response would not have its headers.
+        let config = config.http_status_as_error(false).timeout_connect(Some(CONNECT));
         let agent = config.build().new_agent();
         Self { source, agent, until: Instant::now() + VISIT, listed: Vec::new() }
     }
@@ -225,6 +226,9 @@ impl<'a> Visit<'a> {
             }
             let request = self.agent.get(uri).config().timeout_global(Some(left.min(REQUEST)));
             let mut response = request.build().call().map_err(|error| failure(&error))?;
+            if response.status().is_client_error() || response.status().is_server_error() {
+                return Err(refusal(response.status(), response.headers()));
+            }
             if !response.status().is_redirection() {
                 let body = response.body_mut().with_config().limit(limit as u64);
                 return body.read_to_vec().map_err(|error| failure(&error));
@@ -238,13 +242,24 @@ impl<'a> Visit<'a> {
 
 const SLOW: &str = "GitHub did not respond in time";
 
-fn failure(error: &Error) -> Failure {
-    let is_own = match error {
-        Error::StatusCode(code) => (400..500).contains(code) && ![403, 429].contains(code),
-        Error::BodyExceedsLimit(_) => true,
-        _ => false,
+/// Returns the failure for a response with an error status. GitHub also refuses a request with the
+/// status 403 for other reasons than its rate limit.
+fn refusal(status: StatusCode, headers: &HeaderMap) -> Failure {
+    let has_none_left = headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0");
+    let is_limit =
+        status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN && has_none_left;
+    let text = if is_limit {
+        "the rate limit of GitHub is reached, so try again in an hour".into()
+    } else {
+        format!("GitHub returned HTTP error {}", status.as_u16())
     };
-    Failure { text: explain(error), is_general: !is_own }
+    let is_general = is_limit || status == StatusCode::FORBIDDEN || status.is_server_error();
+    Failure { text, is_general }
+}
+
+fn failure(error: &Error) -> Failure {
+    let is_general = !matches!(error, Error::BodyExceedsLimit(_));
+    Failure { text: explain(error), is_general }
 }
 
 fn explain(error: &Error) -> String {
@@ -253,10 +268,6 @@ fn explain(error: &Error) -> String {
             "there is no connection to GitHub".into()
         }
         Error::Timeout(_) | Error::BodyStalled => SLOW.into(),
-        Error::StatusCode(403 | 429) => {
-            "the rate limit of GitHub is reached, so try again in an hour".into()
-        }
-        Error::StatusCode(code) => format!("GitHub returned HTTP error {code}"),
         Error::BodyExceedsLimit(_) => "the response from GitHub is too large".into(),
         other => format!("the connection to GitHub failed: {other}"),
     }
@@ -438,7 +449,7 @@ pub mod tests {
             assert!(misfit.starts_with("a 1.1.0 cannot be used: "), "{misfit}");
             assert!(misfit.contains(reason), "{misfit}");
         }
-        for answer in ["403 Forbidden", "500 Error"] {
+        for answer in ["403 Forbidden", "429 Too Many Requests", "500 Error"] {
             server.answer(manifest, answer, b"");
             let mut visit = Visit::new(server.source());
             visit.list().unwrap();
@@ -532,8 +543,21 @@ pub mod tests {
         let server = Server::start();
         let list = || Visit::new(server.source()).list().unwrap_err();
         let path = format!("/?per_page={PAGE}&page=1");
-        server.answer(&path, "403 Forbidden", b"");
-        assert!(list().contains("in an hour"));
+        for (answer, is_limit) in [
+            ("403 Forbidden", false),
+            ("403 Forbidden\r\nx-ratelimit-remaining: 59", false),
+            ("403 Forbidden\r\nx-ratelimit-remaining: 0", true),
+            ("429 Too Many Requests", true),
+            ("404 Not Found\r\nx-ratelimit-remaining: 0", false),
+        ] {
+            server.answer(&path, answer, b"");
+            let expected = if is_limit {
+                "the rate limit of GitHub is reached, so try again in an hour".to_owned()
+            } else {
+                format!("GitHub returned HTTP error {}", &answer[..3])
+            };
+            assert_eq!(list(), expected, "{answer}");
+        }
         server.answer(&path, "500 Error", b"");
         assert_eq!(list(), "GitHub returned HTTP error 500");
         server.answer(&path, "200 OK", b"{}");
