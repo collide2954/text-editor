@@ -3841,6 +3841,7 @@ dependencies = [
  "text-editor-plugin",
  "text-editor-protocol",
  "text-editor-window",
+ "unicode-segmentation",
  "windows 0.62.2",
 ]
 

@@ -19,6 +19,7 @@ iced.workspace = true
 iced_wgpu = { workspace = true, optional = true }
 text-editor-protocol = { workspace = true, optional = true }
 text-editor-window.workspace = true
+unicode-segmentation.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 mundy.workspace = true

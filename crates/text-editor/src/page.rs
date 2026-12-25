@@ -13,6 +13,7 @@ use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
     Screen, TerminalPane, cells, cut, cut_start, rest,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::keyboard::keys;
 use crate::motion::{FRAME, Motion};
@@ -517,9 +518,12 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
     }
 
     fn write_in(&mut self, font: Font, content: &str, x: f32, y: f32, color: Color) {
-        let at = Point::new(self.bounds.x + x, self.bounds.y + y);
         let color = color.scale_alpha(self.alpha);
-        self.renderer.fill_text(words(content.to_owned(), font), at, color, self.bounds);
+        for (cell, piece) in pieces(content) {
+            let x = x + float(cell) * self.advance;
+            let at = Point::new(self.bounds.x + x, self.bounds.y + y);
+            self.renderer.fill_text(words(piece.to_owned(), font), at, color, self.bounds);
+        }
     }
 
     /// Writes a text that ends at the right edge.
@@ -527,6 +531,27 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
         let width = float(content.chars().count()) * self.advance;
         self.write(content, self.bounds.width - EDGE - width, y, color);
     }
+}
+
+/// The parts of a text with their cells. What does not take one cell comes from another font, whose
+/// letters are not as wide as the cells, so nothing else can follow it in its part.
+fn pieces(text: &str) -> Vec<(usize, &str)> {
+    if text.is_ascii() {
+        return vec![(0, text)];
+    }
+    let mut pieces = Vec::new();
+    let (mut cell, mut start, mut start_cell) = (0, 0, 0);
+    for (at, letter) in text.grapheme_indices(true) {
+        let width = cells(letter);
+        if width != 1 {
+            pieces.extend([(start_cell, &text[start..at]), (cell, letter)]);
+            (start, start_cell) = (at + letter.len(), cell + width);
+        }
+        cell += width;
+    }
+    pieces.push((start_cell, &text[start..]));
+    pieces.retain(|(_, piece)| !piece.is_empty());
+    pieces
 }
 
 /// The width of a bar for Git, and the height of the mark for deleted lines.
@@ -1140,6 +1165,22 @@ pub mod tests {
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
+    }
+
+    /// The letters of other fonts have a width of their own.
+    #[test]
+    fn a_letter_after_wide_ones_is_at_its_cell() {
+        let text = "ab\u{65e5}\u{672c}\u{1f44d}\u{1f3fd}ce\u{301}\u{1f980}";
+        let expected = [
+            (0, "ab"),
+            (2, "\u{65e5}"),
+            (4, "\u{672c}"),
+            (6, "\u{1f44d}\u{1f3fd}"),
+            (10, "ce\u{301}"),
+            (12, "\u{1f980}"),
+        ];
+        assert_eq!(pieces(text), expected);
+        assert_eq!(pieces("let a = 1;"), [(0, "let a = 1;")]);
     }
 
     #[test]
