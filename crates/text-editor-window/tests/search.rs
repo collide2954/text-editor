@@ -521,3 +521,18 @@ fn a_file_that_waited_for_a_search_appears_after_a_click_beside_the_text_or_a_ne
         assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"), "{way}");
     }
 }
+
+#[test]
+fn a_line_number_belongs_to_the_file_of_its_prompt() {
+    let mut session = session("one\ntwo\nthree");
+    session.open(FileId(1), "/b.rs", "four\nfive\nsix");
+    session.press("x C-x k s");
+    let format = session.calls.last().unwrap().id;
+    session.press("M-g g 3");
+    session.reply(format, Ok(Answer::Change(Change::default())));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.name(), "a.rs");
+    session.press("RET");
+    assert_eq!((head(&session), session.text().as_str()), (0, "one\ntwo\nthree"));
+    assert_eq!(session.editor.message(), "The line number was for another document");
+}

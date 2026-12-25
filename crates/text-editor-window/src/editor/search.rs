@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use text_editor_protocol::FileId;
 use text_editor_text::{Change, Document, Place, Query, Selection, Selections, Side, Text};
 
 use super::prompts::{Prompt, Purpose};
@@ -379,8 +380,8 @@ impl Editor {
 
     /// Saves a position in the file for `go-back`, if the cursor has moved away from it.
     fn save_jump(&mut self, position: usize) {
-        if !self.in_pane && self.file().cursor() != position {
-            self.back.extend(self.file().id().map(|file| (file, position)));
+        if let Some(file) = self.searched_file().filter(|_| self.file().cursor() != position) {
+            self.back.push((file, position));
         }
     }
 
@@ -404,14 +405,24 @@ impl Editor {
 
     pub(super) fn ask_for_line(&mut self) {
         if self.searched().is_some() {
-            self.ask("Go to line: ".into(), Purpose::Line);
+            self.ask("Go to line: ".into(), Purpose::Line { file: self.searched_file() });
         } else {
             self.message = SWITCH.into();
         }
     }
 
-    /// Jumps to the line from the prompt, and saves the current position for `go-back`.
-    pub(super) fn go_to_line(&mut self, input: &str) {
+    /// Returns the ID of the file with the keyboard focus, or `None` for any other document.
+    fn searched_file(&self) -> Option<FileId> {
+        self.file().id().filter(|_| !self.in_pane)
+    }
+
+    /// Jumps to the line from the prompt, and saves the current position for `go-back`. The file of
+    /// the prompt can have closed after a save.
+    pub(super) fn go_to_line(&mut self, file: Option<FileId>, input: &str) {
+        if file != self.searched_file() {
+            self.message = "The line number was for another document".into();
+            return;
+        }
         let Some(place) = place(input) else {
             self.message = format!("Not a line number: {input}");
             return;
