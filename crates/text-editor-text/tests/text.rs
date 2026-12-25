@@ -48,6 +48,15 @@ fn a_word_holds_the_underscore() {
 }
 
 #[test]
+fn a_word_holds_the_marks_of_its_letters() {
+    let text = Text::from("e\u{301}tude\n हिन्दी.");
+    assert_eq!(text.next_word(0), 6);
+    assert_eq!(text.previous_word(6), 0);
+    assert_eq!(text.next_word(6), text.len() - 1);
+    assert_eq!(text.previous_word(text.len()), 8);
+}
+
+#[test]
 fn a_position_has_its_bytes() {
     let text = Text::from("a\u{e9}\nb");
     assert_eq!([0, 1, 2, 3, 99].map(|position| text.byte(position)), [0, 1, 3, 4, 5]);

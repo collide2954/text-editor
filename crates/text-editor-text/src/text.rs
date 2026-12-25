@@ -153,13 +153,26 @@ impl Text {
     }
 
     pub fn next_word(&self, position: usize) -> usize {
-        let characters = self.rope.chars_at(position.min(self.len()));
-        position + word_length(characters)
+        let position = position.min(self.len());
+        let line = self.place(position).line;
+        let first = self.slice(position..self.line_start(line + 1));
+        let others = (line + 1..self.line_count()).map(|line| self.whole_line(line));
+        let parts = std::iter::once(first).chain(others).flat_map(|line| parts(&line));
+        position + word_length(parts)
     }
 
     pub fn previous_word(&self, position: usize) -> usize {
-        let characters = self.rope.chars_at(position.min(self.len())).reversed();
-        position - word_length(characters)
+        let position = position.min(self.len());
+        let line = self.place(position).line;
+        let first = self.slice(self.line_start(line)..position);
+        let others = (0..line).rev().map(|line| self.whole_line(line));
+        let parts =
+            std::iter::once(first).chain(others).flat_map(|line| parts(&line).into_iter().rev());
+        position - word_length(parts)
+    }
+
+    fn whole_line(&self, line: usize) -> String {
+        self.slice(self.line_start(line)..self.line_start(line + 1))
     }
 
     pub(crate) fn first_letter(&self, line: usize) -> usize {
@@ -168,14 +181,19 @@ impl Text {
     }
 }
 
-fn word_length(characters: impl Iterator<Item = char>) -> usize {
+/// What a reader sees as characters: the length of each, and whether it belongs to a word.
+fn parts(line: &str) -> Vec<(usize, bool)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let parts = line.graphemes(true);
+    parts.map(|part| (part.chars().count(), part.chars().any(is_word))).collect()
+}
+
+fn word_length(parts: impl Iterator<Item = (usize, bool)>) -> usize {
     let mut inside = false;
-    characters
-        .take_while(|&c| {
-            let word = c.is_alphanumeric() || c == '_';
-            let goes_on = word || !inside;
-            inside |= word;
-            goes_on
-        })
-        .count()
+    let word = parts.take_while(|&(_, is_word)| {
+        let goes_on = is_word || !inside;
+        inside |= is_word;
+        goes_on
+    });
+    word.map(|(length, _)| length).sum()
 }
