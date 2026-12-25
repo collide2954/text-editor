@@ -223,8 +223,13 @@ impl Editor {
 
     /// Writes the letters that all choices have in common, or else opens the pane with them.
     fn complete_prompt(&mut self) {
+        let choices = self.offered();
+        if let [only] = choices.as_slice() {
+            self.complete_to(only);
+            return;
+        }
         let height = self.pane_height();
-        let names: Vec<_> = self.offered().into_iter().map(|choice| choice.name).collect();
+        let names: Vec<_> = choices.into_iter().map(|choice| choice.name).collect();
         let Some(prompt) = &mut self.prompt else { return };
         let starts = |name: &&String| name.starts_with(&prompt.input);
         let mut fitting: Vec<_> = names.iter().filter(starts).collect();
@@ -233,13 +238,38 @@ impl Editor {
         }
         let Some(first) = fitting.first() else { return };
         let common = fitting.iter().fold(first.as_str(), |common, name| start(common, name));
-        let is_clear = names.len() == 1 || common.contains(&prompt.input);
-        if common.len() > prompt.input.len() && is_clear {
+        if common.len() > prompt.input.len() && common.contains(&prompt.input) {
             prompt.input = common.to_owned();
             prompt.start_again();
-        } else if names.len() > 1 && prompt.top.is_none() {
+        } else if prompt.top.is_none() {
             prompt.top = Some((prompt.chosen + 1).saturating_sub(height));
             self.file_mut().follows = true;
+        }
+    }
+
+    /// Writes the name of the only choice, or its path if other files have the same name.
+    fn complete_to(&mut self, only: &Choice) {
+        let path = match only.goal {
+            Goal::Buffer(buffer) => self.about(buffer).to_owned(),
+            _ => String::new(),
+        };
+        let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
+        for text in [&only.name, &path] {
+            if text.len() <= typed.len() {
+                continue;
+            }
+            self.write_in_prompt(text);
+            if self.offered().len() == 1 {
+                return;
+            }
+        }
+        self.write_in_prompt(&typed);
+    }
+
+    fn write_in_prompt(&mut self, text: &str) {
+        if let Some(prompt) = &mut self.prompt {
+            text.clone_into(&mut prompt.input);
+            prompt.start_again();
         }
     }
 

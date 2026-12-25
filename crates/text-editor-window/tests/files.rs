@@ -320,3 +320,18 @@ fn the_only_text_without_a_file_closes_after_a_yes() {
     session.press("x C-x k d");
     assert_eq!((session.text().as_str(), session.editor.is_modified()), ("", false));
 }
+
+#[test]
+fn tab_keeps_a_file_that_was_found_by_its_path() {
+    let mut session = Session::with("one");
+    session.open(B, "/a/mod.rs", "first");
+    session.open(FileId(2), "/b/mod.rs", "second");
+    session.press("C-x b a . r RET C-x b a / TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "/a/mod.rs");
+    session.press("RET");
+    assert_eq!(session.text(), "first");
+
+    let mut session = two_files();
+    session.press("C-x b RET C-x b s r c TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "b.rs");
+}
