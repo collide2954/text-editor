@@ -10,6 +10,7 @@ mod rename;
 mod save;
 
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request};
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
@@ -117,6 +118,8 @@ enum Waiting {
     /// The environment that counts after a choice.
     Environment,
     Terminal,
+    /// Code for a terminal that has only just been asked for.
+    Code,
     Program,
     /// The packages that the host lacks.
     Plugins,
@@ -582,7 +585,8 @@ impl Editor {
             }
             (Some(Waiting::Environment), result) => self.receive_environment(result),
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
-            (Some(Waiting::GivenUp), _) => {}
+            // The failure of the terminal itself says more.
+            (Some(Waiting::GivenUp), _) | (Some(Waiting::Code), Err(Problem::UnknownTerminal)) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
             (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
                 self.message = format!("Committed {summary}");
@@ -687,6 +691,26 @@ impl Editor {
         self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
         let file = self.file().id();
         vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
+    }
+
+    /// Runs the selection, or the cell or the line around the cursor. The terminal opens for it, and
+    /// the keys stay with the file.
+    fn run_code(&mut self) -> Vec<Effect> {
+        let Some(file) = self.file().id() else {
+            self.message = "No file is open".into();
+            return Vec::new();
+        };
+        if !self.file().language.as_ref().is_some_and(|language| language.runs_code) {
+            self.message = explain(&Problem::NoInterpreter);
+            return Vec::new();
+        }
+        let Range { start, end } = self.document().selections().primary().range();
+        let mut effects = self.open_terminal();
+        self.in_pane = false;
+        let terminal = self.terminal.as_ref().and_then(|terminal| terminal.id);
+        let waiting = if terminal.is_some() { Waiting::Nothing } else { Waiting::Code };
+        effects.push(self.send(Call::Run { terminal, file, start, end }, waiting));
+        effects
     }
 
     /// Asks the host for the program in the terminal. The prompt takes the keys at once, so that none
@@ -852,6 +876,7 @@ impl Editor {
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::ChooseEnvironment => return self.ask_for_environment(),
+            Command::RunCode => return self.run_code(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Quit => match self.unsaved() {

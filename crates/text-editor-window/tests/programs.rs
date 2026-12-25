@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Grid, Hue, Problem, Reply, Run, TerminalId,
+    Answer, Call, Event, FileId, Grid, Hue, Language, Problem, Reply, Run, TerminalId,
 };
 use text_editor_window::{Editor, Effect};
 
@@ -94,6 +94,53 @@ fn a_terminal_opens_below_the_file_and_takes_the_keys() {
     let terminal = screen.terminal.unwrap();
     assert!(terminal.is_active && terminal.height == 8);
     assert_eq!(session.editor.document().text().to_string(), "text");
+}
+
+fn with_code(text: &str) -> Session {
+    let mut session = Session::new(text);
+    let language = Some(Language { name: "Python".into(), runs_code: true });
+    session.editor.hear(Event::Language { file: FILE, language });
+    session
+}
+
+#[test]
+fn code_runs_in_a_terminal_behind_the_file() {
+    let mut session = with_code("ab\ncd");
+    let start = Call::StartTerminal { file: Some(FILE), rows: 8, cells: 80 };
+    let run = |terminal, start, end| Call::Run { terminal, file: FILE, start, end };
+    assert_eq!(session.press("C-RET"), [start, run(None, 0, 0)]);
+    let opened =
+        Reply { id: session.last - 1, result: Ok(Answer::Terminal { terminal: TERMINAL }) };
+    session.editor.receive(opened);
+    assert!(matches!(session.press("x").as_slice(), [Call::Edit { .. }, ..]));
+    session.press("right S-down");
+    assert_eq!(session.press("C-RET"), [run(Some(TERMINAL), 2, 6)]);
+    session.answer(Err(Problem::PartOfCode));
+    assert_eq!(session.editor.message(), "The line needs the ones after it, so select them too");
+    let screen = session.editor.screen(20, 70);
+    assert!(!screen.terminal.unwrap().is_active);
+}
+
+#[test]
+fn a_shell_that_does_not_start_is_named_also_with_code() {
+    let mut session = with_code("a");
+    session.press("C-RET");
+    let id = session.last;
+    let failed = Err(Problem::System("no shell".into()));
+    session.editor.receive(Reply { id: id - 1, result: failed });
+    session.answer(Err(Problem::UnknownTerminal));
+    assert_eq!(session.editor.message(), "no shell");
+}
+
+#[test]
+fn a_file_that_no_plugin_runs_opens_no_terminal() {
+    let mut session = Session::new("a");
+    assert_eq!(session.press("C-RET"), []);
+    assert_eq!(session.editor.message(), "No active plugin runs code");
+    assert_eq!(session.editor.screen(20, 70).terminal, None);
+    let language = Some(Language { name: "Rust".into(), runs_code: false });
+    session.editor.hear(Event::Language { file: FILE, language });
+    assert_eq!(session.press("C-RET"), []);
 }
 
 #[test]

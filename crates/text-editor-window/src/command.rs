@@ -51,6 +51,7 @@ commands! {
     NextFault "next-error" "Moves to the next error or warning."
     Commit "git-commit" "Makes a commit of all that is staged."
     StageFile "git-stage" "Adds the saved file to the next commit."
+    RunCode "run-code" "Runs the selection, the cell or the line in the terminal."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
     ChooseEnvironment "choose-environment" "Chooses the Python environment for the project of the file."
@@ -159,6 +160,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-g n", Command::NextFault),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
+    ("C-RET", Command::RunCode),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
     ("C-SPC", Command::SetMark),

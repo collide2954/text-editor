@@ -71,6 +71,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-x b` | Go to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
 | `C-x s` | Save every changed file |
+| `C-RET` | Run the selection, or else the cell or the line, with Python in the terminal |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition of a name, or back |
@@ -149,6 +150,11 @@ project: one of Pixi, or else `.venv`, in the folder of the project or in one ab
 repository. Without one, they take the Python of the path. `M-x choose-environment` offers all that the
 project has, and takes any other folder too. The choice counts first, also after a restart, and new
 terminals start with its programs. The host keeps it in `environments.json` beside the plugins.
+
+`C-RET` runs code of such a file: the selection, or else the cell between two lines with `# %%`, or else
+the line. When the shell waits in the terminal, the Python of the project starts first. Code for a busy
+Python waits. A line goes to Python as it is, and longer code through a file, so that errors have the
+right lines.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
 has a grammar, its own rules for the colors in `highlights.scm`, and two servers: `ty` for types and
