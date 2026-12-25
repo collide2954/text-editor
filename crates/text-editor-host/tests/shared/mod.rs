@@ -14,6 +14,11 @@ pub fn rust() -> Vec<u8> {
     pack_folder(Path::new(FOLDER)).unwrap().1
 }
 
+/// The package of the Go plugin of this repository.
+pub fn go() -> Vec<u8> {
+    pack_folder(Path::new("../../plugins/go")).unwrap().1
+}
+
 /// A Rust plugin with another version, program and rules for its colors.
 pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
     let manifest = format!(

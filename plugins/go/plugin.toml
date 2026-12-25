@@ -1,0 +1,15 @@
+id = "go"
+name = "Go"
+version = "1.0.0"
+interface = "^1.0"
+extensions = ["go"]
+
+[grammar]
+name = "go"
+wasm = "grammar/tree-sitter-go.wasm"
+highlights = "grammar/highlights.scm"
+
+[server]
+program = "gopls"
+language = "go"
+roots = ["go.work", "go.mod"]

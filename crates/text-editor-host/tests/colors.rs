@@ -4,18 +4,23 @@ mod shared;
 
 use std::fs;
 
-use shared::{bring, rust, talk};
+use shared::{bring, go, rust, talk};
 use text_editor_protocol::{Call, Event, FileId, FromHost, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 
-/// The colors after some changes, put together as the window does it.
+/// The colors of the Rust plugin after some changes.
 fn colors(name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
+    colors_of(&rust(), name, text, changes)
+}
+
+/// The colors of a plugin after some changes, put together as the window does it.
+fn colors_of(plugin: &[u8], name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join(name);
     fs::write(&path, text).unwrap();
     let path = path.to_str().unwrap().to_owned();
     let count = changes.len() as u64;
-    let mut calls = bring(&rust()).to_vec();
+    let mut calls = bring(plugin).to_vec();
     calls.push(Call::Open { path });
     calls.extend(changes.into_iter().map(|change| Call::Edit { file: FileId(0), change }));
     let mut all = Vec::new();
@@ -55,6 +60,42 @@ fn a_rust_file_has_the_colors_of_its_grammar() {
         ("\"é\"", Kind::Text),
     ];
     assert_eq!(second, expected.map(|(text, kind)| (text.to_owned(), kind)));
+}
+
+#[test]
+fn a_go_file_has_the_colors_of_its_grammar() {
+    let text =
+        "// é\npackage a\n\nfunc (b *B) C(d int) bool {\n\treturn len(\"é\\n\") > 1 && d.e(nil)\n}";
+    let lines = colors_of(&go(), "a.go", text, Vec::new());
+    let lines: Vec<_> =
+        lines.iter().zip(text.lines()).map(|(line, text)| kinds(line, text)).collect();
+    let expected = [
+        vec![("// é", Kind::Comment)],
+        vec![("package", Kind::Keyword)],
+        vec![],
+        vec![
+            ("func", Kind::Keyword),
+            ("B", Kind::Type),
+            ("C", Kind::Function),
+            ("int", Kind::Type),
+            ("bool", Kind::Type),
+        ],
+        vec![
+            ("return", Kind::Keyword),
+            ("len", Kind::Function),
+            ("\"é", Kind::Text),
+            ("\\n", Kind::Constant),
+            ("\"", Kind::Text),
+            ("1", Kind::Constant),
+            ("e", Kind::Function),
+            ("nil", Kind::Constant),
+        ],
+        vec![],
+    ];
+    let named = |line: Vec<(&str, Kind)>| -> Vec<_> {
+        line.into_iter().map(|(text, kind)| (text.to_owned(), kind)).collect()
+    };
+    assert_eq!(lines, expected.map(named));
 }
 
 #[test]

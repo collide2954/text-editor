@@ -4,10 +4,10 @@ An editor in Rust that keeps the keys, the minibuffer and the self-explaining he
 extension language. Languages are plugins in WebAssembly. Each one stands alone, with its own version
 and its own download.
 
-It is at an early stage. It opens files on this computer. It has several cursors, an undo tree, Rust
-colors, staging and commits, and a terminal. A language server gives the errors, the names that can go
-on, definitions, documentation, new names and the usual form of a file. Search, panes, settings and SSH
-are still missing.
+It is at an early stage. It opens files on this computer. It has several cursors, an undo tree, colors
+for Go and Rust, staging and commits, and a terminal. A language server gives the errors, the names that
+can go on, definitions, documentation, new names and the usual form of a file. Search, panes, settings
+and SSH are still missing.
 
 | Crate | Work |
 |:--|:--|
@@ -138,9 +138,10 @@ its `id` and `version`, and as `interface` the versions of the plugin interface 
 editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
 `text-editor-window` names each plugin, so that the editor can offer it without the internet.
 
-The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. Files from other
-projects have a lock with their version, address and SHA-256. The tests compare the files with it, and
-`cargo xtask grammars fetch` downloads them again.
+The plugins for Go and Rust have a tree-sitter grammar in WebAssembly and name their language server,
+`gopls` or `rust-analyzer`, which you install yourself. Files from other projects have a lock with their
+version, address and SHA-256. The tests compare the files with it, and `cargo xtask grammars fetch`
+downloads them again.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for
