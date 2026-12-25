@@ -173,7 +173,7 @@ impl App {
         app.editor.set_recent(&commands);
         // The host needs the plugins before it opens a file, so that the colors come at once.
         let mut effects = app.editor.set_plugins(active);
-        effects.extend(options.path.as_deref().map_or_default(|path| app.editor.open(path)));
+        effects.extend(app.editor.open(options.first()));
         let tasks = [
             app.perform(effects),
             Task::run(news, Message::News),
