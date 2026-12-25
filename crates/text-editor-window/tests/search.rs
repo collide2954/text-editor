@@ -7,7 +7,7 @@ use session::Session;
 use session::listing::{line, listing};
 use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
 use text_editor_text::{Change, Edit};
-use text_editor_window::{Effect, Found, Moves, Screen};
+use text_editor_window::{Command, Effect, Found, Moves, Screen};
 
 /// A file in a window with 12 rows.
 fn session(text: &str) -> Session {
@@ -547,4 +547,19 @@ fn late_documentation_does_not_take_a_line_number() {
     session.reply(describe, Ok(Answer::Description { title, text }));
     session.press("RET");
     assert_eq!(head(&session), 8);
+}
+
+#[test]
+fn a_question_of_the_window_ends_the_search_at_its_match() {
+    let mut session = session("one two and two");
+    session.press("x C-s t w o");
+    // The button of the window that closes it.
+    let effects = session.editor.run(Command::Quit);
+    session.take(effects);
+    session.press("n");
+    assert_eq!((head(&session), session.editor.prompt()), (8, None));
+    session.press("C-s C-s");
+    assert_eq!(bottom(&mut session), ("Search: two".into(), "2 of 2".into()));
+    session.press("C-g M-,");
+    assert_eq!(head(&session), 1);
 }

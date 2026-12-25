@@ -1010,7 +1010,9 @@ impl Editor {
         reason.clone_into(&mut self.message);
     }
 
+    /// Runs a command, which ends a search like the key of the command.
     pub fn run(&mut self, command: Command) -> Vec<Effect> {
+        self.end_search();
         self.run_with(command, false)
     }
 
