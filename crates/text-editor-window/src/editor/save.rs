@@ -56,7 +56,7 @@ impl Editor {
         }
         match &mut file.saving {
             Some(Saving::Formatting) => return Vec::new(),
-            Some(Saving::Writing { again }) => {
+            Some(Saving::Writing { again, .. }) => {
                 *again = true;
                 return Vec::new();
             }
@@ -142,16 +142,16 @@ impl Editor {
             self.message = format!("{reason}, so {}", file.not_saved());
             return Vec::new();
         }
-        file.document.end_step();
-        file.saving = Some(Saving::Writing { again: false });
-        let waiting = Waiting::Save { file: id, revision: file.revision };
+        let step = file.document.seal_step();
+        file.saving = Some(Saving::Writing { step, again: false });
+        let waiting = Waiting::Save { file: id, step };
         vec![self.send(Call::Save { file: id, overwrite }, waiting)]
     }
 
     pub(super) fn receive_save(
         &mut self,
         id: FileId,
-        revision: u64,
+        step: usize,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let is_saved = result.is_ok();
@@ -163,11 +163,11 @@ impl Editor {
             return Vec::new();
         };
         let file = &mut self.files[index];
-        let again = matches!(file.saving.take(), Some(Saving::Writing { again: true }));
+        let again = matches!(file.saving.take(), Some(Saving::Writing { again: true, .. }));
         file.closes &= is_saved;
         match result {
             Ok(_) => {
-                file.saved = revision;
+                file.document.set_saved(Some(step));
                 if again && file.is_modified() {
                     return self.save(id);
                 }

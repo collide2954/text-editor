@@ -136,7 +136,8 @@ enum Waiting {
     },
     Save {
         file: FileId,
-        revision: u64,
+        /// The undo step that contains the saved text.
+        step: usize,
     },
     Format {
         file: FileId,
@@ -670,9 +671,9 @@ impl Editor {
             (Some(Waiting::Documentation(here)), result) => {
                 self.receive_documentation(here, result);
             }
-            (Some(Waiting::Save { file, revision }), result) => {
+            (Some(Waiting::Save { file, step }), result) => {
                 let is_saved = result.is_ok();
-                let mut effects = self.receive_save(file, revision, result);
+                let mut effects = self.receive_save(file, step, result);
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }

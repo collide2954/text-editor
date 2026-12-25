@@ -32,8 +32,10 @@ pub struct Kept {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Saving {
     Formatting,
-    /// The host is writing the file. `again` is set if another save was requested since then.
+    /// The host is writing the text of the undo step `step`. `again` is set if another save was
+    /// requested since then.
     Writing {
+        step: usize,
         again: bool,
     },
 }
@@ -74,8 +76,6 @@ pub struct File {
     differences: Differences,
     /// The number of changes since the file was opened.
     pub revision: u64,
-    /// The revision that was last saved.
-    pub saved: u64,
     pub saving: Option<Saving>,
     /// Whether the last save failed because another program had changed the file.
     pub changed_on_disk: bool,
@@ -110,12 +110,18 @@ impl File {
         self.faults.clear();
         self.differences = Differences::default();
         self.changes.clear();
-        (self.revision, self.saved, self.saving) = (0, 0, None);
+        (self.revision, self.saving) = (0, None);
         let all = 0..self.colors.text().len();
         let change = Change::new(vec![Edit::new(all, now)]).unwrap_or_default();
         let change = smallest(&change, self.colors.text(), self.cursor()).unwrap_or_default();
-        if !change.is_empty() {
+        if change.is_empty() {
+            let step = self.document.seal_step();
+            self.document.set_saved(Some(step));
+        } else {
             self.follow(&change);
+            if self.document.is_saved() {
+                self.document.set_saved(None);
+            }
         }
         change
     }
@@ -155,13 +161,18 @@ impl File {
         }
     }
 
-    pub const fn is_modified(&self) -> bool {
-        self.revision != self.saved && self.listing.is_none()
+    /// Whether the text differs from the one on the disk, or from the one that the host is writing.
+    pub fn is_modified(&self) -> bool {
+        let is_overwritten = match self.saving {
+            Some(Saving::Writing { step, .. }) => step != self.document.step(),
+            _ => false,
+        };
+        self.listing.is_none() && (is_overwritten || !self.document.is_saved())
     }
 
     /// Whether a save was requested and is not sent to the host yet.
     pub const fn waits_to_be_written(&self) -> bool {
-        matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true }))
+        matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true, .. }))
     }
 
     pub fn cursor(&self) -> usize {

@@ -272,6 +272,7 @@ fn a_new_name_takes_the_cursor_and_the_open_file_along() {
     assert!(session.editor.is_modified());
     session.press("C-/");
     assert_eq!(session.text(), "one\ntwo\n");
+    assert!(!session.editor.is_modified());
 }
 
 #[test]

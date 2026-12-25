@@ -56,6 +56,8 @@ type Files = BTreeMap<FileId, (&'static str, Text)>;
 #[derive(Default)]
 struct Host {
     files: Files,
+    /// The text of each file on the disk.
+    disk: BTreeMap<FileId, String>,
     /// How many files were opened after the first one.
     opened: u32,
     /// The calls without an answer, each with the files at its time.
@@ -101,6 +103,9 @@ impl Host {
         } else {
             Ok(self.result(&request.call, &files, choice))
         };
+        if let (Call::Save { file, .. }, Ok(_)) = (&request.call, &result) {
+            self.disk.insert(*file, files[file].1.to_string());
+        }
         session.reply(request.id, result);
         self.read(&mut session.calls);
     }
@@ -127,6 +132,7 @@ impl Host {
                 self.opened += 1;
                 let file = FileId(self.opened);
                 self.files.insert(file, (path, Text::from(DISK)));
+                self.disk.insert(file, DISK.into());
                 Answer::Opened { file, path: path.into(), text: DISK.into() }
             }
             Call::Complete { position, .. } => {
@@ -195,6 +201,7 @@ proptest! {
         session.calls.clear();
         let mut host = Host::default();
         host.files.insert(FileId(0), ("/a.rs", Text::from(DISK)));
+        host.disk.insert(FileId(0), DISK.into());
         for step in steps {
             match step {
                 Step::Press(keys) => session.press(keys),
@@ -222,9 +229,13 @@ proptest! {
             if name.is_empty() {
                 continue;
             }
-            let mut texts = host.files.values().filter(|(path, _)| path.ends_with(name));
+            let is_saved = !session.editor.is_modified();
+            let mut texts = host.files.iter().filter(|(_, (path, _))| path.ends_with(name));
             let text = session.text();
-            prop_assert!(texts.any(|(_, copy)| copy.to_string() == text), "{} {:?}", name, text);
+            let is_same = |(file, (_, copy)): (&FileId, &(_, Text))| {
+                copy.to_string() == text && (!is_saved || host.disk[file] == text)
+            };
+            prop_assert!(texts.any(is_same), "{} {:?} {}", name, text, is_saved);
         }
     }
 }
