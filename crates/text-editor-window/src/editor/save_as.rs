@@ -107,8 +107,6 @@ impl Editor {
             Err(Problem::ChangedOnDisk) => effects = index.map_or_default(|i| self.follow_disk(i)),
             Err(problem) => self.message = explain(&problem),
         }
-        self.show_late();
-        self.ask_next();
         effects
     }
 

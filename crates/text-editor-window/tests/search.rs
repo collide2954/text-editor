@@ -494,3 +494,30 @@ fn a_jump_to_a_line_extends_the_selection_of_the_mark() {
     session.press("C-f C-SPC M-g g 3 RET");
     assert_eq!(selections(&session), [(1, 8)]);
 }
+
+#[test]
+fn a_file_that_waited_for_a_search_appears_after_a_click_beside_the_text_or_a_new_width() {
+    for way in ["a click on the pane", "a selection in the pane", "the mode line", "the width"] {
+        let mut session = session("one two");
+        session.press("C-h .");
+        session.answer(Ok(Answer::Description { title: "one".into(), text: String::new() }));
+        session.press("C-x o C-x C-f b RET");
+        let open = session.calls.last().unwrap().id;
+        // Only a search in the pane ends with the width.
+        session.press(if way == "the width" { "C-x o C-s n" } else { "C-s t" });
+        let path = "/b.rs".into();
+        session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
+        assert_eq!((note(&mut session).as_str(), session.editor.name()), ("1 of 1", "a.rs"));
+        let effects = match way {
+            "a click on the pane" => session.editor.click_pane(None),
+            "a selection in the pane" => {
+                session.editor.select_in_pane(0, 1);
+                Vec::new()
+            }
+            "the mode line" => session.editor.click_mode(),
+            _ => session.editor.set_size(12, 30),
+        };
+        session.take(effects);
+        assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"), "{way}");
+    }
+}

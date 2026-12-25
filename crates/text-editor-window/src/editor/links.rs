@@ -20,17 +20,20 @@ impl Editor {
     pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
         self.message.clear();
         self.enter_pane();
+        let mut effects = Vec::new();
         if self.cover.is_some() || self.prompt.is_some() {
             if let Some((row, cell)) = at {
                 self.point_in_pane(row, cell, false);
             }
-            return Vec::new();
+        } else {
+            let link = self.terminal.as_ref().zip(at).and_then(|(terminal, (row, cell))| {
+                let mut links = terminal.links.iter();
+                links.find(|link| link.row == row && link.cells.contains(&cell)).cloned()
+            });
+            effects = link.map_or_default(|link| self.follow_link(link));
         }
-        let link = self.terminal.as_ref().zip(at).and_then(|(terminal, (row, cell))| {
-            let mut links = terminal.links.iter();
-            links.find(|link| link.row == row && link.cells.contains(&cell)).cloned()
-        });
-        link.map_or_default(|link| self.follow_link(link))
+        effects.extend(self.look_after_panes());
+        effects
     }
 
     /// Extends the selection in the read-only document to a row and a cell of the pane.
@@ -41,6 +44,7 @@ impl Editor {
         self.message.clear();
         self.enter_pane();
         self.point_in_pane(row, cell, true);
+        self.show_waiting();
     }
 
     fn point_in_pane(&mut self, row: usize, cell: usize, extend: bool) {

@@ -228,8 +228,6 @@ impl Editor {
                     }
                     Err(reason) => self.message = reason,
                 }
-                self.show_late();
-                self.ask_next();
             }
         }
         Vec::new()

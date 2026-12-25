@@ -373,6 +373,7 @@ impl Editor {
         if self.in_pane && self.size.1 != cells {
             // The lines of the pane are wrapped again, so the saved positions are not valid.
             self.end_search();
+            self.show_waiting();
         }
         self.size = (rows, cells);
         let (rows, cells) = self.terminal_size();
@@ -502,7 +503,6 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
-        self.show_waiting();
         self.look_after_panes()
     }
 
@@ -530,9 +530,11 @@ impl Editor {
         effects
     }
 
-    /// Runs [`Editor::look`] if the keyboard focus has moved from the terminal to a file for any
-    /// reason, and updates the preview to the file at the cursor.
+    /// Shows the file and the question that waited for a prompt to close. Runs [`Editor::look`] if
+    /// the keyboard focus has moved from the terminal to a file for any reason, and updates the
+    /// preview to the file at the cursor.
     fn look_after_panes(&mut self) -> Vec<Effect> {
+        self.show_waiting();
         self.note_terminal();
         let mut effects = Vec::new();
         if !self.in_pane && std::mem::take(&mut self.look) == Look::Due {
@@ -579,7 +581,6 @@ impl Editor {
         if !self.kills.has_continued {
             self.kills = Kills::default();
         }
-        self.show_waiting();
         self.leave_places();
         effects.extend(self.look_after_panes());
         effects
@@ -879,8 +880,6 @@ impl Editor {
         let is_covered = self.cover.is_some() || self.prompt.as_ref().is_some_and(Prompt::has_pane);
         if let Some(Prompt { purpose: Purpose::EndTerminal { .. }, .. }) = self.prompt {
             self.prompt = None;
-            self.show_late();
-            self.ask_next();
         }
         let terminal = self.terminal.take().filter(|_| !is_covered);
         self.leaving = terminal.map(|Terminal { grid, links, .. }| {
@@ -925,7 +924,7 @@ impl Editor {
             return Vec::new();
         }
         self.prompt = None;
-        let effects = match result {
+        match result {
             Ok(Answer::Program(Some(program))) => {
                 let label = format!("{program} is running in the terminal. Stop it? (y/n) ");
                 self.ask(label, Purpose::EndTerminal { program: Some(program) });
@@ -936,10 +935,7 @@ impl Editor {
                 self.message = explain(&problem);
                 Vec::new()
             }
-        };
-        self.show_late();
-        self.ask_next();
-        effects
+        }
     }
 
     /// Ends the shell. The pane closes when the host reports that the shell has ended.
