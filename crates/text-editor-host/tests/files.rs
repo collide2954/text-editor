@@ -175,6 +175,23 @@ fn a_save_keeps_the_rights_and_the_link() {
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }
 
+/// What a file has that belongs to it and not to its text, such as further rights.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_keeps_the_attributes() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    // Not each file system for temporary files has attributes.
+    let folder = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "a").unwrap();
+    setxattr(&path, "user.note", b"mine", XattrFlags::empty()).unwrap();
+    ask(vec![HELLO, open(&path), edit(0..1, "b"), SAVE]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+    let mut value = [0; 16];
+    let length = getxattr(&path, "user.note", &mut value[..]).unwrap();
+    assert_eq!(&value[..length], b"mine");
+}
+
 #[test]
 fn a_file_without_the_right_to_write_is_not_saved() {
     let folder = TempDir::new().unwrap();

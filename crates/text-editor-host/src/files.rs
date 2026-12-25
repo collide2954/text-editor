@@ -201,10 +201,26 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     new.write_all(bytes)?;
     if let Ok(old) = fs::metadata(path) {
         new.as_file().set_permissions(old.permissions())?;
+        #[cfg(target_os = "linux")]
+        copy_attributes(path, new.as_file());
     }
     new.as_file().sync_all()?;
     new.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Gives a new file the further rights and the notes of the old one, as far as the system lets it.
+#[cfg(target_os = "linux")]
+fn copy_attributes(old: &Path, new: &fs::File) {
+    use rustix::fs::{XattrFlags, fsetxattr, getxattr, listxattr};
+    // Linux allows no longer list and no longer value.
+    let (mut names, mut value) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    let length = listxattr(old, &mut names[..]).unwrap_or_default();
+    for name in names[..length].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        if let Ok(length) = getxattr(old, name, &mut value[..]) {
+            let _ = fsetxattr(new, name, &value[..length], XattrFlags::empty());
+        }
+    }
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "it is the function of a map_err")]
