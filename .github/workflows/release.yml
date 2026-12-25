@@ -13,7 +13,8 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # The programs require the glibc of the system that builds them, or a newer one.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release --locked --package text-editor --package text-editor-host

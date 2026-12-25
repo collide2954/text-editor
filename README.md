@@ -37,8 +37,8 @@ update-desktop-database ~/.local/share/applications
 ```
 
 The last command registers the editor for text files, so that the file manager lists it. Releases have a
-Linux package with the same folders. The first two options of `tar` keep existing folders and links
-unchanged:
+Linux package with the same folders. It requires glibc 2.35, which Ubuntu 22.04, Debian 12 and Fedora 36
+already have. The first two options of `tar` keep existing folders and links unchanged:
 
 ```sh
 tar --extract --no-overwrite-dir --keep-directory-symlink \
