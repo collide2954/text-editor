@@ -28,6 +28,16 @@ cargo test --workspace
 cargo build --release
 ```
 
+After `cargo install cargo-watch --locked`, one command makes the release build again after each change
+of the source:
+
+```sh
+cargo dev
+```
+
+It starts nothing. On Windows, close the editor of `target/release` first, because a program that runs
+cannot be replaced.
+
 To edit files in WSL, build `text-editor-host` in the distribution and give its file to the window:
 
 ```sh

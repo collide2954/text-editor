@@ -1,5 +1,11 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+dev = [
+    "watch",
+    "--clear",
+    "--ignore", "*.md",
+    "--exec", "build --release --package text-editor --package text-editor-host",
+]
 
 [env]
 ICED_TEST_BACKEND = "tiny-skia"
