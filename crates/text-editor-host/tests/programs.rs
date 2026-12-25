@@ -318,6 +318,23 @@ fn keys_typed_while_a_new_shell_starts_do_not_change_its_first_command() {
     assert!(!shown(&session.shown).contains("found"), "{}", shown(&session.shown));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_shell_refuses_a_second_command_until_it_runs_the_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = with_slow_shell(folder.path());
+    let run = |words: &[&str]| {
+        let words = words.iter().map(|&word| word.to_owned()).collect();
+        Call::Run { terminal: TerminalId(0), file: FILE, words }
+    };
+    session.send(run(&["git", "--exec-path"]));
+    let starting = Problem::System("The terminal is still starting".into());
+    assert_eq!(session.ask(run(&["cat"])), Err(starting));
+    // `cat` would repeat the first command.
+    session.wait_for("git-core");
+    assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
+}
+
 #[test]
 fn a_command_waits_for_no_other_program() {
     let folder = tempfile::tempdir().unwrap();
