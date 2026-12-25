@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Problem, TerminalId};
-use text_editor_window::{Command, DocumentationPane, Effect, Pane, Screen};
+use text_editor_window::{Command, DocumentationPane, Effect, Hint, Pane, Screen};
 
 const TERMINAL: TerminalId = TerminalId(0);
 
@@ -82,8 +82,25 @@ fn the_line_has_the_rest_of_the_choice_and_its_description() {
     assert_eq!((hint.rest.as_str(), hint.place, hint.has_pane), ("-stage", 2, false));
     session.press("C-g M-x t e r m");
     assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} open-terminal");
-    session.write("x");
-    assert_eq!(screen(&mut session).hint, None);
+}
+
+#[test]
+fn a_prompt_with_choices_shows_when_none_matches() {
+    let mut session = session();
+    session.open(FileId(1), "/b.rs", "");
+    let mut hint = |keys: &str| {
+        session.press(keys);
+        screen(&mut session).hint
+    };
+    let none = Some(Hint::default());
+    assert_eq!(hint("M-x z z"), none);
+    assert_eq!(hint("C-g C-x b z z"), none);
+    assert_eq!(hint("C-g C-x C-f z z"), None);
+    let with_pane = Some(Hint { has_pane: true, ..Hint::default() });
+    assert_eq!(hint("C-g M-x TAB z z"), with_pane);
+    // Enter installs a plugin that the list does not contain yet.
+    assert_eq!(hint("C-g M-x i n s t a l l RET z i g"), None);
+    assert_eq!(hint("!"), none);
 }
 
 #[test]

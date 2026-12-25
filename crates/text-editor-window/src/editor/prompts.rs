@@ -1,3 +1,4 @@
+use text_editor_plugin::is_id;
 use text_editor_protocol::FileId;
 
 use super::files::Buffer;
@@ -92,6 +93,16 @@ impl Prompt {
 
     pub(super) const fn has_pane(&self) -> bool {
         self.top.is_some()
+    }
+
+    /// Whether the prompt accepts only one of its completions. The ID of a plugin that is not in
+    /// the catalog is also accepted.
+    fn needs_choice(&self) -> bool {
+        match self.purpose {
+            Purpose::RunCommand | Purpose::SwitchFile | Purpose::RestorePlugin => true,
+            Purpose::InstallPlugin => !is_id(&self.input),
+            _ => false,
+        }
     }
 
     /// Selects the best match again after a change of the input.
@@ -216,11 +227,15 @@ impl Editor {
         choices.into_iter().map(|choice| (choice.name, choice.detail)).collect()
     }
 
-    /// Returns the completion that `RET` accepts, for the minibuffer.
+    /// Returns the completion that `RET` accepts, for the minibuffer. If nothing matches in a
+    /// prompt with completions, the hint is empty and its count is 0.
     pub(super) fn hint(&self) -> Option<Hint> {
         let prompt = self.prompt.as_ref()?;
+        let has_pane = prompt.has_pane();
         let choices = self.offered();
-        let choice = choices.get(prompt.chosen)?;
+        let Some(choice) = choices.get(prompt.chosen) else {
+            return prompt.needs_choice().then(|| Hint { has_pane, ..Hint::default() });
+        };
         let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
         let is_path = matches!(choice.goal, Goal::Buffer(_));
         let parts = [choice.detail.as_str(), choice.help.as_str()];
@@ -232,7 +247,7 @@ impl Editor {
             is_path,
             place: prompt.chosen + 1,
             count: choices.len(),
-            has_pane: prompt.has_pane(),
+            has_pane,
         })
     }
 

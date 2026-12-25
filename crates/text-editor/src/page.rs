@@ -889,6 +889,11 @@ impl Page<'_> {
 /// Returns the parts of a hint with their first cells, truncated to `room` cells in total.
 fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
     const GAP: usize = 3;
+    if hint.count == 0 {
+        let none = "No match";
+        let start = room.checked_sub(cells(none)).filter(|start| *start >= GAP);
+        return start.map(|start| (start, none.to_owned())).into_iter().collect();
+    }
     let rest = cut(&hint.rest, room);
     let about_start = cells(&rest) + GAP;
     let mut left = room.saturating_sub(about_start);
@@ -969,6 +974,14 @@ pub mod tests {
     }
 
     #[test]
+    fn a_hint_without_a_match_is_at_the_right() {
+        let hint = Hint::default();
+        assert_eq!(line(&hint, 20), "            No match");
+        assert_eq!(line(&hint, 11), "   No match");
+        assert_eq!(line(&hint, 10), "");
+    }
+
+    #[test]
     fn a_long_input_keeps_the_label_of_its_prompt() {
         let bottom = |label: &str, input: &str, room| {
             let bottom = format!("{label}{input}");
@@ -1036,6 +1049,12 @@ pub mod tests {
             errors: 1,
             is_active: true,
         }
+    }
+
+    /// A prompt whose input matches nothing.
+    fn without_match() -> Screen {
+        let bottom = "M-x zoom".to_owned();
+        Screen { bottom_cursor: Some(8), bottom, hint: Some(Hint::default()), ..screen() }
     }
 
     fn screen() -> Screen {
@@ -1347,6 +1366,7 @@ pub mod tests {
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
+            ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
