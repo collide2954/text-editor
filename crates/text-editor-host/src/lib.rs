@@ -157,6 +157,10 @@ impl Host {
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, programs } => self.plugins.allow(plugin, programs)?,
+            Call::Environments { file } => self.plugins.environments(*file)?,
+            Call::UseEnvironment { file, folder } => {
+                self.plugins.use_environment(*file, folder.as_deref())?
+            }
             Call::Look => {
                 self.files.all().for_each(|file| self.look(file));
                 self.plugins.look();

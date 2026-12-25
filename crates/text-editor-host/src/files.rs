@@ -104,7 +104,7 @@ impl Files {
 }
 
 /// Puts the home folder in the place of a `~` that starts a path, as a shell does.
-fn from_home(path: &str) -> PathBuf {
+pub fn from_home(path: &str) -> PathBuf {
     let rest = Path::new(path).strip_prefix("~").ok();
     rest.zip(env::home_dir()).map_or_else(|| path.into(), |(rest, home)| home.join(rest))
 }

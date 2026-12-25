@@ -1008,6 +1008,8 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownFile => "The host does not know this file".into(),
         Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
+        Problem::NoInterpreter => "No active plugin runs code".into(),
+        Problem::NoEnvironment { folder } => format!("There is no environment in {folder}"),
         Problem::NoServer => "No language server is ready for this file".into(),
         Problem::Outdated => "The text changed in the meantime".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),

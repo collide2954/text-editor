@@ -7,8 +7,8 @@ use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
-use crate::environment::Environment;
-use crate::files::system;
+use crate::environment::{Environment, Environments};
+use crate::files::{from_home, system};
 use crate::later::Later;
 use crate::outlet::Tell;
 use crate::packages::Packages;
@@ -53,6 +53,7 @@ pub struct Plugins {
     packages: Packages,
     tell: Tell,
     allowed: Allowed,
+    environments: Environments,
     painters: BTreeMap<String, Painter>,
     /// Each with its place in the list of its plugin.
     servers: BTreeMap<(Key, usize), Server>,
@@ -68,6 +69,7 @@ impl Plugins {
             packages: Packages::new(data),
             tell: Arc::new(tell),
             allowed: Allowed::new(data),
+            environments: Environments::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
             files: BTreeMap::new(),
@@ -202,9 +204,7 @@ impl Plugins {
     /// Starts the servers of a project again when it has another environment than before. A program in
     /// the terminal can have made one.
     pub fn look(&mut self) {
-        let projects: BTreeSet<_> =
-            self.servers.keys().map(|(project, _)| project.clone()).collect();
-        for project in projects {
+        for project in self.projects() {
             let environment = self.environment(&project);
             let mut servers = self.servers.iter().filter(|((own, _), _)| *own == project);
             if servers.any(|(_, server)| server.environment != environment) {
@@ -216,7 +216,62 @@ impl Plugins {
     /// The environment that counts for a project of a plugin.
     fn environment(&self, (plugin, root): &Key) -> Option<Environment> {
         self.all.get(plugin)?.interpreter?;
-        Environment::of_project(root).into_iter().next()
+        self.environments.found(root).into_iter().next()
+    }
+
+    /// The folder of the project that the environments of a file belong to. A file of another
+    /// language has the ones of the code beside it.
+    fn code_root(&self, file: FileId) -> Result<PathBuf, Problem> {
+        let File { path, key, .. } = self.files.get(&file).ok_or(Problem::UnknownFile)?;
+        if let Some((plugin, root)) = key
+            && self.all[plugin].interpreter.is_some()
+        {
+            return Ok(root.clone());
+        }
+        let plugin = self.all.values().find(|plugin| plugin.interpreter.is_some());
+        Ok(root(path, plugin.ok_or(Problem::NoInterpreter)?.roots()))
+    }
+
+    /// Says which environments there are for a file.
+    pub fn environments(&self, file: FileId) -> Result<Answer, Problem> {
+        let root = self.code_root(file)?;
+        let name = |environment: Environment| {
+            let inner = environment.folder.strip_prefix(&root).ok();
+            let inner = inner.filter(|inner| !inner.as_os_str().is_empty());
+            inner.unwrap_or(&environment.folder).display().to_string()
+        };
+        let folders = self.environments.found(&root).into_iter().map(name).collect();
+        Ok(Answer::Environments { folders, is_chosen: self.environments.chosen(&root).is_some() })
+    }
+
+    /// Takes the choice of the user for the project of a file. Its servers start again also for the
+    /// same environment, since it can have new packages.
+    pub fn use_environment(
+        &mut self,
+        file: FileId,
+        folder: Option<&str>,
+    ) -> Result<Answer, Problem> {
+        let root = self.code_root(file)?;
+        let read = |folder: &str| {
+            let folder = std::path::absolute(root.join(from_home(folder))).map_err(system)?;
+            // Without a separator at its end.
+            let folder: PathBuf = folder.components().collect();
+            let lacking = || Problem::NoEnvironment { folder: folder.display().to_string() };
+            Environment::read(&folder).ok_or_else(lacking)
+        };
+        let choice = folder.map(read).transpose()?;
+        self.environments.choose(&root, choice.as_ref()).map_err(system)?;
+        let mut projects = self.projects();
+        projects.retain(|(plugin, own)| *own == root && self.all[plugin].interpreter.is_some());
+        for project in projects {
+            self.restart(&project);
+        }
+        self.environments(file)
+    }
+
+    /// The projects with a server.
+    fn projects(&self) -> BTreeSet<Key> {
+        self.servers.keys().map(|(project, _)| project.clone()).collect()
     }
 
     /// Ends the servers of a project with all that they told, and starts them again.
@@ -760,7 +815,35 @@ done
             [fault(0, 0, ""), fault(0, 0, "types 1"), fault(1, 0, ""), fault(1, 0, "rules 1")];
         assert_eq!(pair.faults(4), again);
         assert_eq!(pair.told.try_iter().count(), 0);
-        assert_eq!(pair.starts(), ["rules", "types"].map(|a| format!("{a} {}", folder.display())));
+        assert_eq!(pair.starts(), starts(&folder));
+    }
+
+    #[cfg(unix)]
+    fn starts(folder: &Path) -> [String; 2] {
+        ["rules", "types"].map(|server| format!("{server} {}", folder.display()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn servers_start_again_with_each_choice() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        let folder = pair.folder.path().join("other");
+        make(&folder, true);
+        for _ in 0..2 {
+            let answer = pair.plugins.use_environment(FileId(0), Some("other/"));
+            let folders = vec!["other".to_owned()];
+            assert_eq!(answer, Ok(Answer::Environments { folders, is_chosen: true }));
+            pair.faults(4);
+            assert_eq!(pair.starts(), starts(&folder));
+        }
+        pair.plugins.look();
+        assert_eq!(pair.told.try_iter().count(), 0);
+        fs::remove_file(folder.join("pyvenv.cfg")).unwrap();
+        pair.plugins.look();
+        assert_eq!(pair.faults(4).len(), 4);
     }
 
     #[cfg(unix)]

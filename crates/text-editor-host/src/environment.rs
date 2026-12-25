@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+
+use tempfile::NamedTempFile;
 
 /// The variables that name an environment. A program can believe the wrong one, so the others go.
 const VARIABLES: [&str; 3] = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"];
@@ -36,7 +40,7 @@ impl Environment {
 
     /// The environments of a project, with the one that counts first. The nearest folder counts most,
     /// and in each folder Pixi counts more than `.venv`.
-    pub fn of_project(root: &Path) -> Vec<Self> {
+    fn of_project(root: &Path) -> Vec<Self> {
         let end = root.ancestors().position(|folder| folder.join(".git").exists());
         let folders = root.ancestors().take(end.unwrap_or_default() + 1);
         folders
@@ -77,6 +81,54 @@ fn pixi(folder: &Path) -> Vec<PathBuf> {
     folders
 }
 
+/// What the user has chosen for each project, in a file.
+#[derive(Debug)]
+pub struct Environments {
+    file: PathBuf,
+}
+
+impl Environments {
+    pub fn new(data: &Path) -> Self {
+        Self { file: data.join("environments.json") }
+    }
+
+    /// The environment that the user has chosen for a project, unless it is gone.
+    pub fn chosen(&self, root: &Path) -> Option<Environment> {
+        Environment::read(Path::new(self.all().get(root.to_str()?)?))
+    }
+
+    /// All environments for a project, with the one that counts first. Without any, the programs of
+    /// the path count.
+    pub fn found(&self, root: &Path) -> Vec<Environment> {
+        let chosen = self.chosen(root);
+        let mut others = Environment::of_project(root);
+        others.retain(|other| Some(other) != chosen.as_ref());
+        chosen.into_iter().chain(others).collect()
+    }
+
+    /// Takes an environment for a project from now on, or again the first one that it has.
+    pub fn choose(&self, root: &Path, choice: Option<&Environment>) -> io::Result<()> {
+        let text = |path: &Path| path.to_str().map(str::to_owned).ok_or(ErrorKind::InvalidFilename);
+        let mut all = self.all();
+        match choice {
+            Some(choice) => all.insert(text(root)?, text(&choice.folder)?),
+            None => all.remove(&text(root)?),
+        };
+        let folder = self.file.parent().ok_or(ErrorKind::InvalidInput)?;
+        fs::create_dir_all(folder)?;
+        let mut new = NamedTempFile::new_in(folder)?;
+        new.write_all(&serde_json::to_vec_pretty(&all)?)?;
+        new.persist(&self.file)?;
+        Ok(())
+    }
+
+    /// The chosen folder of each project. Another window can have written the file.
+    fn all(&self) -> BTreeMap<String, String> {
+        let bytes = fs::read(&self.file).unwrap_or_default();
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::slice;
@@ -112,6 +164,33 @@ pub mod tests {
         assert_eq!(Environment::of_project(root), [default.clone(), a.clone(), venv]);
         fs::remove_file(default.python()).unwrap();
         assert_eq!(Environment::of_project(root)[0], a);
+    }
+
+    #[test]
+    fn a_choice_counts_first_until_it_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = &folder.path().join("project");
+        let data = folder.path().join("data");
+        let environments = Environments::new(&data);
+        let own = make(&root.join(".venv"), true);
+        let other = make(&folder.path().join("other"), false);
+        assert_eq!(
+            (environments.chosen(root), environments.found(root)),
+            (None, vec![own.clone()])
+        );
+        Environments::new(&data).choose(root, Some(&other)).unwrap();
+        assert_eq!(environments.chosen(root), Some(other.clone()));
+        assert_eq!(environments.chosen(folder.path()), None);
+        assert_eq!(environments.found(root), [other.clone(), own.clone()]);
+        fs::remove_file(other.python()).unwrap();
+        assert_eq!(
+            (environments.chosen(root), environments.found(root)),
+            (None, vec![own.clone()])
+        );
+        environments.choose(root, Some(&own)).unwrap();
+        assert_eq!(environments.chosen(root), Some(own.clone()));
+        environments.choose(root, None).unwrap();
+        assert_eq!((environments.chosen(root), environments.found(root)), (None, vec![own]));
     }
 
     #[test]

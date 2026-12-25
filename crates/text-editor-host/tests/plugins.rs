@@ -168,3 +168,45 @@ fn a_package_that_does_not_fit_is_refused() {
         assert_eq!(colors(&said).0, [[]; 0]);
     }
 }
+
+/// Makes a folder that looks like an environment of Python.
+fn environment(folder: &Path) {
+    let python = folder.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    fs::create_dir_all(python.parent().unwrap()).unwrap();
+    fs::write(python, "").unwrap();
+    fs::write(folder.join("pyvenv.cfg"), "").unwrap();
+}
+
+#[test]
+fn the_choice_of_an_environment_holds_for_its_project() {
+    let data = tempfile::tempdir().unwrap();
+    let project = dunce::canonicalize(data.path()).unwrap().join("project");
+    environment(&project.join(".venv"));
+    environment(&project.join("other"));
+    let toml = project.join("pyproject.toml");
+    fs::write(&toml, "").unwrap();
+    let toml = Call::Open { path: toml.to_str().unwrap().into() };
+    let (ask, bring) = (Call::Environments { file: FILE }, bring(&python()));
+    let choose = |folder: &str| Call::UseEnvironment { file: FILE, folder: Some(folder.into()) };
+    let found = |folders: &[&str], is_chosen| {
+        let folders = folders.iter().map(|&folder| folder.to_owned()).collect();
+        Ok(Answer::Environments { folders, is_chosen })
+    };
+    let nothing = project.join("nothing").display().to_string();
+    let talk = |calls: &[Call]| {
+        let said = talk(data.path(), [std::slice::from_ref(&toml), calls].concat());
+        answers(&said)[1..].iter().map(|&answer| answer.clone()).collect::<Vec<_>>()
+    };
+
+    assert_eq!(talk(std::slice::from_ref(&ask)), [Err(Problem::NoInterpreter)]);
+    let calls = [&bring[..], &[ask.clone(), choose("nothing"), choose("other")]].concat();
+    let expected = [
+        found(&[".venv"], false),
+        Err(Problem::NoEnvironment { folder: nothing }),
+        found(&["other", ".venv"], true),
+    ];
+    assert_eq!(talk(&calls)[2..], expected);
+    let back = Call::UseEnvironment { file: FILE, folder: None };
+    let expected = [found(&["other", ".venv"], true), found(&[".venv"], false)];
+    assert_eq!(talk(&[bring[0].clone(), ask, back])[1..], expected);
+}

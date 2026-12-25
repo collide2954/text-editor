@@ -58,6 +58,16 @@ pub enum Call {
         plugin: String,
         programs: Vec<String>,
     },
+    /// Asks which environments the project of a file has, such as those of Python.
+    Environments {
+        file: FileId,
+    },
+    /// Takes an environment for the project of a file from now on. Without a folder, it is again the
+    /// first one that the project has.
+    UseEnvironment {
+        file: FileId,
+        folder: Option<String>,
+    },
     /// Looks at the open files and their repositories again. The host does this by itself for a
     /// file that it opens or saves, and after its own work with Git.
     Look,
@@ -348,6 +358,14 @@ pub enum Answer {
     },
     Change(Change),
     Changes(Vec<FileChange>),
+    /// The environments for a project, with the one that counts first. Without any, the programs of
+    /// the path count.
+    Environments {
+        /// Each from the folder of the project, if it is in there.
+        folders: Vec<String>,
+        /// Whether the user has chosen the first one.
+        is_chosen: bool,
+    },
     Done,
 }
 
@@ -360,6 +378,12 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
+    /// No plugin runs code, so there are no environments.
+    NoInterpreter,
+    /// The folder has no environment.
+    NoEnvironment {
+        folder: String,
+    },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
     /// The text changed before the language server had an answer.
