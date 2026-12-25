@@ -109,7 +109,7 @@ impl Editor {
     /// Runs a command that has another meaning while the completion list is open or placeholders
     /// remain. Returns `None` if the command has its usual meaning.
     pub(super) fn run_in_list(&mut self, command: Command, extend: bool) -> Option<Vec<Effect>> {
-        let goes_back = command == Command::Indent && extend;
+        let goes_back = command == Command::Outdent;
         if goes_back && self.list.is_some() {
             self.close_list();
             if self.places.is_none() {
@@ -125,10 +125,10 @@ impl Editor {
             }
             return Some(Vec::new());
         }
-        if command == Command::Indent
+        if (goes_back || command == Command::Indent)
             && let Some(places) = &mut self.places
         {
-            if places.step(!extend) || extend {
+            if places.step(!goes_back) || goes_back {
                 self.select_place();
                 return Some(Vec::new());
             }

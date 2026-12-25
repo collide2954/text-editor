@@ -51,10 +51,10 @@ impl Editor {
             self.message = format!("{reason}, so {}", open.not_saved());
             return Vec::new();
         }
-        open.document.end_step();
+        let step = open.document.seal_step();
         let (revision, text) = (open.revision, open.document.text().to_string());
         self.ask(String::new(), Purpose::OverwriteOther { file, path: None });
-        let waiting = Waiting::SaveAs { file, path: path.clone(), revision };
+        let waiting = Waiting::SaveAs { file, path: path.clone(), revision, step };
         vec![self.send(Call::SaveAs { file, path, text, overwrite }, waiting)]
     }
 
@@ -75,7 +75,7 @@ impl Editor {
         &mut self,
         file: Option<FileId>,
         path: String,
-        revision: u64,
+        (revision, step): (u64, usize),
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let waits = Purpose::OverwriteOther { file, path: None };
@@ -94,7 +94,7 @@ impl Editor {
             Ok(_) => {
                 if let Some(index) = index {
                     let file = &mut self.files[index];
-                    file.saved = revision;
+                    file.document.set_saved(Some(step));
                     file.changed_on_disk = false;
                     self.message = format!("Saved {}", file.path());
                 }

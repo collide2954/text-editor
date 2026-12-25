@@ -72,7 +72,10 @@ editing, these are the main ones:
 
 | Key | Action |
 |:--|:--|
-| `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder. A click on a completion accepts it too |
+| `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder |
+| `TAB`, `S-TAB` | Indent the line or the selected lines, or remove one indentation unit |
+| `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
+| `C-k` | Cut to the end of the line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
@@ -103,6 +106,11 @@ mouse wheel opens it too, and returns to the shell after the last line. The shel
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
 
+Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
+bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In a file
+without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or else the unit
+of its plugin, or four spaces.
+
 When another program changes an open file, the editor loads the new version, as one undo step. A file with
 unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
 the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
@@ -122,8 +130,8 @@ in the minibuffer. An uppercase letter in the input makes it case-sensitive. The
 | `C-g`, `ESC` | End the search and return to its start |
 
 The key of any other command, such as `C-n`, ends the search at the match and then runs the command. After
-`C-SPC`, a search extends the selection. It works in files, folders and the
-read-only panes, and finds words that a pane splits at its edge.
+`C-SPC`, a search extends the selection. It works in files, folders and the read-only panes, and finds words
+that a pane splits at its edge.
 
 ## Folders
 
@@ -216,13 +224,14 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.1.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.2.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
 The Go and Rust plugins contain a tree-sitter grammar in WebAssembly and the name of a language server,
 `gopls` or `rust-analyzer`, which you install yourself. If the server ends unexpectedly, it restarts at the
-next edit or save, at most 3 times in 10 minutes. `comment` is the line comment prefix. A lock file has the
+next edit or save, at most 3 times in 10 minutes. `comment` is the line comment prefix, and `indent` the
+indentation unit for files without indented lines, either one tab or 1 to 8 spaces. A lock file has the
 version, the URL and the SHA-256 of each file from another project. The tests verify the files against it,
 and `cargo xtask grammars fetch` downloads them again.
 

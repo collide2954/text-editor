@@ -134,13 +134,16 @@ enum Waiting {
     },
     Save {
         file: FileId,
-        revision: u64,
+        /// The undo step that contains the saved text.
+        step: usize,
     },
     /// `file` is `None` for `*scratch*`. `path` is the one that the host received.
     SaveAs {
         file: Option<FileId>,
         path: String,
         revision: u64,
+        /// The undo step that contains the saved text.
+        step: usize,
     },
     /// The current folder of the host, for the prompt of `save-as`.
     CurrentFolder,
@@ -182,6 +185,15 @@ enum Waiting {
     GivenUp,
 }
 
+/// A run of `cut-to-end-of-line` commands, which any other command ends.
+#[derive(Debug, Default)]
+struct Kills {
+    /// The text of all commands, which the clipboard holds together.
+    text: String,
+    /// Whether the current key continued the run.
+    has_continued: bool,
+}
+
 #[derive(Debug)]
 pub struct Editor {
     /// The open files. Never empty.
@@ -206,6 +218,7 @@ pub struct Editor {
     together: Together,
     /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
+    kills: Kills,
     renaming: Renaming,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
@@ -277,6 +290,7 @@ impl Default for Editor {
             formats: true,
             together: Together::default(),
             last_saves: Vec::new(),
+            kills: Kills::default(),
             renaming: Renaming::default(),
             back: Vec::new(),
             questions: VecDeque::new(),
@@ -482,6 +496,7 @@ impl Editor {
         self.stop_motion();
         self.message.clear();
         self.pressed = None;
+        self.kills = Kills::default();
         self.marking = false;
         self.in_pane = false;
         self.close_list();
@@ -559,7 +574,11 @@ impl Editor {
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        self.kills.has_continued = false;
         let mut effects = self.press_one(key);
+        if !self.kills.has_continued {
+            self.kills = Kills::default();
+        }
         self.show_waiting();
         self.leave_places();
         effects.extend(self.look_after_panes());
@@ -630,7 +649,7 @@ impl Editor {
             }
             ([_], Some(character)) => {
                 self.marking = false;
-                let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
+                let change = self.file_mut().type_character(character);
                 let mut effects = self.changed([change]);
                 effects.extend(self.complete_typed(character));
                 effects
@@ -645,6 +664,7 @@ impl Editor {
 
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
         self.stop_motion();
+        self.kills = Kills::default();
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if self.paste_in_prompt(&text) {
@@ -717,14 +737,14 @@ impl Editor {
             (Some(Waiting::Documentation(here)), result) => {
                 self.receive_documentation(here, result);
             }
-            (Some(Waiting::Save { file, revision }), result) => {
+            (Some(Waiting::Save { file, step }), result) => {
                 let is_saved = result.is_ok();
-                let mut effects = self.receive_save(file, revision, result);
+                let mut effects = self.receive_save(file, step, result);
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }
-            (Some(Waiting::SaveAs { file, path, revision }), result) => {
-                return self.receive_save_as(file, path, revision, result);
+            (Some(Waiting::SaveAs { file, path, revision, step }), result) => {
+                return self.receive_save_as(file, path, (revision, step), result);
             }
             (Some(Waiting::CurrentFolder), Ok(Answer::Folder(folder))) => {
                 self.receive_current_folder(&folder);
@@ -1112,7 +1132,8 @@ impl Editor {
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
                 *self.focused().marking = false;
-                return vec![Effect::Copy(self.copied())];
+                let text = self.copied();
+                return if text.is_empty() { Vec::new() } else { vec![Effect::Copy(text)] };
             }
             Command::Paste => return vec![Effect::Paste],
             Command::Comment => return self.toggle_comment(),
@@ -1125,35 +1146,51 @@ impl Editor {
         self.marking = false;
         let document = &mut self.file_mut().document;
         let change = match command {
-            Command::Cut | Command::CutToEndOfLine => {
-                let (text, change) =
-                    if command == Command::Cut { document.cut() } else { document.kill_line() };
+            Command::Cut => {
+                let (text, change) = document.cut();
                 let mut effects = self.changed([change]);
                 if !text.is_empty() {
                     effects.push(Effect::Copy(text));
                 }
                 return effects;
             }
-            Command::Undo => {
-                let changes = document.undo();
+            Command::CutToEndOfLine => return self.kill_line(),
+            Command::Undo | Command::Redo => {
+                let is_undo = command == Command::Undo;
+                let changes = if is_undo { document.undo() } else { document.redo() };
                 self.places = None;
-                return self.changed(changes);
-            }
-            Command::Redo => {
-                let changes = document.redo();
-                self.places = None;
-                return self.changed(changes);
+                let mut effects = self.changed(changes);
+                // Without unsaved changes, the file follows the disk again.
+                if self.file().changed_on_disk && !self.is_modified() {
+                    self.file_mut().changed_on_disk = false;
+                    effects.extend(self.follow_disk(self.current));
+                }
+                return effects;
             }
             Command::DeleteLeft => document.delete_backward(),
             Command::DeleteRight => document.delete_forward(),
             Command::DeleteWordLeft => document.delete_word_backward(),
             Command::DeleteWordRight => document.delete_word_forward(),
-            Command::Indent => document.insert("    "),
-            _ => document.insert("\n"),
+            Command::Indent => self.file_mut().indent(),
+            Command::Outdent => self.file_mut().outdent(),
+            _ => self.file_mut().new_line(),
         };
         let mut effects = self.changed([change]);
         if command.is_deletion() {
             effects.extend(self.complete(false));
+        }
+        effects
+    }
+
+    /// Cuts to the end of the line, and copies it together with the text of the commands of the same
+    /// kind directly before.
+    fn kill_line(&mut self) -> Vec<Effect> {
+        let (text, change) = self.file_mut().document.kill_line();
+        let mut effects = self.changed([change]);
+        self.kills.has_continued = true;
+        self.kills.text.push_str(&text);
+        if !text.is_empty() {
+            effects.push(Effect::Copy(self.kills.text.clone()));
         }
         effects
     }

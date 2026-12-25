@@ -182,6 +182,47 @@ fn cut_and_paste_use_the_system_clipboard() {
 }
 
 #[test]
+fn a_run_of_kills_goes_to_the_clipboard_together() {
+    let copies = |session: &mut Session| -> Vec<_> {
+        let copies = session.effects.drain(..).filter_map(|effect| match effect {
+            Effect::Copy(text) => Some(text),
+            _ => None,
+        });
+        copies.collect()
+    };
+    let mut session = Session::with("one\ntwo\nthree\nfour");
+    session.press("C-k C-k C-k");
+    assert_eq!(copies(&mut session), ["one", "one\n", "one\ntwo"]);
+    let ends: [fn(&mut Session); 6] = [
+        |session| session.press("C-f C-b"),
+        |session| session.press("x DEL"),
+        |session| session.press("C-x q"),
+        |session| {
+            session.editor.click(0, 0, false);
+        },
+        |session| {
+            session.editor.paste("");
+        },
+        |session| session.press("C-g"),
+    ];
+    for end in ends {
+        let mut session = Session::with("one\ntwo");
+        session.editor.screen(5, 40);
+        session.press("C-k");
+        end(&mut session);
+        session.press("C-k C-k");
+        assert_eq!(copies(&mut session), ["one", "\n", "\ntwo"]);
+    }
+}
+
+#[test]
+fn a_copy_or_a_cut_of_nothing_keeps_the_clipboard() {
+    let mut session = Session::with("one\n");
+    session.press("M-> M-w C-w C-k");
+    assert_eq!(session.effects, []);
+}
+
+#[test]
 fn what_the_mouse_selects_goes_to_a_middle_click() {
     let mut session = Session::with("one two");
     session.editor.screen(5, 40);

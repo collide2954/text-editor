@@ -326,11 +326,13 @@ pub enum Event {
     Notice(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Language {
     pub name: String,
     /// The line comment prefix, such as `//`.
     pub comment: Option<String>,
+    /// The indentation unit, which is a tab or some spaces.
+    pub indent: Option<String>,
 }
 
 /// A hunk of a diff. If `removed` is 0, the lines were added. If `lines` is empty, the old lines

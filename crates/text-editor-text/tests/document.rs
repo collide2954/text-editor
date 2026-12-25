@@ -63,6 +63,97 @@ fn a_burst_of_typing_is_one_step_of_undo() {
     assert_eq!(document.redo(), Vec::new());
 }
 
+/// Undoes everything and returns the text after each undo.
+fn undone(document: &mut Document) -> Vec<String> {
+    std::iter::from_fn(|| (!document.undo().is_empty()).then(|| document.text().to_string()))
+        .collect()
+}
+
+fn write(document: &mut Document, text: &str) {
+    for character in text.chars() {
+        document.insert(character.encode_utf8(&mut [0; 4]));
+    }
+}
+
+#[test]
+fn each_typed_word_and_line_is_one_step_of_undo() {
+    let mut document = document("", &[(0, 0)]);
+    write(&mut document, "one  two, 3\n\n  four");
+    let texts =
+        ["one  two, 3\n\n  ", "one  two, 3\n\n", "one  two, 3\n", "one  two, ", "one  ", ""];
+    assert_eq!(undone(&mut document), texts);
+}
+
+#[test]
+fn each_word_of_a_run_of_deletions_is_one_step_of_undo() {
+    let mut backward = document("one two  3", &[(10, 10)]);
+    for _ in 0..10 {
+        backward.delete_backward();
+    }
+    assert_eq!(undone(&mut backward), ["one", "one two", "one two  3"]);
+    let mut forward = document("one two\n3", &[(0, 0)]);
+    for _ in 0..9 {
+        forward.delete_forward();
+    }
+    assert_eq!(undone(&mut forward), ["3", "two\n3", "one two\n3"]);
+    let mut words = document("one two 3", &[(9, 9)]);
+    words.delete_word_backward();
+    words.delete_word_backward();
+    assert_eq!(undone(&mut words), ["one two ", "one two 3"]);
+}
+
+#[test]
+fn a_change_from_typing_to_deletion_starts_a_step() {
+    let mut document = document("", &[(0, 0)]);
+    write(&mut document, "abc");
+    document.delete_backward();
+    document.delete_backward();
+    write(&mut document, "de");
+    assert_eq!(undone(&mut document), ["a", "abc", ""]);
+}
+
+#[test]
+fn a_deleted_selection_is_one_step_of_undo() {
+    let mut document = document("one two", &[(4, 7)]);
+    document.delete_backward();
+    document.delete_backward();
+    assert_eq!(undone(&mut document), ["one ", "one two"]);
+}
+
+#[test]
+fn the_text_of_a_saved_step_counts_as_saved() {
+    let mut document = document("a", &[(1, 1)]);
+    assert!(document.is_saved());
+    document.insert("b");
+    assert!(!document.is_saved());
+    let step = document.seal_step();
+    document.insert("c");
+    document.set_saved(Some(step));
+    assert!(!document.is_saved());
+    document.undo();
+    assert!(document.is_saved());
+    document.undo();
+    assert!(!document.is_saved());
+    document.insert("b");
+    assert!(!document.is_saved(), "another step can have the same text");
+    document.undo();
+    document.redo_branch(0);
+    assert!(document.is_saved());
+    document.set_saved(None);
+    assert!(!document.is_saved());
+}
+
+#[test]
+fn no_change_joins_a_sealed_step() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    let step = document.seal_step();
+    let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+    document.change(&change, Some(step));
+    assert_ne!(document.step(), step);
+    assert_eq!(undone(&mut document), ["a", ""]);
+}
+
 #[test]
 fn a_move_ends_the_step() {
     let mut document = document("", &[(0, 0)]);

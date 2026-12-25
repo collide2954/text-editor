@@ -67,6 +67,25 @@ fn a_file_without_changes_follows_the_disk() {
 }
 
 #[test]
+fn an_undo_to_the_saved_text_loads_the_newer_version() {
+    let mut session = with("one\n");
+    session.press("x");
+    change(&mut session, A);
+    assert_eq!(session.editor.message(), WARNING);
+    session.calls.clear();
+    session.press("C-z");
+    assert!(!session.editor.is_modified());
+    assert_eq!(session.calls.last().unwrap().call, RELOAD);
+    session.answer(Ok(text("two\n")));
+    assert_eq!((session.text(), session.editor.is_modified()), ("two\n".into(), false));
+    // The loaded version is its own undo step, and the only saved one.
+    session.press("C-z");
+    assert_eq!((session.text(), session.editor.is_modified()), ("one\n".into(), true));
+    session.press("C-S-z");
+    assert_eq!((session.text(), session.editor.is_modified()), ("two\n".into(), false));
+}
+
+#[test]
 fn a_cursor_at_the_start_of_a_line_stays_with_its_line() {
     let mut session = with("one\ntwo\n");
     session.press("down");

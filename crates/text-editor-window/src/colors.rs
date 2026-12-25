@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use text_editor_protocol::{Kind, Span};
-use text_editor_text::{Change, Edit, Text};
+use text_editor_text::{Change, Edit, Place, Syntax, Text};
 
 type Line = Arc<[Span]>;
 
@@ -27,6 +27,58 @@ impl Colors {
 
     pub fn line(&self, line: usize) -> &[Span] {
         self.shown.get(line).map_or(&[], |line| line)
+    }
+
+    /// Returns `Kind::Comment` or `Kind::Text` if a position is inside a comment or a string
+    /// literal.
+    pub fn prose(&self, position: usize) -> Option<Kind> {
+        let place = self.text.place(position);
+        let is_around = |span: &&Span| {
+            (span.start as usize) < place.column && place.column <= span.end as usize
+        };
+        let span = self.line(place.line).iter().find(is_around)?;
+        let start = position - (place.column - span.start as usize);
+        let before = self.text.slice(start..position);
+        let goes_on = place.column < span.end as usize;
+        let is_inside = match span.kind {
+            Kind::Comment => goes_on || !before.ends_with("*/"),
+            Kind::Text => {
+                // A raw string in Rust starts with `r#"`.
+                let quoted = before.trim_start_matches(|c: char| c.is_alphabetic() || c == '#');
+                let is_opening =
+                    quoted.chars().count() == 1 && !self.continues_text(place.line, span);
+                goes_on || is_opening || !before.ends_with(['"', '\'', '`', '#'])
+            }
+            _ => false,
+        };
+        is_inside.then_some(span.kind)
+    }
+
+    /// Whether a span continues a string literal from a line above it.
+    fn continues_text(&self, line: usize, span: &Span) -> bool {
+        let length = |line| self.text.line_end(line) - self.text.line_start(line);
+        let reaches_end = |line: usize| {
+            self.line(line).last().is_some_and(|last| {
+                matches!(last.kind, Kind::Text | Kind::Constant)
+                    && last.end as usize >= length(line)
+            })
+        };
+        let above = (0..line).rev().find(|line| length(*line) > 0);
+        span.start == 0 && above.is_some_and(reaches_end)
+    }
+
+    /// Returns the syntax of the character at a place, or of the line break at the end of a line.
+    pub fn syntax(&self, place: Place) -> Syntax {
+        let kind = at(self.line(place.line), place.column).or_else(|| {
+            let end = self.text.line_end(place.line);
+            (self.text.line_start(place.line) + place.column == end).then(|| self.prose(end))?
+        });
+        match kind {
+            Some(Kind::Comment) => Syntax::Comment,
+            // The brackets of a character literal can have the color of a constant.
+            Some(Kind::Text | Kind::Constant) => Syntax::Literal,
+            _ => Syntax::Code,
+        }
     }
 
     pub fn change(&mut self, change: &Change) {

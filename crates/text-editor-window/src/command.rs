@@ -81,8 +81,9 @@ commands! {
     DeleteRight "delete-right" "Deletes the selection or the character after the cursor."
     DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
-    NewLine "new-line" "Inserts a line break."
-    Indent "indent" "Accepts the selected completion, moves to the next placeholder, or inserts four spaces."
+    NewLine "new-line" "Inserts a line break and indents the new line."
+    Indent "indent" "Accepts the selected completion, moves to the next placeholder, or indents the line or the selected lines."
+    Outdent "outdent" "Moves to the previous placeholder, or removes one indentation unit from the line or the selected lines."
     Comment "comment-lines" "Comments out the line or the selected lines, or uncomments them."
     Undo "undo" "Undoes the last change."
     Redo "redo" "Redoes the last undone change."
@@ -287,6 +288,7 @@ pub const NAME_KEYS: &[(&str, Command)] = &[
     ("C-c C-k", Command::DiredStopNames),
     ("RET", Command::Down),
     ("TAB", Command::Down),
+    ("S-TAB", Command::Up),
 ];
 
 /// The keys in the terminal, and in its output while that is open as text.
@@ -364,6 +366,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-d", Command::DeleteWordRight),
     ("RET", Command::NewLine),
     ("TAB", Command::Indent),
+    ("S-TAB", Command::Outdent),
     ("M-;", Command::Comment),
     ("C-z", Command::Undo),
     ("C-/", Command::Undo),

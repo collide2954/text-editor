@@ -101,6 +101,53 @@ fn typing_during_the_search_for_imports_stays_a_step_of_its_own() {
 }
 
 #[test]
+fn undo_back_to_the_saved_text_is_not_a_change() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Ok(whole("xa=1;", "xa = 1;")));
+    session.press("y");
+    let number = session.last(|call| *call == SAVE);
+    session.reply(number, Ok(Answer::Done));
+    assert!(session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("xa = 1;", false));
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("xa=1;", true));
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("a=1;", true));
+    session.press("C-S-z C-S-z");
+    assert!(!session.editor.is_modified());
+    session.effects.clear();
+    session.press("C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn undo_during_a_save_is_a_change_unless_the_save_fails() {
+    for (result, is_modified) in
+        [(Ok(Answer::Done), true), (Err(Problem::System("the disk is full".into())), false)]
+    {
+        let mut session = Session::with("a");
+        session.editor.set_formats(false);
+        session.press("x C-x C-s C-z");
+        assert!(session.editor.is_modified());
+        let number = session.last(|call| *call == SAVE);
+        session.reply(number, result);
+        assert_eq!(session.editor.is_modified(), is_modified);
+    }
+}
+
+#[test]
+fn undo_of_every_change_without_a_save_is_not_a_change() {
+    let mut session = Session::with("a");
+    session.press("x C-z");
+    assert!(!session.editor.is_modified());
+    session.press("y");
+    assert!(session.editor.is_modified());
+}
+
+#[test]
 fn a_file_without_a_usual_form_is_saved_as_it_is() {
     for problem in [Problem::NoServer, Problem::Outdated, Problem::System("no".into())] {
         let mut session = Session::with("a=1;");

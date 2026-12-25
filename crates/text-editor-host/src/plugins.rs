@@ -294,8 +294,11 @@ impl Plugins {
     fn tell_language(&self, id: FileId) {
         let key = self.files.get(&id).and_then(|file| file.key.as_ref());
         let plugin = key.map(|(plugin, _)| &self.all[plugin]);
-        let language = plugin
-            .map(|plugin| Language { name: plugin.name.clone(), comment: plugin.comment.clone() });
+        let language = plugin.map(|plugin| Language {
+            name: plugin.name.clone(),
+            comment: plugin.comment.clone(),
+            indent: plugin.indent.clone(),
+        });
         (self.tell)(Event::Language { file: id, language });
     }
 

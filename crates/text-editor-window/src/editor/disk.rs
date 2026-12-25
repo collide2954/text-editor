@@ -96,7 +96,8 @@ impl Editor {
         if let Some(cursor) = cursor {
             file.document.select(&Selections::new(vec![Selection::cursor(cursor)]));
         }
-        file.saved = file.revision;
+        let step = file.document.seal_step();
+        file.document.set_saved(Some(step));
         file.changed_on_disk = false;
         if reverts || !effects.is_empty() {
             self.message = format!("Reloaded {}", self.files[index].name());

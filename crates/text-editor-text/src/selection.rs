@@ -34,6 +34,19 @@ impl Selection {
             Self { anchor: start_after, head: end_after }
         }
     }
+
+    /// Returns the selection of the same lines after a change, with the text that is inserted at its
+    /// start or end. A cursor moves behind inserted text.
+    pub(crate) fn around(self, change: &Change) -> Self {
+        let Range { start, end } = self.range();
+        let end_after = change.map(end, Side::After);
+        let start = if start == end { end_after } else { change.map(start, Side::Before) };
+        if self.head < self.anchor {
+            Self { anchor: end_after, head: start }
+        } else {
+            Self { anchor: start, head: end_after }
+        }
+    }
 }
 
 /// One or more selections in document order, without overlaps. The primary selection is the last

@@ -8,6 +8,8 @@ struct Step {
     changes: Vec<(Change, Change)>,
     before: Selections,
     after: Selections,
+    /// Whether no later change can join the step.
+    is_sealed: bool,
 }
 
 /// The undo tree. Its root is a step without changes, and no step is ever removed.
@@ -16,11 +18,13 @@ pub struct History {
     steps: Vec<Step>,
     current: usize,
     open: bool,
+    /// The step whose text was saved, or `None` if no step has the saved text.
+    saved: Option<usize>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self { steps: vec![Step::default()], current: 0, open: false }
+        Self { steps: vec![Step::default()], current: 0, open: false, saved: Some(0) }
     }
 }
 
@@ -50,9 +54,26 @@ impl History {
         self.open = false;
     }
 
-    /// Reopens a step for the next change, if it is the current step and does not have children.
+    /// Reopens a step for the next change, if it is the current step, is not sealed and does not
+    /// have children.
     pub fn resume_step(&mut self, step: usize) {
-        self.open = step != 0 && step == self.current && self.branches() == 0;
+        let is_sealed = step == 0 || self.steps[self.current].is_sealed;
+        self.open = step == self.current && !is_sealed && self.branches() == 0;
+    }
+
+    /// Ends the current step for good and returns its number.
+    pub fn seal_step(&mut self) -> usize {
+        self.end_step();
+        self.steps[self.current].is_sealed = true;
+        self.current
+    }
+
+    pub const fn set_saved(&mut self, step: Option<usize>) {
+        self.saved = step;
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.saved == Some(self.current)
     }
 
     /// Returns the number of the current step. Undo returns to its parent.

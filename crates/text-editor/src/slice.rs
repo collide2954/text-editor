@@ -242,7 +242,7 @@ fn a_rust_file_goes_from_an_error_to_a_commit() {
     });
 
     session.press("C-e RET");
-    session.write("    let a: u8 = \"one\";");
+    session.write("let a: u8 = \"one\";");
     session.press("C-x C-s");
     let screen = session.wait("error of rust-analyzer", |screen| screen.mode.errors > 0);
     println!("  {}", screen.bottom);
@@ -251,7 +251,7 @@ fn a_rust_file_goes_from_an_error_to_a_commit() {
     session.press("DEL DEL DEL DEL DEL DEL");
     session.write("1;");
     session.press("RET");
-    session.write("    println!(\"{a}\");");
+    session.write("println!(\"{a}\");");
     session.press("C-x C-s");
     session.wait("save", |screen| screen.bottom.starts_with("Saved"));
     session.wait("no error", |screen| screen.mode.errors == 0 && screen.mode.signs == "U:---");
@@ -333,7 +333,7 @@ fn a_language_server_helps_with_names() {
     assert_eq!(files_with_new_name(), 2);
 
     session.press("up end RET");
-    session.write("    let _map = HashM");
+    session.write("let _map = HashM");
     let is_map = |entry: &(String, String)| entry.0.starts_with("HashMap");
     let again = |session: &mut Session| session.press("C-g DEL M");
     let screen = session.ask("names", again, |screen| {

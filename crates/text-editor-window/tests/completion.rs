@@ -387,6 +387,22 @@ fn an_import_stays_with_its_entry_when_later_letters_are_undone() {
 }
 
 #[test]
+fn an_import_after_a_save_is_a_change() {
+    let (mut session, call) = with_places();
+    session.editor.set_formats(false);
+    session.press("C-x C-s");
+    session.answer(Ok(Answer::Done));
+    session.reply(call, Ok(import()));
+    assert_eq!(session.text(), "use a;\npush(value, more)");
+    assert!(session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!(
+        (session.text().as_str(), session.editor.is_modified()),
+        ("push(value, more)", false)
+    );
+}
+
+#[test]
 fn shift_and_tab_leave_a_list_for_the_place_before() {
     let (mut session, _) = with_places();
     session.press("TAB x");
