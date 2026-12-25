@@ -211,7 +211,10 @@ impl File {
 
     /// Sets the size of the view. `width` is the full width of the window, and `cells` is the width
     /// without the line numbers. A listing is drawn without line numbers and uses `width`.
-    pub fn fit(&mut self, rows: usize, cells: usize, width: usize) {
+    pub fn fit(&mut self, rows: usize, cells: usize, width: usize, has_icons: bool) {
+        if let Some(listing) = &mut self.listing {
+            listing.has_icons = has_icons;
+        }
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));

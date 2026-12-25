@@ -457,7 +457,8 @@ impl Editor {
         let has_pane = terminal.is_some() || documentation.is_some();
         let all = rows;
         let rows = if has_pane { rest(rows) } else { rows };
-        self.file_mut().fit(rows, cells, width);
+        let has_icons = self.theme().is_some_and(|theme| theme.file.icons);
+        self.file_mut().fit(rows, cells, width, has_icons);
         let list = self.list_pane();
         let question = self.shown_question();
         let hint = self.hint();

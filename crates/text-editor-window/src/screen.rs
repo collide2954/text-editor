@@ -8,7 +8,7 @@ use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
-use crate::listing::Piece;
+use crate::listing::{Piece, RowIcon};
 use crate::mode::ModeLine;
 use crate::moves::Moves;
 use crate::terminal::TerminalPane;
@@ -68,6 +68,8 @@ pub struct Row {
     pub fringe: Fringe,
     /// The pieces of a line in a listing, which replace `parts`.
     pub pieces: Vec<Piece>,
+    /// The icon before the name in a listing, if the theme has icons.
+    pub icon: Option<RowIcon>,
 }
 
 impl Row {

@@ -8,6 +8,9 @@ const WIDEST: u8 = 24;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeFile {
+    /// Whether a folder listing has an icon before each name.
+    #[serde(default)]
+    pub icons: bool,
     pub space: ThemeSpace,
     pub dark: ThemeColors,
     pub light: ThemeColors,
@@ -56,6 +59,8 @@ pub struct ThemeColors {
     pub divider: Rgb,
     pub error: Rgb,
     pub warning: Rgb,
+    /// The icon of a folder.
+    pub accent: Rgb,
     pub keyword: Rgb,
     pub r#type: Rgb,
     pub function: Rgb,
@@ -110,7 +115,7 @@ mod tests {
     #[test]
     fn a_theme_is_read() {
         let theme = ThemeFile::read(ADWAITA).unwrap();
-        assert!(theme.space.gap > 0);
+        assert!(theme.icons && theme.space.gap > 0);
         assert_eq!(theme.light.page, Rgb(255, 255, 255));
         assert_ne!(theme.dark, theme.light);
     }

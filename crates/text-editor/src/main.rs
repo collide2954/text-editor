@@ -48,9 +48,10 @@ const LIMIT: Duration = Duration::from_millis(2500);
 /// Delay before the minibuffer shows the type of the name at the cursor.
 const REST: Duration = Duration::from_millis(300);
 
-const FONTS: [&[u8]; 2] = [
+const FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/AdwaitaMono-Regular.ttf"),
     include_bytes!("../fonts/AdwaitaMono-Bold.ttf"),
+    include_bytes!("../fonts/Icons.ttf"),
 ];
 
 fn main() -> ExitCode {

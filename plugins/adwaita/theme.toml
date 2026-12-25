@@ -1,6 +1,8 @@
 # The grays and the accents are those of libadwaita. The panes have the color of its views, the window
 # behind them the one of its sidebar, and the active mode line the one of its secondary sidebar.
 
+icons = true
+
 [space]
 gap = 6
 pad = 6
@@ -24,6 +26,7 @@ list = "#36363a"
 divider = "#3f3f41"
 error = "#ff6b5e"
 warning = "#e5a50a"
+accent = "#81d0ff"
 keyword = "#ffa348"
 type = "#99c1f1"
 function = "#7fd1cf"
@@ -46,6 +49,7 @@ list = "#ffffff"
 divider = "#d9d9da"
 error = "#c01c28"
 warning = "#905400"
+accent = "#0461be"
 keyword = "#a83c00"
 type = "#1a5fb4"
 function = "#0b6e75"

@@ -12,9 +12,9 @@ use iced::{
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Rgb, Row,
-    Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells,
-    cut, cut_start, rest,
+    DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine, Novelty, Pane, Rgb,
+    Row, RowIcon, Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace,
+    Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -23,6 +23,8 @@ use crate::motion::{FRAME, Motion};
 
 pub const FONT: Font = Font::with_name("Adwaita Mono");
 const BOLD: Font = Font { weight: Weight::Bold, ..FONT };
+/// The font that `cargo xtask icons` creates.
+const ICONS: Font = Font::with_name("Text Editor Icons");
 
 const SIZE: f32 = 14.0;
 /// Space between the edge of a pane and the text of a listing, a terminal or a mode line.
@@ -132,6 +134,8 @@ pub struct Grays {
     divider: Color,
     error: Color,
     warning: Color,
+    /// The icon of a folder.
+    accent: Color,
     keyword: Color,
     kind: Color,
     function: Color,
@@ -171,6 +175,7 @@ impl From<&ThemeColors> for Grays {
             divider: color(colors.divider),
             error: color(colors.error),
             warning: color(colors.warning),
+            accent: color(colors.accent),
             keyword: color(colors.keyword),
             kind: color(colors.r#type),
             function: color(colors.function),
@@ -264,6 +269,7 @@ const DARK_GRAYS: Grays = Grays {
     divider: color!(0x3f_3f_41),
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
+    accent: color!(0x81_d0_ff),
     keyword: color!(0xff_a3_48),
     kind: color!(0x99_c1_f1),
     function: color!(0x7f_d1_cf),
@@ -287,6 +293,7 @@ const LIGHT_GRAYS: Grays = Grays {
     divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
     warning: color!(0x90_54_00),
+    accent: color!(0x04_61_be),
     keyword: color!(0xa8_3c_00),
     kind: color!(0x1a_5f_b4),
     function: color!(0x0b_6e_75),
@@ -877,6 +884,17 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
     }
 }
 
+/// Returns the character of an icon in [`ICONS`].
+const fn glyph(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Folder => "\u{e000}",
+        Icon::File => "\u{e001}",
+        Icon::Code => "\u{e002}",
+        Icon::Picture => "\u{e003}",
+        Icon::Archive => "\u{e004}",
+    }
+}
+
 /// Splits a string into pieces, each with its first cell. A character that does not take exactly
 /// one cell is a separate piece, because the glyphs of its fallback font are not as wide as the
 /// cells.
@@ -981,6 +999,13 @@ impl Page<'_> {
             let x = start + float(found.cells.start) * advance;
             let color = if found.is_current { grays.found_now } else { grays.found };
             brush.fill(x, y, float(found.cells.len()) * advance, line, color);
+        }
+        if let Some(RowIcon { cell, icon, is_ignored }) = row.icon {
+            let is_accented = icon == Icon::Folder && !is_ignored;
+            let color = if is_accented { grays.accent } else { grays.quiet };
+            // The lines of an icon are sharp only at a whole pixel.
+            let x = (start + float(cell) * advance).round();
+            brush.write_in(ICONS, glyph(icon), x, y, color);
         }
         for piece in &row.pieces {
             let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
@@ -1729,6 +1754,26 @@ pub mod tests {
         }
     }
 
+    /// The same listing in a theme with icons, and with a file for each icon.
+    fn with_icons() -> Screen {
+        let mut screen = with_listing();
+        for (index, name) in ["notes.txt", "photo.png", "a.zip"].into_iter().enumerate() {
+            let piece = |cell, text: &str, tone| Piece { cell, text: text.into(), tone };
+            let pieces = vec![piece(2, name, Tone::Plain), piece(22, "Sep 12  2001", Tone::Quiet)];
+            screen.rows.push(Row { line: index + 6, pieces, ..Row::default() });
+        }
+        let icons = [Icon::Folder, Icon::Folder, Icon::Code, Icon::Code];
+        let icons = icons.into_iter().chain([Icon::File, Icon::Picture, Icon::Archive]);
+        for (row, icon) in screen.rows.iter_mut().skip(1).zip(icons) {
+            row.icon = Some(RowIcon { cell: 2, icon, is_ignored: row.line == 3 });
+            for piece in row.pieces.iter_mut().filter(|piece| piece.cell >= 2) {
+                piece.cell += 3;
+            }
+            row.cursors.iter_mut().for_each(|cell| *cell += 3);
+        }
+        screen
+    }
+
     /// An accepted entry with its first argument selected.
     fn with_place() -> Screen {
         let mut screen = with_list();
@@ -1876,7 +1921,7 @@ pub mod tests {
             ("adwaita-list", with_list(), 600.0, 240.0),
             ("adwaita-marks", with_marks(), 584.0, 240.0),
             ("adwaita-completions", with_completions(), 480.0, 260.0),
-            ("adwaita-dired", with_listing(), 480.0, 220.0),
+            ("adwaita-dired", with_icons(), 480.0, 260.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
@@ -1892,6 +1937,7 @@ pub mod tests {
             let on = [
                 (grays.text, vec![page, line, list, bar, window, selection]),
                 (grays.quiet, vec![page, line, list, idle_bar, window]),
+                (grays.accent, vec![page, line]),
                 (grays.error, vec![page, line, bar, idle_bar]),
             ];
             for (color, backs) in on {

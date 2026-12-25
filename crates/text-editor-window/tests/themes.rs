@@ -3,7 +3,9 @@
 mod session;
 
 use session::Session;
-use text_editor_window::{Command, Effect, PluginJob, PluginNews, Theme, ThemeFile};
+use session::listing::{file, folder, item, line, lines, listing, show};
+use text_editor_protocol::ItemKind;
+use text_editor_window::{Command, Effect, Icon, PluginJob, PluginNews, Theme, ThemeFile};
 
 fn theme(id: &str, gap: u8) -> Theme {
     let text = include_str!("../../../plugins/adwaita/theme.toml");
@@ -82,4 +84,84 @@ fn a_new_version_of_a_plugin_changes_its_theme_at_once() {
     };
     assert_eq!(hear(vec![theme("adwaita", 4), theme("other", 2)]), Some(4));
     assert_eq!(hear(vec![theme("other", 2)]), None);
+}
+
+/// The icons of a listing, each with its cell.
+fn icons(session: &mut Session, width: usize) -> Vec<(usize, Icon)> {
+    let rows = session.editor.screen(20, width).rows;
+    rows.iter().filter_map(|row| row.icon).map(|own| (own.cell, own.icon)).collect()
+}
+
+#[test]
+fn a_theme_with_icons_shows_one_before_each_name() {
+    let mut session = listing();
+    let plain = lines(&mut session);
+    assert_eq!(icons(&mut session, 60), []);
+    session.editor.set_theme(Some(theme("adwaita", 6)));
+    assert_eq!(
+        lines(&mut session),
+        [
+            "  /home/work:",
+            "     src/           Sep  9  2001",
+            "     a.rs      700  Sep 12  2001",
+            "     b9.rs       5  Sep 10  2001",
+            "     b10.rs   2.0k  Sep 11  2001",
+        ]
+    );
+    let code = (2, Icon::Code);
+    assert_eq!(icons(&mut session, 60), [(2, Icon::Folder), code, code, code]);
+    let rows = session.editor.screen(20, 60).rows;
+    assert_eq!(rows[1].cursors, [5]);
+    // A click on the icon or on the first letter moves the cursor to the name.
+    for cell in [2, 5] {
+        session.editor.click(2, cell, false);
+        assert_eq!(session.editor.screen(20, 60).rows[2].cursors, [5]);
+    }
+    session.press("(");
+    assert_eq!(lines(&mut session)[4], "  -rw-r--r-- 1 me us 2048 Sep 11  2001    b10.rs");
+    assert_eq!(icons(&mut session, 60)[3], (39, Icon::Code));
+    session.press("(");
+    session.editor.set_theme(None);
+    assert_eq!(lines(&mut session), plain);
+}
+
+#[test]
+fn a_theme_without_icons_changes_no_listing() {
+    let mut session = listing();
+    let plain = lines(&mut session);
+    let mut theme = theme("other", 6);
+    theme.file.icons = false;
+    session.editor.set_theme(Some(theme));
+    assert_eq!(lines(&mut session), plain);
+    assert_eq!(icons(&mut session, 60), []);
+}
+
+#[test]
+fn a_link_has_the_icon_of_its_target() {
+    let link = |target: &str, is_folder| ItemKind::Link { target: target.into(), is_folder };
+    let mut session = Session::new();
+    session.editor.set_theme(Some(theme("adwaita", 6)));
+    let links =
+        vec![item("a", link("/far/away.d", true), 8, 0), item("b", link("c/d.png", false), 8, 0)];
+    show(&mut session, "/x", links);
+    assert_eq!(icons(&mut session, 60), [(2, Icon::Folder), (2, Icon::Picture)]);
+}
+
+#[test]
+fn icons_leave_room_for_the_names() {
+    let mut session = Session::new();
+    session.editor.set_theme(Some(theme("adwaita", 6)));
+    show(
+        &mut session,
+        "/a",
+        vec![file("a-long-name-for-a-file-in-a-folder.txt", 5, 0), folder("b")],
+    );
+    let mut row = |width| {
+        session.editor.set_size(20, width);
+        line(&session.editor.screen(20, width).rows[2])
+    };
+    assert_eq!(row(50), "     a-long-name-for-a-file-\u{2026}      5  Sep  9  2001");
+    assert_eq!(row(20), "     a-long-name-fo\u{2026}");
+    session.editor.set_size(20, 4);
+    assert_eq!(icons(&mut session, 4), []);
 }

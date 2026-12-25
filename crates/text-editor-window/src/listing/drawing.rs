@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 use text_editor_protocol::{Item, ItemKind};
 use text_editor_text::{Document, Text};
 
-use super::{End, FLAG, Line, Listing, Piece, Tone, shown};
+use super::{End, FLAG, Icon, Line, Listing, Piece, RowIcon, Tone, shown};
 use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::screen::{Row, View, cut, cut_start, length};
@@ -14,6 +14,8 @@ use crate::screen::{Row, View, cut, cut_start, length};
 /// The cell where the names start, after the mark.
 const NAME: usize = 2;
 const GAP: usize = 2;
+/// The cells of an icon with the space after it.
+const ICON: usize = 3;
 /// The text before the result of a plan.
 const ARROW: &str = "\u{2192} ";
 const SIGNS: usize = 2;
@@ -39,6 +41,7 @@ impl Listing {
         let longest = own.chain(typed).max().unwrap_or_default();
         let has_signs = self.branch.is_some();
         let signs = if has_signs { SIGNS + 1 } else { 0 };
+        let icon = if self.has_icons { ICON } else { 0 };
         if self.is_long {
             let widest = |part: fn(&Item) -> usize| {
                 self.lines.iter().map(|line| part(&line.item)).max().unwrap_or_default()
@@ -52,7 +55,7 @@ impl Listing {
             let group_start = owner_start + if owner == 0 { 0 } else { owner + 1 };
             let size_end = group_start + if group == 0 { 0 } else { group + 1 } + size;
             let signs_start = size_end + 1 + DATE + 1;
-            let name = signs_start + signs;
+            let name = signs_start + signs + icon;
             return Layout {
                 name,
                 name_end: width.max(name + 1),
@@ -67,15 +70,16 @@ impl Listing {
             };
         }
         let details = |date| GAP + signs + SIZE + if date { GAP + DATE } else { 0 };
-        let fits = |date| NAME + longest.min(SHORTEST) + details(date) <= width;
+        let name = NAME + icon;
+        let fits = |date| name + longest.min(SHORTEST) + details(date) <= width;
         let has_date = fits(true);
-        let most = width.saturating_sub(NAME + if fits(false) { details(has_date) } else { 0 });
-        let name_end = NAME + longest.clamp(1, most.max(1));
+        let most = width.saturating_sub(name + if fits(false) { details(has_date) } else { 0 });
+        let name_end = name + longest.clamp(1, most.max(1));
         let signs_start = name_end + GAP;
         let size_end = signs_start + signs + SIZE;
         let date = has_date.then_some(size_end + GAP);
         Layout {
-            name: NAME,
+            name,
             name_end,
             signs: signs_start,
             has_signs,
@@ -125,6 +129,7 @@ impl Listing {
             let rows = view.rows(number..number + 1, document, &colors, &[], &differences);
             let mut row = rows.into_iter().next()?;
             row.pieces = if let Some(line) = self.line(number) {
+                row.icon = self.icon(line, &layout, width);
                 self.pieces(line, &row.text(), &layout, width)
             } else {
                 let text = cut_start(&self.first_line(), width.saturating_sub(NAME));
@@ -176,6 +181,13 @@ impl Listing {
         let start = layout.name + line.indent();
         let room = layout.name_end.saturating_sub(start + slash);
         start + length(&cut(&shown(&line.item.name), room)) + slash + 1
+    }
+
+    fn icon(&self, line: &Line, layout: &Layout, width: usize) -> Option<RowIcon> {
+        let cell = (layout.name + line.indent()).saturating_sub(ICON);
+        let is_shown = self.has_icons && cell + ICON <= width;
+        let icon = || RowIcon { cell, icon: Icon::of(line), is_ignored: line.is_ignored() };
+        is_shown.then(icon)
     }
 
     fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {

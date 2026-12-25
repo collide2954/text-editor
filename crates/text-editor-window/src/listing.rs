@@ -1,6 +1,7 @@
 //! The listing of a folder with one file on each line, like `dired` in Emacs.
 
 mod drawing;
+mod icons;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ use jiff::Timestamp;
 use text_editor_protocol::{Folder, Item, ItemKind, Standing, Step};
 
 use crate::path;
+pub use icons::{Icon, RowIcon};
 
 /// The style of a piece of a listing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub struct Listing {
     typed: Option<Vec<String>>,
     /// The path that the cursor moves to as soon as the listing contains it.
     pub goal: Option<String>,
+    /// Whether an icon is shown before each name.
+    pub has_icons: bool,
 }
 
 impl Listing {

@@ -274,7 +274,9 @@ theme = "adwaita"
 ```
 
 In the manifest, `theme` is the name of the theme file, which has the sizes in `[space]` and the colors of
-the two versions in `[dark]` and `[light]`. A theme contains only data, and the editor draws it.
+the two versions in `[dark]` and `[light]`. With `icons = true`, a folder listing has an icon before each
+name, for folders, code, pictures, archives and other files. A theme contains only data, and the editor
+draws it.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file
