@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
+#[cfg(test)]
+mod chats;
 mod desktop;
 mod keyboard;
 mod motion;

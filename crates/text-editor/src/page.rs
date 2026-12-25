@@ -1203,7 +1203,7 @@ pub mod tests {
 
     /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
     /// them with those of the tests.
-    fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
+    pub fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
         for (tone, grays) in [("dark", DARK), ("light", LIGHT)] {
             let page = Page { moment, ..Page::new(screen, grays, 2.0) };
             let mut window = simulator_of(page, Size::from(size));

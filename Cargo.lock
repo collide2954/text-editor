@@ -4530,6 +4530,7 @@ dependencies = [
  "tempfile",
  "text-editor-plugin",
  "text-editor-protocol",
+ "text-editor-telegram-protocol",
  "text-editor-window",
  "windows 0.62.2",
 ]
