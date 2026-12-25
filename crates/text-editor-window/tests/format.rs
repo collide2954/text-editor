@@ -151,6 +151,22 @@ fn quitting_waits_for_a_save_that_has_not_begun() {
 }
 
 #[test]
+fn without_its_host_the_editor_saves_nothing_and_says_so() {
+    let mut session = Session::with("a");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Err(Problem::NoServer));
+    session.editor.disconnect("The host has ended");
+    session.press("C-x C-s");
+    assert_eq!(session.editor.message(), "The host has ended, so a.rs is not saved");
+    session.press("C-x C-f / b RET");
+    assert_eq!(session.editor.message(), "The host has ended");
+    session.effects.clear();
+    session.press("C-x C-c y");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
 fn quitting_stops_when_the_last_save_fails_or_the_user_goes_on() {
     let mut session = Session::with("a=1;");
     session.press("x");

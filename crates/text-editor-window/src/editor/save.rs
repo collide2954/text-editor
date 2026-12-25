@@ -42,6 +42,9 @@ impl Editor {
     /// waits for the first one.
     pub(super) fn save(&mut self, id: FileId) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        if self.ended.is_some() {
+            return self.write(id, false);
+        }
         let formats = self.formats;
         let file = &mut self.files[index];
         if std::mem::take(&mut file.changed_on_disk) {
@@ -114,6 +117,11 @@ impl Editor {
     pub(super) fn write(&mut self, id: FileId, overwrite: bool) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
         let file = &mut self.files[index];
+        if let Some(reason) = &self.ended {
+            file.closes = false;
+            self.message = format!("{reason}, so {}", file.not_saved());
+            return Vec::new();
+        }
         file.document.end_step();
         file.saving = Some(Saving::Writing { again: false });
         let waiting = Waiting::Save { file: id, revision: file.revision };

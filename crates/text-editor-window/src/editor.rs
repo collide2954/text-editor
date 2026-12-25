@@ -166,6 +166,8 @@ pub struct Editor {
     /// The keys go to the pane below the file.
     in_pane: bool,
     look: Look,
+    /// Why the host is gone, once it is.
+    ended: Option<String>,
     /// The last pane, until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
@@ -213,6 +215,7 @@ impl Default for Editor {
             cover: None,
             in_pane: false,
             look: Look::Done,
+            ended: None,
             leaving: None,
             tracker: Tracker::default(),
             size: (24, 80),
@@ -763,6 +766,11 @@ impl Editor {
 
     pub fn disconnect(&mut self, reason: &str) {
         self.last_saves.clear();
+        // No answer comes for a save that runs.
+        for file in &mut self.files {
+            file.saving = None;
+        }
+        self.ended = Some(reason.to_owned());
         reason.clone_into(&mut self.message);
     }
 
@@ -981,6 +989,10 @@ impl Editor {
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {
         let id = self.next_call;
         self.next_call += 1;
+        if let Some(reason) = &self.ended {
+            self.message.clone_from(reason);
+            return Effect::Send(Request { id, call });
+        }
         if !matches!(waiting, Waiting::Nothing) {
             self.waiting.insert(id, waiting);
         }
