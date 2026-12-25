@@ -19,3 +19,7 @@ ICED_TEST_BACKEND = "tiny-skia"
 # The C part of tree-sitter gets the WebAssembly functions from this program and not from a DLL.
 CFLAGS_x86_64_pc_windows_msvc = "-DLIBWASM_STATIC"
 CFLAGS_aarch64_pc_windows_msvc = "-DLIBWASM_STATIC"
+
+# Without this, the programs require the DLL of the Visual C++ runtime, which not every computer has.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -27,6 +27,8 @@ jobs:
               --manifest-path "crates/$program/Cargo.toml" \
               --output-file "text-editor/share/doc/text-editor/LICENSES-$program" about.hbs
           done
+          # `cargo about` uses a template without names if it cannot download a license.
+          if grep --line-number '<year>' text-editor/share/doc/text-editor/LICENSES-*; then exit 1; fi
           cp target/release/text-editor target/release/text-editor-host text-editor/bin
           cp --recursive crates/text-editor/linux/share text-editor
           cp README.md LICENSE text-editor/share/doc/text-editor
@@ -55,6 +57,8 @@ jobs:
               --manifest-path "crates/$program/Cargo.toml" \
               --output-file "out/text-editor/LICENSES-$program" about.hbs
           done
+          # `cargo about` uses a template without names if it cannot download a license.
+          if grep --line-number '<year>' out/text-editor/LICENSES-*; then exit 1; fi
           cp target/release/text-editor.exe target/release/text-editor-host.exe README.md LICENSE out/text-editor
           cp crates/text-editor/fonts/AdwaitaFonts-LICENSE.txt out/text-editor/LICENSE-fonts
           cd out
