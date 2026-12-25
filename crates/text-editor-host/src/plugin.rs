@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{Package, ServerProgram, sha256};
+use text_editor_plugin::{Package, ServerProgram, TestCommands, sha256};
 
 /// A parser in WebAssembly with the rules that name the parts of its tree.
 #[derive(Debug)]
@@ -9,6 +9,8 @@ pub struct Grammar {
     pub name: String,
     pub wasm: Vec<u8>,
     pub highlights: String,
+    /// The rules that find the tests of a file.
+    pub tests: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -21,16 +23,20 @@ pub struct Plugin {
     pub comment: Option<String>,
     pub grammar: Option<Arc<Grammar>>,
     pub server: Option<ServerProgram>,
+    pub tests: Option<TestCommands>,
 }
 
 impl Plugin {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let package = Package::read(bytes)?;
+        let tests = package.manifest.tests.as_ref();
+        let tests = tests.map(|tests| package.text(&tests.query)).transpose()?;
         let grammar = package.manifest.grammar.as_ref().map(|files| {
             Ok::<_, String>(Arc::new(Grammar {
                 name: files.name.clone(),
                 wasm: package.file(&files.wasm)?.to_vec(),
                 highlights: package.text(&files.highlights)?.to_owned(),
+                tests: tests.map(ToOwned::to_owned),
             }))
         });
         let grammar = grammar.transpose()?;
@@ -43,6 +49,7 @@ impl Plugin {
             comment: manifest.comment,
             grammar,
             server: manifest.server,
+            tests: manifest.tests,
         })
     }
 

@@ -53,6 +53,7 @@ pub struct Manifest {
     pub comment: Option<String>,
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
+    pub tests: Option<TestCommands>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -73,6 +74,20 @@ pub struct ServerProgram {
     pub roots: Vec<String>,
 }
 
+/// The commands for the tests of a language. The user has to allow their program first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCommands {
+    pub program: String,
+    /// The file with the rules that find each `@test` with its `@name` in the tree of the grammar.
+    pub query: String,
+    /// The words after the program for one test. `{name}` stands for its name, and `{file}` for the
+    /// name of its file.
+    pub one: Vec<String>,
+    /// The words for all tests in the folder of a file.
+    pub all: Vec<String>,
+}
+
 impl Manifest {
     /// Reads a manifest for this version of the interface.
     pub fn read(text: &str) -> Result<Self, String> {
@@ -89,8 +104,17 @@ impl Manifest {
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar has a name that is not a word".into());
         }
-        if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
+        let server = manifest.server.as_ref().map(|server| &server.program);
+        let tests = manifest.tests.as_ref();
+        if server.into_iter().chain(tests.map(|tests| &tests.program)).any(|own| !is_program(own)) {
             return Err("its program is not a short name without a folder".into());
+        }
+        if tests.is_some() && manifest.grammar.is_none() {
+            return Err("its test commands need a grammar".into());
+        }
+        if tests.is_some_and(|tests| tests.one.iter().chain(&tests.all).any(|word| !is_plain(word)))
+        {
+            return Err("its test commands have a word with special characters".into());
         }
         Ok(manifest)
     }
@@ -174,6 +198,23 @@ mod tests {
             let error = Manifest::read(&text).unwrap_err();
             assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
+    }
+
+    #[test]
+    fn test_commands_need_a_grammar_a_program_and_plain_words() {
+        let tests = "[tests]\nprogram = \"a\"\nquery = \"a.scm\"\none = [\"{name}\"]\nall = []\n";
+        let read = |tests: &str| Manifest::read(&format!("{RUST}{tests}"));
+        assert_eq!(read(tests).unwrap().tests.unwrap().one, ["{name}"]);
+        let program = read(&tests.replace("\"a\"", "\"./a\"")).unwrap_err();
+        assert_eq!(program, "its program is not a short name without a folder");
+        for word in ["", "a\\nb", "\\u001b", "\\u202E"] {
+            let error = read(&tests.replace("{name}", word)).unwrap_err();
+            assert_eq!(error, "its test commands have a word with special characters", "{word}");
+        }
+        let bare =
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\ninterface = \"1\"\nextensions = []\n";
+        let error = Manifest::read(&format!("{bare}{tests}")).unwrap_err();
+        assert_eq!(error, "its test commands need a grammar");
     }
 
     #[test]

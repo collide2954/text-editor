@@ -151,12 +151,16 @@ impl Plugins {
 
     /// Lets a plugin run a program from now on.
     pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
-        let server = self.all.get(id).and_then(|plugin| plugin.server.as_ref());
+        let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
+        let is_server = plugin.server.as_ref().is_some_and(|server| server.program == program);
         // A new version can want another program than the one that the user has read.
-        if server.is_none_or(|server| server.program != program) {
+        if !is_server && plugin.tests.as_ref().is_none_or(|tests| tests.program != program) {
             return Err(Problem::UnknownPlugin);
         }
         self.allowed.add(id, program).map_err(system)?;
+        if !is_server {
+            return Ok(Answer::Done);
+        }
         let files = self.files.iter().filter(|(_, file)| file.is_of(id));
         let files: Vec<_> = files.map(|(file, _)| *file).collect();
         for file in files {
@@ -188,6 +192,33 @@ impl Plugins {
         if let Some(server) = key.and_then(|key| self.servers.get(key)) {
             server.send(server::Job::Ask(file, question, later));
         }
+    }
+
+    /// Answers with the command that runs the test at a position, or all tests in the folder.
+    pub fn test(&self, id: FileId, at: Option<usize>, later: Later) {
+        let tested = self.files.get(&id).and_then(|file| {
+            let plugin = &self.all[&file.key.as_ref()?.0];
+            Some((file, plugin, plugin.tests.clone()?))
+        });
+        let Some((file, plugin, tests)) = tested else {
+            let none = "No plugin tells how to run the tests of this file";
+            return later.answer(Err(Problem::System(none.into())));
+        };
+        let program = tests.program;
+        if !self.allowed.has(&plugin.id, &program) {
+            let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
+            return later.answer(Err(Problem::NotAllowed { plugin, name, program }));
+        }
+        let command =
+            |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
+        let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
+        let later = later.or(Problem::System("No test is at the cursor".into()));
+        let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let found = Box::new(move |test: &str| {
+            let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+            later.answer(Ok(command(tests.one.iter().map(put).collect())));
+        });
+        self.paint(id, painter::Job::Test(id, position, found));
     }
 
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {

@@ -14,3 +14,9 @@ highlights = "grammar/highlights.scm"
 program = "gopls"
 language = "go"
 roots = ["go.work", "go.mod"]
+
+[tests]
+program = "go"
+query = "tests.scm"
+one = ["test", "-v", "-run", "^{name}$"]
+all = ["test"]

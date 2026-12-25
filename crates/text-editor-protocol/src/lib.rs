@@ -120,6 +120,11 @@ pub enum Call {
         position: usize,
         name: String,
     },
+    /// Asks for the command that runs the test at a position of a file, or all tests in its folder.
+    Test {
+        file: FileId,
+        position: Option<usize>,
+    },
     /// Asks for the changes that put a file into its usual form. With wrong imports the answer can
     /// be `Imports`. The window then asks again without them for the form of the new text.
     Format {
@@ -355,6 +360,8 @@ pub enum Answer {
     /// What corrects the imports of a file.
     Imports(Change),
     Changes(Vec<FileChange>),
+    /// A program and the words after it.
+    Command(Vec<String>),
     Done,
 }
 
@@ -367,6 +374,13 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
+    /// The user has to allow the program of a plugin first.
+    NotAllowed {
+        plugin: String,
+        /// What the user calls the plugin.
+        name: String,
+        program: String,
+    },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
     /// The text changed before the language server had an answer.

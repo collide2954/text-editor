@@ -145,6 +145,20 @@ The plugins for Go and Rust have a tree-sitter grammar in WebAssembly and name t
 comment. Files from other projects have a lock with their version, address and SHA-256. The tests
 compare the files with it, and `cargo xtask grammars fetch` downloads them again.
 
+A plugin with a grammar can also bring the commands for tests. The Go plugin has these:
+
+```toml
+[tests]
+program = "go"
+query = "tests.scm"
+one = ["test", "-v", "-run", "^{name}$"]
+all = ["test"]
+```
+
+The query finds each `@test` with its `@name` in the tree of the grammar. The words of `one` run the test
+around the cursor, with `{name}` for its name and `{file}` for the name of its file. The words of `all`
+run all tests in the folder of the file.
+
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for
 each file extension of a plugin.

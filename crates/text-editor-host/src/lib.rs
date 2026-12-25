@@ -199,6 +199,11 @@ impl Host {
             Call::Rename { file, position, name } => {
                 return self.ask(id, *file, Question::Rename(*position, name.clone()));
             }
+            Call::Test { file, position } => {
+                self.files.path(*file)?;
+                self.plugins.test(*file, *position, Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
             Call::Format { file, imports } => {
                 let question = if *imports { Question::Organize } else { Question::Format };
                 return self.ask(id, *file, question);

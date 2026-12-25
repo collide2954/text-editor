@@ -4,17 +4,26 @@ use std::time::Instant;
 use text_editor_protocol::{Answer, FromHost, Problem, Reply};
 
 /// A call that gets its answer later, from another thread. When this value goes away without one,
-/// the answer is that no language server runs.
+/// the answer is a problem.
 #[derive(Debug)]
 pub struct Later {
     id: u64,
     pub asked: Instant,
     sender: Option<Sender<FromHost>>,
+    otherwise: Problem,
 }
 
 impl Later {
     pub fn new(id: u64, sender: Sender<FromHost>) -> Self {
-        Self { id, asked: Instant::now(), sender: Some(sender) }
+        let (asked, sender) = (Instant::now(), Some(sender));
+        Self { id, asked, sender, otherwise: Problem::NoServer }
+    }
+
+    /// Changes the problem of a call without an answer. It is a missing language server at first.
+    pub fn or(self, otherwise: Problem) -> Self {
+        let mut later = self;
+        later.otherwise = otherwise;
+        later
     }
 
     pub fn answer(mut self, result: Result<Answer, Problem>) {
@@ -30,7 +39,7 @@ impl Later {
 
 impl Drop for Later {
     fn drop(&mut self) {
-        self.send(Err(Problem::NoServer));
+        self.send(Err(self.otherwise.clone()));
     }
 }
 
@@ -44,9 +53,11 @@ mod tests {
     fn each_call_gets_one_answer() {
         let (sender, replies) = channel();
         Later::new(1, sender.clone()).answer(Ok(Answer::Done));
-        drop(Later::new(2, sender));
+        drop(Later::new(2, sender.clone()));
+        drop(Later::new(3, sender).or(Problem::NotText));
         let reply = |id, result| FromHost::Reply(Reply { id, result });
-        let expected = [reply(1, Ok(Answer::Done)), reply(2, Err(Problem::NoServer))];
+        let missing = [reply(2, Err(Problem::NoServer)), reply(3, Err(Problem::NotText))];
+        let expected = [vec![reply(1, Ok(Answer::Done))], missing.to_vec()].concat();
         assert_eq!(replies.iter().collect::<Vec<_>>(), expected);
     }
 }
