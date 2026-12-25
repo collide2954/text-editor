@@ -240,8 +240,17 @@ impl Documentation {
         }
     }
 
+    /// Returns the link at a row and a cell of the pane. The cell directly after a link belongs to it,
+    /// because a click on the right half of a character has the next cell.
+    pub fn link_in_pane(&self, row: usize, cell: usize) -> Option<Link> {
+        let rows = self.rows();
+        let mut links = rows.get(row)?.links.iter();
+        links.find(|cells| (cells.start..=cells.end).contains(&cell))?;
+        self.link_at(self.position(row, cell))
+    }
+
     /// Returns the link at a position in `document`, or directly before it.
-    pub fn link_at(&self, position: usize) -> Option<Link> {
+    fn link_at(&self, position: usize) -> Option<Link> {
         let (column, mut links) = self.links_around(position)?;
         links.find(|link| link.cells.contains(&column) || link.cells.end == column)
     }

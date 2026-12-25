@@ -453,3 +453,14 @@ fn a_mark_in_the_file_does_not_extend_a_search_in_the_output() {
     session.press("C-x o C-SPC C-f C-x o M-< C-s w o r d RET M-w");
     assert_eq!(session.effects, [Effect::Copy("one two word two\n".into())]);
 }
+
+#[test]
+fn a_click_after_the_end_of_a_line_does_not_open_its_link() {
+    let mut session = reading("error: wrong\n  --> src/lib.rs:3:5\n$ a.go:1");
+    for (row, cell) in [(6, 3), (2, 20), (1, 30)] {
+        click(&mut session, row, cell);
+        assert_eq!(calls(&session), [], "{row} {cell}");
+    }
+    click(&mut session, 1, 19);
+    assert_eq!(calls(&session), [locate("src/lib.rs")]);
+}
