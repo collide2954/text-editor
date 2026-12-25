@@ -13,7 +13,7 @@ impl<T: Send + 'static> Alarms<T> {
         thread::spawn(move || {
             let mut waiting: Vec<(Instant, T)> = Vec::new();
             loop {
-                let next = waiting.iter().map(|(time, _)| *time).min();
+                let next = waiting.first().map(|(time, _)| *time);
                 let new = match next {
                     Some(time) => {
                         receiver.recv_timeout(time.saturating_duration_since(Instant::now()))
@@ -25,6 +25,9 @@ impl<T: Send + 'static> Alarms<T> {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
+                // After a delay, several alarms can be due, and some still on the way.
+                waiting.extend(receiver.try_iter());
+                waiting.sort_by_key(|(time, _)| *time);
                 let now = Instant::now();
                 for (_, value) in waiting.extract_if(.., |(time, _)| *time <= now) {
                     tell(value);
@@ -50,6 +53,25 @@ mod tests {
         alarms.set(Duration::from_millis(200), "late");
         alarms.set(Duration::from_millis(1), "early");
         let long = Duration::from_secs(20);
+        assert_eq!([told.recv_timeout(long), told.recv_timeout(long)], [Ok("early"), Ok("late")]);
+    }
+
+    #[test]
+    fn alarms_keep_their_order_after_a_delay() {
+        let ((sender, told), (go_on, wait)) = (channel(), channel());
+        let alarms = Alarms::start(move |value| {
+            sender.send(value).unwrap();
+            if value == "delay" {
+                wait.recv().unwrap();
+            }
+        });
+        let long = Duration::from_secs(20);
+        alarms.set(Duration::ZERO, "delay");
+        assert_eq!(told.recv_timeout(long), Ok("delay"));
+        alarms.set(Duration::from_millis(20), "late");
+        alarms.set(Duration::from_millis(1), "early");
+        thread::sleep(Duration::from_millis(40));
+        go_on.send(()).unwrap();
         assert_eq!([told.recv_timeout(long), told.recv_timeout(long)], [Ok("early"), Ok("late")]);
     }
 }
