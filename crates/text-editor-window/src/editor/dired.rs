@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use text_editor_protocol::{Answer, Call, Folder, ItemKind, Problem};
 use text_editor_text::{Change, Lock, Place, Selection, Selections, Text};
 
-use super::prompts::Purpose;
+use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::file::File;
@@ -114,16 +114,14 @@ impl Editor {
     pub(super) fn show_folder(&mut self, folder: Folder, on: Option<String>) -> Vec<Effect> {
         let path = folder.path.clone();
         let old = self.with_path(&path);
-        let index = old.unwrap_or_else(|| {
-            self.files.push(File::of_folder(folder.clone()));
-            self.files.len() - 1
-        });
-        let file = &mut self.files[index];
-        if old.is_some() && !file.is_typed() {
-            file.change_listing(|listing| listing.receive(folder.path, folder.items));
+        if old.is_some() {
+            self.renew(&path, |listing| listing.receive(folder.path, folder.items));
+        } else {
+            self.files.push(File::of_folder(folder));
         }
+        let index = old.unwrap_or(self.files.len() - 1);
         if let Some(on) = on {
-            file.go_to(&on);
+            self.files[index].go_to(&on);
         }
         if self.prompt.is_some() {
             self.late = Some(path.clone());
@@ -178,10 +176,29 @@ impl Editor {
         }
     }
 
-    /// Changes the listing with this path, if it is still open and its names are read-only.
+    /// Changes the listing with this path, if it is still open and its names are read-only. A search
+    /// in the listing continues, and its saved positions stay on their files.
     fn renew(&mut self, path: &str, change: impl FnOnce(&mut Listing)) {
-        if let Some(index) = self.with_path(path).filter(|&index| !self.files[index].is_typed()) {
-            self.files[index].change_listing(change);
+        let index = self.with_path(path).filter(|&index| !self.files[index].is_typed());
+        let Some(index) = index else { return };
+        let is_shown = index == self.current && !self.in_pane;
+        let file = &mut self.files[index];
+        let Some(Prompt { purpose: Purpose::Search(search), .. }) =
+            self.prompt.as_mut().filter(|_| is_shown)
+        else {
+            file.change_listing(change);
+            return;
+        };
+        let (old, old_text) = (file.listing.clone(), file.document.text().clone());
+        file.change_listing(change);
+        search.relocate(|position| {
+            let Place { line, column } = old_text.place(position);
+            let here = old.as_ref().and_then(|old| old.line(line));
+            let new = file.listing.as_ref().zip(here).and_then(|(new, here)| new.find(&here.path));
+            file.document.text().position(Place { line: new.unwrap_or(line), column })
+        });
+        if !file.document.text().is_same_version(&old_text) {
+            self.search_again();
         }
     }
 

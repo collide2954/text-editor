@@ -4,7 +4,7 @@
 mod session;
 
 use session::Session;
-use session::listing::{line, listing};
+use session::listing::{file, here, items, line, listed, listing};
 use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Command, Effect, Found, Moves, Screen};
@@ -610,4 +610,22 @@ fn a_match_that_moves_with_a_change_stays_the_current_one() {
     let edits = vec![Edit::new(4..4, "\t"), Edit::new(11..11, "\t")];
     session.reply(format, Ok(Answer::Change(Change::new(edits).unwrap())));
     assert_eq!(note(&mut session), "2 of 2");
+}
+
+#[test]
+fn a_canceled_search_in_a_listing_returns_to_its_file() {
+    for refresh in ["g", "C-x d RET"] {
+        let mut session = listing();
+        session.press("C-n C-n");
+        assert_eq!(here(&session), "b9.rs");
+        session.press(refresh);
+        let list = session.last(|call| matches!(call, Call::List { .. }));
+        session.press("C-s r s C-s");
+        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("3 of 3", "b10.rs"));
+        let new = items().into_iter().chain([file("a-long-name.rs", 1, 1)]).collect();
+        session.reply(list, Ok(listed("/home/work", new)));
+        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("4 of 4", "b10.rs"));
+        session.press("C-g");
+        assert_eq!(here(&session), "b9.rs", "{refresh}");
+    }
 }

@@ -147,6 +147,18 @@ impl Search {
             *range = start..change.map(range.end, Side::Before).max(start);
         }
     }
+
+    /// Moves the saved positions after the document was replaced. `moved` maps a position in the old
+    /// document to the new one.
+    pub(super) fn relocate(&mut self, moved: impl Fn(usize) -> usize) {
+        for Position { selections, .. } in [&mut self.start, &mut self.origin] {
+            *selections = selections.map(|Selection { anchor, head }| Selection {
+                anchor: moved(anchor),
+                head: moved(head),
+            });
+        }
+        self.from = moved(self.from.start)..moved(self.from.end);
+    }
 }
 
 impl Editor {
