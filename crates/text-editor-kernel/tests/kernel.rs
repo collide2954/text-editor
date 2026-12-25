@@ -6,6 +6,7 @@ mod made_up;
 
 use std::env;
 use std::net::TcpStream;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -280,11 +281,12 @@ fn much_text_does_not_send_a_message_for_each_line() {
 #[test]
 fn a_kernel_gets_its_folder_and_its_variables() {
     let folder = tempfile::tempdir().unwrap();
-    let place = folder.path().canonicalize().unwrap();
     let variables = [("STUDIO".to_owned(), "yes".to_owned())].into();
-    let launch = Launch { folder: Some(place.clone()), variables, ..launch("plain") };
-    let session = Session::new(launch);
-    assert_eq!(only_value(&session.run(1, "folder").0), place.display().to_string());
+    let place = Some(folder.path().to_owned());
+    let session = Session::new(Launch { folder: place, variables, ..launch("plain") });
+    // One folder can have several names.
+    let own = Path::new(&only_value(&session.run(1, "folder").0)).canonicalize();
+    assert_eq!(own.unwrap(), folder.path().canonicalize().unwrap());
     assert_eq!(only_value(&session.run(2, "variable STUDIO").0), "yes");
 }
 
