@@ -11,6 +11,7 @@ mod painter;
 mod plugin;
 mod plugins;
 mod server;
+mod shell;
 mod terminal;
 mod terminals;
 
@@ -181,6 +182,13 @@ impl Host {
             Call::Program { terminal } => {
                 let terminal = self.terminals.get(*terminal)?;
                 terminal.name_program(Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
+            Call::Run { terminal, file, words } => {
+                let path = self.files.path(*file)?;
+                let folder = path.parent().unwrap_or(&path).to_owned();
+                let later = Later::new(id, self.sender.clone()).or(Problem::UnknownTerminal);
+                self.terminals.get(*terminal)?.run(folder, words.clone(), later);
                 return Ok(None);
             }
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,

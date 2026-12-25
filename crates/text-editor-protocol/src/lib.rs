@@ -89,6 +89,13 @@ pub enum Call {
     Program {
         terminal: TerminalId,
     },
+    /// Types a command into a shell and runs it in the folder of a file.
+    Run {
+        terminal: TerminalId,
+        file: FileId,
+        /// The program and the words after it.
+        words: Vec<String>,
+    },
     /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
     EndTerminal {
         terminal: TerminalId,

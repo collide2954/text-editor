@@ -72,6 +72,20 @@ impl Session {
         }
         &self.shown
     }
+
+    /// Waits until a program or only the shell runs in the terminal.
+    fn wait_for_program(&mut self, terminal: TerminalId, name: Option<&str>) {
+        let start = Instant::now();
+        loop {
+            let answer = self.ask(Call::Program { terminal });
+            let Ok(Answer::Program(program)) = answer else { panic!("{answer:?}") };
+            if program.as_deref().map(str::to_lowercase).as_deref() == name {
+                return;
+            }
+            assert!(start.elapsed() < LONG, "{program:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 fn shown(grid: &Grid) -> String {
@@ -136,25 +150,13 @@ fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     session.ask(start).unwrap();
-    let wait_for = |session: &mut Session, name: Option<&str>| {
-        let start = Instant::now();
-        loop {
-            let answer = session.ask(Call::Program { terminal });
-            let Ok(Answer::Program(program)) = answer else { panic!("{answer:?}") };
-            if program.as_deref().map(str::to_lowercase).as_deref() == name {
-                return;
-            }
-            assert!(start.elapsed() < LONG, "{program:?}");
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
     session.send(Call::Type { terminal, bytes: "echo a$((40+2))b\r".into() });
     session.wait_for("a");
-    wait_for(&mut session, None);
+    session.wait_for_program(terminal, None);
     let (line, name) =
         if cfg!(windows) { ("ping -n 100 127.0.0.1\r", "ping") } else { ("sleep 100\r", "sleep") };
     session.send(Call::Type { terminal, bytes: line.into() });
-    wait_for(&mut session, Some(name));
+    session.wait_for_program(terminal, Some(name));
     let end = session.send(Call::EndTerminal { terminal });
     let mut left = 2;
     while left > 0 {
@@ -168,6 +170,73 @@ fn a_program_in_the_terminal_is_named_and_ends_with_it() {
         }
     }
     assert_eq!(session.ask(Call::Program { terminal }), Err(Problem::UnknownTerminal));
+}
+
+#[test]
+fn a_command_runs_in_the_folder_of_the_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let (first, second) = (folder.path().join("a b"), folder.path().join("it's & c"));
+    for (folder, text) in [(&first, "one\n"), (&second, "two\n")] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("d e.txt"), text).unwrap();
+    }
+    let hash = |folder| git(folder, &["hash-object", "d e.txt"]);
+    let mut session = Session::open(&first.join("d e.txt"));
+    let open = Call::Open { path: second.join("d e.txt").to_str().unwrap().into() };
+    session.ask(open).unwrap();
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: None, rows: 20, cells: 100 }).unwrap();
+    let run = |file: u32| {
+        let words = ["git", "hash-object", "d e.txt"].map(str::to_owned).to_vec();
+        Call::Run { terminal, file: FileId(file), words }
+    };
+    assert_eq!(session.ask(run(0)), Ok(Answer::Done));
+    session.wait_for(&hash(&first));
+    session.wait_for_program(terminal, None);
+    session.send(Call::Type { terminal, bytes: "not complete".into() });
+    assert_eq!(session.ask(run(1)), Ok(Answer::Done));
+    session.wait_for(&hash(&second));
+}
+
+#[test]
+fn a_new_shell_shows_its_first_command_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
+    let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
+    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
+    session.wait_for("git-core");
+    assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
+}
+
+#[test]
+fn a_command_waits_for_no_other_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    let (line, name) =
+        if cfg!(windows) { ("ping -n 100 127.0.0.1\r", "ping") } else { ("sleep 100\r", "sleep") };
+    session.send(Call::Type { terminal, bytes: line.into() });
+    session.wait_for_program(terminal, Some(name));
+    let run = |words: &[&str]| {
+        let words = words.iter().map(|&word| word.to_owned()).collect();
+        Call::Run { terminal, file: FILE, words }
+    };
+    let Err(Problem::System(text)) = session.ask(run(&["git"])) else { panic!("it runs") };
+    assert_eq!(text.to_lowercase(), format!("{name} runs in the terminal"));
+}
+
+#[test]
+fn a_command_cannot_type_keys() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    let words = vec!["git".to_owned(), "a\rb".to_owned()];
+    let expected = Problem::System("The shell cannot take a command with \"a\\rb\"".into());
+    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Err(expected));
 }
 
 #[test]

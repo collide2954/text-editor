@@ -1,6 +1,7 @@
+use std::cell::Cell;
 use std::io::{Read, Write};
-use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::thread;
 use std::time::Duration;
 
@@ -11,12 +12,21 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use text_editor_protocol::{Answer, Event, Grid, Hue, Run, TerminalId};
+use text_editor_protocol::{Answer, Event, Grid, Hue, Problem, Run, TerminalId};
 
 use crate::later::Later;
+use crate::shell::line as command_line;
 
 /// The pause between two pictures, so that a flood of output stays below 250 of them a second.
 const PAUSE: Duration = Duration::from_millis(4);
+
+/// How often a command looks whether a new shell reads keys, and how long it waits for that.
+const LOOK: Duration = Duration::from_millis(10);
+const LONGEST_START: Duration = Duration::from_secs(2);
+
+/// The keys that empty the line of a shell, wherever the cursor is. On Windows they are `Ctrl+Home`
+/// and `Ctrl+End`, because an escape and the letter after it would count as one key.
+const EMPTY: &str = if cfg!(windows) { "\u{1b}[1;5H\u{1b}[1;5F" } else { "\u{5}\u{15}" };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -24,7 +34,16 @@ enum Job {
     Output(Vec<u8>),
     Resize(Size),
     Program(Later),
+    Run(Command, Later),
     End,
+}
+
+/// A command for the shell of a terminal.
+struct Command {
+    folder: PathBuf,
+    words: Vec<String>,
+    /// Nobody has typed anything yet. What runs then belongs to the start of the shell.
+    is_first: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +89,7 @@ pub struct Terminal {
     jobs: SyncSender<Job>,
     input: Sender<Vec<u8>>,
     shell: Box<dyn ChildKiller + Send + Sync>,
+    is_new: Cell<bool>,
 }
 
 impl Terminal {
@@ -120,11 +140,18 @@ impl Terminal {
             let shell = Shell { number, terminal: pair.master.as_ref() };
             show(id, size, answers, &shell, &waiting, &tell);
         });
-        Ok(Self { jobs, input, shell })
+        Ok(Self { jobs, input, shell, is_new: Cell::new(true) })
     }
 
     pub fn type_in(&self, bytes: Vec<u8>) {
+        self.is_new.set(false);
         let _ = self.input.send(bytes);
+    }
+
+    /// Runs a command in a folder, unless another program runs.
+    pub fn run(&self, folder: PathBuf, words: Vec<String>, later: Later) {
+        let is_first = self.is_new.replace(false);
+        let _ = self.jobs.send(Job::Run(Command { folder, words, is_first }, later));
     }
 
     /// Answers with the program that runs besides the shell.
@@ -151,6 +178,48 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
+    /// The line that the shell has to read for a command.
+    fn line(&self, command: &Command) -> Result<String, Problem> {
+        if let Some(program) = self.program().filter(|_| !command.is_first) {
+            return Err(Problem::System(format!("{program} runs in the terminal")));
+        }
+        let folder = Some(command.folder.as_path()).filter(|folder| !self.is_in(folder));
+        let line = command_line(folder, &command.words).map_err(|word| {
+            Problem::System(format!("The shell cannot take a command with {word:?}"))
+        })?;
+        Ok(format!("{}{line}\r", if command.is_first { "" } else { EMPTY }))
+    }
+
+    /// Whether the shell is in a folder, if the system tells it.
+    #[cfg(unix)]
+    fn is_in(&self, folder: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let place = |path: &Path| {
+            let data = std::fs::metadata(path).ok()?;
+            Some((data.dev(), data.ino()))
+        };
+        let own = self.number.and_then(|number| place(format!("/proc/{number}/cwd").as_ref()));
+        own.is_some() && own == place(folder)
+    }
+
+    #[cfg(windows)]
+    const fn is_in(&self, _: &Path) -> bool {
+        false
+    }
+
+    /// Whether the shell takes each key by itself. Before that, the terminal shows a typed line, and
+    /// the shell shows it again.
+    #[cfg(unix)]
+    fn reads_keys(&self) -> bool {
+        let lines = rustix::termios::LocalModes::ICANON.bits();
+        self.terminal.get_termios().is_none_or(|state| state.local_flags.bits() & lines == 0)
+    }
+
+    #[cfg(windows)]
+    const fn reads_keys(&self) -> bool {
+        true
+    }
+
     /// The program that has the keyboard, unless it is the shell.
     #[cfg(unix)]
     fn program(&self) -> Option<String> {
@@ -185,10 +254,32 @@ fn show(
     jobs: &Receiver<Job>,
     tell: &impl Fn(Event),
 ) {
+    let input = answers.0.clone();
     let mut term = Term::new(Config::default(), &size, answers);
     let mut parser: Processor = Processor::new();
     let mut has_ended = false;
-    while let Ok(first) = jobs.recv() {
+    let mut early: Option<(Command, Later)> = None;
+    let run = |command: &Command, later: Later| {
+        later.answer(shell.line(command).map(|line| {
+            let _ = input.send(line.into_bytes());
+            Answer::Done
+        }));
+    };
+    loop {
+        if let Some((command, later)) =
+            early.take_if(|(_, later)| shell.reads_keys() || later.asked.elapsed() > LONGEST_START)
+        {
+            run(&command, later);
+        }
+        let first = if early.is_some() {
+            match jobs.recv_timeout(LOOK) {
+                Err(RecvTimeoutError::Timeout) => continue,
+                other => other.ok(),
+            }
+        } else {
+            jobs.recv().ok()
+        };
+        let Some(first) = first else { break };
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             match job {
                 Job::Output(bytes) => parser.advance(&mut term, &bytes),
@@ -197,6 +288,8 @@ fn show(
                     let _ = shell.terminal.resize(size.for_program());
                 }
                 Job::Program(later) => later.answer(Ok(Answer::Program(shell.program()))),
+                Job::Run(command, later) if command.is_first => early = Some((command, later)),
+                Job::Run(command, later) => run(&command, later),
                 Job::End => has_ended = true,
             }
         }
