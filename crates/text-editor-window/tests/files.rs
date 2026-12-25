@@ -294,19 +294,19 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     session.open(B, "/b.rs", "");
     session.press("C-x b");
     let choices = session.editor.screen(9, 40).choices;
-    assert_eq!(choices[1], ("text without a file".into(), String::new()));
+    assert_eq!(choices[1], ("*scratch*".into(), String::new()));
     session.press("ESC C-x s");
-    assert_eq!(session.editor.message(), "The text without a file is not saved");
+    assert_eq!(session.editor.message(), "*scratch* is not saved");
     session.press("y C-x s");
     session.answer(Ok(Answer::Done));
-    let message = "Saved 1 of 2 files. The text without a file is not saved";
+    let message = "Saved 1 of 2 files. *scratch* is not saved";
     assert_eq!(session.editor.message(), message);
 
     session.press("C-x b t e x t RET");
     assert_eq!(session.text(), "x");
     session.press("C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    assert_eq!(label, "The text without a file is not saved. Drop it (d) or stay (n)? ");
+    assert_eq!(label, "*scratch* is not saved. Drop it (d) or stay (n)? ");
     session.calls.clear();
     session.press("s d");
     assert_eq!((session.editor.name(), session.calls.len()), ("b.rs", 0));

@@ -107,13 +107,13 @@ impl File {
 
     /// What the user reads in a list of files.
     pub fn label(&self) -> &str {
-        if self.host.is_some() { self.name() } else { "text without a file" }
+        if self.host.is_some() { self.name() } else { "*scratch*" }
     }
 
     pub fn not_saved(&self) -> String {
         match self.host {
             Some(_) => format!("{} is not saved", self.name()),
-            None => "The text without a file is not saved".into(),
+            None => "*scratch* is not saved".into(),
         }
     }
 
