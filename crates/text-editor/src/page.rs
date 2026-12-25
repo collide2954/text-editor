@@ -759,7 +759,8 @@ impl Page<'_> {
                         let width = f32::from(run.width) * advance;
                         brush.fill(x, y, width, LINE, grays.hue(run.back));
                     }
-                    brush.write(&run.text, x, y, grays.hue(run.fore));
+                    let font = if run.is_bold { BOLD } else { FONT };
+                    brush.write_in(font, &run.text, x, y, grays.hue(run.fore));
                 }
             }
             if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
@@ -1181,6 +1182,21 @@ pub mod tests {
         ];
         assert_eq!(pieces(text), expected);
         assert_eq!(pieces("let a = 1;"), [(0, "let a = 1;")]);
+    }
+
+    #[test]
+    fn bold_letters_of_a_terminal_are_drawn_bold() {
+        let picture = |is_bold| {
+            let mut screen = with_terminal();
+            screen.terminal.as_mut().unwrap().grid.rows[1][0].is_bold = is_bold;
+            simulator(&screen, DARK, Size::new(480.0, 220.0)).snapshot(&theme(DARK)).unwrap()
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("plain.png");
+        // The first look makes the file.
+        for (is_bold, is_same) in [(false, true), (false, true), (true, false)] {
+            assert_eq!(picture(is_bold).matches_image(&file).unwrap(), is_same);
+        }
     }
 
     #[test]
