@@ -167,10 +167,11 @@ impl Keeper {
     fn fetch(&self, download: Download) -> Result<Fetched, String> {
         match download {
             Download::Install { id } => self.install(&id).map_err(|error| {
-                let name = name(&id);
-                format!(
-                    "Could not install the {name} plugin: {error}. Files still open as plain text"
-                )
+                let active = self.active();
+                let is_missing =
+                    active.is_ok_and(|active| active.iter().all(|plugin| plugin.id != id));
+                let state = if is_missing { ". Files still open as plain text" } else { "" };
+                format!("Could not install the {} plugin: {error}{state}", name(&id))
             }),
             Download::Look => self
                 .look()
@@ -441,6 +442,18 @@ mod tests {
         session.server.answer("/?per_page=100&page=1", "500 Error", b"");
         assert!(session.fail(install()).contains("HTTP error 500"));
         assert_eq!(Shelf::new(session.data.path()).active().unwrap(), []);
+    }
+
+    #[test]
+    fn a_failed_install_leaves_the_active_version_alone() {
+        let failed = "Could not install the a plugin: ";
+        let (session, _) = with_other_window(&["0.9.0"]);
+        session.server.answer("/?per_page=100&page=1", "500 Error", b"");
+        let expected = format!("{failed}GitHub returned HTTP error 500");
+        assert_eq!(session.fail(install()), expected);
+        let session = Session::new(Server::start(), Some(&plugin("a", "9.0.0").1));
+        let expected = format!("{failed}it was loaded with --plugin");
+        assert_eq!(session.fail(install()), expected);
     }
 
     #[test]
