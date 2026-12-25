@@ -31,6 +31,7 @@ struct Run {
     inputs: Inputs,
     /// The Python of this run has ended.
     is_over: bool,
+    has_failed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -141,7 +142,15 @@ impl Book {
         let (number, since) = (self.runs, known.since(self.runs));
         let inputs = self.python.run(id, number, since, &known.names);
         let code = known.cell.code.clone();
-        known.run = Some(Run { number, since, code, inputs, is_over: false });
+        known.run = Some(Run { number, since, code, inputs, is_over: false, has_failed: false });
+    }
+
+    /// Notes that the last run of a cell did not reach its end.
+    pub fn fail(&mut self, id: CellId) {
+        let mut known = self.cells.iter_mut().chain(&mut self.gone);
+        if let Some(run) = known.find(|known| known.id == id).and_then(|known| known.run.as_mut()) {
+            run.has_failed = true;
+        }
     }
 
     /// Notes that a new Python starts, which knows no names.
@@ -166,6 +175,7 @@ impl Book {
                 None => Status::New,
                 Some(run)
                     if !run.is_over
+                        && !run.has_failed
                         && run.code == cell.code
                         && run.inputs == wanted
                         && wanted.values().all(|number| fresh.contains(number)) =>
