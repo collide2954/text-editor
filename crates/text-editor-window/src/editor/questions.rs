@@ -1,8 +1,17 @@
-use text_editor_protocol::Call;
+use text_editor_protocol::{Call, FileId};
 
 use super::{Editor, Effect, Waiting};
+use crate::command::Command;
 use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
+
+/// An action that the host refused until the user answers a question.
+#[derive(Clone, Debug)]
+pub enum Blocked {
+    Command(Command),
+    Stage { file: FileId, name: String },
+    Commit { file: FileId, message: String },
+}
 
 impl Editor {
     /// Queues a question that does not take the keyboard focus, unless it is already in the queue
@@ -11,6 +20,27 @@ impl Editor {
         let mut known = self.asking.iter().chain(&self.refused);
         if !known.any(|other| other.is_same(&question)) {
             self.asking.push_back(question);
+        }
+    }
+
+    /// Shows a question before all others, and keeps the action that it blocks. The user has just
+    /// requested the action, so an earlier refusal does not count.
+    pub(super) fn block(&mut self, question: Question, action: Blocked) {
+        self.asking.retain(|other| !other.is_same(&question));
+        self.asking.push_front(question.clone());
+        self.after_yes = Some((question, action));
+    }
+
+    /// Runs the action that a question has blocked.
+    fn unblock(&mut self, question: &Question) -> Vec<Effect> {
+        let blocked = self.after_yes.take_if(|(own, _)| own.is_same(question));
+        match blocked.map(|(_, action)| action) {
+            Some(Blocked::Command(command)) => self.run(command),
+            Some(Blocked::Stage { file, name }) => {
+                vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
+            }
+            Some(Blocked::Commit { file, message }) => self.commit(Some(file), &message),
+            None => Vec::new(),
         }
     }
 
@@ -45,30 +75,25 @@ impl Editor {
     }
 
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
-        match self.take_question() {
-            Some(question @ Question::Run { .. }) => {
-                let waits = self.after_yes.take_if(|(own, _)| own.is_same(&question));
-                let Question::Run { plugin, program, .. } = question else { return Vec::new() };
-                let mut effects =
-                    vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)];
-                effects.extend(waits.map_or_default(|(_, command)| self.run(command)));
-                effects
-            }
-            Some(Question::Trust { project, .. }) => {
-                vec![self.send(Call::Trust { project }, Waiting::Nothing)]
-            }
-            Some(Question::Install { id, .. }) => self.install(id),
-            Some(Question::Update { release, name, .. }) => {
+        let Some(question) = self.take_question() else { return Vec::new() };
+        let call = match question.clone() {
+            Question::Run { plugin, program, .. } => Call::Allow { plugin, program },
+            Question::Trust { project, .. } => Call::Trust { project },
+            Question::Install { id, .. } => return self.install(id),
+            Question::Update { release, name, .. } => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
-                vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))]
+                return vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))];
             }
-            None => Vec::new(),
-        }
+        };
+        let mut effects = vec![self.send(call, Waiting::Nothing)];
+        effects.extend(self.unblock(&question));
+        effects
     }
 
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
         let Some(question) = self.take_question() else { return Vec::new() };
         self.message = question.refusal();
+        self.after_yes.take_if(|(own, _)| own.is_same(&question));
         // `update-plugins` can offer the same update again.
         if !matches!(question, Question::Update { .. }) {
             self.refused.push(question);

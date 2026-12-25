@@ -606,6 +606,11 @@ pub enum Problem {
         name: String,
         program: String,
     },
+    /// The user has not trusted the project yet, and the program can run its code.
+    NotTrusted {
+        project: Project,
+        program: String,
+    },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
     /// The document changed before the language server answered, or the answer took too long.

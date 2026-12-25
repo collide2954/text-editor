@@ -1,5 +1,6 @@
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 
+use super::questions::Blocked;
 use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::question::Question;
@@ -29,13 +30,11 @@ impl Editor {
         match result {
             Ok(Answer::Command(words)) => return self.run_in_terminal(file, words),
             Ok(_) => {}
-            // The user has just run the command, so an earlier refusal does not count, and this
-            // question comes before all others.
             Err(Problem::NotAllowed { plugin, name, program }) => {
-                let question = Question::Run { plugin, name, program };
-                self.asking.retain(|other| *other != question);
-                self.asking.push_front(question.clone());
-                self.after_yes = Some((question, command));
+                self.block(Question::Run { plugin, name, program }, Blocked::Command(command));
+            }
+            Err(Problem::NotTrusted { project, program }) => {
+                self.block(Question::Trust { project, program }, Blocked::Command(command));
             }
             Err(problem) => self.message = explain(&problem),
         }

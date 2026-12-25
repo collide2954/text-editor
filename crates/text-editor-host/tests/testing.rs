@@ -5,8 +5,8 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, go, rust, talk};
-use text_editor_protocol::{Answer, Call, FileId, FromHost, Problem, Reply};
+use shared::{bring, go, rust, talk, trust};
+use text_editor_protocol::{Answer, Call, FileId, FromHost, Problem, Project, Reply};
 use text_editor_text::{Change, Edit};
 
 const FILE: FileId = FileId(0);
@@ -85,7 +85,7 @@ fn one(name: &str) -> Answer {
 
 fn with_go(folder: &Path, text: &str) -> Vec<Call> {
     let mut calls = bring(&go()).to_vec();
-    calls.extend([open(folder, "a_test.go", text), allow("go")]);
+    calls.extend([open(folder, "a_test.go", text), allow("go"), trust(folder)]);
     calls
 }
 
@@ -143,8 +143,27 @@ fn the_program_for_tests_needs_a_yes_of_its_own() {
         Err(Problem::NotAllowed { plugin: "go".into(), name: "Go".into(), program: "go".into() });
     let answers = ask(data.path(), calls.clone(), &[None, Some(after(TEXT, "TestO"))]);
     assert_eq!(answers, [not_allowed.clone(), not_allowed]);
-    calls.push(allow("go"));
+    calls.extend([allow("go"), trust(data.path())]);
     assert_eq!(ask(data.path(), calls, &[None]), [Ok(command(&["go", "test"]))]);
+}
+
+#[test]
+fn a_test_runs_only_in_a_project_with_trust() {
+    let data = tempfile::tempdir().unwrap();
+    let top = dunce::canonicalize(data.path()).unwrap();
+    let mut calls = bring(&go()).to_vec();
+    calls.extend([open(data.path(), "a_test.go", TEXT), allow("go")]);
+    for has_subfolders in [false, true] {
+        if has_subfolders {
+            fs::write(data.path().join("go.mod"), "module a\n").unwrap();
+        }
+        let project = Project { folder: top.to_str().unwrap().into(), has_subfolders };
+        let expected = Err(Problem::NotTrusted { project: project.clone(), program: "go".into() });
+        assert_eq!(ask(data.path(), calls.clone(), &[None]), [expected]);
+        let mut calls = calls.clone();
+        calls.push(Call::Trust { project });
+        assert_eq!(ask(data.path(), calls, &[None]), [Ok(command(&["go", "test"]))]);
+    }
 }
 
 #[test]

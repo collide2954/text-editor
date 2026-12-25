@@ -10,6 +10,7 @@ use text_editor_protocol::{Answer, Event, FileId, Problem, Reply, Standing};
 use crate::compare::Comparer;
 use crate::files::decode;
 use crate::later::Later;
+use crate::trusted::{Trusted, repository};
 
 /// The maximum size in bytes of a staged version that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
@@ -45,11 +46,13 @@ impl Git {
         reply: impl Fn(Reply) + Send + 'static,
         tell: impl Fn(Event) + Send + 'static,
         comparer: Comparer,
+        trusted: Trusted,
     ) -> Self {
         let (jobs, waiting) = channel();
         let watch = Watch {
             tell,
             comparer,
+            trusted,
             open: BTreeMap::new(),
             looks: BTreeMap::new(),
             staged: BTreeMap::new(),
@@ -81,6 +84,7 @@ impl Git {
 struct Watch<Tell> {
     tell: Tell,
     comparer: Comparer,
+    trusted: Trusted,
     /// The open files whose Git state was requested.
     open: BTreeMap<FileId, PathBuf>,
     /// The files whose branch and staged version must be read again.
@@ -99,7 +103,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             };
             match job {
                 Ok(Job::Act(id, path, action)) => {
-                    reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
+                    reply(Reply { id, result: run(&path, action, &self.trusted) });
                     // A commit also changes the state of the other files in the repository.
                     self.looks.clone_from(&self.open);
                 }
@@ -219,16 +223,27 @@ fn branch(folder: &Path) -> Option<String> {
     name.ok().map(|name| name.trim().to_owned())
 }
 
-fn run(path: &Path, action: Action) -> Result<Answer, String> {
+/// Runs an action in a repository that the user has trusted, because the repository can define
+/// hooks and filters.
+fn run(path: &Path, action: Action, trusted: &Trusted) -> Result<Answer, Problem> {
     let folder = folder(path);
+    let git =
+        |fill: &dyn Fn(&mut Command) -> &mut Command| git(folder, fill).map_err(Problem::System);
+    let top = git(&|git| git.args(["rev-parse", "--show-toplevel"]))?;
+    // The name of a folder can also end in a line break.
+    let project = repository(Path::new(top.strip_suffix('\n').unwrap_or(&top)));
+    let project = project.map_err(crate::files::system)?;
+    if !trusted.covers(&project) {
+        return Err(Problem::NotTrusted { project, program: "git".into() });
+    }
     match action {
         Action::Stage => {
-            git(folder, |git| git.args(["--literal-pathspecs", "add", "--"]).arg(path))?;
+            git(&|git| git.args(["--literal-pathspecs", "add", "--"]).arg(path))?;
             Ok(Answer::Done)
         }
         Action::Commit { message } => {
-            git(folder, |git| git.args(["commit", "--quiet", "-m", &message]))?;
-            let summary = git(folder, |git| git.args(["log", "-1", "--format=%h %s"]))?;
+            git(&|git| git.args(["commit", "--quiet", "-m", &message]))?;
+            let summary = git(&|git| git.args(["log", "-1", "--format=%h %s"]))?;
             Ok(Answer::Committed { summary: summary.trim().to_owned() })
         }
     }

@@ -41,6 +41,7 @@ use plugins::Plugins;
 use server::Question;
 use terminal::Size;
 use terminals::Terminals;
+use trusted::Trusted;
 use work::Works;
 
 /// Handles the requests of one window until its connection closes. `data` is the data folder of the
@@ -74,6 +75,7 @@ pub fn serve(
                 },
                 tell(),
                 comparer.clone(),
+                Trusted::new(data),
             ),
             comparer,
             works: Works::new(Bin::of_system()),

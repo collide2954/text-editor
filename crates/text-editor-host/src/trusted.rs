@@ -72,6 +72,13 @@ pub fn project(folder: &Path, names: &[String]) -> Project {
     Project { folder: top.to_string_lossy().into_owned(), has_subfolders }
 }
 
+/// Returns the project of a Git repository with this top folder.
+pub fn repository(top: &Path) -> io::Result<Project> {
+    let top = dunce::canonicalize(top)?;
+    let has_subfolders = !has_home(&top);
+    Ok(Project { folder: top.to_string_lossy().into_owned(), has_subfolders })
+}
+
 /// Whether the folder directly contains a folder with a build file, and has none itself. A language
 /// server can load such a project for a file next to it.
 pub fn has_inner_projects(folder: &Path, names: &[String]) -> bool {

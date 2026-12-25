@@ -4,6 +4,7 @@ mod description;
 mod dired;
 mod disk;
 mod files;
+mod git;
 mod links;
 mod output;
 mod plugins;
@@ -43,6 +44,7 @@ use definition::Revisions;
 use dired::Reading;
 pub use prompts::Prompt;
 use prompts::Purpose;
+use questions::Blocked;
 use reading::{Cover, Covers, Focused};
 use rename::Renaming;
 use save::Together;
@@ -162,9 +164,13 @@ enum Waiting {
         step: Option<usize>,
     },
     Stage {
+        file: FileId,
         name: String,
     },
-    Commit,
+    Commit {
+        file: FileId,
+        message: String,
+    },
     Terminal,
     Program,
     /// The program in the terminal, before the editor quits.
@@ -230,8 +236,8 @@ pub struct Editor {
     seen: Option<Question>,
     /// The refused questions, which are not asked again.
     refused: Vec<Question>,
-    /// The question that blocks a command, and the command, which runs again after a yes.
-    after_yes: Option<(Question, Command)>,
+    /// The question that blocks an action, and the action, which runs again after a yes.
+    after_yes: Option<(Question, Blocked)>,
     /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
     /// The IDs of the plugins that are being downloaded.
@@ -766,9 +772,11 @@ impl Editor {
             (Some(Waiting::Link(place)), result) => return self.receive_link(place, result),
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
-            (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
-            (Some(Waiting::Commit), Ok(Answer::Committed { summary })) => {
-                self.message = format!("Committed {summary}");
+            (Some(Waiting::Stage { file, name }), result) => {
+                self.receive_stage(file, name, result);
+            }
+            (Some(Waiting::Commit { file, message }), result) => {
+                self.receive_commit(file, message, result);
             }
             (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal: id })) => {
                 let Some(terminal) = &mut self.terminal else { return Vec::new() };
@@ -971,27 +979,6 @@ impl Editor {
         };
         let call = Call::Type { terminal: id, bytes: code.into_bytes() };
         vec![self.send(call, Waiting::Nothing)]
-    }
-
-    fn stage(&mut self) -> Vec<Effect> {
-        match self.file().id() {
-            _ if self.is_modified() => self.message = format!("Save {} first", self.name()),
-            None => self.message = "No file is open".into(),
-            Some(file) => {
-                let waiting = Waiting::Stage { name: self.name().to_owned() };
-                return vec![self.send(Call::Stage { file }, waiting)];
-            }
-        }
-        Vec::new()
-    }
-
-    fn commit(&mut self, file: Option<FileId>, message: &str) -> Vec<Effect> {
-        let Some(file) = file else {
-            self.message = "No file is open".into();
-            return Vec::new();
-        };
-        let call = Call::Commit { file, message: message.to_owned() };
-        vec![self.send(call, Waiting::Commit)]
     }
 
     /// Returns the diagnostic at the cursor for the minibuffer, with the number of the others on the
@@ -1320,6 +1307,9 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownPlugin => "The plugin is not active on the host".into(),
         Problem::NotAllowed { name, program, .. } => {
             format!("The {name} plugin is not allowed to run {program}")
+        }
+        Problem::NotTrusted { project, .. } => {
+            format!("The folder {} is not trusted", project.folder)
         }
         Problem::NoServer => "No language server is ready for this file".into(),
         Problem::Outdated => "The request expired, because of an edit or a timeout".into(),

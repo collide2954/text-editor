@@ -297,6 +297,11 @@ impl Plugins {
             let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
             return later.answer(Err(Problem::NotAllowed { plugin, name, program }));
         }
+        let roots = plugin.server.as_ref().map_or(&[][..], |server| &server.roots);
+        let project = project(&root(&file.path, roots), roots);
+        if !self.trusted.covers(&project) {
+            return later.answer(Err(Problem::NotTrusted { project, program }));
+        }
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };

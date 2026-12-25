@@ -3,7 +3,9 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Call, Event, Project};
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Project};
+
+const FILE: FileId = FileId(0);
 
 fn project(folder: &str) -> Project {
     Project { folder: folder.into(), has_subfolders: true }
@@ -64,5 +66,46 @@ fn the_question_names_the_folder_of_a_loose_file() {
         hear(&mut session, asks(Project { folder: folder.into(), has_subfolders: false }));
         let question = format!("Trust the files in {name}? C-c y for yes, C-c n for no");
         assert_eq!(bottom(&mut session), question);
+    }
+}
+
+fn not_trusted(program: &str) -> Result<Answer, Problem> {
+    Err(Problem::NotTrusted { project: project("/home/a/work"), program: program.into() })
+}
+
+#[test]
+fn a_yes_to_the_project_runs_the_action_that_waited() {
+    let trust = Call::Trust { project: project("/home/a/work") };
+    let test = Call::Test { file: FILE, position: None };
+    let commit = Call::Commit { file: FILE, message: "Add".into() };
+    let cases = [
+        ("C-c T", "go", test),
+        ("C-x v a", "git", Call::Stage { file: FILE }),
+        ("C-x v c A d d RET", "git", commit),
+    ];
+    for (keys, program, call) in cases {
+        let mut session = Session::with("");
+        session.press(keys);
+        assert_eq!(session.calls.last().unwrap().call, call);
+        session.answer(not_trusted(program));
+        assert!(bottom(&mut session).starts_with("Trust the project work?"), "{keys}");
+        calls(&mut session);
+        session.press("C-c y");
+        assert_eq!(calls(&mut session), [trust.clone(), call]);
+    }
+}
+
+#[test]
+fn a_no_to_the_project_drops_the_action_and_the_next_try_asks_again() {
+    let mut session = Session::with("");
+    hear(&mut session, asks(project("/home/a/work")));
+    for _ in 0..2 {
+        session.press("C-x v a");
+        session.answer(not_trusted("git"));
+        assert!(bottom(&mut session).starts_with("Trust the project work?"));
+        calls(&mut session);
+        session.press("C-c n x C-/");
+        assert!(calls(&mut session).iter().all(|call| !matches!(call, Call::Stage { .. })));
+        assert_eq!(bottom(&mut session), "");
     }
 }

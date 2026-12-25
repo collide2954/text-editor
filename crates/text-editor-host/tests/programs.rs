@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use shared::{bring, go};
+use shared::{bring, go, trust};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
@@ -128,6 +128,7 @@ fn a_file_is_staged_and_committed() {
     fs::write(&path, "one\n").unwrap();
     fs::write(folder.path().join("b.txt"), "two\n").unwrap();
     let mut session = Session::open(&path);
+    session.ask(trust(folder.path())).unwrap();
     let commit = || Call::Commit { file: FILE, message: "Add \"one\"".into() };
     assert!(matches!(session.ask(commit()), Err(Problem::System(_))));
     assert_eq!(session.ask(Call::Stage { file: FILE }), Ok(Answer::Done));
@@ -427,6 +428,7 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
         session.ask(call).unwrap();
     }
     session.ask(Call::Allow { plugin: "go".into(), program: "go".into() }).unwrap();
+    session.ask(trust(folder.path())).unwrap();
     let position = Some(text.find("t.Error").unwrap());
     let Ok(Answer::Command(words)) = session.ask(Call::Test { file: FILE, position }) else {
         panic!("there is no test")

@@ -1,6 +1,8 @@
 //! What a real host tells about files and their repositories.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -8,7 +10,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use tempfile::TempDir;
-use text_editor_protocol::{Call, Difference, Event, FileId, Request};
+use text_editor_protocol::{
+    Answer, Call, Difference, Event, FileId, Problem, Project, Reply, Request,
+};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
@@ -17,6 +21,7 @@ const FILE: FileId = FileId(0);
 
 struct Session {
     folder: TempDir,
+    _data: TempDir,
     connection: Connection,
     news: Receiver<News>,
     next: u64,
@@ -53,7 +58,15 @@ impl Session {
     }
 
     fn open_with(folder: TempDir, host: Command) -> Self {
+        let mut session = Self::without_trust(folder, host);
+        session.send(shared::trust(session.folder.path()));
+        session
+    }
+
+    fn without_trust(folder: TempDir, mut host: Command) -> Self {
         let (sender, news) = channel();
+        let data = tempfile::tempdir().unwrap();
+        host.env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -61,7 +74,7 @@ impl Session {
             },
         );
         let path = folder.path().join("a.txt").to_str().unwrap().into();
-        let mut session = Self { folder, connection, news, next: 1 };
+        let mut session = Self { folder, _data: data, connection, news, next: 1 };
         session.send(Call::Open { path });
         session
     }
@@ -69,6 +82,17 @@ impl Session {
     fn send(&mut self, call: Call) {
         self.connection.send(Request { id: self.next, call });
         self.next += 1;
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+        self.send(call);
+        loop {
+            if let News::Reply(Reply { id, result }) = self.news.recv_timeout(LONG).unwrap()
+                && id == self.next - 1
+            {
+                return result;
+            }
+        }
     }
 
     /// The next event of a kind.
@@ -260,12 +284,68 @@ fn a_commit_goes_to_the_repository_of_its_file() {
     assert_eq!(session.differences(1), [Difference { lines: 0..1, removed: 1 }]);
     session.send(Call::Stage { file: FILE });
     assert_eq!(session.differences(1), []);
-    session.send(Call::Commit { file: FILE, message: "Two".into() });
-    let is_answer = |news| matches!(news, News::Reply(reply) if reply.id == session.next - 1);
-    while !is_answer(session.news.recv_timeout(LONG).unwrap()) {}
+    session.ask(Call::Commit { file: FILE, message: "Two".into() }).unwrap();
     let last = ["log", "-1", "--format=%an %s"];
     assert_eq!(git(session.folder.path(), &last), "Test Two");
     assert_eq!(git(other.path(), &last), "Test Start");
+}
+
+/// Adds a filter and a hook, which write to files in the repository.
+fn add_programs(folder: &Path) {
+    fs::write(folder.join(".gitattributes"), "a.txt filter=a\n").unwrap();
+    git(folder, &["config", "filter.a.clean", "echo ran >> filter.txt; cat"]);
+    let hook = folder.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho ran >> hook.txt\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_repository_runs_its_programs_only_with_trust() {
+    let folder = repository("one\n");
+    add_programs(folder.path());
+    fs::create_dir(folder.path().join("sub")).unwrap();
+    fs::write(folder.path().join("a.txt"), "new\n").unwrap();
+    let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let mut session = Session::without_trust(folder, host);
+    let top = dunce::canonicalize(session.folder.path()).unwrap();
+    let ran = ["filter.txt", "hook.txt"].map(|name| top.join(name));
+    let project = Project { folder: top.to_str().unwrap().into(), has_subfolders: true };
+    let refused = Err(Problem::NotTrusted { project: project.clone(), program: "git".into() });
+    let commit = || Call::Commit { file: FILE, message: "Two".into() };
+    // The trust in a folder of loose files does not include a repository.
+    let loose = Project { has_subfolders: false, ..project.clone() };
+    session.ask(Call::Trust { project: loose }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), refused);
+    assert_eq!(session.ask(commit()), refused);
+    assert!(ran.iter().all(|file| !file.exists()));
+    assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "Start");
+
+    session.ask(Call::Trust { project }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), Ok(Answer::Done));
+    session.ask(commit()).unwrap();
+    assert!(ran.iter().all(|file| file.exists()));
+    assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "Two");
+}
+
+/// Such as a repository with the settings of the user. Its trust does not include a downloaded
+/// folder.
+#[test]
+fn the_trust_in_a_repository_at_home_has_no_subfolders() {
+    let folder = repository("one\n");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    host.env(home, folder.path());
+    let mut session = Session::without_trust(folder, host);
+    let answer = session.ask(Call::Stage { file: FILE });
+    let Err(Problem::NotTrusted { project, .. }) = answer else { panic!("{answer:?}") };
+    assert!(!project.has_subfolders);
+    session.ask(Call::Trust { project }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), Ok(Answer::Done));
 }
 
 #[test]
@@ -293,9 +373,7 @@ fn a_look_at_a_folder_runs_the_filters_of_the_user() {
     host.env("GIT_CONFIG_GLOBAL", settings);
     let mut session = Session::open_with(folder, host);
     let here = session.folder.path().to_str().unwrap().to_owned();
-    session.send(Call::Standings { folder: here });
-    let is_answer = |news| matches!(news, News::Reply(reply) if reply.id == session.next - 1);
-    while !is_answer(session.news.recv_timeout(LONG).unwrap()) {}
+    session.ask(Call::Standings { folder: here }).unwrap();
     assert!(session.folder.path().join("user.txt").exists());
     assert!(!session.folder.path().join("ran.txt").exists());
 }
