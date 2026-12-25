@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use text_editor_plugin::{ServerProgram, Task};
 use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
 use text_editor_text::{Change, Edit, Side, Text};
 
@@ -76,6 +77,14 @@ impl Question {
         })
     }
 
+    /// What a server has to do to answer it.
+    pub const fn task(&self) -> Task {
+        match self {
+            Self::Format => Task::Format,
+            _ => Task::Names,
+        }
+    }
+
     /// Whether the answer has positions in other files too.
     const fn is_wide(&self) -> bool {
         matches!(self, Self::Define(_) | Self::Rename(..))
@@ -92,8 +101,9 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts the program in the folder of the project, on a thread of its own.
-    pub fn start(program: String, language: String, root: PathBuf, tell: Tell) -> Self {
+    /// Starts the program in the folder of the project, on a thread of its own. The program has a
+    /// place in the list of its plugin.
+    pub fn start(program: ServerProgram, place: usize, root: PathBuf, tell: Tell) -> Self {
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
         let tell = move |event| own.tell(event);
@@ -101,8 +111,8 @@ impl Server {
         let heard = jobs.clone();
         let (found, finds) = channel();
         thread::spawn(move || {
-            if let Err(error) = run(&program, language, &root, heard, waiting, found, &tell) {
-                tell(Event::Notice(format!("{program} does not run: {error}")));
+            if let Err(error) = run(&program, place, &root, heard, waiting, found, &tell) {
+                tell(Event::Notice(format!("{} does not run: {error}", program.program)));
             }
         });
         Self { jobs, outlet, finds, found: BTreeSet::new() }
@@ -137,16 +147,16 @@ impl Drop for Server {
 }
 
 fn run(
-    program: &str,
-    language: String,
+    program: &ServerProgram,
+    place: usize,
     root: &Path,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
     found: Sender<PathBuf>,
     tell: &impl Fn(Event),
 ) -> io::Result<()> {
-    let mut command = Command::new(program);
-    command.current_dir(root);
+    let mut command = Command::new(&program.program);
+    command.args(&program.arguments).current_dir(root);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = quiet(&mut command).spawn()?;
     let (Some(input), Some(output), Some(errors)) =
@@ -159,7 +169,7 @@ fn run(
         lines.filter(|line| !line.trim().is_empty()).last()
     });
     listen(output, heard);
-    let mut client = Client::new(feed(input), language, found, tell);
+    let mut client = Client::new(feed(input), program, place, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
     drop(client);
     let _ = child.kill();
@@ -247,7 +257,8 @@ impl Waiting {
 
 struct Client<'a, Input, Tell> {
     input: Input,
-    language: String,
+    program: &'a ServerProgram,
+    place: usize,
     found: Sender<PathBuf>,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
@@ -269,10 +280,17 @@ struct Client<'a, Input, Tell> {
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
-    const fn new(input: Input, language: String, found: Sender<PathBuf>, tell: &'a Tell) -> Self {
+    const fn new(
+        input: Input,
+        program: &'a ServerProgram,
+        place: usize,
+        found: Sender<PathBuf>,
+        tell: &'a Tell,
+    ) -> Self {
         Self {
             input,
-            language,
+            program,
+            place,
             found,
             tell,
             files: BTreeMap::new(),
@@ -358,7 +376,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let uri = uri(&path);
                 let document = json!({
                     "uri": uri,
-                    "languageId": self.language,
+                    "languageId": self.program.language,
                     "version": edits,
                     "text": text.to_string(),
                 });
@@ -683,6 +701,9 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn faults(&self, parameters: &Value) {
+        if !self.program.tasks.contains(&Task::Errors) {
+            return;
+        }
         let Some(path) = parameters["uri"].as_str().and_then(address::file) else { return };
         let Some((id, file)) = self.files.iter().find(|(_, file)| address::same(&file.path, &path))
         else {
@@ -702,7 +723,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 message: fault["message"].as_str()?.to_owned(),
             })
         });
-        (self.tell)(Event::Faults { file: *id, server: 0, edits, faults: faults.collect() });
+        (self.tell)(Event::Faults {
+            file: *id,
+            server: self.place,
+            edits,
+            faults: faults.collect(),
+        });
     }
 
     fn name(&mut self, method: &str, file: FileId) -> io::Result<()> {
@@ -793,8 +819,22 @@ mod tests {
 
     const ID: FileId = FileId(3);
 
+    fn program(name: &str) -> ServerProgram {
+        ServerProgram {
+            program: name.into(),
+            arguments: Vec::new(),
+            language: "rust".into(),
+            tasks: vec![Task::Errors, Task::Names, Task::Format],
+            roots: Vec::new(),
+        }
+    }
+
     /// Gives jobs to a client, and returns what it wrote and told.
     fn talk(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
+        talk_as(&program("server"), jobs)
+    }
+
+    fn talk_as(program: &ServerProgram, jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
         let (sender, waiting) = channel();
         for job in jobs {
             sender.send(job).unwrap();
@@ -803,7 +843,7 @@ mod tests {
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
         let mut written = Vec::new();
-        let mut client = Client::new(&mut written, "rust".into(), channel().0, &tell);
+        let mut client = Client::new(&mut written, program, 0, channel().0, &tell);
         client.greet(Path::new("/work")).unwrap();
         client.work(waiting).unwrap();
         drop(client);
@@ -865,6 +905,21 @@ mod tests {
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
         assert_eq!(events, [Event::Faults { file: ID, server: 0, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn a_server_without_that_task_tells_no_errors() {
+        let place = json!({ "line": 0, "character": 0 });
+        let fault = json!({ "range": { "start": place, "end": place }, "message": "wrong" });
+        let parameters = json!({ "uri": "file:///work/a%20b.rs", "diagnostics": [fault] });
+        let message = json!({ "method": "textDocument/publishDiagnostics", "params": parameters });
+        let mut program = program("server");
+        let told = |program: &ServerProgram| {
+            talk_as(program, vec![open("a"), ready(), Job::Heard(Ok(message.clone()))]).1.len()
+        };
+        assert_eq!(told(&program), 1);
+        program.tasks = vec![Task::Names, Task::Format];
+        assert_eq!(told(&program), 0);
     }
 
     #[test]
@@ -1214,9 +1269,9 @@ mod tests {
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (sender, replies) = channel();
-        let program = program.to_str().unwrap().to_owned();
+        let program = self::program(program.to_str().unwrap());
         let tell: Tell = Arc::new(|_| {});
-        let server = Server::start(program, "rust".into(), folder.path().into(), tell);
+        let server = Server::start(program, 0, folder.path().into(), tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1326,9 +1381,9 @@ mod tests {
     #[test]
     fn a_server_that_is_missing_is_reported() {
         let (events, told) = channel();
-        let missing = "text-editor-server-that-is-not-there".to_owned();
+        let missing = program("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let _server = Server::start(missing, "rust".into(), std::env::temp_dir(), tell);
+        let _server = Server::start(missing, 0, std::env::temp_dir(), tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("does not run"), "{notice}");
     }

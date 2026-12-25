@@ -122,9 +122,9 @@ of the first two commands with `M-x`:
 
 The editor compares each download with its SHA-256. Plugins stay on the computer of the window, in
 `~/.local/share/text-editor/plugins`, with their old versions. The window sends them to the host, which
-downloads nothing. The host asks before it runs a program for a plugin, and again when a new version
-wants another program. That program has a name and no path, so it never comes from the opened project. A
-no holds until the editor ends.
+downloads nothing. The host asks before it runs the programs of a plugin, and again when a new
+version wants another program or another argument. A program has a name and no path, so it never comes
+from the opened project. A no holds until the editor ends.
 
 `--plugin` uses a package for one session in place of the installed plugin:
 
@@ -135,8 +135,13 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
 its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
-editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
+editor has the interface 1.1.0, and takes the newest release of a plugin that fits. A list in
 `text-editor-window` names each plugin, so that the editor can offer it without the internet.
+
+A `[server]` in the manifest names a language server. With `[[server]]` a plugin has several for each
+file. Then `tasks` says what each one does: `errors`, `names` or `format`. A question goes to the first
+server with its task, and the errors come from all of them. When two servers mark the same part of the
+text, the window shows only one of them.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
 has a grammar and its own rules for the colors, in `highlights.scm`. Files from other projects have a

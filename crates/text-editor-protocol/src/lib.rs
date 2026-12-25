@@ -158,7 +158,7 @@ pub enum Event {
     Faults {
         file: FileId,
         /// The place of the server in the list of its plugin.
-        server: u32,
+        server: usize,
         edits: u64,
         faults: Vec<Fault>,
     },

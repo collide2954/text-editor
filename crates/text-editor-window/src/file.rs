@@ -65,7 +65,7 @@ pub struct File {
     /// What is wrong, in the order of the text.
     faults: Vec<Fault>,
     /// All that each language server has told.
-    told: BTreeMap<u32, Vec<Fault>>,
+    told: BTreeMap<usize, Vec<Fault>>,
     differences: Differences,
     /// The number of changes so far.
     pub revision: u64,
@@ -247,7 +247,7 @@ impl File {
     }
 
     /// Takes the faults that a server found in the text after some number of changes.
-    pub fn receive_faults(&mut self, server: u32, revision: u64, mut faults: Vec<Fault>) {
+    pub fn receive_faults(&mut self, server: usize, revision: u64, mut faults: Vec<Fault>) {
         let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
         let old = self.changes.len().saturating_sub(newer);
         for change in self.changes.range(old..) {
@@ -282,12 +282,12 @@ pub fn is_part(character: char) -> bool {
 
 /// The faults of all servers. Two servers often mean the same with other words, so each part of the
 /// text has only the faults of one of them: of one with an error, and else of the first one.
-fn worst(told: &BTreeMap<u32, Vec<Fault>>) -> Vec<Fault> {
-    let of_server = |(server, faults): (&u32, &Vec<Fault>)| {
+fn worst(told: &BTreeMap<usize, Vec<Fault>>) -> Vec<Fault> {
+    let of_server = |(server, faults): (&usize, &Vec<Fault>)| {
         let server = *server;
         faults.clone().into_iter().map(move |fault| (server, fault))
     };
-    let mut faults: Vec<(u32, Fault)> = told.iter().flat_map(of_server).collect();
+    let mut faults: Vec<(usize, Fault)> = told.iter().flat_map(of_server).collect();
     faults.sort_by_key(|(_, fault)| (fault.start, !fault.is_error));
     let mut chosen = BTreeMap::new();
     faults.retain(|(server, fault)| {

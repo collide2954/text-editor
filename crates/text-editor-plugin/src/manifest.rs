@@ -1,11 +1,18 @@
+use std::fmt;
+
 use semver::{Version, VersionReq};
-use serde::Deserialize;
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 /// The version of what plugins and the editor expect from each other. A new field of a manifest or
 /// a new ability raises the second number, and a change that breaks a plugin raises the first one.
-pub const INTERFACE: Version = Version::new(1, 0, 0);
+pub const INTERFACE: Version = Version::new(1, 1, 0);
 
 const LONGEST_NAME: usize = 64;
+/// The user reads all programs of a plugin in one question.
+const MOST_SERVERS: usize = 4;
+const MOST_ARGUMENTS: usize = 4;
 
 /// The part of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -49,7 +56,10 @@ pub struct Manifest {
     pub interface: VersionReq,
     pub extensions: Vec<String>,
     pub grammar: Option<GrammarFiles>,
-    pub server: Option<ServerProgram>,
+    /// The language servers, with the most important one first. Since the interface 1.1 there can be
+    /// more than one.
+    #[serde(default, rename = "server", deserialize_with = "one_or_more")]
+    pub servers: Vec<ServerProgram>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -65,9 +75,42 @@ pub struct GrammarFiles {
 #[serde(deny_unknown_fields)]
 pub struct ServerProgram {
     pub program: String,
+    /// Since the interface 1.1.
+    #[serde(default)]
+    pub arguments: Vec<String>,
     pub language: String,
-    /// The names that mark the folder of a project, with the most important one first.
+    /// What the editor wants from this server. Since the interface 1.1.
+    #[serde(default = "Task::all")]
+    pub tasks: Vec<Task>,
+    /// The names that mark the folder of a project, with the most important one first. All servers
+    /// of a plugin run in the same folder, so the first server names them for all.
+    #[serde(default)]
     pub roots: Vec<String>,
+}
+
+impl ServerProgram {
+    /// The program with its arguments, as the user reads and allows it.
+    pub fn line(&self) -> String {
+        [std::slice::from_ref(&self.program), &self.arguments].concat().join(" ")
+    }
+}
+
+/// Something that a language server does for a file. When several servers can answer a question, the
+/// first one does. The errors come from all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Task {
+    Errors,
+    /// What names are, where they come from, and how they can go on.
+    Names,
+    /// The usual form of a file.
+    Format,
+}
+
+impl Task {
+    fn all() -> Vec<Self> {
+        vec![Self::Errors, Self::Names, Self::Format]
+    }
 }
 
 impl Manifest {
@@ -83,8 +126,17 @@ impl Manifest {
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar has a name that is not a word".into());
         }
-        if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
-            return Err("its program is not a short name without a folder".into());
+        if manifest.servers.len() > MOST_SERVERS {
+            return Err("it has too many servers".into());
+        }
+        for server in &manifest.servers {
+            if !is_program(&server.program) {
+                return Err("its program is not a short name without a folder".into());
+            }
+            let arguments = &server.arguments;
+            if arguments.len() > MOST_ARGUMENTS || !arguments.iter().all(|text| is_argument(text)) {
+                return Err("the arguments of its program are not a few short words".into());
+            }
         }
         Ok(manifest)
     }
@@ -114,6 +166,37 @@ fn is_program(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
+/// Whether a text can be an argument of a program. A path or a piece of code cannot, for the same
+/// reason as for the program.
+fn is_argument(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= LONGEST_NAME
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || ['-', '_', '='].contains(&c))
+}
+
+/// Reads one table or a list of tables.
+fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerProgram>, D::Error> {
+    struct Servers;
+
+    impl<'a> Visitor<'a> for Servers {
+        type Value = Vec<ServerProgram>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a server or a list of servers")
+        }
+
+        fn visit_map<A: MapAccess<'a>>(self, map: A) -> Result<Self::Value, A::Error> {
+            ServerProgram::deserialize(MapAccessDeserializer::new(map)).map(|server| vec![server])
+        }
+
+        fn visit_seq<A: SeqAccess<'a>>(self, list: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(list))
+        }
+    }
+
+    deserializer.deserialize_any(Servers)
+}
+
 fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
 }
@@ -131,7 +214,55 @@ mod tests {
             (manifest.id.as_str(), manifest.extensions.as_slice()),
             ("rust", &["rs".into()][..])
         );
-        assert_eq!(manifest.server.unwrap().program, "rust-analyzer");
+        let [server] = manifest.servers.as_slice() else { panic!("{manifest:?}") };
+        assert_eq!(server.line(), "rust-analyzer");
+        assert_eq!(server.tasks, [Task::Errors, Task::Names, Task::Format]);
+    }
+
+    fn with_servers(servers: &str) -> Result<Manifest, String> {
+        let start = RUST.find("[server]").unwrap();
+        Manifest::read(&format!("{}{servers}", &RUST[..start]))
+    }
+
+    #[test]
+    fn a_plugin_can_have_no_server_or_several_ones() {
+        assert_eq!(with_servers("").unwrap().servers, []);
+        let servers = "[[server]]\nprogram = 'ty'\narguments = ['server']\nlanguage = 'python'\n\
+             tasks = ['errors', 'names']\nroots = ['pyproject.toml']\n\
+             [[server]]\nprogram = 'ruff'\nlanguage = 'python'\ntasks = ['format']\n";
+        let servers = with_servers(servers).unwrap().servers;
+        let [ty, ruff] = servers.as_slice() else { panic!("{servers:?}") };
+        assert_eq!((ty.line().as_str(), ruff.line().as_str()), ("ty server", "ruff"));
+        assert_eq!(ty.tasks, [Task::Errors, Task::Names]);
+        assert_eq!((ruff.tasks.as_slice(), ruff.roots.len()), (&[Task::Format][..], 0));
+    }
+
+    #[test]
+    fn a_wrong_server_says_what_is_wrong() {
+        let server = "program = 'a'\nlanguage = 'a'\n";
+        for head in ["[server]", "[[server]]"] {
+            let error = with_servers(&format!("{head}\n{server}port = 1")).unwrap_err();
+            assert!(error.contains("port"), "{error}");
+            let error = with_servers(&format!("{head}\n{server}tasks = ['cook']")).unwrap_err();
+            assert!(error.contains("cook"), "{error}");
+        }
+        let many = format!("[[server]]\n{server}").repeat(5);
+        assert_eq!(with_servers(&many).unwrap_err(), "it has too many servers");
+    }
+
+    #[test]
+    fn an_argument_is_a_word_and_not_a_path_or_code() {
+        let long = "a".repeat(65);
+        let with = |arguments: &str| {
+            let server = "[server]\nprogram = 'a'\nlanguage = 'a'\narguments = ";
+            with_servers(&format!("{server}[{arguments}]"))
+        };
+        assert!(with("'server', '--log_level=0'").is_ok());
+        for argument in ["", "a b", "a.py", "./a", "/a", "C:a", "a;b", "$(a)", "é", &long] {
+            let error = with(&format!("'{argument}'")).unwrap_err();
+            assert_eq!(error, "the arguments of its program are not a few short words");
+        }
+        assert!(with("'a', 'b', 'c', 'd', 'e'").is_err());
     }
 
     #[test]
@@ -139,7 +270,7 @@ mod tests {
         // A newer interface can have fields that this one does not know.
         let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
         let expected =
-            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
+            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.1.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));

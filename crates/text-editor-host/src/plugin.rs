@@ -19,7 +19,7 @@ pub struct Plugin {
     pub hash: [u8; 32],
     extensions: Vec<String>,
     pub grammar: Option<Arc<Grammar>>,
-    pub server: Option<ServerProgram>,
+    pub servers: Vec<ServerProgram>,
 }
 
 impl Plugin {
@@ -40,13 +40,19 @@ impl Plugin {
             hash: sha256(bytes),
             extensions: manifest.extensions,
             grammar,
-            server: manifest.server,
+            servers: manifest.servers,
         })
     }
 
     pub fn takes(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(|extension| extension.to_str());
         extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
+    }
+
+    /// The names that mark the folder of a project.
+    pub fn roots(&self) -> &[String] {
+        let mut roots = self.servers.iter().map(|server| server.roots.as_slice());
+        roots.find(|roots| !roots.is_empty()).unwrap_or_default()
     }
 }
 
