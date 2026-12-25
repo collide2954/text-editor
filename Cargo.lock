@@ -3851,6 +3851,7 @@ dependencies = [
  "dunce",
  "portable-pty",
  "proptest",
+ "rustix 1.1.7",
  "serde_json",
  "sysinfo",
  "tempfile",

@@ -24,6 +24,9 @@ tree-sitter.workspace = true
 [target.'cfg(windows)'.dependencies]
 sysinfo.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 text-editor-window.workspace = true

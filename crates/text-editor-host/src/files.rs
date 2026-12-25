@@ -101,11 +101,15 @@ impl Files {
     }
 }
 
-/// Whether a file is there and nobody may write into it, as far as the system lets this program
-/// try. Nothing is written.
+/// Whether a file is there and this program may not write into it. Other programs do not see the
+/// question as a write.
 fn is_read_only(path: &Path) -> bool {
-    let opened = fs::OpenOptions::new().write(true).open(path);
-    opened.is_err_and(|error| {
+    #[cfg(unix)]
+    let asked = rustix::fs::access(path, rustix::fs::Access::WRITE_OK).map_err(io::Error::from);
+    // Only Windows itself can tell all rights. It reports no write when nothing was written.
+    #[cfg(not(unix))]
+    let asked = fs::OpenOptions::new().write(true).open(path);
+    asked.is_err_and(|error| {
         matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
     })
 }
