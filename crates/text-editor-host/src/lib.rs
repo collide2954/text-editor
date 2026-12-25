@@ -3,6 +3,7 @@
 mod allowed;
 mod compare;
 mod files;
+mod folders;
 mod git;
 mod later;
 mod outlet;
@@ -142,7 +143,15 @@ impl Host {
             }
             Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
             _ if !self.greeted => return Err(Problem::NoHello),
-            Call::Open { path } => self.files.open(path)?,
+            Call::Open { path } if !Path::new(path).is_dir() => self.files.open(path)?,
+            Call::Open { path } | Call::List { path } => {
+                self.list(id, path.clone());
+                return Ok(None);
+            }
+            Call::Standings { folder } => {
+                self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
             Call::Edit { file, change } => {
                 let answer = self.files.edit(*file, change)?;
                 self.plugins.follow(call.clone(), answer);
@@ -206,6 +215,14 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    /// Reads a folder on a thread of its own, because a slow disk can take long.
+    fn list(&self, id: u64, path: String) {
+        let later = Later::new(id, self.sender.clone());
+        thread::spawn(move || {
+            later.answer(folders::read(&path).map(Answer::Folder).map_err(files::system));
+        });
     }
 
     /// Asks the language server of a file, which answers later.

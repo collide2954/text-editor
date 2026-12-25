@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -123,6 +123,14 @@ pub enum Call {
     /// Asks for the changes that put a file into its usual form.
     Format {
         file: FileId,
+    },
+    /// Asks what is in a folder. `Open` does the same for the path of a folder.
+    List {
+        path: String,
+    },
+    /// Asks how Git sees what is in a folder and in the folders below it.
+    Standings {
+        folder: String,
     },
 }
 
@@ -241,6 +249,53 @@ pub struct FileChange {
     pub change: Change,
 }
 
+/// A folder and all that is in it, in no order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// The full path, without links.
+    pub path: String,
+    pub items: Vec<Item>,
+}
+
+/// A file or a folder in its folder, as `ls -l` tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub name: String,
+    pub kind: ItemKind,
+    /// The rights, such as `-rw-r--r--`.
+    pub mode: String,
+    pub links: u64,
+    /// On Windows, the owner and the group are empty.
+    pub owner: String,
+    pub group: String,
+    /// The number of bytes.
+    pub size: u64,
+    /// The time of the last change, in seconds since 1970.
+    pub changed: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemKind {
+    File,
+    Folder,
+    Link {
+        target: String,
+        is_folder: bool,
+    },
+    /// Something else, such as a device.
+    Other,
+}
+
+/// How Git sees a file, or a folder with all that is in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The path from the listed folder, with `/` between its parts. It is empty for the folder itself.
+    pub path: String,
+    /// The two letters of `git status --short`: first what is staged, then what is not. `??` is
+    /// new, and `!!` is ignored.
+    pub signs: [char; 2],
+}
+
 /// What a terminal shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
@@ -344,6 +399,13 @@ pub enum Answer {
     },
     Change(Change),
     Changes(Vec<FileChange>),
+    Folder(Folder),
+    /// The branch, and only what differs from the last commit. Without a repository, both are
+    /// empty.
+    Standings {
+        branch: Option<String>,
+        standings: Vec<Standing>,
+    },
     Done,
 }
 
