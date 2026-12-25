@@ -8,19 +8,23 @@ use crate::file::File;
 use crate::path;
 
 impl Editor {
-    /// Opens the prompt for the new path of the current file. The input starts with the folder of
-    /// the file, or for `*scratch*` with the current folder of the host.
+    /// Opens the prompt for the new path of the current file.
     pub(super) fn ask_for_path(&mut self) -> Vec<Effect> {
         let file = self.file();
         if file.listing.is_some() {
             self.message = "No file is open".into();
             return Vec::new();
         }
-        let id = file.id();
+        let purpose = Purpose::SaveAs { file: file.id() };
+        self.ask_in_folder("Save as: ", purpose)
+    }
+
+    /// Opens a prompt for a path. The input starts with the folder of the current file, or for
+    /// `*scratch*` with the current folder of the host.
+    pub(super) fn ask_in_folder(&mut self, label: &str, purpose: Purpose) -> Vec<Effect> {
         let folder = self.folder().map(|folder| path::join(folder, ""));
         let is_unknown = folder.is_none();
-        let purpose = Purpose::SaveAs { file: id };
-        self.prompt = Some(Prompt::new("Save as: ".into(), folder.unwrap_or_default(), purpose));
+        self.prompt = Some(Prompt::new(label.into(), folder.unwrap_or_default(), purpose));
         if !is_unknown {
             return Vec::new();
         }
@@ -30,7 +34,7 @@ impl Editor {
     /// Writes the current folder into the prompt, unless the user has typed a path in the meantime.
     pub(super) fn receive_current_folder(&mut self, folder: &Folder) {
         if let Some(prompt) = &mut self.prompt
-            && prompt.purpose == (Purpose::SaveAs { file: None })
+            && matches!(prompt.purpose, Purpose::SaveAs { file: None } | Purpose::OpenFile)
             && prompt.input.is_empty()
         {
             prompt.input = path::join(&folder.path, "");
@@ -62,7 +66,7 @@ impl Editor {
     pub(super) fn save_as_typed(&mut self, file: Option<FileId>, typed: &str) -> Vec<Effect> {
         let index = self.buffer_of(file);
         let folder = index.and_then(|index| path::folder(self.files[index].path()));
-        let path = path::meant(folder, path::last_full(typed));
+        let path = path::from_prompt(folder, typed);
         self.save_as(file, path, false)
     }
 

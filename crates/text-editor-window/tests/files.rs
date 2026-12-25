@@ -335,3 +335,35 @@ fn tab_keeps_a_file_that_was_found_by_its_path() {
     session.press("C-x b RET C-x b s r c TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "b.rs");
 }
+
+#[test]
+fn the_prompt_for_a_file_starts_in_the_folder_of_the_file() {
+    let mut session = two_files();
+    let typed = |session: &mut Session, keys: &str| {
+        session.calls.clear();
+        session.press("C-x C-f");
+        assert_eq!(session.editor.prompt().unwrap().input, "/src/");
+        session.press(keys);
+        session.calls.last().map(|request| request.call.clone())
+    };
+    let open = |path: &str| Some(Call::Open { path: path.into() });
+    assert_eq!(typed(&mut session, "c RET"), open("/src/c"));
+    assert_eq!(typed(&mut session, "/ c RET"), open("/c"));
+    assert_eq!(typed(&mut session, "~ / c RET"), open("~/c"));
+    assert_eq!(typed(&mut session, "C-a C-k c RET"), open("/src/c"));
+    assert_eq!(typed(&mut session, "C-a C-k RET"), None);
+}
+
+#[test]
+fn a_new_file_says_so() {
+    let mut session = two_files();
+    let new = |file, folder: Option<&str>| Event::New { file, folder: folder.map(str::to_owned) };
+    session.editor.hear(new(B, None));
+    assert_eq!(session.editor.message(), "New file");
+    session.press("C-g");
+    session.editor.hear(new(B, Some("/src/new")));
+    assert_eq!(session.editor.message(), "New file. A save creates the folder /src/new");
+    session.press("C-g");
+    session.editor.hear(new(FileId(0), None));
+    assert_eq!(session.editor.message(), "");
+}

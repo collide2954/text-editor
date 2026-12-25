@@ -139,6 +139,10 @@ impl Host {
                     self.watcher.open(*file, disk);
                 }
                 self.look(*file);
+                let new = self.files.new_file(*file).filter(|_| matches!(call, Call::Open { .. }));
+                if let Some(new) = new {
+                    let _ = self.sender.send(FromHost::Event(new));
+                }
             }
             (
                 Call::Save { file, .. }

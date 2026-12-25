@@ -31,6 +31,17 @@ impl Editor {
         vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
     }
 
+    /// Reports that an opened file does not exist yet. `folder` is the missing folder around it.
+    pub(super) fn hear_new(&mut self, file: FileId, folder: Option<String>) {
+        if self.file().id() != Some(file) || !self.message.is_empty() {
+            return;
+        }
+        self.message = match folder {
+            Some(folder) => format!("New file. A save creates the folder {folder}"),
+            None => "New file".into(),
+        };
+    }
+
     /// Adds a file that the host has opened, and returns its index. If the path is already open,
     /// the old file is kept and the new one is closed on the host.
     pub(super) fn add(&mut self, id: FileId, path: String, text: &str) -> (usize, Vec<Effect>) {

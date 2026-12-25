@@ -290,6 +290,12 @@ pub enum Event {
         file: FileId,
         is_gone: bool,
     },
+    /// An opened file does not exist yet. `folder` is the path of its folder if that is missing too,
+    /// in which case the first save creates it.
+    New {
+        file: FileId,
+        folder: Option<String>,
+    },
     /// The current branch in the repository of a file, or the abbreviated commit hash if `HEAD` is
     /// detached.
     Branch {

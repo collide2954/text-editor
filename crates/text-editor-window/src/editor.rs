@@ -836,6 +836,7 @@ impl Editor {
                 }
             }
             Event::DiskChanged { file, is_gone } => effects = self.hear_disk(file, is_gone),
+            Event::New { file, folder } => self.hear_new(file, folder),
             Event::Branch { file, branch } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].branch = branch;
@@ -1050,7 +1051,7 @@ impl Editor {
 
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
         match command {
-            Command::OpenFile => self.ask("Open file: ".into(), Purpose::OpenFile),
+            Command::OpenFile => return self.ask_in_folder("Open file: ", Purpose::OpenFile),
             Command::Dired => self.ask_for_folder(),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),

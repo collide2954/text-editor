@@ -134,6 +134,11 @@ impl Disk {
         &self.known.content
     }
 
+    /// Whether the file existed at the last read or write.
+    pub const fn exists(&self) -> bool {
+        self.known.stamp.is_some()
+    }
+
     /// Whether the file with the stamp `now` still has the known content. This is also true for a
     /// deleted file, because a save cannot overwrite anything there.
     fn has_known(&self, now: Option<Stamp>) -> bool {

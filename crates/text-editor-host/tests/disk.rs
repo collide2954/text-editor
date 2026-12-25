@@ -337,6 +337,29 @@ fn a_window_saves_under_another_name() {
     assert_eq!(window.on_disk("new/b.txt"), "xyone");
 }
 
+#[test]
+fn a_window_says_that_a_file_is_new() {
+    let mut window = Window::open("one");
+    let folder = window.session.path("new");
+    window.press("C-x C-f");
+    window.write("new/b.txt");
+    window.press("RET");
+    window.wait(|editor| editor.name() == "b.txt" && !editor.message().is_empty());
+    let folder = dunce::canonicalize(folder.parent().unwrap()).unwrap().join("new");
+    let message = format!("New file. A save creates the folder {}", folder.display());
+    assert_eq!(window.editor.message(), message);
+    window.press("x C-x C-s");
+    window.wait(|editor| !editor.is_modified());
+    assert_eq!(window.on_disk("new/b.txt"), "x");
+    // The input starts in the folder of the new file.
+    window.press("C-x C-f c . t x t RET");
+    window.wait(|editor| editor.name() == "c.txt" && !editor.message().is_empty());
+    assert_eq!(window.editor.message(), "New file");
+    window.press("C-x C-f . . / a . t x t RET");
+    window.wait(|editor| editor.name() == "a.txt");
+    assert_eq!(window.editor.message(), "");
+}
+
 /// The host refuses an edit that the window did not send, which has the same effect as a mistake in
 /// the position of a real one.
 #[test]

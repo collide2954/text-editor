@@ -70,7 +70,7 @@ fn a_file_opens_by_its_path() {
     assert_eq!(session.editor.prompt().unwrap().label, "Open file: ");
     session.write("/a.rs");
     session.press("RET");
-    assert_eq!(session.calls[0].call, Call::Open { path: "/a.rs".into() });
+    assert_eq!(session.calls.last().unwrap().call, Call::Open { path: "/a.rs".into() });
     session.answer(Ok(Answer::Opened { file: FileId(4), path: "/a.rs".into(), text: "hi".into() }));
     assert_eq!(session.text(), "hi");
     assert_eq!(session.editor.name(), "a.rs");

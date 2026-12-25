@@ -10,6 +10,7 @@ use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, TERMINAL_KEYS};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
+use crate::path;
 use crate::screen::{Hint, Pane, Row, cut, length};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,9 +106,9 @@ impl Purpose {
 pub struct Prompt {
     pub label: String,
     pub input: String,
-    pub(super) purpose: Purpose,
     /// The number of characters after the cursor, which is 0 at the end of the input.
     after: usize,
+    pub(super) purpose: Purpose,
     /// The index of the completion that `RET` accepts.
     chosen: usize,
     /// The first visible row of the `*Completions*` pane, if it is open.
@@ -413,8 +414,8 @@ impl Editor {
     fn write_in_prompt(&mut self, text: &str) {
         if let Some(prompt) = &mut self.prompt {
             text.clone_into(&mut prompt.input);
-            prompt.start_again();
             prompt.after = 0;
+            prompt.start_again();
         }
     }
 
@@ -572,7 +573,7 @@ impl Editor {
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::OpenFile, None) => {
                 self.in_pane = false;
-                self.open(&input)
+                self.open(&path::from_prompt(self.folder(), &input))
             }
             (Purpose::SaveAs { file }, None) => self.save_as_typed(file, &input),
             (Purpose::Commit { file }, None) => self.commit(file, &input),

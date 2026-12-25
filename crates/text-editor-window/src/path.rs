@@ -62,6 +62,18 @@ pub fn last_full(typed: &str) -> &str {
     start.map_or(typed, |(at, _)| &typed[at + 1..])
 }
 
+/// Returns the path that the input of a prompt means if the input started with a folder.
+pub fn from_prompt(folder: Option<&str>, typed: &str) -> String {
+    let path = meant(folder, last_full(typed));
+    // Only on Linux is `//b` a second absolute path after the root folder. On Windows, it is the
+    // name of a server.
+    let is_linux = folder.is_some_and(|folder| folder.starts_with('/'));
+    match path.strip_prefix('/') {
+        Some(rest) if is_linux && rest.starts_with('/') => rest.to_owned(),
+        _ => path,
+    }
+}
+
 /// Whether a path is absolute or starts at the home folder.
 fn is_full(path: &str) -> bool {
     path.starts_with(['/', '\\', '~']) || path.get(1..2) == Some(":")
@@ -122,6 +134,15 @@ mod tests {
         ] {
             assert_eq!(last_full(typed), meant, "{typed}");
         }
+    }
+
+    #[test]
+    fn the_input_of_a_prompt_means_a_path() {
+        assert_eq!(from_prompt(Some("/"), "//b"), "/b");
+        assert_eq!(from_prompt(Some("/a"), "/a//b"), "/b");
+        assert_eq!(from_prompt(Some("/a"), "b"), "/a/b");
+        assert_eq!(from_prompt(Some(r"C:\a"), "//server/b"), "//server/b");
+        assert_eq!(from_prompt(None, "b"), "b");
     }
 
     #[test]

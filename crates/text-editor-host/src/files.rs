@@ -168,6 +168,17 @@ impl Files {
         })
     }
 
+    /// Returns the event for a file that does not exist yet.
+    pub fn new_file(&self, id: FileId) -> Option<Event> {
+        let File { path, disk, .. } = self.open.get(&id)?;
+        if lock(disk).exists() {
+            return None;
+        }
+        let folder = path.parent().filter(|folder| !folder.exists());
+        let folder = folder.map(|folder| folder.to_string_lossy().into_owned());
+        Some(Event::New { file: id, folder })
+    }
+
     pub fn all(&self) -> impl Iterator<Item = FileId> {
         self.open.keys().copied()
     }
