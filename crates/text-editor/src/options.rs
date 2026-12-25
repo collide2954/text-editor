@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 use std::{env, io};
@@ -17,11 +18,15 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn read(words: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
+        let text = |word: OsString| {
+            word.into_string().map_err(|word| format!("{} is not UTF-8 text", word.display()))
+        };
         let mut options = Self::default();
-        let mut words = words.into_iter();
+        let mut words = words.into_iter().map(text);
         while let Some(word) = words.next() {
-            let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+            let word = word?;
+            let mut value = || words.next().unwrap_or_else(|| Err(format!("{word} needs a value")));
             match word.as_str() {
                 "--host" => options.host = Some(value()?.into()),
                 "--plugin" => options.plugin = Some(value()?.into()),
@@ -51,7 +56,7 @@ mod tests {
     use super::*;
 
     fn read(line: &str) -> Result<Options, String> {
-        Options::read(line.split_whitespace().map(str::to_owned))
+        Options::read(line.split_whitespace().map(OsString::from))
     }
 
     #[test]
@@ -68,6 +73,14 @@ mod tests {
         assert_eq!(read("--host").unwrap_err(), "--host needs a value");
         assert_eq!(read("--fast").unwrap_err(), "--fast is not an option");
         assert_eq!(read("a b").unwrap_err(), "give one path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_no_text_is_named() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = OsString::from_vec(b"a\xff.txt".to_vec());
+        assert_eq!(Options::read([path]).unwrap_err(), "a\u{fffd}.txt is not UTF-8 text");
     }
 
     #[test]

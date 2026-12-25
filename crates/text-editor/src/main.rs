@@ -48,7 +48,7 @@ const FONTS: [&[u8]; 2] = [
 ];
 
 fn main() -> ExitCode {
-    let options = match Options::read(env::args().skip(1)) {
+    let options = match Options::read(env::args_os().skip(1)) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}\n{USAGE}");
