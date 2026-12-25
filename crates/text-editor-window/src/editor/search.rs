@@ -5,6 +5,7 @@ use std::ops::Range;
 use text_editor_protocol::FileId;
 use text_editor_text::{Change, Document, Place, Query, Selection, Selections, Side, Text};
 
+use super::disk::with_their_lines;
 use super::prompts::{Prompt, Purpose};
 use super::reading::Focused;
 use super::{CANCEL, Editor, Effect};
@@ -17,19 +18,18 @@ use crate::screen::{Row, View};
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Position {
     selections: Selections,
-    top: usize,
-    left: usize,
+    view: View,
 }
 
 impl Position {
     fn of(document: &Document, view: &View) -> Self {
-        Self { selections: document.selections().clone(), top: view.top, left: view.left }
+        Self { selections: document.selections().clone(), view: *view }
     }
 
     fn restore(&self, document: &mut Document, view: &mut View) {
         document.select(&self.selections);
-        view.top = self.top.min(document.text().line_count() - 1);
-        view.left = self.left;
+        view.top = self.view.top.min(document.text().line_count() - 1);
+        view.left = self.view.left;
     }
 }
 
@@ -134,11 +134,12 @@ impl Search {
         self.matches.get(self.current?).cloned()
     }
 
-    /// Updates the saved positions after a change of the document. The matches are updated later by
-    /// [`Editor::refresh_search`].
-    fn follow(&mut self, change: &Change) {
-        for position in [&mut self.start, &mut self.origin] {
-            position.selections = position.selections.moved(change);
+    /// Updates the saved positions after a change of the document from `old` to `new`. The matches
+    /// are updated later by [`Editor::refresh_search`].
+    fn follow(&mut self, change: &Change, old: &Text, new: &Text) {
+        for Position { selections, view } in [&mut self.start, &mut self.origin] {
+            view.keep_row(selections.primary().head, change, old, new);
+            *selections = with_their_lines(selections, old, change);
         }
         let start = change.map(self.from.start, Side::After);
         self.from = start..change.map(self.from.end, Side::Before).max(start);
@@ -329,12 +330,14 @@ impl Editor {
         }
     }
 
-    /// Updates the saved positions of a search in the file after a change of the file.
-    pub(super) fn follow_in_search(&mut self, change: &Change) {
+    /// Updates the saved positions of a search in the file after a change of the file. `old` is the
+    /// text before the change.
+    pub(super) fn follow_in_search(&mut self, change: &Change, old: &Text) {
+        let new = self.document().text().clone();
         if !self.in_pane
             && let Some((search, _)) = self.search()
         {
-            search.follow(change);
+            search.follow(change, old, &new);
         }
     }
 

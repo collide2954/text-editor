@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use text_editor_protocol::{Fault, Kind, Span};
-use text_editor_text::{Document, Place, Text};
+use text_editor_text::{Change, Document, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
@@ -167,13 +167,14 @@ impl View {
         }
     }
 
-    /// Returns the start of the line that keeps its row when the text changes. This is the line of
-    /// the cursor, or the first visible line if the cursor is not visible.
-    pub fn still_line(&self, document: &Document) -> usize {
-        let text = document.text();
-        let line = text.place(document.selections().primary().head).line;
+    /// Scrolls after a change from `old` to `new`, so that the line of the cursor keeps its row, or
+    /// the first visible line if the cursor is not visible. `cursor` is its position in `old`.
+    pub fn keep_row(&mut self, cursor: usize, change: &Change, old: &Text, new: &Text) {
+        let line = old.place(cursor).line;
         let is_shown = (self.top..self.top + self.rows).contains(&line);
-        text.line_start(if is_shown { line } else { self.top })
+        let line = if is_shown { line } else { self.top };
+        let new_line = new.place(change.map(old.line_start(line), Side::After)).line;
+        self.top = (self.top + new_line).saturating_sub(line);
     }
 
     pub fn scroll(&mut self, lines: isize, text: &Text) {

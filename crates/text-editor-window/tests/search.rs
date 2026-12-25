@@ -570,3 +570,32 @@ fn a_word_with_a_capital_that_has_no_single_lowercase_letter_is_found() {
     session.press("C-s C-w");
     assert_eq!(note(&mut session), "1 of 1");
 }
+
+#[test]
+fn a_canceled_search_returns_to_its_line_after_a_reload() {
+    let mut session = session("one\ntwo\nthree\n");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    let reload = session.calls.last().unwrap().id;
+    session.press("C-n C-s t h r");
+    session.reply(reload, Ok(Answer::Text("one\nnew\ntwo\nthree\n".into())));
+    session.press("C-g");
+    // Without the search, the cursor stays on its line too.
+    assert_eq!(screen(&mut session).mode.place, Some((3, 1)));
+}
+
+#[test]
+fn a_canceled_search_does_not_scroll_after_a_reload() {
+    let mut session = long();
+    session.press("M-g g 5 0 RET");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    let reload = session.calls.last().unwrap().id;
+    session.press("C-s l i n e");
+    assert_eq!(first_line(&mut session), 46);
+    let new = format!("{}{}", "new\n".repeat(20), session.text());
+    session.reply(reload, Ok(Answer::Text(new)));
+    assert_eq!(first_line(&mut session), 66);
+    session.press("C-g");
+    assert_eq!((screen(&mut session).mode.place, first_line(&mut session)), (Some((70, 1)), 66));
+}

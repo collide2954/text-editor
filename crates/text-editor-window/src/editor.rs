@@ -1243,8 +1243,8 @@ impl Editor {
         effects
     }
 
-    /// Updates the positions of the completion list, of its pending request, of the tab stops and of
-    /// the search after a change.
+    /// Updates the positions of the completion list, of its pending request and of the tab stops
+    /// after a change.
     fn follow(&mut self, change: &Change) {
         if let Some(list) = &mut self.list {
             list.follow(change);
@@ -1255,18 +1255,18 @@ impl Editor {
         if let Some(places) = &mut self.places {
             places.follow(change);
         }
-        self.follow_in_search(change);
     }
 
-    /// Applies a change that was not typed, such as formatting. The line from `View::still_line`
+    /// Applies a change that was not typed, such as formatting. The line from [`View::keep_row`]
     /// keeps its row. The change can join an undo step.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let file = &mut self.files[index];
-        let old = file.view.still_line(&file.document);
-        let old_line = file.document.text().place(old).line;
+        let (old, cursor) = (file.document.text().clone(), file.cursor());
         let change = file.document.change(change, joins);
-        let new_line = file.document.text().place(change.map(old, Side::After)).line;
-        file.view.top = (file.view.top + new_line).saturating_sub(old_line);
+        file.view.keep_row(cursor, &change, &old, file.document.text());
+        if index == self.current {
+            self.follow_in_search(&change, &old);
+        }
         self.changed_in(index, [change])
     }
 
