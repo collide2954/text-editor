@@ -447,3 +447,23 @@ fn the_cursor_stays_on_its_row_when_an_import_comes() {
         assert_eq!(row(&mut session), Some(start));
     }
 }
+
+#[test]
+fn the_cursor_is_visible_after_a_click_on_a_long_completion() {
+    let accepted = |accept: fn(&mut Session)| {
+        let mut session = Session::with("");
+        session.editor.screen(20, 60);
+        session.press("p");
+        answer(&mut session, Ok(entries(&[&format!("p{}", "u".repeat(80))], &(0..1))));
+        session.editor.screen(20, 60);
+        accept(&mut session);
+        session.editor.screen(20, 60).rows[0].cursors.clone()
+    };
+    let pressed = accepted(|session| session.press("TAB"));
+    assert_eq!(pressed, [59]);
+    let clicked = accepted(|session| {
+        let effects = session.editor.click_list(0);
+        session.take(effects);
+    });
+    assert_eq!(clicked, pressed);
+}
