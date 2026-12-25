@@ -164,8 +164,8 @@ The SHA-256 of each download is verified. The window stores plugins and their ol
 `~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
 
 The host asks before it runs a program for a plugin, and asks again when a new version needs another
-program. A refusal lasts until you close the editor. The manifest names the program without a path, so it
-is never a program from the opened project.
+program. If you refuse, that lasts until you close the editor. Since the manifest names the program
+without a path, it is never a program from the opened project.
 
 `--plugin` loads a package for one session instead of the installed plugin:
 
@@ -174,7 +174,7 @@ cargo xtask plugin pack rust out
 text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 ```
 
-The source of a plugin is a folder in `plugins` with a manifest, `plugin.toml`, and the licenses of its
+Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
 versions of the plugin interface. This editor has version 1.1.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
