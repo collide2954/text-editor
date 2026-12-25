@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use tokio::task::spawn_blocking;
 
-use crate::secrets::{Identity, Secrets};
+use crate::secrets::{Identity, Secrets, Session};
 use crate::telegram::{Connect, Failure, Step, Telegram};
-use crate::vault::Vault;
+use crate::vault::{Kept, Vault};
 
 /// How often the user can write a wrong code or password.
 const TRIES: usize = 3;
+pub(crate) const DAMAGED: &str = "The entry in the store is damaged. If text-editor is in the list \
+of your devices in Telegram, end that session on another device.";
 
 /// What the program needs from the user for a sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,18 +66,20 @@ pub async fn sign_in(
     vault: &Arc<impl Vault>,
     user: &mut impl Ask,
 ) -> Result<(), String> {
-    let old = with(vault, Vault::load).await?;
-    let identity = match old {
-        Some(Secrets { identity, session }) => {
-            let telegram = connect.connect(&identity, Some(&session)).map_err(explain)?;
-            if telegram.is_signed_in().await.map_err(explain)? {
+    let identity = match with(vault, Vault::load).await? {
+        Kept::Secrets(Secrets { identity, session }) => {
+            if is_signed_in(connect, &identity, &session).await.map_err(explain)? {
                 user.say("You are signed in already.");
                 return Ok(());
             }
             user.say("The last session has ended. Its api_id is still in the store.");
             identity
         }
-        None => ask_for_identity(user).await?,
+        Kept::Damaged => {
+            user.say(DAMAGED);
+            ask_for_identity(user).await?
+        }
+        Kept::Nothing => ask_for_identity(user).await?,
     };
     let telegram = connect.connect(&identity, None).map_err(explain)?;
     let phone = ask_for(user, &Question::Phone, phone).await?;
@@ -93,6 +97,18 @@ pub async fn sign_in(
     }
     user.say("You are signed in.");
     Ok(())
+}
+
+async fn is_signed_in(
+    connect: &impl Connect,
+    identity: &Identity,
+    session: &Session,
+) -> Result<bool, Failure> {
+    match connect.connect(identity, Some(session)) {
+        Ok(telegram) => telegram.is_signed_in().await,
+        Err(Failure::SignedOut) => Ok(false),
+        Err(failure) => Err(failure),
+    }
 }
 
 async fn ask_for_identity(user: &mut impl Ask) -> Result<Identity, String> {

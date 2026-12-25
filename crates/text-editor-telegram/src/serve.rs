@@ -17,7 +17,7 @@ use crate::account::{Account, Told, worded};
 use crate::clock::Clock;
 use crate::sign_in::{sign_out, with};
 use crate::telegram::{Connect, Failure, News, Telegram};
-use crate::vault::Vault;
+use crate::vault::{Kept, Vault};
 
 /// How many messages of a chat come at once.
 pub const PAGE: usize = 50;
@@ -66,12 +66,16 @@ pub async fn serve(
     }
     state(State::Connecting);
     let telegram = match with(vault, Vault::load).await {
-        Ok(Some(secrets)) => connect.connect(&secrets.identity, Some(&secrets.session)),
-        Ok(None) => return state(State::SignedOut),
+        Ok(Kept::Secrets(secrets)) => connect.connect(&secrets.identity, Some(&secrets.session)),
+        Ok(Kept::Nothing) => return state(State::SignedOut),
+        Ok(Kept::Damaged) => {
+            return state(State::Failed("The entry in the store is damaged. Sign in again".into()));
+        }
         Err(error) => return state(State::Failed(error)),
     };
     let telegram = match telegram {
         Ok(telegram) => telegram,
+        Err(Failure::SignedOut) => return state(State::SignedOut),
         Err(failure) => return state(State::Failed(failure.to_string())),
     };
     let client = Client {

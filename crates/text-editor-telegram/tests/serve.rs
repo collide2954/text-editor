@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use shared::{Fake, Memory, NewsSender, anna, clock, dialog, from, offline};
 use text_editor_telegram::telegram::{Dialog, Failure, News};
-use text_editor_telegram::{LONGEST_TEXT, PAGE, serve};
+use text_editor_telegram::{Kept, LONGEST_TEXT, PAGE, serve};
 use text_editor_telegram_protocol::{
     Answer, Call, Chat, ChatId, Event, FromTelegram, MessageId, Problem, Reply, Request, State,
     VERSION,
@@ -128,23 +128,25 @@ async fn the_window_greets_first_and_with_the_right_version() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn without_secrets_the_program_ends() {
+async fn without_a_session_the_program_says_why_and_ends() {
     let (fake, _news) = Fake::new(vec![]);
-    with(&fake, &Arc::new(Memory::default()), async |window| {
-        window.call(Call::Hello { version: VERSION }).await.unwrap();
-        assert_eq!(window.event().await, Event::State(State::Connecting));
-        assert_eq!(window.event().await, Event::State(State::SignedOut));
-        assert_eq!(window.next().await, None);
-    })
-    .await;
-    let vault = Arc::new(Memory { error: Some("The store is closed"), ..Memory::default() });
-    with(&fake, &vault, async |window| {
-        window.call(Call::Hello { version: VERSION }).await.unwrap();
-        window.event().await;
-        let failed = State::Failed("The store is closed".into());
-        assert_eq!(window.event().await, Event::State(failed));
-    })
-    .await;
+    let ends_with = async |vault: Arc<Memory>, state: State| {
+        with(&fake, &vault, async |window| {
+            window.call(Call::Hello { version: VERSION }).await.unwrap();
+            assert_eq!(window.event().await, Event::State(State::Connecting));
+            assert_eq!(window.event().await, Event::State(state));
+            assert_eq!(window.next().await, None);
+        })
+        .await;
+    };
+    ends_with(Arc::default(), State::SignedOut).await;
+    let closed = Memory { error: Some("The store is closed"), ..Memory::default() };
+    ends_with(closed.into(), State::Failed("The store is closed".into())).await;
+    let damaged = Memory { kept: Kept::Damaged.into(), ..Memory::default() };
+    let failed = State::Failed("The entry in the store is damaged. Sign in again".into());
+    ends_with(damaged.into(), failed).await;
+    fake.fail("connect", Failure::SignedOut);
+    ends_with(Memory::full(), State::SignedOut).await;
 }
 
 #[tokio::test(start_paused = true)]

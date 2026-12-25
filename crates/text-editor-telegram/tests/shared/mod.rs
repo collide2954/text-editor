@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use text_editor_telegram::telegram::{
     Connect, Dialog, Failure, Listing, Message, Muted, News, Step, Telegram,
 };
-use text_editor_telegram::{Clock, Identity, Secrets, Session, Vault};
+use text_editor_telegram::{Clock, Identity, Kept, Secrets, Session, Vault};
 use text_editor_telegram_protocol::{ChatId, ChatKind, Content, MessageId};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::sleep;
@@ -81,6 +81,13 @@ pub struct World {
     news: Option<UnboundedReceiver<Result<News, Failure>>>,
 }
 
+impl World {
+    fn take(&mut self, call: &str) -> Option<Failure> {
+        let index = self.failures.iter().position(|(name, _)| *name == call)?;
+        Some(self.failures.remove(index).1)
+    }
+}
+
 /// A made-up Telegram without a network.
 #[derive(Clone, Default)]
 pub struct Fake {
@@ -109,9 +116,8 @@ impl Fake {
     async fn work(&self, call: &'static str) -> Result<RefMut<'_, World>, Failure> {
         sleep(Duration::from_millis(10)).await;
         let mut world = self.world.borrow_mut();
-        let failure = world.failures.iter().position(|(name, _)| *name == call);
-        match failure {
-            Some(index) => Err(world.failures.remove(index).1),
+        match world.take(call) {
+            Some(failure) => Err(failure),
             None => Ok(world),
         }
     }
@@ -125,9 +131,12 @@ impl Connect for Fake {
     type Telegram = Self;
 
     fn connect(&self, _: &Identity, session: Option<&Session>) -> Result<Self, Failure> {
-        if session.is_none() {
-            self.world.borrow_mut().is_signed_in = false;
+        let mut world = self.world.borrow_mut();
+        if let Some(failure) = world.take("connect") {
+            return Err(failure);
         }
+        world.is_signed_in &= session.is_some();
+        drop(world);
         Ok(self.clone())
     }
 }
@@ -228,7 +237,7 @@ impl Telegram for Fake {
 /// A store in memory.
 #[derive(Default)]
 pub struct Memory {
-    pub secrets: Mutex<Option<Secrets>>,
+    pub kept: Mutex<Kept>,
     /// What each call says.
     pub error: Option<&'static str>,
     /// What only a save says.
@@ -237,11 +246,11 @@ pub struct Memory {
 
 impl Memory {
     pub fn full() -> Arc<Self> {
-        Arc::new(Self { secrets: Mutex::new(Some(secrets())), ..Self::default() })
+        Arc::new(Self { kept: Mutex::new(Kept::Secrets(secrets())), ..Self::default() })
     }
 
     pub fn has_secrets(&self) -> bool {
-        self.secrets.lock().unwrap().is_some()
+        matches!(*self.kept.lock().unwrap(), Kept::Secrets(_))
     }
 
     fn check(&self) -> Result<(), String> {
@@ -255,21 +264,21 @@ pub fn secrets() -> Secrets {
 }
 
 impl Vault for Memory {
-    fn load(&self) -> Result<Option<Secrets>, String> {
+    fn load(&self) -> Result<Kept, String> {
         self.check()?;
-        Ok(self.secrets.lock().unwrap().clone())
+        Ok(self.kept.lock().unwrap().clone())
     }
 
     fn save(&self, secrets: &Secrets) -> Result<(), String> {
         self.check()?;
         self.save_error.map_or(Ok(()), |error| Err(error.to_owned()))?;
-        *self.secrets.lock().unwrap() = Some(secrets.clone());
+        *self.kept.lock().unwrap() = Kept::Secrets(secrets.clone());
         Ok(())
     }
 
     fn delete(&self) -> Result<(), String> {
         self.check()?;
-        *self.secrets.lock().unwrap() = None;
+        *self.kept.lock().unwrap() = Kept::Nothing;
         Ok(())
     }
 }

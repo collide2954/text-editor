@@ -6,9 +6,19 @@ use keyring_core::{Entry, Error};
 
 use crate::secrets::Secrets;
 
+/// What is in the store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kept {
+    #[default]
+    Nothing,
+    /// This version of the program cannot read the entry.
+    Damaged,
+    Secrets(Secrets),
+}
+
 /// The place for the secrets. An error is a sentence for the user, without any secret in it.
 pub trait Vault: Send + Sync + 'static {
-    fn load(&self) -> Result<Option<Secrets>, String>;
+    fn load(&self) -> Result<Kept, String>;
     fn save(&self, secrets: &Secrets) -> Result<(), String>;
     /// It is no error when there is nothing to delete.
     fn delete(&self) -> Result<(), String>;
@@ -59,13 +69,10 @@ fn explain(error: &Error) -> String {
 }
 
 impl Vault for Keyring {
-    fn load(&self) -> Result<Option<Secrets>, String> {
+    fn load(&self) -> Result<Kept, String> {
         match self.entry().and_then(|entry| entry.get_secret()) {
-            Ok(bytes) => {
-                let secrets = Secrets::from_bytes(&bytes);
-                secrets.map(Some).ok_or_else(|| "The entry in the store is damaged".into())
-            }
-            Err(Error::NoEntry) => Ok(None),
+            Ok(bytes) => Ok(Secrets::from_bytes(&bytes).map_or(Kept::Damaged, Kept::Secrets)),
+            Err(Error::NoEntry) => Ok(Kept::Nothing),
             Err(error) => Err(explain(&error)),
         }
     }

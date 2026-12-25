@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use shared::{Fake, Memory, offline, secrets};
 use text_editor_telegram::telegram::{Connect, Failure};
-use text_editor_telegram::{Ask, Question, sign_in, sign_out};
+use text_editor_telegram::{Ask, Kept, Question, Secrets, sign_in, sign_out};
 use tokio::task::yield_now;
 
 /// A user who gives these answers.
@@ -46,6 +46,14 @@ fn telegram(password: Option<&str>) -> Fake {
     fake
 }
 
+#[expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+fn kept(vault: &Memory) -> Secrets {
+    match vault.kept.lock().unwrap().clone() {
+        Kept::Secrets(secrets) => secrets,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_new_user_gives_an_identity_and_a_code() {
     let (fake, vault) = (telegram(None), Arc::new(Memory::default()));
@@ -55,7 +63,7 @@ async fn a_new_user_gives_an_identity_and_a_code() {
     assert_eq!(user.asked, asked);
     assert_eq!(user.heard.last().unwrap(), "You are signed in.");
     assert_eq!(fake.calls(), ["code for +15550100199"]);
-    let kept = vault.secrets.lock().unwrap().clone().unwrap();
+    let kept = kept(&vault);
     assert_eq!((kept.identity.api_id, kept.identity.api_hash.as_str()), (42, HASH_KEPT));
     assert_eq!(kept.session, secrets().session);
 }
@@ -103,7 +111,22 @@ async fn the_identity_stays_when_telegram_ended_the_session() {
     let mut user = User::new(&["+15550100199", "12345"]);
     sign_in(&fake, &vault, &mut user).await.unwrap();
     assert_eq!(user.asked, [Question::Phone, Question::Code]);
-    assert_eq!(vault.secrets.lock().unwrap().clone().unwrap().identity, secrets().identity);
+    assert_eq!(kept(&vault).identity, secrets().identity);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_that_nobody_can_use_does_not_stop_a_sign_in() {
+    let (fake, vault) = (telegram(None), Memory::full());
+    fake.fail("connect", Failure::SignedOut);
+    let mut user = User::new(&["+15550100199", "12345"]);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    assert_eq!(user.heard.last().unwrap(), "You are signed in.");
+
+    *vault.kept.lock().unwrap() = Kept::Damaged;
+    let mut user = User::new(&["42", HASH, "+15550100199", "12345"]);
+    sign_in(&fake, &vault, &mut user).await.unwrap();
+    assert!(user.heard[0].contains("on another device"), "{:?}", user.heard);
+    assert_eq!(kept(&vault).identity.api_id, 42);
 }
 
 #[tokio::test(start_paused = true)]

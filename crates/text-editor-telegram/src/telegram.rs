@@ -158,6 +158,7 @@ pub trait Telegram {
 pub trait Connect {
     type Telegram: Telegram;
 
+    /// Fails with `SignedOut` when nothing can come of the session.
     fn connect(
         &self,
         identity: &Identity,
