@@ -154,10 +154,7 @@ fn run(
     else {
         return Err(ErrorKind::BrokenPipe.into());
     };
-    let complaint = thread::spawn(move || {
-        let lines = BufReader::new(errors).lines().map_while(Result::ok);
-        lines.filter(|line| !line.trim().is_empty()).last()
-    });
+    let complaint = thread::spawn(move || complaints(errors).last());
     listen(output, heard);
     let mut client = Client::new(feed(input), language, found, tell);
     let result = client.greet(root).and_then(|()| client.work(jobs));
@@ -168,6 +165,13 @@ fn run(
         (Err(_), Some(complaint)) => Err(io::Error::other(complaint)),
         (result, _) => result,
     }
+}
+
+/// The lines that a server writes about itself. It can end when nobody reads all of them.
+fn complaints(errors: impl Read) -> impl Iterator<Item = String> {
+    let lines = BufReader::new(errors).split(b'\n').map_while(Result::ok);
+    let lines = lines.map(|line| String::from_utf8_lossy(&line).trim_end().to_owned());
+    lines.filter(|line| !line.is_empty())
 }
 
 fn listen(output: impl Read + Send + 'static, heard: Sender<Job>) {
@@ -821,6 +825,12 @@ mod tests {
         let capabilities = json!({ "positionEncoding": "utf-16",
             "completionProvider": { "resolveProvider": true } });
         Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
+    }
+
+    #[test]
+    fn complaints_can_have_strange_bytes() {
+        let complaints: Vec<_> = complaints(&b"a\xff\r\n \nwhy\n"[..]).collect();
+        assert_eq!(complaints, ["a\u{fffd}", "why"]);
     }
 
     #[test]
