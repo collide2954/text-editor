@@ -12,6 +12,12 @@ impl Editor {
         }
     }
 
+    /// Asks for a cell that the user runs, before all other questions and also after a no.
+    pub(super) fn raise_for_cell(&mut self, question: Question) {
+        self.asking.retain(|other| !matches!(other, Question::RunCell { .. }));
+        self.asking.push_front(question);
+    }
+
     /// The question for the line at the bottom, unless something else has the line.
     pub(super) fn shown_question(&mut self) -> Option<String> {
         if self.prompt.is_some() || !self.pending.is_empty() || !self.message.is_empty() {
@@ -46,6 +52,12 @@ impl Editor {
             Some(Question::Run { plugin, program, .. }) => {
                 vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)]
             }
+            Some(Question::RunCell { plugin, program, file, position, revision, .. }) => {
+                let mut effects =
+                    vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)];
+                effects.extend(self.run_cell(file, position, revision));
+                effects
+            }
             Some(Question::Install { id, .. }) => self.install(id),
             Some(Question::Update { release, name, .. }) => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
@@ -58,8 +70,8 @@ impl Editor {
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
         let Some(question) = self.take_question() else { return Vec::new() };
         self.message = question.refusal();
-        // The user asks for updates with a command, and can do it again.
-        if !matches!(question, Question::Update { .. }) {
+        // The user asks for updates and for cells with a command, and can do it again.
+        if !matches!(question, Question::Update { .. } | Question::RunCell { .. }) {
             self.refused.push(question);
         }
         Vec::new()

@@ -99,7 +99,8 @@ impl Editor {
         self.in_pane = false;
         let file = self.file_mut();
         file.document.select(&Selections::new(vec![Selection::cursor(position)]));
-        file.view.approach(&file.document);
+        let heights = file.heights();
+        file.view.approach(&file.document, &heights);
         file.follows = true;
     }
 }

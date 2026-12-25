@@ -215,8 +215,9 @@ impl Editor {
         }
         let file = &self.files[self.current];
         let list = self.list.as_mut()?;
-        let (row, _) = file.view.cell(file.document.text(), file.cursor())?;
-        let (_, cell) = file.view.cell(file.document.text(), list.start)?;
+        let (text, heights) = (file.document.text(), file.heights());
+        let (row, _) = file.view.cell(text, &heights, file.cursor())?;
+        let (_, cell) = file.view.cell(text, &heights, list.start)?;
         list.pane((row, cell), file.view.rows, file.view.cells)
     }
 }

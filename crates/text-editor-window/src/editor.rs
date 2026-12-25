@@ -109,6 +109,11 @@ enum Waiting {
         name: String,
     },
     Commit,
+    Cell {
+        file: FileId,
+        position: usize,
+        revision: u64,
+    },
     Terminal,
     Program,
     /// The packages that the host lacks.
@@ -312,7 +317,8 @@ impl Editor {
         file.follows |= (file.view.rows, file.view.cells) != (rows, cells);
         (file.view.rows, file.view.cells) = (rows.max(1), cells.max(1));
         if std::mem::take(&mut file.follows) {
-            file.view.follow(&file.document);
+            let heights = file.heights();
+            file.view.follow(&file.document, &heights);
         }
         let list = self.list_pane();
         let question = self.shown_question();
@@ -328,7 +334,8 @@ impl Editor {
             None => !self.pending.is_empty() || self.in_documentation(),
         };
         let file = self.file();
-        let lines = file.view.lines();
+        let heights = file.heights();
+        let shown = file.view.shown(&heights);
         let around = moves.text.map_or(0, |_| all);
         let bottom = match &self.prompt {
             Some(prompt) => format!("{}{}", prompt.label, prompt.input),
@@ -340,9 +347,10 @@ impl Editor {
             None => self.message.clone(),
         };
         Screen {
-            above: file.rows(lines.start.saturating_sub(around)..lines.start),
-            below: file.rows(lines.end..lines.end + around),
-            rows: file.rows(lines),
+            top: shown.start,
+            above: file.rows(shown.start.saturating_sub(around)..shown.start, &heights),
+            below: file.rows(shown.end..shown.end + around, &heights),
+            rows: file.rows(shown, &heights),
             mode: file.mode(!is_active),
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
@@ -359,20 +367,24 @@ impl Editor {
     pub fn scroll(&mut self, lines: isize) {
         self.tracker.glide();
         let file = self.file_mut();
-        file.view.scroll(lines, file.document.text());
+        file.view.reveals = false;
+        let heights = file.heights();
+        file.view.scroll(lines, file.document.text(), &heights);
     }
 
     /// Puts the cursor at a row and a cell of the screen.
     pub fn click(&mut self, row: usize, cell: usize, extend: bool) -> Vec<Effect> {
         let file = self.file();
-        let head = file.view.position(file.document.text(), row, cell);
+        let head = file.view.position(file.document.text(), &file.heights(), row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.stop_motion();
         self.message.clear();
         self.marking = false;
         self.in_pane = false;
         self.close_list();
-        self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
+        let file = self.file_mut();
+        file.view.reveals = false;
+        file.document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
         self.look_after_terminal()
     }
@@ -448,6 +460,7 @@ impl Editor {
         self.message.clear();
         self.last_saves.clear();
         self.file_mut().follows = true;
+        self.file_mut().view.reveals = false;
         if self.prompt.is_some() {
             let effects = self.press_in_prompt(key);
             self.show_late();
@@ -586,6 +599,14 @@ impl Editor {
                 }
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (
+                Some(Waiting::Cell { file, position, revision }),
+                Err(Problem::NotAllowed { plugin, name, program }),
+            ) => {
+                let question =
+                    Question::RunCell { plugin, name, program, file, position, revision };
+                self.raise_for_cell(question);
+            }
             (Some(Waiting::Terminal), Err(problem)) => {
                 self.close_terminal();
                 self.message = explain(&problem);
@@ -627,6 +648,13 @@ impl Editor {
             Event::Language { file, name } => {
                 if let Some(index) = self.index(file) {
                     self.files[index].language = name;
+                }
+            }
+            Event::Results { file, edits, results } => {
+                if let Some(index) = self.index(file)
+                    && self.files[index].receive_results(edits, results)
+                {
+                    self.tracker.glide();
                 }
             }
             Event::Asks { plugin, name, program } => {
@@ -791,8 +819,8 @@ impl Editor {
             Command::WordRight => Motion::WordRight,
             Command::StartOfLine => Motion::LineStart,
             Command::EndOfLine => Motion::LineEnd,
-            Command::PageUp => Motion::LinesUp(self.page()),
-            Command::PageDown => Motion::LinesDown(self.page()),
+            Command::PageUp => Motion::LinesUp(self.page(false)),
+            Command::PageDown => Motion::LinesDown(self.page(true)),
             Command::StartOfFile => Motion::Start,
             Command::EndOfFile => Motion::End,
             _ => return self.run_other(command),
@@ -805,8 +833,37 @@ impl Editor {
         Vec::new()
     }
 
-    fn page(&self) -> usize {
-        self.file().view.rows.saturating_sub(2).max(1)
+    fn page(&self, is_down: bool) -> usize {
+        let file = self.file();
+        file.view.page(&file.document, &file.heights(), is_down)
+    }
+
+    fn run_cell_here(&mut self) -> Vec<Effect> {
+        let Some(file) = self.file().id() else {
+            self.message = "No file is open".into();
+            return Vec::new();
+        };
+        self.run_cell(file, self.file().cursor(), self.file().revision)
+    }
+
+    /// Lets the host run the cell at a position of an older text.
+    fn run_cell(&mut self, file: FileId, position: usize, revision: u64) -> Vec<Effect> {
+        let Some(index) = self.index(file) else { return Vec::new() };
+        let Some(position) = self.files[index].moved(position, revision, Side::After) else {
+            self.message = explain(&Problem::Outdated);
+            return Vec::new();
+        };
+        self.files[index].view.reveals = true;
+        let waiting = Waiting::Cell { file, position, revision: self.files[index].revision };
+        vec![self.send(Call::RunCell { file, position }, waiting)]
+    }
+
+    fn stop_cells(&mut self) -> Vec<Effect> {
+        let Some(file) = self.file().id().filter(|_| self.file().results.runs()) else {
+            self.message = "No cell runs".into();
+            return Vec::new();
+        };
+        vec![self.send(Call::StopCells { file }, Waiting::Nothing)]
     }
 
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
@@ -872,6 +929,8 @@ impl Editor {
             Command::Rename => self.ask_for_name(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
+            Command::RunCell => return self.run_cell_here(),
+            Command::StopCells => return self.stop_cells(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {
@@ -970,12 +1029,12 @@ impl Editor {
     /// Makes a change that comes from the host, and not from the keys.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let file = &mut self.files[index];
-        let old = file.view.still_line(&file.document);
-        let old_line = file.document.text().place(old).line;
+        let mut anchor = file.anchor();
         let change = file.document.change(change, joins);
-        let new_line = file.document.text().place(change.map(old, Side::After)).line;
-        file.view.top = (file.view.top + new_line).saturating_sub(old_line);
-        self.changed_in(index, [change])
+        anchor.position = change.map(anchor.position, Side::After);
+        let effects = self.changed_in(index, [change]);
+        self.files[index].hold(anchor);
+        effects
     }
 
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {
@@ -1008,6 +1067,11 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownFile => "The host does not know this file".into(),
         Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
+        Problem::NotAllowed { name, program, .. } => {
+            format!("The {name} plugin may not run {program}")
+        }
+        Problem::NoCells => "No plugin runs cells of this file".into(),
+        Problem::NoCell => "The cursor is not in a cell".into(),
         Problem::NoServer => "No language server is ready for this file".into(),
         Problem::Outdated => "The text changed in the meantime".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),

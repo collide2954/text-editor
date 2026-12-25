@@ -1,13 +1,14 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
+use text_editor_protocol::{CellResult, Difference, Fault, FileId, Kind, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::mode::{self, ModeLine};
-use crate::screen::{Row, View};
+use crate::results::{Heights, Results};
+use crate::screen::{Anchor, Row, View};
 
 /// How many changes stay for answers that arrive late.
 const OLD_CHANGES: usize = 1000;
@@ -64,6 +65,7 @@ pub struct File {
     pub colors: Colors,
     pub faults: Vec<Fault>,
     differences: Differences,
+    pub results: Results,
     /// The number of changes so far.
     pub revision: u64,
     pub saved: u64,
@@ -130,22 +132,48 @@ impl File {
         self.document.selections().primary().head
     }
 
-    /// The rows for some lines of the text.
-    pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
-        self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
+    pub fn heights(&self) -> Heights {
+        self.results.heights(self.document.text())
+    }
+
+    /// The rows with some numbers, of the text and of the results.
+    pub fn rows(&self, shown: Range<usize>, heights: &Heights) -> Vec<Row> {
+        let text = self.document.text();
+        let count = heights.count(text.line_count());
+        let shown = shown.start.min(count)..shown.end.min(count);
+        if shown.is_empty() {
+            return Vec::new();
+        }
+        let (first, below) = heights.line(shown.start);
+        let lines = first + usize::from(below > 0)..heights.line(shown.end - 1).0 + 1;
+        let Self { view, document, colors, faults, differences, results, .. } = self;
+        let lines = view.rows(lines, document, colors, faults, differences);
+        view.with_results(shown, lines, text, results, heights)
+    }
+
+    pub fn anchor(&self) -> Anchor {
+        self.view.anchor(&self.document, &self.heights())
+    }
+
+    pub fn hold(&mut self, anchor: Anchor) {
+        let heights = self.heights();
+        self.view.hold(anchor, self.document.text(), &heights);
     }
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
+        let (heights, rows) = (self.heights(), self.view.rows);
+        let language = self.language.as_deref().unwrap_or("Text");
+        let state = if self.results.runs() { ":run" } else { "" };
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, self.is_modified()),
             name: self.label().to_owned(),
-            part: mode::part(self.view.top, self.view.rows, text.line_count()),
+            part: mode::part(self.view.first(&heights), rows, heights.count(text.line_count())),
             place: Some((place.line + 1, place.column + 1)),
             branch: self.branch.clone(),
-            language: self.language.clone().unwrap_or_else(|| "Text".into()),
+            language: format!("{language}{state}"),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             is_active,
         }
@@ -199,6 +227,7 @@ impl File {
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);
         move_faults(&mut self.faults, change);
+        self.results.follow(change);
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
@@ -242,13 +271,27 @@ impl File {
         }
     }
 
+    /// The changes after a revision, as far as they are still there.
+    fn latest(&self, revision: u64) -> impl Iterator<Item = &Change> {
+        let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
+        self.changes.range(self.changes.len().saturating_sub(newer)..)
+    }
+
+    /// Takes the results of the text after some number of changes, and says whether the screen
+    /// moves to show one.
+    pub fn receive_results(&mut self, revision: u64, results: Vec<CellResult>) -> bool {
+        let anchor = self.anchor();
+        let mut results = Results::new(results);
+        self.latest(revision).for_each(|change| results.follow(change));
+        self.results = results;
+        self.hold(anchor);
+        let heights = self.heights();
+        self.view.reveal(&self.document, &heights)
+    }
+
     /// Takes the faults of the text after some number of changes.
     pub fn receive_faults(&mut self, revision: u64, mut faults: Vec<Fault>) {
-        let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
-        let old = self.changes.len().saturating_sub(newer);
-        for change in self.changes.range(old..) {
-            move_faults(&mut faults, change);
-        }
+        self.latest(revision).for_each(|change| move_faults(&mut faults, change));
         faults.sort_by_key(|fault| (fault.start, !fault.is_error));
         self.faults = faults;
     }

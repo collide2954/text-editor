@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -124,6 +124,15 @@ pub enum Call {
     Format {
         file: FileId,
     },
+    /// Runs the cell at a position. `Results` tells what it gives.
+    RunCell {
+        file: FileId,
+        position: usize,
+    },
+    /// Stops the cell of a file that runs, and those that wait.
+    StopCells {
+        file: FileId,
+    },
 }
 
 /// One version of a plugin, with the SHA-256 of its package.
@@ -197,7 +206,40 @@ pub enum Event {
     Ended {
         terminal: TerminalId,
     },
+    /// What all cells of a file have given, in the order of the text after this many edits.
+    Results {
+        file: FileId,
+        edits: u64,
+        results: Vec<CellResult>,
+    },
     Notice(String),
+}
+
+/// What a cell has given. It stands below the cell and is no part of the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellResult {
+    /// The start of the last line of the cell.
+    pub position: usize,
+    /// The cell would give something else today.
+    pub is_old: bool,
+    /// The cell runs, or waits until it can run.
+    pub runs: bool,
+    pub lines: Vec<ResultLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultLine {
+    pub text: String,
+    pub kind: ResultKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResultKind {
+    /// What the code printed, or its value.
+    Output,
+    Error,
+    /// The editor says something about the run.
+    Note,
 }
 
 /// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
@@ -356,6 +398,16 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
+    /// The user has to allow the program of a plugin first.
+    NotAllowed {
+        plugin: String,
+        name: String,
+        program: String,
+    },
+    /// No plugin runs the cells of the file.
+    NoCells,
+    /// The position is not in a cell.
+    NoCell,
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
     /// The text changed before the language server had an answer.

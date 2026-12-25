@@ -84,7 +84,7 @@ impl Motion {
 
         // A glide is never longer than the rows of the file, but a pane can push the text further.
         let longest = float(if has_pane && !pane { rest(rows) } else { rows });
-        let top = screen.rows.first().map_or(0, |row| row.line);
+        let top = screen.top;
         let old = mem::replace(&mut self.top, top);
         let distance = float(old.abs_diff(top).min(2 * rows));
         let from = self.text.shown + if old < top { -distance } else { distance };
@@ -119,7 +119,7 @@ impl Motion {
 #[cfg(test)]
 pub mod tests {
     use proptest::prelude::*;
-    use text_editor_window::{Grid, Moves, Row, TerminalPane};
+    use text_editor_window::{Grid, Moves, TerminalPane};
 
     use super::*;
 
@@ -129,11 +129,9 @@ pub mod tests {
         Duration::from_millis(time)
     }
 
-    /// A screen that starts at a line, after a scroll with a number.
-    fn at(line: usize, text: Option<u64>) -> Screen {
-        let row = Row { line, ..Row::default() };
-        let moves = Moves { text, ..Moves::default() };
-        Screen { rows: vec![row], moves, ..Screen::default() }
+    /// A screen that starts at a row, after a scroll with a number.
+    fn at(top: usize, text: Option<u64>) -> Screen {
+        Screen { top, moves: Moves { text, ..Moves::default() }, ..Screen::default() }
     }
 
     fn pane() -> TerminalPane {

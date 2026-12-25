@@ -11,7 +11,7 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Key, Kind, ListPane, ModeLine, Novelty, Pane, Row,
-    Screen, TerminalPane, cells, cut, cut_start, rest,
+    Screen, TerminalPane, Tone, cells, cut, cut_start, rest,
 };
 
 use crate::keyboard::keys;
@@ -583,12 +583,24 @@ impl Page<'_> {
             let x = gutter + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
         }
-        let number = format!("{:>NUMBER$}", row.line);
-        brush.write(&number, FRINGE, y, grays.quiet);
+        if row.result.is_some() {
+            // A result is no text of the file. It has a gray behind it and no number.
+            let start = gutter - EDGE;
+            brush.fill(start, y, brush.bounds.width - start, LINE, grays.line);
+        } else {
+            let number = format!("{:>NUMBER$}", row.line);
+            brush.write(&number, FRINGE, y, grays.quiet);
+        }
         self.draw_fringe(brush, row.fringe, y);
         for part in &row.parts {
             let x = gutter + float(part.cell) * advance;
-            brush.write(&part.text, x, y, grays.code(part.kind));
+            let color = match row.result {
+                None => grays.code(part.kind),
+                Some(Tone::Fresh) => grays.text,
+                Some(Tone::Quiet) => grays.quiet,
+                Some(Tone::Error) => grays.error,
+            };
+            brush.write(&part.text, x, y, color);
         }
         for mark in &row.faults {
             let color = if mark.is_error { grays.error } else { grays.warning };
@@ -1081,7 +1093,8 @@ pub mod tests {
             ..screen()
         };
         let moves = Moves { text: Some(1), ..Moves::default() };
-        let new = Screen { rows: rows(8), above: rows(1), below: rows(15), moves, ..old.clone() };
+        let (above, below) = (rows(1), rows(15));
+        let new = Screen { rows: rows(8), top: 7, above, below, moves, ..old.clone() };
         [old, new]
     }
 
@@ -1091,7 +1104,7 @@ pub mod tests {
         let moves = Moves { pane: Some(1), text: Some(1), ..Moves::default() };
         let rows = |lines: std::ops::Range<usize>| old.rows[lines].to_vec();
         let (above, below) = (rows(0..4), Vec::new());
-        let new = Screen { rows: rows(4..7), above, below, moves, ..with_terminal() };
+        let new = Screen { rows: rows(4..7), top: 4, above, below, moves, ..with_terminal() };
         [old, new]
     }
 
@@ -1099,10 +1112,54 @@ pub mod tests {
     fn after_a_closing() -> [Screen; 2] {
         let [closed, open] = after_an_opening();
         let rows = closed.rows[..3].to_vec();
-        let old = Screen { rows, above: Vec::new(), moves: Moves::default(), ..open };
+        let old = Screen { rows, top: 0, above: Vec::new(), moves: Moves::default(), ..open };
         let leaving = old.terminal.clone().map(Pane::Terminal);
         let moves = Moves { pane: Some(2), text: Some(2), ..Moves::default() };
         [old, Screen { leaving, moves, ..closed }]
+    }
+
+    /// A document whose cells have results: a fresh one, one with an error and an old one.
+    fn with_results() -> Screen {
+        let row = |line, result, text: &str| {
+            let part = Part { cell: 0, text: text.into(), kind: None };
+            Row { line, result, parts: vec![part], ..Row::default() }
+        };
+        let (text, fresh, quiet) = (None, Some(Tone::Fresh), Some(Tone::Quiet));
+        let mut rows = vec![
+            row(12, text, "The mean of each group:"),
+            row(13, text, ""),
+            row(14, text, "```{python}"),
+            row(15, text, "visits.groupby(\"site\")[\"minutes\"].mean()"),
+            row(16, text, "```"),
+            row(16, fresh, "site"),
+            row(16, fresh, "north    41.5"),
+            row(16, fresh, "south    38.2"),
+            row(16, fresh, "Name: minutes, dtype: float64"),
+            row(17, text, ""),
+            row(18, text, "```{python}"),
+            row(19, text, "visits[\"hours\"]"),
+            row(20, text, "```"),
+            row(20, fresh, "Cell In[2], line 1"),
+            row(20, fresh, "----> 1 visits[\"hours\"]"),
+            row(20, quiet, "18 more lines"),
+            row(20, Some(Tone::Error), "KeyError: 'hours'"),
+            row(21, text, ""),
+            row(22, text, "```{python}"),
+            row(23, text, "len(visits)"),
+            row(24, text, "```"),
+            row(24, quiet, "1204"),
+        ];
+        rows[3].is_current = true;
+        rows[3].cursors = vec![7];
+        let mode = ModeLine {
+            name: "visits.qmd".into(),
+            part: "42%".into(),
+            place: Some((15, 8)),
+            language: "Studio:run".into(),
+            errors: 0,
+            ..mode()
+        };
+        Screen { rows, mode, bottom: String::new(), bottom_cursor: None, hint: None, ..screen() }
     }
 
     fn fading(new: Screen) -> [Screen; 2] {
@@ -1137,6 +1194,7 @@ pub mod tests {
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
+            ("results", with_results(), 560.0, 490.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }

@@ -200,6 +200,7 @@ impl Host {
                 return self.ask(id, *file, Question::Rename(*position, name.clone()));
             }
             Call::Format { file } => return self.ask(id, *file, Question::Format),
+            Call::RunCell { .. } | Call::StopCells { .. } => return Err(Problem::NoCells),
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

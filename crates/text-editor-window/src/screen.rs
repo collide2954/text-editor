@@ -10,6 +10,7 @@ use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
 use crate::mode::ModeLine;
 use crate::moves::Moves;
+use crate::results::{Heights, Results, Tone};
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
@@ -42,11 +43,13 @@ pub struct Fringe {
     pub is_cut: [bool; 2],
 }
 
-/// One line of the text as the screen shows it, measured in cells.
+/// One line of the text as the screen shows it, or a line of a result below it, measured in cells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// The number of the line, counted from one.
     pub line: usize,
+    /// The row is not in the text. It belongs to a result.
+    pub result: Option<Tone>,
     pub parts: Vec<Part>,
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
@@ -87,6 +90,8 @@ pub struct Hint {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
     pub rows: Vec<Row>,
+    /// The number of the first row among all rows, from zero.
+    pub top: usize,
     /// The rows around the others, as long as the text can glide.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
@@ -105,22 +110,48 @@ pub struct Screen {
     pub moves: Moves,
 }
 
+/// A line with its place on the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Anchor {
+    /// The start of the line.
+    pub position: usize,
+    /// The rows between the first one and the line.
+    row: usize,
+    /// How many of its own rows are above the screen.
+    skip: usize,
+}
+
 /// The part of the text that is on the screen.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct View {
+    /// The first line.
     pub top: usize,
+    /// How many rows of the first line are above the screen. The line itself is one of them.
+    skip: usize,
     pub left: usize,
     pub rows: usize,
     pub cells: usize,
+    /// The next result comes onto the screen.
+    pub reveals: bool,
 }
 
 impl View {
+    /// The number of the first row among all rows.
+    pub fn first(&self, heights: &Heights) -> usize {
+        heights.row(self.top) + self.skip.min(heights.below(self.top))
+    }
+
+    fn show(&mut self, row: usize, heights: &Heights) {
+        (self.top, self.skip) = heights.line(row);
+    }
+
     /// Moves as little as possible, so that the cursor is on the screen.
-    pub fn follow(&mut self, document: &Document) {
+    pub fn follow(&mut self, document: &Document, heights: &Heights) {
         let text = document.text();
         let Place { line, column } = text.place(document.selections().primary().head);
-        let last_top = line.saturating_sub(self.rows.saturating_sub(1));
-        self.top = self.top.clamp(last_top.min(line), line);
+        let row = heights.row(line);
+        let last_first = row.saturating_sub(self.rows.saturating_sub(1));
+        self.show(self.first(heights).clamp(last_first, row), heights);
         let cell = cell(&text.line(line).unwrap_or_default(), column);
         let last_left = (cell + 1).saturating_sub(self.cells);
         self.left = self.left.clamp(last_left.min(cell), cell);
@@ -129,30 +160,60 @@ impl View {
         }
     }
 
-    /// Shows a cursor that is off the screen with some lines above it.
-    pub fn approach(&mut self, document: &Document) {
+    /// Moves down as far as the result below the cursor needs, if the user waits for it, but keeps
+    /// the cursor. Says whether something moved.
+    pub fn reveal(&mut self, document: &Document, heights: &Heights) -> bool {
+        if !self.reveals {
+            return false;
+        }
         let line = document.text().place(document.selections().primary().head).line;
-        if !(self.top..self.top + self.rows).contains(&line) {
-            self.top = line.saturating_sub(self.rows / 3);
+        let Some(end) = heights.next_end(line) else { return false };
+        let old = self.first(heights);
+        let new = old.max(end.saturating_sub(self.rows).min(heights.row(line)));
+        self.show(new, heights);
+        new != old
+    }
+
+    /// Shows a cursor that is off the screen with some lines above it.
+    pub fn approach(&mut self, document: &Document, heights: &Heights) {
+        let line = document.text().place(document.selections().primary().head).line;
+        let row = heights.row(line);
+        if !self.shown(heights).contains(&row) {
+            self.show(row.saturating_sub(self.rows / 3), heights);
         }
     }
 
-    /// Where the line starts that stays on its row when the text changes: the line of the cursor,
-    /// or the first one if the cursor is off the screen.
-    pub fn still_line(&self, document: &Document) -> usize {
+    /// What stays in its place while the text or the results change: the line of the cursor, or the
+    /// first one if the cursor is off the screen.
+    pub fn anchor(&self, document: &Document, heights: &Heights) -> Anchor {
         let text = document.text();
         let line = text.place(document.selections().primary().head).line;
-        let is_shown = (self.top..self.top + self.rows).contains(&line);
-        text.line_start(if is_shown { line } else { self.top })
+        let is_shown = self.shown(heights).contains(&heights.row(line));
+        let line = if is_shown { line } else { self.top };
+        let (first, row) = (self.first(heights), heights.row(line));
+        let (row, skip) = (row.saturating_sub(first), first.saturating_sub(row));
+        Anchor { position: text.line_start(line), row, skip }
     }
 
-    pub fn scroll(&mut self, lines: isize, text: &Text) {
-        self.top = self.top.saturating_add_signed(lines).min(text.line_count() - 1);
+    pub fn hold(&mut self, anchor: Anchor, text: &Text, heights: &Heights) {
+        let line = text.place(anchor.position).line;
+        let first = heights.row(line) + anchor.skip.min(heights.below(line));
+        self.show(first.saturating_sub(anchor.row), heights);
     }
 
-    pub fn position(&self, text: &Text, row: usize, cell: usize) -> usize {
-        let line = self.top + row;
+    pub fn scroll(&mut self, rows: isize, text: &Text, heights: &Heights) {
+        let last = heights.count(text.line_count()) - 1;
+        self.show(self.first(heights).saturating_add_signed(rows).min(last), heights);
+    }
+
+    /// The position at a row and a cell of the screen. A row of a result stands for the end of its
+    /// line.
+    pub fn position(&self, text: &Text, heights: &Heights, row: usize, cell: usize) -> usize {
+        let (line, below) = heights.line(self.first(heights) + row);
         let Some(content) = text.line(line) else { return text.len() };
+        if below > 0 {
+            return text.line_end(line);
+        }
         let wanted = self.left + cell;
         let mut at = 0;
         let column = content.chars().take_while(|&character| {
@@ -165,16 +226,51 @@ impl View {
     }
 
     /// The row and the cell of a position that is on the screen.
-    pub fn cell(&self, text: &Text, position: usize) -> Option<(usize, usize)> {
+    pub fn cell(&self, text: &Text, heights: &Heights, position: usize) -> Option<(usize, usize)> {
         let Place { line, column } = text.place(position);
-        let row = line.checked_sub(self.top).filter(|row| *row < self.rows)?;
+        let row = heights.row(line).checked_sub(self.first(heights));
+        let row = row.filter(|row| *row < self.rows)?;
         let cell = cell(&text.line(line)?, column).saturating_sub(self.left);
         Some((row, cell.min(self.cells - 1)))
     }
 
-    /// The lines on the screen.
-    pub const fn lines(&self) -> Range<usize> {
-        self.top..self.top + self.rows
+    /// The rows on the screen among all rows.
+    pub fn shown(&self, heights: &Heights) -> Range<usize> {
+        let first = self.first(heights);
+        first..first + self.rows
+    }
+
+    /// The number of lines from the cursor to the one that is a screen below or above it.
+    pub fn page(&self, document: &Document, heights: &Heights, is_down: bool) -> usize {
+        let line = document.text().place(document.selections().primary().head).line;
+        let (row, rows) = (heights.row(line), self.rows.saturating_sub(2).max(1));
+        let other = if is_down { row + rows } else { row.saturating_sub(rows) };
+        let (other, below) = heights.line(other);
+        // On the way down, a result must not hold the cursor.
+        let other = other + usize::from(is_down && below > 0);
+        other.abs_diff(line).max(1)
+    }
+
+    /// Puts the rows of the results with these numbers between the rows of the lines.
+    pub fn with_results(
+        &self,
+        shown: Range<usize>,
+        lines: Vec<Row>,
+        text: &Text,
+        results: &Results,
+        heights: &Heights,
+    ) -> Vec<Row> {
+        let mut lines = lines.into_iter();
+        let row = |row| match heights.line(row) {
+            (_, 0) => lines.next(),
+            (line, below) => {
+                let (content, tone) = results.row(text, line, below - 1)?;
+                let (parts, goes_on) = parts(content, &(0..self.cells), &[]);
+                let fringe = Fringe { is_cut: [false, goes_on], ..Fringe::default() };
+                Some(Row { line: line + 1, result: Some(tone), parts, fringe, ..Row::default() })
+            }
+        };
+        shown.filter_map(row).collect()
     }
 
     pub fn rows(

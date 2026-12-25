@@ -49,6 +49,8 @@ commands! {
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
     NextFault "next-error" "Moves to the next error or warning."
+    RunCell "run-cell" "Runs the cell at the cursor and shows its result below it."
+    StopCells "stop-cells" "Stops the cell that runs, and those that wait."
     Commit "git-commit" "Makes a commit of all that is staged."
     StageFile "git-stage" "Adds the saved file to the next commit."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
@@ -101,6 +103,7 @@ impl Command {
                 | Self::Quit
                 | Self::RunCommand
                 | Self::Cancel
+                | Self::StopCells
                 | Self::StageFile
                 | Self::Commit
                 | Self::OpenTerminal
@@ -155,6 +158,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
+    ("C-c C-c", Command::RunCell),
+    ("C-c C-i", Command::StopCells),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
     ("C-x t", Command::OpenTerminal),
