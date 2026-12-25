@@ -141,8 +141,10 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.shell.kill();
-        let _ = self.jobs.send(Job::End);
+        // Nobody takes jobs after the end of the shell, and its number can belong to another one.
+        if self.jobs.send(Job::End).is_ok() {
+            let _ = self.shell.kill();
+        }
     }
 }
 
@@ -294,4 +296,37 @@ fn hue(color: Color) -> Hue {
 
 fn number<T: TryInto<u16>>(value: T) -> u16 {
     value.try_into().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    struct Killer(Sender<()>);
+
+    impl ChildKiller for Killer {
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.0.send(()).map_err(std::io::Error::other)
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// The system can have given the number of its process to another one.
+    #[test]
+    fn a_shell_that_has_ended_is_not_ended_again() {
+        let (killed, kills) = channel();
+        let (jobs, waiting) = sync_channel(16);
+        let shell = Box::new(Killer(killed));
+        let terminal = Terminal { jobs, input: channel().0, shell: shell.clone() };
+        drop(terminal);
+        assert_eq!(kills.try_iter().count(), 1);
+        drop(waiting);
+        let terminal = Terminal { jobs: sync_channel(16).0, input: channel().0, shell };
+        drop(terminal);
+        assert_eq!(kills.try_iter().count(), 0);
+    }
 }
