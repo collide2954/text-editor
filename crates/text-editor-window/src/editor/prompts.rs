@@ -132,20 +132,24 @@ impl Editor {
     }
 
     /// Returns the commands that match the input of the prompt, with the best match first. Among
-    /// equal matches, the last used command comes first.
+    /// equal matches, the last used command comes first. A name in Emacs matches only from its
+    /// start, so that the list stays short.
     pub fn choices(&self) -> Vec<Command> {
         let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
             return Vec::new();
         };
-        let mut found: Vec<_> = Command::ALL
-            .iter()
-            .copied()
-            .filter(|command| input.split_whitespace().all(|part| command.name().contains(part)))
-            .collect();
+        let has_parts =
+            |command: Command| input.split_whitespace().all(|part| command.name().contains(part));
+        let is_alias = |command: Command| command.aliases(input).next().is_some();
+        let all = Command::ALL.iter().copied();
+        let mut found: Vec<_> =
+            all.filter(|command| has_parts(*command) || is_alias(*command)).collect();
         found.sort_by_key(|command| {
             let name = command.name();
+            let is_exact = name == input || command.aliases(input).any(|alias| alias == input);
             let age = self.recent.iter().position(|recent| recent == command);
-            (name != input, !name.starts_with(input), age.unwrap_or(usize::MAX))
+            let is_part = !name.starts_with(input) && !is_alias(*command);
+            (name != input, !is_exact, !name.starts_with(input), is_part, age.unwrap_or(usize::MAX))
         });
         found
     }
@@ -300,8 +304,10 @@ impl Editor {
     /// Completes the name of the only match, or its path if other files have the same name.
     fn complete_to(&mut self, only: &Choice) {
         let path = match only.goal {
+            // The input can be a longer name from Emacs.
+            Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            _ => String::new(),
+            Goal::Plugin(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {

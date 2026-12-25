@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Problem, TerminalId};
-use text_editor_window::{Command, DocumentationPane, Pane, Screen};
+use text_editor_window::{Command, DocumentationPane, Effect, Pane, Screen};
 
 const TERMINAL: TerminalId = TerminalId(0);
 
@@ -84,6 +84,46 @@ fn the_line_has_the_rest_of_the_choice_and_its_description() {
     assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} open-terminal");
     session.write("x");
     assert_eq!(screen(&mut session).hint, None);
+}
+
+#[test]
+fn a_command_is_found_by_its_name_in_emacs() {
+    let mut session = session();
+    let mut found = |input: &str| {
+        session.press("C-g M-x");
+        session.write(input);
+        names(&mut session)
+    };
+    for (alias, name) in [
+        ("find-file", "open-file"),
+        ("yank", "paste"),
+        ("kill-r", "cut"),
+        ("scroll-down", "page-up"),
+        ("undo-redo", "redo"),
+        ("keyboard-quit", "cancel"),
+    ] {
+        assert_eq!(found(alias)[0], name, "{alias}");
+    }
+    assert_eq!(found("kill-"), ["close-file", "cut", "copy", "cut-to-end-of-line"]);
+    // An alias matches only from its start, and after the commands with the same start.
+    assert_eq!(found("ank"), [""; 0]);
+    assert_eq!(found("file save"), [""; 0]);
+    assert_eq!(found("undo"), ["undo", "redo"]);
+    assert_eq!(found("comment-line"), ["comment-lines"]);
+    assert_eq!(found("").iter().filter(|name| *name == "paste").count(), 1);
+}
+
+#[test]
+fn tab_replaces_a_name_in_emacs_with_the_own_one() {
+    let mut session = session();
+    session.press("M-x s c r o l l - u p TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "page-down");
+    session.press("RET");
+    assert_eq!(session.remembered, [Command::PageDown]);
+    session.press("M-x y a n");
+    assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} paste");
+    session.press("RET");
+    assert_eq!(session.effects, [Effect::Paste]);
 }
 
 #[test]

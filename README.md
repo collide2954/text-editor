@@ -146,7 +146,8 @@ M-x git-commit   C-x v c   Commits the staged changes.          1 of 2, TAB show
 `RET` runs the match. `C-n`, `C-p` and the arrow keys select the next or the previous one. `TAB` completes
 the common prefix. When there is nothing to complete, it opens `*Completions*`, which lists every match
 with its keys and its description. `M-x` lists recent commands first. Their names are in
-`~/.local/share/text-editor/commands`, so the order survives a restart.
+`~/.local/share/text-editor/commands`, so the order survives a restart. `M-x` also finds a command by its
+name in Emacs, such as `find-file` or `yank`, and shows the name in this editor.
 
 ## Plugins
 

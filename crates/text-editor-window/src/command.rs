@@ -31,7 +31,7 @@ commands! {
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Formats the file, if its language has a formatter, and saves it."
     SaveAll "save-all" "Saves every changed file."
-    Quit "quit" "Closes the editor. It asks first if a file has unsaved changes."
+    Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."
     Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
     Left "left" "Moves one character to the left."
@@ -106,7 +106,54 @@ commands! {
     DiredStopNames "dired-stop-names" "Discards the edited names."
 }
 
+/// The names of commands in Emacs. `M-x` finds a command by the start of such a name, and shows the
+/// name of the command in this editor.
+pub const ALIASES: &[(&str, Command)] = &[
+    ("backward-char", Command::Left),
+    ("backward-word", Command::WordLeft),
+    ("beginning-of-buffer", Command::StartOfFile),
+    ("beginning-of-line", Command::StartOfLine),
+    ("comment-dwim", Command::Comment),
+    ("comment-line", Command::Comment),
+    ("eglot-rename", Command::Rename),
+    ("eldoc-doc-buffer", Command::Describe),
+    ("end-of-buffer", Command::EndOfFile),
+    ("eshell", Command::OpenTerminal),
+    ("find-file", Command::OpenFile),
+    ("forward-char", Command::Right),
+    ("forward-word", Command::WordRight),
+    ("keyboard-quit", Command::Cancel),
+    ("kill-buffer", Command::CloseFile),
+    ("kill-line", Command::CutToEndOfLine),
+    ("kill-region", Command::Cut),
+    ("kill-ring-save", Command::Copy),
+    ("mark-whole-buffer", Command::SelectAll),
+    ("next-line", Command::Down),
+    ("other-window", Command::OtherPane),
+    ("previous-line", Command::Up),
+    ("save-buffer", Command::Save),
+    ("save-buffers-kill-terminal", Command::Quit),
+    ("save-some-buffers", Command::SaveAll),
+    ("scroll-down-command", Command::PageUp),
+    ("scroll-up-command", Command::PageDown),
+    ("set-mark-command", Command::SetMark),
+    ("shell", Command::OpenTerminal),
+    ("switch-to-buffer", Command::SwitchFile),
+    ("undo-redo", Command::Redo),
+    ("vc-next-action", Command::Commit),
+    ("xref-find-definitions", Command::Define),
+    ("xref-go-back", Command::GoBack),
+    ("yank", Command::Paste),
+];
+
 impl Command {
+    /// Returns the names of the command in Emacs that start with the input, if it is not empty.
+    pub fn aliases(self, input: &str) -> impl Iterator<Item = &'static str> {
+        let own = ALIASES.iter().filter(move |(_, command)| *command == self);
+        own.map(|(alias, _)| *alias)
+            .filter(move |alias| !input.is_empty() && alias.starts_with(input))
+    }
+
     /// Whether the command scrolls by a page or more.
     pub const fn is_scroll(self) -> bool {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
@@ -283,6 +330,16 @@ mod tests {
             let is_of_listing =
                 command.name().starts_with("dired-") && *command != Command::DiredJump;
             assert_eq!(command.needs_listing(), is_of_listing, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_emacs_is_not_the_name_of_a_command() {
+        assert!(ALIASES.is_sorted_by_key(|(alias, _)| alias));
+        for (alias, command) in ALIASES {
+            assert!(Command::ALL.iter().all(|own| own.name() != *alias), "{alias}");
+            assert!(command.aliases(alias).eq([*alias]), "{alias}");
+            assert_eq!(command.aliases("").count(), 0);
         }
     }
 }
