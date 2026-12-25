@@ -119,28 +119,3 @@ fn a_host_that_is_not_there_is_reported() {
     let News::Closed(reason) = news.recv_timeout(LONG).unwrap() else { panic!("a reply") };
     assert!(reason.starts_with("The host did not start"), "{reason}");
 }
-
-#[cfg(unix)]
-#[test]
-fn a_host_is_copied_once_and_then_starts() {
-    use text_editor_window::{install, start_command};
-    let home = tempfile::tempdir().unwrap();
-    let shell = || {
-        let mut shell = Command::new("sh");
-        shell.env("HOME", home.path()).arg("-c");
-        shell
-    };
-    let program = fs::read(env!("CARGO_BIN_EXE_text-editor-host")).unwrap();
-    assert!(install(shell, &program).unwrap());
-    assert!(!install(shell, &program).unwrap());
-    let (sender, news) = channel();
-    let host = start_command(shell(), &program);
-    let connection = Connection::start(
-        || Ok(host),
-        move |news| {
-            let _ = sender.send(news);
-        },
-    );
-    drop(connection);
-    assert_eq!(news.recv_timeout(LONG).unwrap(), News::Closed("The host has ended".into()));
-}

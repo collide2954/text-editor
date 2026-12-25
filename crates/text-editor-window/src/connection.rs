@@ -1,9 +1,8 @@
-use std::io::{self, BufReader, BufWriter, Write};
-use std::process::{Child, Command, Stdio};
+use std::io::{self, BufReader, BufWriter};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-use sha2::{Digest, Sha256};
 use text_editor_protocol::{
     Answer, Call, Event, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
@@ -79,41 +78,6 @@ fn talk(
     drop(output);
     host.wait()?;
     Ok(reason)
-}
-
-const FOLDER: &str = "~/.local/share/text-editor";
-
-fn file(program: &[u8]) -> String {
-    let name = format!("{:x}", Sha256::digest(program));
-    format!("{FOLDER}/host-{}", &name[..16])
-}
-/// The command that starts an installed host. The shell is a command that runs a line of `sh`.
-///
-/// The host gets the paths of a login. What the start files print goes to the errors, because the
-/// output belongs to the host.
-pub fn start_command(mut shell: Command, program: &[u8]) -> Command {
-    let line = format!("exec {} >&3 3>&-", file(program));
-    shell.arg(format!("exec 3>&1 >&2; exec \"${{SHELL:-sh}}\" -lc '{line}'"));
-    shell
-}
-
-/// Copies the host to a machine when it is not there yet, and says whether it did.
-pub fn install(shell: impl Fn() -> Command, program: &[u8]) -> io::Result<bool> {
-    let file = file(program);
-    let mut test = shell();
-    test.arg(format!("test -x {file}"));
-    if quiet(&mut test).stdin(Stdio::null()).status()?.success() {
-        return Ok(false);
-    }
-    let mut copy = shell();
-    copy.arg(format!(
-        "set -e; mkdir -p {FOLDER}; cat > {file}.new; chmod 755 {file}.new; mv {file}.new {file}"
-    ));
-    let mut copy: Child = quiet(&mut copy).stdin(Stdio::piped()).spawn()?;
-    let sent = copy.stdin.take().map_or(Ok(()), |mut input| input.write_all(program));
-    let status = copy.wait()?;
-    sent?;
-    if status.success() { Ok(true) } else { Err(io::Error::other("the host was not copied")) }
 }
 
 /// Keeps Windows from opening a console for the program.

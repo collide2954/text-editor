@@ -1,11 +1,11 @@
-//! The program against a real host in WSL.
+//! The program against a real host with a real project.
 //!
-//! It needs a distribution with cargo, rust-analyzer and Git, and a host that was built there:
-//! `TEXT_EDITOR_WSL=<distribution> TEXT_EDITOR_HOST=<file> cargo test -p text-editor -- --ignored`
+//! It needs cargo, rust-analyzer and Git. This command also builds the host:
+//! `cargo test -p text-editor -p text-editor-host slice -- --ignored`
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -23,16 +23,14 @@ use crate::page::{
     tests::{simulator, theme},
 };
 
-/// The project gets the tools of this repository, because the default ones can lack rust-analyzer.
-const TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
 const LONG: Duration = Duration::from_secs(60);
 
-fn shell(distribution: &str, line: &str) -> String {
-    let mut wsl = Command::new("wsl.exe");
-    let output = wsl.args(["-d", distribution, "--cd", "~", "--exec", "bash", "-lc", line]);
-    let output = output.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+/// The host that cargo built, in a folder above this test.
+fn host() -> PathBuf {
+    let test = env::current_exe().unwrap();
+    let name = format!("text-editor-host{}", env::consts::EXE_SUFFIX);
+    let host = test.ancestors().map(|folder| folder.join(&name)).find(|host| host.is_file());
+    host.expect("the host is not built")
 }
 
 struct Session {
@@ -48,50 +46,49 @@ enum Heard {
     Plugins(PluginNews),
 }
 
-/// A project with Git in WSL, in a folder of its own.
-struct Project {
-    distribution: String,
-    folder: String,
-}
+/// A project with Git, in a folder of its own.
+struct Project(TempDir);
 
 impl Project {
-    fn new(name: &str) -> Self {
-        let distribution = env::var("TEXT_EDITOR_WSL").unwrap();
-        let folder = format!(".cache/text-editor/{name}");
-        shell(
-            &distribution,
-            &format!(
-                "rm -rf {folder} && cargo new --quiet --vcs git {folder} && cd {folder} \
-                 && printf '%s' '{TOOLCHAIN}' > rust-toolchain.toml && git config user.name Test && git config user.email test@example.com \
-                 && git config commit.gpgsign false && git add -A && git commit -qm Start"
-            ),
-        );
-        Self { distribution, folder }
+    fn new() -> Self {
+        let project = Self(tempfile::tempdir().unwrap());
+        project.run("cargo init --quiet --vcs git --name slice");
+        project.run("git config user.name Test");
+        project.run("git config user.email test@example.com");
+        project.run("git config commit.gpgsign false");
+        project.run("git add -A");
+        project.run("git commit --quiet --message Start");
+        project
     }
 
-    fn shell(&self, line: &str) -> String {
-        shell(&self.distribution, &format!("cd {} && {line}", self.folder))
+    /// Runs a program in the folder of the project and returns what it prints.
+    fn run(&self, line: &str) -> String {
+        let mut words = line.split(' ');
+        let mut command = Command::new(words.next().unwrap());
+        let output = command.args(words).current_dir(self.0.path()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.0.path().join(file)).unwrap()
     }
 
     fn open(&self, file: &str) -> Session {
-        let host = env::var("TEXT_EDITOR_HOST").unwrap();
-        let folder = &self.folder;
-        let line = format!("rm -rf {folder}-data && echo ~/{folder}-data");
-        let data = shell(&self.distribution, &line);
-        let wsl = Some(self.distribution.clone());
-        let local = tempfile::tempdir().unwrap();
-        let package = local.path().join("rust.tar.gz");
+        let data = tempfile::tempdir().unwrap();
+        let package = data.path().join("rust.tar.gz");
         fs::write(&package, pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap();
-        let options = Options { wsl, host: Some(host.into()), ..Options::default() };
+        let options = Options { host: Some(host()), ..Options::default() };
         let (sender, news) = channel();
         let own_sender = sender.clone();
-        let (plugins, active) = Plugins::start(local.path(), Some(&package), move |news| {
+        let (plugins, active) = Plugins::start(data.path(), Some(&package), move |news| {
             let _ = own_sender.send(Heard::Plugins(news));
         });
+        let folder = data.path().join("host");
         let connection = Connection::start(
             move || {
                 let mut command = options.host_command()?;
-                command.env("TEXT_EDITOR_DATA", data).env("WSLENV", "TEXT_EDITOR_DATA");
+                command.env("TEXT_EDITOR_DATA", folder);
                 Ok(command)
             },
             move |news| {
@@ -99,11 +96,11 @@ impl Project {
             },
         );
         let editor = Editor::default();
-        let mut session = Session { editor, connection, plugins, news, _data: local };
+        let mut session = Session { editor, connection, plugins, news, _data: data };
         let effects = session.editor.set_plugins(active);
         session.perform(effects);
         session.editor.set_size(30, 96);
-        let effects = session.editor.open(&format!("{folder}/{file}"));
+        let effects = session.editor.open(self.0.path().join(file).to_str().unwrap());
         session.perform(effects);
         session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
         session.wait("question", |screen| screen.bottom.contains("wants to run"));
@@ -219,9 +216,9 @@ fn terminal_text(screen: &Screen) -> String {
 }
 
 #[test]
-#[ignore = "it needs WSL"]
-fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
-    let project = Project::new("slice");
+#[ignore = "it needs a built host and rust-analyzer"]
+fn a_rust_file_goes_from_an_error_to_a_commit() {
+    let project = Project::new();
     let mut session = project.open("src/main.rs");
     session.wait("colors", |screen| {
         let mut parts = screen.rows[0].parts.iter();
@@ -256,9 +253,8 @@ fn a_rust_file_in_wsl_goes_from_an_error_to_a_commit() {
         session.wait("cargo check", |screen| terminal_text(screen).contains("target(s) in"));
     draw(&screen, "slice-terminal");
 
-    let log = project.shell("git log -1 --format=%s && git status --short");
-    assert_eq!(log.lines().next(), Some("Print a number"));
-    assert!(!log.contains("main.rs"), "{log}");
+    assert_eq!(project.run("git log -1 --format=%s"), "Print a number");
+    assert_eq!(project.run("git status --short src"), "");
 }
 
 const MAIN: &str = "mod numbers;\n\nfn main() {\n    println!(\"{}\", numbers::double(2));\n}\n";
@@ -270,12 +266,16 @@ fn has_line(screen: &Screen, line: &str) -> bool {
 }
 
 #[test]
-#[ignore = "it needs WSL"]
-fn a_language_server_in_wsl_helps_with_names() {
-    let project = Project::new("names");
-    for (file, text) in [("main", MAIN), ("numbers", NUMBERS)] {
-        project.shell(&format!("printf '%s' '{text}' > src/{file}.rs"));
+#[ignore = "it needs a built host and rust-analyzer"]
+fn a_language_server_helps_with_names() {
+    let project = Project::new();
+    for (file, text) in [("src/main.rs", MAIN), ("src/numbers.rs", NUMBERS)] {
+        fs::write(project.0.path().join(file), text).unwrap();
     }
+    let files_with_new_name = || {
+        let files = ["src/main.rs", "src/numbers.rs"].into_iter();
+        files.filter(|file| project.read(file).contains("twice(")).count()
+    };
     let mut session = project.open("src/main.rs");
 
     session.press("down down down end left left left left left left");
@@ -303,10 +303,10 @@ fn a_language_server_in_wsl_helps_with_names() {
     session.write("twice");
     session.press("RET");
     session.wait("rename", |screen| screen.bottom == "Renamed in 2 files");
-    assert_eq!(project.shell("grep -l 'twice(' src/*.rs || true"), "");
+    assert_eq!(files_with_new_name(), 0);
     session.press("C-x s");
     session.wait("save of all", |screen| screen.bottom == "Saved 2 files");
-    assert_eq!(project.shell("grep -l 'twice(' src/*.rs"), "src/main.rs\nsrc/numbers.rs");
+    assert_eq!(files_with_new_name(), 2);
 
     session.press("up end RET");
     session.write("    let _map = HashM");

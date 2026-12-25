@@ -23,8 +23,8 @@ use timed::{Kind, Timed, clock};
 const LIMIT: f64 = 8.0;
 /// The first key ends a glide, but it can come while a frame is drawn, and then it waits for two.
 const LIMIT_IN_GLIDE: f64 = 16.0;
-/// WSL can take a while to start.
-const SECONDS_TO_OPEN: u64 = 60;
+/// How long the host has to open the file.
+const SECONDS_TO_OPEN: u64 = 10;
 const KEYS: u64 = 300;
 const SCROLLS: u64 = 200;
 const TEXT: &str = "let value = first.checked_add(second);\n";

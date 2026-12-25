@@ -23,7 +23,7 @@ mod terminal;
 
 pub use command::{Command, DEFAULT_KEYS};
 pub use completion::ListPane;
-pub use connection::{Connection, News, install, start_command};
+pub use connection::{Connection, News};
 pub use differences::Novelty;
 pub use documentation::DocumentationPane;
 pub use editor::{Editor, Effect, Here, Prompt};

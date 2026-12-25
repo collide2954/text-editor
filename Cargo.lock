@@ -3905,7 +3905,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "text-editor-plugin",
  "text-editor-protocol",

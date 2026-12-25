@@ -4,10 +4,10 @@ An editor in Rust that keeps the keys, the minibuffer and the self-explaining he
 extension language. Languages are plugins in WebAssembly. Each one stands alone, with its own version
 and its own download.
 
-It is at an early stage. It opens files on this computer or in WSL. It has several cursors, an undo
-tree, Rust colors, staging and commits, and a terminal. A language server gives the errors, the names
-that can go on, definitions, documentation, new names and the usual form of a file. Search, panes,
-settings and SSH are still missing.
+It is at an early stage. It opens files on this computer. It has several cursors, an undo tree, Rust
+colors, staging and commits, and a terminal. A language server gives the errors, the names that can go
+on, definitions, documentation, new names and the usual form of a file. Search, panes, settings and SSH
+are still missing.
 
 | Crate | Work |
 |:--|:--|
@@ -38,12 +38,6 @@ cargo dev-release
 
 The first one makes the debug build in `target/debug`, which is ready much sooner. They start nothing.
 On Windows, close the editor of that folder first, because a program that runs cannot be replaced.
-
-To edit files in WSL, build `text-editor-host` in the distribution and give its file to the window:
-
-```sh
-text-editor --wsl Fedora --host text-editor-host-linux project/src/main.rs
-```
 
 A save puts the file into the usual form of its language first. `--no-format` turns that off.
 

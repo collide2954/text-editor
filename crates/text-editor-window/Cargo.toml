@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 text-editor-plugin.workspace = true
 text-editor-protocol.workspace = true
