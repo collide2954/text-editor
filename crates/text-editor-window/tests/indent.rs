@@ -91,6 +91,30 @@ fn a_closing_bracket_in_a_text_of_several_lines_stays() {
 }
 
 #[test]
+fn the_last_line_of_a_text_ends_it() {
+    for last in ["world\"", "\"", "br\""] {
+        let text = format!("  a(\"hello\n\n{last}\n");
+        let mut session = code(&text, None);
+        let end = u32::try_from(last.len()).unwrap();
+        paint(&mut session, 4, &[(0, 4, 10, Kind::Text), (2, 0, end, Kind::Text)]);
+        session.press("M-> )");
+        assert_eq!(session.text(), format!("{text}  )"));
+    }
+}
+
+#[test]
+fn a_raw_text_goes_on_after_its_first_quote() {
+    for start in ["\"", "r\"", "br##\""] {
+        let text = format!("  a({start}\n");
+        let mut session = code(&text, None);
+        let end = u32::try_from(4 + start.len()).unwrap();
+        paint(&mut session, 2, &[(0, 4, end, Kind::Text)]);
+        session.press("M-> )");
+        assert_eq!(session.text(), format!("{text})"));
+    }
+}
+
+#[test]
 fn a_tab_indents_code_and_shift_with_a_tab_goes_back() {
     let mut session = code("a {\nb", None);
     session.press("M-> TAB TAB");

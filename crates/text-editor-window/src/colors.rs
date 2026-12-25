@@ -45,11 +45,26 @@ impl Colors {
             Kind::Text => {
                 // A raw string in Rust starts with `r#"`.
                 let quoted = before.trim_start_matches(|c: char| c.is_alphabetic() || c == '#');
-                goes_on || quoted.chars().count() == 1 || !quoted.ends_with(['"', '\'', '`', '#'])
+                let is_opening =
+                    quoted.chars().count() == 1 && !self.continues_text(place.line, span);
+                goes_on || is_opening || !before.ends_with(['"', '\'', '`', '#'])
             }
             _ => false,
         };
         is_inside.then_some(span.kind)
+    }
+
+    /// Whether a span continues a string literal from a line above it.
+    fn continues_text(&self, line: usize, span: &Span) -> bool {
+        let length = |line| self.text.line_end(line) - self.text.line_start(line);
+        let reaches_end = |line: usize| {
+            self.line(line).last().is_some_and(|last| {
+                matches!(last.kind, Kind::Text | Kind::Constant)
+                    && last.end as usize >= length(line)
+            })
+        };
+        let above = (0..line).rev().find(|line| length(*line) > 0);
+        span.start == 0 && above.is_some_and(reaches_end)
     }
 
     /// Returns the syntax of the character at a place, or of the line break at the end of a line.
