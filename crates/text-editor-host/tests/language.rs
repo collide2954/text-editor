@@ -234,7 +234,7 @@ fn a_file_gets_its_usual_form_unless_it_has_an_error() {
     session.allow();
     let is_change =
         |answer: &Answer| matches!(answer, Answer::Change(change) if !change.is_empty());
-    let format = Call::Format { file: MAIN };
+    let format = Call::Format { file: MAIN, imports: true };
     let Answer::Change(change) = session.ask_until(&format, is_change) else { panic!("no change") };
     let mut text = Text::from(text);
     change.apply(&mut text).unwrap();

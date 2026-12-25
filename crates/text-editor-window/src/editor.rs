@@ -104,6 +104,8 @@ enum Waiting {
         file: FileId,
         revision: u64,
         text: Text,
+        /// The step of the history that corrected the imports.
+        step: Option<usize>,
     },
     Stage {
         name: String,
@@ -567,8 +569,8 @@ impl Editor {
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }
-            (Some(Waiting::Format { file, revision, text }), result) => {
-                return self.receive_format(file, revision, &text, result);
+            (Some(Waiting::Format { file, revision, text, step }), result) => {
+                return self.receive_format(file, revision, &text, step, result);
             }
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}

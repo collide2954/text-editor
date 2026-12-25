@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -120,9 +120,11 @@ pub enum Call {
         position: usize,
         name: String,
     },
-    /// Asks for the changes that put a file into its usual form.
+    /// Asks for the changes that put a file into its usual form. With wrong imports the answer can
+    /// be `Imports`. The window then asks again without them for the form of the new text.
     Format {
         file: FileId,
+        imports: bool,
     },
 }
 
@@ -343,6 +345,8 @@ pub enum Answer {
         text: String,
     },
     Change(Change),
+    /// What corrects the imports of a file.
+    Imports(Change),
     Changes(Vec<FileChange>),
     Done,
 }

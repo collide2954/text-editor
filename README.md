@@ -56,7 +56,8 @@ cargo dev-release
 The first one makes the debug build in `target/debug`, which is ready much sooner. They start nothing.
 On Windows, close the editor of that folder first, because a program that runs cannot be replaced.
 
-A save puts the file into the usual form of its language first. `--no-format` turns that off.
+A save puts the file into the usual form of its language first. In a Go file it also adds the imports
+that are missing and removes those that nothing uses. `--no-format` turns both off.
 
 The window is light or dark like the desktop. Scrolls, panes and lists move for about a tenth of a
 second, and not at all when GNOME is set to reduced motion or Windows shows no animations.

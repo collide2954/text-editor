@@ -154,7 +154,10 @@ impl Host {
                     |path: &str| FileChange { path: path.into(), change: change(&text_of(path)) };
                 Answer::Changes(vec![change(path), change("/a.rs")])
             }
-            Call::Import { file, .. } | Call::Format { file } => {
+            Call::Format { file, imports: true } if choice.new.is_empty() => {
+                Answer::Imports(change(&files[file].1))
+            }
+            Call::Import { file, .. } | Call::Format { file, .. } => {
                 Answer::Change(change(&files[file].1))
             }
             _ => Answer::Done,

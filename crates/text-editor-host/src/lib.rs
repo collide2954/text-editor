@@ -199,7 +199,10 @@ impl Host {
             Call::Rename { file, position, name } => {
                 return self.ask(id, *file, Question::Rename(*position, name.clone()));
             }
-            Call::Format { file } => return self.ask(id, *file, Question::Format),
+            Call::Format { file, imports } => {
+                let question = if *imports { Question::Organize } else { Question::Format };
+                return self.ask(id, *file, question);
+            }
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);

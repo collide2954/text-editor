@@ -60,12 +60,21 @@ impl Editor {
             None if !formats => return self.write(id, false),
             None => file.saving = Some(Saving::Formatting),
         }
+        self.ask_for_form(index, id, true, None)
+    }
+
+    fn ask_for_form(
+        &mut self,
+        index: usize,
+        id: FileId,
+        imports: bool,
+        step: Option<usize>,
+    ) -> Vec<Effect> {
+        let file = &self.files[index];
         let (revision, text) = (file.revision, file.document.text().clone());
         let limit = Effect::Limit(self.next_call);
-        vec![
-            self.send(Call::Format { file: id }, Waiting::Format { file: id, revision, text }),
-            limit,
-        ]
+        let waiting = Waiting::Format { file: id, revision, text, step };
+        vec![self.send(Call::Format { file: id, imports }, waiting), limit]
     }
 
     /// Closes a file as soon as it is saved, unless it changes until then.
@@ -91,23 +100,32 @@ impl Editor {
         }
     }
 
-    /// Puts the file into its usual form, if the answer still fits, and saves it in any case.
+    /// Puts the file into its usual form, if the answer still fits, and saves it in any case. After
+    /// a correction of the imports, the form of the new text comes first.
     pub(super) fn receive_format(
         &mut self,
         id: FileId,
         revision: u64,
         text: &Text,
+        step: Option<usize>,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        let has_imports = matches!(result, Ok(Answer::Imports(_)));
         let mut effects = Vec::new();
-        if let Ok(Answer::Change(change)) = result
+        if let Ok(Answer::Change(change) | Answer::Imports(change)) = result
             && let Some(change) = smallest(&change, text, self.files[index].cursor())
             && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
         {
-            effects = self.change(index, &change, None);
+            effects = self.change(index, &change, step);
         }
-        effects.extend(self.write(id, false));
+        if has_imports {
+            // One undo takes back the imports and the form together.
+            let step = (!effects.is_empty()).then(|| self.files[index].document.step());
+            effects.extend(self.ask_for_form(index, id, false, step));
+        } else {
+            effects.extend(self.write(id, false));
+        }
         effects
     }
 
