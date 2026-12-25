@@ -160,8 +160,8 @@ pub enum Input {
     ClickMiddle(Option<(usize, usize)>),
     Wheel(isize),
     WheelInPane(isize),
-    /// A click into the pane below the file.
-    EnterPane,
+    /// A click into the pane below the file, at a row and a cell or on the bar above them.
+    ClickPane(Option<(usize, usize)>),
     /// The rows of the window, the cells of the file, and those of the full width.
     Size {
         rows: usize,
@@ -289,6 +289,11 @@ impl State {
     fn cell_at(&self, at: Point, start: f32) -> (usize, usize) {
         let cell = (at.x - start) / self.advance;
         (whole(at.y / LINE), whole(cell.round()))
+    }
+
+    /// The row and the cell in the pane below the file, unless the place is above it.
+    fn pane_cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        (y >= 0.0).then(|| (whole(y / LINE), whole((x - EDGE) / self.advance)))
     }
 
     /// Follows an input method and returns the text that it has finished.
@@ -426,7 +431,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                 let (pane, _) = self.pane();
                 if at.y > bounds.height - 2.0 * BAR - pane {
                     if pane > 0.0 && at.y < bounds.height - BAR {
-                        shell.publish(Input::EnterPane);
+                        let y = at.y - (bounds.height - BAR - pane);
+                        shell.publish(Input::ClickPane(state.pane_cell_at(at.x, y)));
                     }
                 } else {
                     state.is_down = true;
@@ -774,7 +780,8 @@ impl Page<'_> {
             if mode.is_active {
                 brush.write_right("q closes it", bar + INSET, grays.quiet);
             }
-        } else if let Some(pane @ TerminalPane { grid, height, is_active }) = self.terminal() {
+        } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
+        {
             for (row, runs) in grid.rows.iter().take(*height).enumerate() {
                 let y = top + float(row) * LINE;
                 for run in runs {
@@ -786,6 +793,11 @@ impl Page<'_> {
                     let font = if run.is_bold { BOLD } else { FONT };
                     brush.write_in(font, &run.text, x, y, grays.hue(run.fore));
                 }
+            }
+            for link in links.iter().filter(|link| link.row < *height) {
+                let (x, y) = (EDGE + float(link.cells.start) * advance, float(link.row + 1) * LINE);
+                let width = float(link.cells.len()) * advance;
+                brush.fill(x, top + y - 2.0, width, 1.0, grays.quiet);
             }
             if let Some((row, cell)) = grid.cursor.filter(|(row, _)| usize::from(*row) < *height) {
                 let (x, y) = (EDGE + f32::from(cell) * advance, top + f32::from(row) * LINE);
@@ -867,7 +879,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Grid, Mark, Moves, Part, Piece, Run};
+    use text_editor_window::{Grid, Link, Mark, Moves, Part, Piece, Run};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1027,7 +1039,7 @@ pub mod tests {
             cursor: Some((2, 0)),
             ..Grid::default()
         };
-        let terminal = TerminalPane { grid, height: 3, is_active: true };
+        let terminal = TerminalPane { grid, links: Vec::new(), height: 3, is_active: true };
         Screen {
             terminal: Some(terminal),
             mode: ModeLine { is_active: false, ..mode() },
@@ -1036,6 +1048,17 @@ pub mod tests {
             hint: None,
             ..screen()
         }
+    }
+
+    /// A terminal that names the line of a file.
+    fn with_link() -> Screen {
+        let mut screen = with_terminal();
+        let pane = screen.terminal.as_mut().unwrap();
+        let run = Run { text: "main.rs:2:5".into(), width: 11, ..pane.grid.rows[0][0].clone() };
+        pane.grid.rows[0] = vec![Run { cell: 4, ..run }];
+        let path = "main.rs".into();
+        pane.links = vec![Link { row: 0, cells: 4..15, path, line: 2, column: 5 }];
+        screen
     }
 
     fn with_documentation() -> Screen {
@@ -1246,6 +1269,7 @@ pub mod tests {
         for (name, screen, width, height) in [
             ("commands", screen(), 480.0, 200.0),
             ("terminal", with_terminal(), 480.0, 220.0),
+            ("link", with_link(), 480.0, 220.0),
             ("documentation", with_documentation(), 480.0, 220.0),
             ("list", with_list(), 600.0, 200.0),
             ("place", with_place(), 600.0, 200.0),
@@ -1475,6 +1499,16 @@ pub mod tests {
         assert_eq!(inputs(&with_listing(), 0.0), cell(0));
         assert_ne!(inputs(&with_listing(), 60.0), cell(0));
         assert_eq!(inputs(&screen(), 60.0), cell(0));
+    }
+
+    #[test]
+    fn a_click_into_the_pane_has_its_row_and_cell() {
+        let left = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let click = |x, y| reported(&with_terminal(), Point::new(x, y), [left.clone()]);
+        let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
+        assert_eq!(click(EDGE + 8.4 * 4.5, top + 1.5 * LINE), [Input::ClickPane(Some((1, 4)))]);
+        assert_eq!(click(EDGE, top), [Input::ClickPane(Some((0, 0)))]);
+        assert_eq!(click(EDGE, top - 1.0), [Input::ClickPane(None)]);
     }
 
     #[test]

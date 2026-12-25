@@ -6,7 +6,10 @@ pub struct Known {
     pub extensions: &'static [&'static str],
 }
 
-pub const ALL: &[Known] = &[Known { id: "rust", name: "Rust", extensions: &["rs"] }];
+pub const ALL: &[Known] = &[
+    Known { id: "go", name: "Go", extensions: &["go"] },
+    Known { id: "rust", name: "Rust", extensions: &["rs"] },
+];
 
 /// The plugin for a file.
 pub fn for_file(name: &str) -> Option<Known> {
@@ -51,6 +54,7 @@ mod tests {
     #[test]
     fn a_file_is_known_by_its_extension() {
         assert_eq!(for_file("main.rs").unwrap().id, "rust");
+        assert_eq!(for_file("main.go").unwrap().id, "go");
         for name in ["main.rs.txt", "rs", ".rs", ""] {
             assert_eq!(for_file(name), None, "{name}");
         }

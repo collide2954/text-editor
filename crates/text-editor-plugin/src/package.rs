@@ -61,6 +61,9 @@ impl Package {
             package.file(&grammar.wasm)?;
             package.text(&grammar.highlights)?;
         }
+        if let Some(tests) = &package.manifest.tests {
+            package.text(&tests.query)?;
+        }
         Ok(package)
     }
 

@@ -3,12 +3,14 @@ mod definition;
 mod description;
 mod dired;
 mod files;
+mod links;
 mod plugins;
 mod preview;
 mod prompts;
 mod questions;
 mod rename;
 mod save;
+mod testing;
 mod work;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, Step, TerminalId,
 };
-use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
+use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
 use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
 use crate::completion::{List, Places};
@@ -82,6 +84,7 @@ enum Opening {
         here: Here,
         position: usize,
     },
+    Link(Place),
     Rename {
         path: String,
         change: Change,
@@ -139,6 +142,8 @@ enum Waiting {
         file: FileId,
         revision: u64,
         text: Text,
+        /// The step of the history that corrected the imports.
+        step: Option<usize>,
     },
     Stage {
         name: String,
@@ -146,6 +151,12 @@ enum Waiting {
     Commit,
     Terminal,
     Program,
+    Test {
+        file: FileId,
+        command: Command,
+    },
+    /// The line and the column that a link of the terminal names.
+    Link(Place),
     /// The packages that the host lacks.
     Plugins,
     /// Only a failure of the call is of interest.
@@ -187,6 +198,8 @@ pub struct Editor {
     seen: Option<Question>,
     /// The questions with a no. They do not come again.
     refused: Vec<Question>,
+    /// The command that needs a yes to a question, and runs again after it.
+    after_yes: Option<(Question, Command)>,
     /// The active plugins, once they are known.
     plugins: Option<Vec<PluginVersion>>,
     /// The plugins that are on their way.
@@ -249,6 +262,7 @@ impl Default for Editor {
             asking: VecDeque::new(),
             seen: None,
             refused: Vec::new(),
+            after_yes: None,
             plugins: None,
             downloading: Vec::new(),
             late: None,
@@ -354,6 +368,7 @@ impl Editor {
         let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
         let terminal = terminal.map(|terminal| TerminalPane {
             grid: terminal.grid.clone(),
+            links: terminal.links.clone(),
             height,
             is_active,
         });
@@ -615,6 +630,7 @@ impl Editor {
                     }
                     Opening::Show => self.show(index),
                     Opening::Definition { here, position } => self.jump(here, index, position, 0),
+                    Opening::Link(place) => self.go_to_place(index, place),
                     Opening::Rename { change, old, .. } => {
                         effects.extend(self.name_opened(index, &change, &old));
                     }
@@ -656,9 +672,10 @@ impl Editor {
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }
-            (Some(Waiting::Format { file, revision, text }), result) => {
-                return self.receive_format(file, revision, &text, result);
+            (Some(Waiting::Format { file, revision, text, step }), result) => {
+                return self.receive_format(file, revision, &text, step, result);
             }
+            (Some(Waiting::Link(place)), result) => return self.receive_link(place, result),
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { name }), Ok(_)) => self.message = format!("Staged {name}"),
@@ -668,13 +685,17 @@ impl Editor {
             (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal: id })) => {
                 let Some(terminal) = &mut self.terminal else { return Vec::new() };
                 terminal.id = Some(id);
-                let early = std::mem::take(&mut terminal.early);
-                if !early.is_empty() {
-                    let call = Call::Type { terminal: id, bytes: early };
-                    return vec![self.send(call, Waiting::Nothing)];
-                }
+                let has_early = !terminal.early.is_empty();
+                let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
+                let command = terminal.command.take();
+                let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
+                let calls = has_early.then_some(early).into_iter().chain(run);
+                return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (Some(Waiting::Test { file, command }), result) => {
+                return self.receive_test(file, command, result);
+            }
             (Some(Waiting::Terminal), Err(problem)) => {
                 self.close_terminal();
                 self.message = explain(&problem);
@@ -713,9 +734,9 @@ impl Editor {
                     self.files[index].receive_differences(edits, differences);
                 }
             }
-            Event::Language { file, name } => {
+            Event::Language { file, language } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].language = name;
+                    self.files[index].language = language;
                 }
             }
             Event::Asks { plugin, name, program } => {
@@ -726,7 +747,7 @@ impl Editor {
                 if let Some(terminal) = &mut self.terminal
                     && terminal.id.is_none_or(|own| own == id)
                 {
-                    terminal.grid = grid;
+                    terminal.show(grid);
                 }
             }
             Event::Ended { terminal: id } => {
@@ -749,9 +770,9 @@ impl Editor {
             self.ask_next();
         }
         let terminal = self.terminal.take().filter(|_| !is_covered);
-        self.leaving = terminal.map(|Terminal { grid, .. }| {
+        self.leaving = terminal.map(|Terminal { grid, links, .. }| {
             let height = self.pane_height();
-            Pane::Terminal(TerminalPane { grid, height, is_active: self.in_pane })
+            Pane::Terminal(TerminalPane { grid, links, height, is_active: self.in_pane })
         });
         self.in_pane &= self.cover.is_some();
         self.file_mut().follows = true;
@@ -760,6 +781,11 @@ impl Editor {
     fn open_terminal(&mut self) -> Vec<Effect> {
         self.cover = None;
         self.in_pane = true;
+        self.start_terminal()
+    }
+
+    /// Starts a shell, unless one runs.
+    fn start_terminal(&mut self) -> Vec<Effect> {
         if self.terminal.is_some() {
             return Vec::new();
         }
@@ -935,6 +961,8 @@ impl Editor {
                 let file = self.file().id();
                 self.ask("Commit message: ".into(), Purpose::Commit { file });
             }
+            Command::OpenLink => return self.open_link(),
+            Command::RunTest | Command::RunTests => return self.test(command),
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
             Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
@@ -980,6 +1008,7 @@ impl Editor {
                 return vec![Effect::Copy(self.document().copy())];
             }
             Command::Paste => return vec![Effect::Paste],
+            Command::Comment => return self.toggle_comment(),
             _ => return self.edit(command),
         }
         Vec::new()
@@ -1020,6 +1049,19 @@ impl Editor {
             effects.extend(self.complete(false));
         }
         effects
+    }
+
+    /// Changes the lines of the selections to comments, or back.
+    fn toggle_comment(&mut self) -> Vec<Effect> {
+        self.marking = false;
+        let file = self.file_mut();
+        let Some(sign) = file.language.as_ref().and_then(|language| language.comment.as_ref())
+        else {
+            self.message = "No plugin tells how a comment starts in this file".into();
+            return Vec::new();
+        };
+        let change = file.document.toggle_comment(sign);
+        self.changed([change])
     }
 
     fn add_cursor(&mut self, above: bool) {
@@ -1113,6 +1155,9 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownFile => "The host does not know this file".into(),
         Problem::UnknownTerminal => "The host does not know this terminal".into(),
         Problem::UnknownPlugin => "The host does not know this plugin".into(),
+        Problem::NotAllowed { name, program, .. } => {
+            format!("The {name} plugin may not run {program}")
+        }
         Problem::NoServer => "No language server is ready for this file".into(),
         Problem::Outdated => "The text changed in the meantime".into(),
         Problem::NotText => "The file is not UTF-8 text".into(),

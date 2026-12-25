@@ -43,8 +43,13 @@ impl Editor {
 
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
         match self.take_question() {
-            Some(Question::Run { plugin, program, .. }) => {
-                vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)]
+            Some(question @ Question::Run { .. }) => {
+                let waits = self.after_yes.take_if(|(own, _)| *own == question);
+                let Question::Run { plugin, program, .. } = question else { return Vec::new() };
+                let mut effects =
+                    vec![self.send(Call::Allow { plugin, program }, Waiting::Nothing)];
+                effects.extend(waits.map_or_default(|(_, command)| self.run(command)));
+                effects
             }
             Some(Question::Install { id, .. }) => self.install(id),
             Some(Question::Update { release, name, .. }) => {

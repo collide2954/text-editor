@@ -13,6 +13,7 @@ mod painter;
 mod plugin;
 mod plugins;
 mod server;
+mod shell;
 mod terminal;
 mod terminals;
 mod work;
@@ -219,23 +220,31 @@ impl Host {
                 terminal.name_program(Later::new(id, self.sender.clone()));
                 return Ok(None);
             }
+            Call::Run { terminal, file, words } => {
+                let path = self.files.path(*file)?;
+                let folder = path.parent().unwrap_or(&path).to_owned();
+                let later = Later::new(id, self.sender.clone()).or(Problem::UnknownTerminal);
+                self.terminals.get(*terminal)?.run(folder, words.clone(), later);
+                return Ok(None);
+            }
+            Call::Locate { terminal, path } => {
+                let found = self.terminals.get(*terminal)?.locate(path);
+                let missing = || format!("{path} is not in the folder of the shell");
+                let found = found.ok_or_else(|| Problem::System(missing()))?;
+                Answer::Path(found.to_string_lossy().into_owned())
+            }
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
-            Call::Complete { file, position } => {
-                return self.ask(id, *file, Question::Complete(*position));
+            Call::Complete { file, .. }
+            | Call::Import { file, .. }
+            | Call::Define { file, .. }
+            | Call::Describe { file, .. }
+            | Call::Rename { file, .. }
+            | Call::Test { file, .. }
+            | Call::Format { file, .. } => {
+                self.files.path(*file)?;
+                self.ask(id, *file, call.clone());
+                return Ok(None);
             }
-            Call::Import { file, list, entry } => {
-                return self.ask(id, *file, Question::Import { list: *list, entry: *entry });
-            }
-            Call::Define { file, position } => {
-                return self.ask(id, *file, Question::Define(*position));
-            }
-            Call::Describe { file, position } => {
-                return self.ask(id, *file, Question::Describe(*position));
-            }
-            Call::Rename { file, position, name } => {
-                return self.ask(id, *file, Question::Rename(*position, name.clone()));
-            }
-            Call::Format { file } => return self.ask(id, *file, Question::Format),
             Call::Resize { terminal, rows, cells } => {
                 self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
                 return Ok(None);
@@ -260,10 +269,20 @@ impl Host {
         thread::spawn(move || later.answer(find()));
     }
 
-    /// Asks the language server of a file, which answers later.
-    fn ask(&self, id: u64, file: FileId, question: Question) -> Result<Option<Answer>, Problem> {
-        self.files.path(file)?;
-        self.plugins.ask(file, question, Later::new(id, self.sender.clone()));
-        Ok(None)
+    /// Asks the plugin of a file or its language server, which answer later.
+    fn ask(&self, id: u64, file: FileId, call: Call) {
+        let later = Later::new(id, self.sender.clone());
+        let question = match call {
+            Call::Complete { position, .. } => Question::Complete(position),
+            Call::Import { list, entry, .. } => Question::Import { list, entry },
+            Call::Define { position, .. } => Question::Define(position),
+            Call::Describe { position, .. } => Question::Describe(position),
+            Call::Rename { position, name, .. } => Question::Rename(position, name),
+            Call::Test { position, .. } => return self.plugins.test(file, position, later),
+            Call::Format { imports: true, .. } => Question::Organize,
+            Call::Format { .. } => Question::Format,
+            _ => return,
+        };
+        self.plugins.ask(file, question, later);
     }
 }

@@ -54,6 +54,9 @@ commands! {
     Commit "git-commit" "Makes a commit of all that is staged."
     StageFile "git-stage" "Adds the saved file to the next commit."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
+    RunTest "run-test" "Runs the test at the cursor in the terminal."
+    RunTests "run-tests" "Runs all tests in the folder of the file in the terminal."
+    OpenLink "open-link" "Goes to the last line of a file that the terminal names, and then to the one above."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
     Accept "answer-yes" "Says yes to the question in the bottom line."
     Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
@@ -74,6 +77,7 @@ commands! {
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
     NewLine "new-line" "Starts a new line."
     Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
+    Comment "comment-lines" "Changes the line or the selected lines to comments, or back."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
@@ -138,6 +142,9 @@ impl Command {
                 | Self::Commit
                 | Self::OpenTerminal
                 | Self::OtherPane
+                | Self::OpenLink
+                | Self::RunTest
+                | Self::RunTests
                 | Self::Accept
                 | Self::Refuse
                 | Self::InstallPlugin
@@ -236,10 +243,13 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
+    ("M-g l", Command::OpenLink),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
+    ("C-c t", Command::RunTest),
+    ("C-c T", Command::RunTests),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-S-up", Command::CursorAbove),
@@ -257,6 +267,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-d", Command::DeleteWordRight),
     ("RET", Command::NewLine),
     ("TAB", Command::Indent),
+    ("M-;", Command::Comment),
     ("C-z", Command::Undo),
     ("C-/", Command::Undo),
     ("C-S-z", Command::Redo),

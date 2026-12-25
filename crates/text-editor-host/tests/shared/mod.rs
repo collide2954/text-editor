@@ -14,6 +14,11 @@ pub fn rust() -> Vec<u8> {
     pack_folder(Path::new(FOLDER)).unwrap().1
 }
 
+/// The package of the Go plugin of this repository.
+pub fn go() -> Vec<u8> {
+    pack_folder(Path::new("../../plugins/go")).unwrap().1
+}
+
 /// A Rust plugin with another version, program and rules for its colors.
 pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
     let manifest = format!(
@@ -26,6 +31,16 @@ pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
         [("plugin.toml", manifest.into_bytes()), ("a.wasm", wasm), ("a.scm", highlights.into())];
     let files: BTreeMap<_, _> = files.map(|(name, file)| (name.to_owned(), file)).into();
     pack(&files).unwrap().1
+}
+
+/// A Rust plugin with nothing but its name and perhaps a comment sign.
+pub fn bare(version: &str, comment: Option<&str>) -> Vec<u8> {
+    let comment = comment.map_or_default(|sign| format!("comment = '{sign}'\n"));
+    let manifest = format!(
+        "id = 'rust'\nname = 'Rust'\nversion = '{version}'\ninterface = '1'\n\
+         extensions = ['rs']\n{comment}"
+    );
+    pack(&[("plugin.toml".to_owned(), manifest.into_bytes())].into()).unwrap().1
 }
 
 pub fn version(package: &[u8]) -> PluginVersion {

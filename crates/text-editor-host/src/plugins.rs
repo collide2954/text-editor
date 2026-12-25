@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use text_editor_plugin::sha256;
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
+use text_editor_protocol::{Answer, Call, Event, FileId, Language, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
@@ -139,6 +139,7 @@ impl Plugins {
             let Some(open) = self.files.get(&file) else { continue };
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
             if is_old && is_new && keeps_server {
+                self.tell_language(file);
                 self.color(file);
                 self.ask_first(file);
             } else if is_old || is_new {
@@ -150,12 +151,16 @@ impl Plugins {
 
     /// Lets a plugin run a program from now on.
     pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
-        let server = self.all.get(id).and_then(|plugin| plugin.server.as_ref());
+        let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
+        let is_server = plugin.server.as_ref().is_some_and(|server| server.program == program);
         // A new version can want another program than the one that the user has read.
-        if server.is_none_or(|server| server.program != program) {
+        if !is_server && plugin.tests.as_ref().is_none_or(|tests| tests.program != program) {
             return Err(Problem::UnknownPlugin);
         }
         self.allowed.add(id, program).map_err(system)?;
+        if !is_server {
+            return Ok(Answer::Done);
+        }
         let files = self.files.iter().filter(|(_, file)| file.is_of(id));
         let files: Vec<_> = files.map(|(file, _)| *file).collect();
         for file in files {
@@ -189,6 +194,33 @@ impl Plugins {
         }
     }
 
+    /// Answers with the command that runs the test at a position, or all tests in the folder.
+    pub fn test(&self, id: FileId, at: Option<usize>, later: Later) {
+        let tested = self.files.get(&id).and_then(|file| {
+            let plugin = &self.all[&file.key.as_ref()?.0];
+            Some((file, plugin, plugin.tests.clone()?))
+        });
+        let Some((file, plugin, tests)) = tested else {
+            let none = "No plugin tells how to run the tests of this file";
+            return later.answer(Err(Problem::System(none.into())));
+        };
+        let program = tests.program;
+        if !self.allowed.has(&plugin.id, &program) {
+            let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
+            return later.answer(Err(Problem::NotAllowed { plugin, name, program }));
+        }
+        let command =
+            |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
+        let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
+        let later = later.or(Problem::System("No test is at the cursor".into()));
+        let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let found = Box::new(move |test: &str| {
+            let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+            later.answer(Ok(command(tests.one.iter().map(put).collect())));
+        });
+        self.paint(id, painter::Job::Test(id, position, found));
+    }
+
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {
         self.files.insert(id, File { path, text: Text::from(text), edits: 0, key: None });
         self.join(id);
@@ -205,15 +237,22 @@ impl Plugins {
         let Some(plugin) = self.owner(&path) else { return };
         let roots = self.all[&plugin].server.as_ref().map_or(&[][..], |server| &server.roots);
         let root = self.home(&plugin, &path, root(&path, roots));
-        let name = Some(self.all[&plugin].name.clone());
         if let Some(file) = self.files.get_mut(&id) {
             file.key = Some((plugin, root));
         }
-        (self.tell)(Event::Language { file: id, name });
+        self.tell_language(id);
         self.color(id);
         if !self.ask_first(id) {
             self.serve(id);
         }
+    }
+
+    fn tell_language(&self, id: FileId) {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        let plugin = key.map(|(plugin, _)| &self.all[plugin]);
+        let language = plugin
+            .map(|plugin| Language { name: plugin.name.clone(), comment: plugin.comment.clone() });
+        (self.tell)(Event::Language { file: id, language });
     }
 
     /// Asks the user about the program for a file, unless it is allowed already. The window drops
@@ -241,7 +280,7 @@ impl Plugins {
             && file.key.take().is_some()
         {
             (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
-            (self.tell)(Event::Language { file: id, name: None });
+            self.tell_language(id);
         }
     }
 

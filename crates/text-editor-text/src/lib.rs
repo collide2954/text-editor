@@ -1,4 +1,5 @@
 mod change;
+mod comment;
 mod document;
 mod history;
 mod matches;

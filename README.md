@@ -5,9 +5,9 @@ extension language. Languages are plugins in WebAssembly. Each one stands alone,
 and its own download.
 
 It is at an early stage. It opens files on this computer, and it lists folders like `dired`. It has
-several cursors, an undo tree, Rust colors, staging and commits, and a terminal. A language server gives
-the errors, the names that can go on, definitions, documentation, new names and the usual form of a
-file. Search, panes, settings and SSH are still missing.
+several cursors, an undo tree, colors for Go and Rust, staging and commits, and a terminal. A language
+server gives the errors, the names that can go on, definitions, documentation, new names and the usual
+form of a file. Search, panes, settings and SSH are still missing.
 
 | Crate | Work |
 |:--|:--|
@@ -56,7 +56,8 @@ cargo dev-release
 The first one makes the debug build in `target/debug`, which is ready much sooner. They start nothing.
 On Windows, close the editor of that folder first, because a program that runs cannot be replaced.
 
-A save puts the file into the usual form of its language first. `--no-format` turns that off.
+A save puts the file into the usual form of its language first. In a Go file it also adds the imports
+that are missing and removes those that nothing uses. `--no-format` turns both off.
 
 The window is light or dark like the desktop. Scrolls, panes and lists move for about a tenth of a
 second, and not at all when GNOME is set to reduced motion or Windows shows no animations.
@@ -73,12 +74,15 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
+| `C-c t`, `C-c T` | Run the test at the cursor, or all tests in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition of a name, or back |
 | `C-h .` | Show the documentation of a name in `*help*`, until `q` |
 | `C-c r` | Rename in every file |
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
+| `M-g l` | Go to the last line of a file that the terminal names, and then to the one above. A click on it works too |
+| `M-;` | Change the line or the selected lines to comments, or back |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
 ## Folders
@@ -166,12 +170,27 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
 its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
-editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
+editor has the interface 1.1.0, and takes the newest release of a plugin that fits. A list in
 `text-editor-window` names each plugin, so that the editor can offer it without the internet.
 
-The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. Files from other
-projects have a lock with their version, address and SHA-256. The tests compare the files with it, and
-`cargo xtask grammars fetch` downloads them again.
+The plugins for Go and Rust have a tree-sitter grammar in WebAssembly and name their language server,
+`gopls` or `rust-analyzer`, which you install yourself. As `comment` they name the sign that starts a
+comment. Files from other projects have a lock with their version, address and SHA-256. The tests
+compare the files with it, and `cargo xtask grammars fetch` downloads them again.
+
+A plugin with a grammar can also bring the commands for tests. The Go plugin has these:
+
+```toml
+[tests]
+program = "go"
+query = "tests.scm"
+one = ["test", "-v", "-run", "^{name}$"]
+all = ["test"]
+```
+
+The query finds each `@test` with its `@name` in the tree of the grammar. The words of `one` run the test
+around the cursor, with `{name}` for its name and `{file}` for the name of its file. The words of `all`
+run all tests in the folder of the file.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for

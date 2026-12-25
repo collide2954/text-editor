@@ -3,6 +3,7 @@
 mod address;
 mod completion;
 mod description;
+mod imports;
 mod place;
 mod snippet;
 
@@ -66,6 +67,8 @@ pub enum Question {
     Define(usize),
     Describe(usize),
     Rename(usize, String),
+    /// Corrects the imports, and asks for the usual form if nothing is wrong with them.
+    Organize,
     Format,
 }
 
@@ -73,7 +76,7 @@ impl Question {
     /// How long the server can think about it. A file that is saved waits for its form.
     const fn limit(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Import { .. } => 1,
+            Self::Import { .. } | Self::Organize => 1,
             Self::Format => 2,
             _ => 30,
         })
@@ -267,6 +270,15 @@ impl Waiting {
     }
 }
 
+/// What a server told about itself in the greeting.
+#[derive(Clone, Copy, Debug, Default)]
+struct Abilities {
+    /// It can say more about an entry than the list has.
+    more: bool,
+    /// It corrects imports.
+    imports: bool,
+}
+
 struct Client<'a, Input, Tell> {
     input: Input,
     language: String,
@@ -282,8 +294,7 @@ struct Client<'a, Input, Tell> {
     last: u64,
     /// The server has answered the greeting. It takes nothing before.
     is_ready: bool,
-    /// The server can say more about an entry than the list has.
-    has_more: bool,
+    has: Abilities,
     /// The server still reads the project, so it finds little.
     is_busy: bool,
     /// What the server last told about its own problems.
@@ -304,7 +315,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             lists: BTreeMap::new(),
             last: 0,
             is_ready: false,
-            has_more: false,
+            has: Abilities { more: false, imports: false },
             is_busy: false,
             trouble: String::new(),
         }
@@ -336,6 +347,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     } },
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "codeAction": imports::support(),
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -460,6 +472,18 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 parameters["newName"] = name.as_str().into();
                 ("rename", parameters)
             }
+            Question::Organize if !self.has.imports => {
+                return self.ask(id, Question::Format, later);
+            }
+            Question::Organize => {
+                let range = json!({ "start": self.unit.write(&text, 0),
+                    "end": self.unit.write(&text, text.len()) });
+                let context = imports::context();
+                (
+                    "codeAction",
+                    json!({ "textDocument": document, "range": range, "context": context }),
+                )
+            }
             Question::Format => {
                 let options = json!({ "tabSize": 4, "insertSpaces": true });
                 ("formatting", json!({ "textDocument": document, "options": options }))
@@ -500,7 +524,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn resolve(&mut self, item: &Value, waiting: Waiting) -> io::Result<()> {
-        if self.has_more {
+        if self.has.more {
             return self.request("completionItem/resolve", item, waiting);
         }
         let result = self.read(0, &waiting, item);
@@ -511,6 +535,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     /// Drops the questions that have waited too long.
     fn give_up(&mut self) -> io::Result<()> {
         let now = Instant::now();
+        let is_late = |waiting: &Waiting| {
+            matches!(waiting.question, Question::Organize) && waiting.until <= now
+        };
+        let late = self.waiting.extract_if(.., |_, waiting| is_late(waiting));
+        for (id, waiting) in late.collect::<Vec<_>>() {
+            self.notify("$/cancelRequest", json!({ "id": id }))?;
+            self.ask(waiting.file, Question::Format, waiting.later)?;
+        }
         self.drop_questions(&Problem::Outdated, |waiting| waiting.until <= now)
     }
 
@@ -536,7 +568,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             if capabilities["positionEncoding"] == "utf-32" {
                 self.unit = Unit::Character;
             }
-            self.has_more = capabilities["completionProvider"]["resolveProvider"] == true;
+            self.has = Abilities {
+                more: capabilities["completionProvider"]["resolveProvider"] == true,
+                imports: imports::has(capabilities),
+            };
             self.is_ready = true;
             return self.notify("initialized", json!({}));
         }
@@ -557,6 +592,15 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             && !matches!(waiting.question, Question::Import { .. })
         {
             return self.ask(waiting.file, waiting.question, waiting.later);
+        }
+        if matches!(waiting.question, Question::Organize) {
+            return match self.organized(waiting.file, &message["result"]) {
+                Some(change) => {
+                    waiting.later.answer(Ok(Answer::Imports(change)));
+                    Ok(())
+                }
+                None => self.ask(waiting.file, Question::Format, waiting.later),
+            };
         }
         let result = match &message["error"] {
             Value::Null => self.read(id, &waiting, &message["result"]),
@@ -591,8 +635,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let (title, text) = description::describe(&result["contents"], &name);
                 Ok(Answer::Description { title, text })
             }
-            Question::Rename(..) => self.changes(result),
-            Question::Format => self.unit.change(&text, result).map(Answer::Change),
+            Question::Rename(..) => self.changes(result).map(Answer::Changes),
+            Question::Organize | Question::Format => {
+                self.unit.change(&text, result).map(Answer::Change)
+            }
         }
     }
 
@@ -621,8 +667,16 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(Answer::Spots(spots))
     }
 
+    /// What corrects the imports of a file, if they are wrong.
+    fn organized(&self, id: FileId, result: &Value) -> Option<Change> {
+        let changes = self.changes(imports::edits(result)?).ok()?;
+        let own = self.files.get(&id)?.path.to_string_lossy();
+        let is_own = |file: &FileChange| file.path == own && !file.change.is_empty();
+        changes.into_iter().find(is_own).map(|file| file.change)
+    }
+
     /// Servers write a list of files with edits, or an older map from files to edits.
-    fn changes(&self, result: &Value) -> Result<Answer, Problem> {
+    fn changes(&self, result: &Value) -> Result<Vec<FileChange>, Problem> {
         let mut files = Vec::new();
         for change in result["documentChanges"].as_array().into_iter().flatten() {
             if change["kind"].is_string() {
@@ -648,7 +702,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             let change = Change::new(edits).map_err(|_| Problem::BadChange)?;
             Ok(FileChange { path, change })
         });
-        changes.collect::<Result<_, _>>().map(Answer::Changes)
+        changes.collect()
     }
 
     /// The path of a file as the window knows it, its text as the server knows it, and what the
@@ -956,9 +1010,17 @@ mod tests {
         text: &str,
         jobs: impl FnOnce(&dyn Fn(Question) -> Job) -> Vec<Job>,
     ) -> (Vec<Value>, Vec<Result<Answer, Problem>>) {
+        consult_after(ready(), text, jobs)
+    }
+
+    fn consult_after(
+        ready: Job,
+        text: &str,
+        jobs: impl FnOnce(&dyn Fn(Question) -> Job) -> Vec<Job>,
+    ) -> (Vec<Value>, Vec<Result<Answer, Problem>>) {
         let (sender, replies) = channel();
         let ask = |question| Job::Ask(ID, question, Later::new(7, sender.clone()));
-        let mut all = vec![ready(), open(text)];
+        let mut all = vec![ready, open(text)];
         all.extend(jobs(&ask));
         let (messages, _) = talk(all);
         drop(sender);
@@ -1254,6 +1316,94 @@ mod tests {
         assert_eq!(results, expected.map(Err));
         let (_, results) = consult("a", |ask| vec![ask(describe())]);
         assert_eq!(results, [Err(Problem::NoServer)]);
+    }
+
+    /// The greeting of a server that corrects imports.
+    fn organizing() -> Job {
+        let kinds = ["quickfix", "source.organizeImports"];
+        let capabilities = json!({ "codeActionProvider": { "codeActionKinds": kinds } });
+        Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
+    }
+
+    /// The action that a server names for the imports, with the edits of one file.
+    fn organizes(uri: &str, edits: &Value) -> Value {
+        let change = json!({ "textDocument": { "uri": uri, "version": 0 }, "edits": edits });
+        json!([{ "title": "Organize Imports", "kind": "source.organizeImports",
+            "edit": { "documentChanges": [change] } }])
+    }
+
+    const OWN: &str = "file:///work/a%20b.rs";
+
+    #[test]
+    fn wrong_imports_come_before_the_usual_form() {
+        let (messages, results) = consult_after(organizing(), "🦀\nab", |ask| {
+            let result = organizes(OWN, &json!([adds("import a\n")]));
+            vec![ask(Question::Organize), answer(1, result)]
+        });
+        assert_eq!(methods(&messages), ["textDocument/codeAction"]);
+        let parameters = &messages[0]["params"];
+        assert_eq!(parameters["context"]["only"], json!(["source.organizeImports"]));
+        assert_eq!(parameters["range"]["start"], json!({ "line": 0, "character": 0 }));
+        assert_eq!(parameters["range"]["end"], json!({ "line": 1, "character": 2 }));
+        let change = Change::new(vec![Edit::new(0..0, "import a\n")]).unwrap();
+        assert_eq!(results, [Ok(Answer::Imports(change))]);
+    }
+
+    #[test]
+    fn a_file_without_wrong_imports_gets_its_usual_form_at_once() {
+        let edits = json!([adds("b")]);
+        let nothing = [
+            answer(1, Value::Null),
+            answer(1, json!([])),
+            answer(1, json!([{ "title": "a", "kind": "source.organizeImports" }])),
+            answer(
+                1,
+                json!([{ "title": "a", "kind": "quickfix",
+                "edit": organizes(OWN, &edits)[0]["edit"] }]),
+            ),
+            answer(1, organizes(OWN, &json!([]))),
+            answer(1, organizes("file:///work/other.rs", &edits)),
+            answer(1, organizes(OWN, &json!([{}]))),
+            failure(1, -32603),
+        ];
+        for heard in nothing {
+            let shown = format!("{heard:?}");
+            let (messages, results) = consult_after(organizing(), "a", |ask| {
+                vec![ask(Question::Organize), heard, answer(2, edits.clone())]
+            });
+            let expected = ["textDocument/codeAction", "textDocument/formatting"];
+            assert_eq!(methods(&messages), expected, "{shown}");
+            let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+            assert_eq!(results, [Ok(Answer::Change(change))], "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_server_without_imports_is_asked_for_the_usual_form_only() {
+        let (messages, results) =
+            consult("a", |ask| vec![ask(Question::Organize), answer(1, Value::Null)]);
+        assert_eq!(methods(&messages), ["textDocument/formatting"]);
+        assert_eq!(results, [Ok(Answer::Change(Change::default()))]);
+    }
+
+    #[test]
+    fn imports_that_take_too_long_do_not_hold_up_the_usual_form() {
+        let (sender, replies) = channel();
+        let mut later = Later::new(7, sender);
+        later.asked -= Duration::from_secs(1);
+        let jobs = vec![
+            organizing(),
+            open("a"),
+            Job::Ask(ID, Question::Organize, later),
+            Job::Save(ID),
+            answer(1, organizes(OWN, &json!([adds("late")]))),
+            answer(2, json!([adds("b")])),
+        ];
+        let (messages, _) = talk(jobs);
+        let expected = ["textDocument/codeAction", "$/cancelRequest", "textDocument/formatting"];
+        assert_eq!(methods(&messages[3..])[..3], expected);
+        let result = Ok(Answer::Change(Change::new(vec![Edit::new(0..0, "b")]).unwrap()));
+        assert_eq!(replies.iter().collect::<Vec<_>>(), [FromHost::Reply(Reply { id: 7, result })]);
     }
 
     #[test]

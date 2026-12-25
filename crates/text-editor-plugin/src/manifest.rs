@@ -3,9 +3,10 @@ use serde::Deserialize;
 
 /// The version of what plugins and the editor expect from each other. A new field of a manifest or
 /// a new ability raises the second number, and a change that breaks a plugin raises the first one.
-pub const INTERFACE: Version = Version::new(1, 0, 0);
+pub const INTERFACE: Version = Version::new(1, 1, 0);
 
 const LONGEST_NAME: usize = 64;
+const LONGEST_SIGN: usize = 8;
 
 /// The part of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -48,8 +49,11 @@ pub struct Manifest {
     pub version: Version,
     pub interface: VersionReq,
     pub extensions: Vec<String>,
+    /// The sign that starts a comment until the end of the line.
+    pub comment: Option<String>,
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
+    pub tests: Option<TestCommands>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -70,6 +74,20 @@ pub struct ServerProgram {
     pub roots: Vec<String>,
 }
 
+/// The commands for the tests of a language. The user has to allow their program first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCommands {
+    pub program: String,
+    /// The file with the rules that find each `@test` with its `@name` in the tree of the grammar.
+    pub query: String,
+    /// The words after the program for one test. `{name}` stands for its name, and `{file}` for the
+    /// name of its file.
+    pub one: Vec<String>,
+    /// The words for all tests in the folder of a file.
+    pub all: Vec<String>,
+}
+
 impl Manifest {
     /// Reads a manifest for this version of the interface.
     pub fn read(text: &str) -> Result<Self, String> {
@@ -80,11 +98,23 @@ impl Manifest {
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
         }
+        if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
+            return Err("its comment sign is not a few signs without spaces".into());
+        }
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar has a name that is not a word".into());
         }
-        if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
+        let server = manifest.server.as_ref().map(|server| &server.program);
+        let tests = manifest.tests.as_ref();
+        if server.into_iter().chain(tests.map(|tests| &tests.program)).any(|own| !is_program(own)) {
             return Err("its program is not a short name without a folder".into());
+        }
+        if tests.is_some() && manifest.grammar.is_none() {
+            return Err("its test commands need a grammar".into());
+        }
+        if tests.is_some_and(|tests| tests.one.iter().chain(&tests.all).any(|word| !is_plain(word)))
+        {
+            return Err("its test commands have a word with special characters".into());
         }
         Ok(manifest)
     }
@@ -114,6 +144,10 @@ fn is_program(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
+fn is_sign(text: &str) -> bool {
+    is_plain(text) && text.len() <= LONGEST_SIGN && !text.contains(' ')
+}
+
 fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
 }
@@ -132,14 +166,15 @@ mod tests {
             ("rust", &["rs".into()][..])
         );
         assert_eq!(manifest.server.unwrap().program, "rust-analyzer");
+        assert_eq!(manifest.comment.as_deref(), Some("//"));
     }
 
     #[test]
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
-        let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
+        let newer = format!("future = 1\n{}", RUST.replace("^1.1", "^2.3"));
         let expected =
-            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
+            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.1.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
@@ -163,6 +198,36 @@ mod tests {
             let error = Manifest::read(&text).unwrap_err();
             assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
+    }
+
+    #[test]
+    fn test_commands_need_a_grammar_a_program_and_plain_words() {
+        let tests = "[tests]\nprogram = \"a\"\nquery = \"a.scm\"\none = [\"{name}\"]\nall = []\n";
+        let read = |tests: &str| Manifest::read(&format!("{RUST}{tests}"));
+        assert_eq!(read(tests).unwrap().tests.unwrap().one, ["{name}"]);
+        let program = read(&tests.replace("\"a\"", "\"./a\"")).unwrap_err();
+        assert_eq!(program, "its program is not a short name without a folder");
+        for word in ["", "a\\nb", "\\u001b", "\\u202E"] {
+            let error = read(&tests.replace("{name}", word)).unwrap_err();
+            assert_eq!(error, "its test commands have a word with special characters", "{word}");
+        }
+        let bare =
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\ninterface = \"1\"\nextensions = []\n";
+        let error = Manifest::read(&format!("{bare}{tests}")).unwrap_err();
+        assert_eq!(error, "its test commands need a grammar");
+    }
+
+    #[test]
+    fn a_comment_starts_with_a_short_sign() {
+        let with = |sign: &str| {
+            Manifest::read(&RUST.replace("comment = \"//\"", &format!("comment = \"{sign}\"")))
+        };
+        for sign in ["", " ", "# ", " #", "a\\nb", "é", "123456789"] {
+            let error = with(sign).unwrap_err();
+            assert_eq!(error, "its comment sign is not a few signs without spaces", "{sign}");
+        }
+        assert_eq!(with("--").unwrap().comment.as_deref(), Some("--"));
+        assert_eq!(Manifest::read(&RUST.replace("comment", "# ")).unwrap().comment, None);
     }
 
     #[test]

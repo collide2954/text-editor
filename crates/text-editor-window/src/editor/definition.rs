@@ -93,7 +93,7 @@ impl Editor {
         self.message = "There is no place to go back to".into();
     }
 
-    fn go_to(&mut self, index: usize, position: usize) {
+    pub(super) fn go_to(&mut self, index: usize, position: usize) {
         self.show(index);
         self.tracker.glide();
         self.in_pane = false;

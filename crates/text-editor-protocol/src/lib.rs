@@ -95,6 +95,18 @@ pub enum Call {
     Program {
         terminal: TerminalId,
     },
+    /// Types a command into a shell and runs it in the folder of a file.
+    Run {
+        terminal: TerminalId,
+        file: FileId,
+        /// The program and the words after it.
+        words: Vec<String>,
+    },
+    /// Asks for the path of a file that a program in a terminal has named.
+    Locate {
+        terminal: TerminalId,
+        path: String,
+    },
     /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
     EndTerminal {
         terminal: TerminalId,
@@ -126,9 +138,16 @@ pub enum Call {
         position: usize,
         name: String,
     },
-    /// Asks for the changes that put a file into its usual form.
+    /// Asks for the command that runs the test at a position of a file, or all tests in its folder.
+    Test {
+        file: FileId,
+        position: Option<usize>,
+    },
+    /// Asks for the changes that put a file into its usual form. With wrong imports the answer can
+    /// be `Imports`. The window then asks again without them for the form of the new text.
     Format {
         file: FileId,
+        imports: bool,
     },
     /// Asks what is in a folder. `Open` does the same for the path of a folder.
     List {
@@ -242,10 +261,10 @@ pub enum Event {
         edits: u64,
         differences: Vec<Difference>,
     },
-    /// The name of the plugin that takes a file.
+    /// What the plugin that takes a file tells about its language.
     Language {
         file: FileId,
-        name: Option<String>,
+        language: Option<Language>,
     },
     /// A plugin wants to run a program on the host for the first time.
     Asks {
@@ -263,6 +282,13 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    pub name: String,
+    /// The sign that starts a comment until the end of the line.
+    pub comment: Option<String>,
 }
 
 /// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
@@ -455,6 +481,8 @@ pub enum Answer {
         text: String,
     },
     Change(Change),
+    /// What corrects the imports of a file.
+    Imports(Change),
     Changes(Vec<FileChange>),
     Folder(Folder),
     /// The branch, and only what differs from the last commit. Without a repository, both are
@@ -471,6 +499,10 @@ pub enum Answer {
         work: u64,
         problem: Option<String>,
     },
+    /// The path as `Opened` gives it.
+    Path(String),
+    /// A program and the words after it.
+    Command(Vec<String>),
     Done,
 }
 
@@ -483,6 +515,13 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
+    /// The user has to allow the program of a plugin first.
+    NotAllowed {
+        plugin: String,
+        /// What the user calls the plugin.
+        name: String,
+        program: String,
+    },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
     /// The text changed before the language server had an answer.

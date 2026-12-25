@@ -23,13 +23,14 @@ const LONGEST_READ: Duration = Duration::from_secs(10);
 const LONGEST_END: Duration = Duration::from_secs(30);
 
 /// What happens to a file with colors.
-#[derive(Debug)]
 pub enum Job {
     /// The number counts the edits that the text has already.
     Open(FileId, Text, u64),
     Edit(FileId, Change),
     /// Takes the colors away.
     Close(FileId),
+    /// Hands over the name of the test at a position, if one is there.
+    Test(FileId, usize, Box<dyn FnOnce(&str) + Send>),
 }
 
 /// A thread that colors the files of one grammar.
@@ -86,7 +87,27 @@ struct Brush {
     parser: Parser,
     query: Query,
     kinds: Vec<Option<Kind>>,
+    tests: Option<Tests>,
     limit: Duration,
+}
+
+/// The rules for tests, with the numbers of their two names.
+struct Tests {
+    query: Query,
+    test: u32,
+    name: u32,
+}
+
+impl Tests {
+    fn new(language: &Language, rules: &str) -> Result<Self, String> {
+        let query = Query::new(language, rules).map_err(|error| error.to_string())?;
+        let number = |name: &str| {
+            let missing = || format!("its rules for tests have no @{name}");
+            query.capture_index_for_name(name).ok_or_else(missing)
+        };
+        let (test, name) = (number("test")?, number("name")?);
+        Ok(Self { query, test, name })
+    }
 }
 
 impl Brush {
@@ -101,7 +122,26 @@ impl Brush {
         let query =
             Query::new(&language, &grammar.highlights).map_err(|error| error.to_string())?;
         let kinds = query.capture_names().iter().map(|name| kind(name)).collect();
-        Ok(Self { parser, query, kinds, limit: LONGEST_READ })
+        let tests = grammar.tests.as_ref().map(|rules| Tests::new(&language, rules)).transpose()?;
+        Ok(Self { parser, query, kinds, tests, limit: LONGEST_READ })
+    }
+
+    /// The name of the innermost test around a position.
+    fn test(&self, file: &Painted, position: usize) -> Option<String> {
+        let (tests, tree) = (self.tests.as_ref()?, file.tree.as_ref()?);
+        let (text, byte) = (file.text.to_string(), file.text.byte(position));
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&tests.query, tree.root_node(), text.as_bytes());
+        let mut best: Option<(usize, Range<usize>)> = None;
+        while let Some(found) = matches.next() {
+            let part = |index| Some(found.nodes_for_capture_index(index).next()?.byte_range());
+            let (Some(whole), Some(name)) = (part(tests.test), part(tests.name)) else { continue };
+            let is_around = (whole.start..=whole.end).contains(&byte);
+            if is_around && best.as_ref().is_none_or(|(length, _)| whole.len() < *length) {
+                best = Some((whole.len(), name));
+            }
+        }
+        best.map(|(_, name)| text[name].to_owned())
     }
 
     /// Reads a text, unless the grammar fails or takes too long.
@@ -220,6 +260,7 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
     while let Ok(first) = jobs.recv() {
         // Fast typing can add more changes in the meantime. One new tree covers them all.
         let mut waiting = Vec::new();
+        let mut wanted = None;
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             let id = match job {
                 Job::Open(id, text, edits) => {
@@ -241,6 +282,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
                     }
                     continue;
                 }
+                // Its position belongs to the text before the next change.
+                Job::Test(id, position, found) => {
+                    wanted = Some((id, position, found));
+                    break;
+                }
             };
             if !waiting.contains(&id) {
                 waiting.push(id);
@@ -261,6 +307,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             file.lines = lines;
             file.is_new = false;
             tell(event);
+        }
+        if let Some((id, position, found)) = wanted
+            && let Some(name) = files.get(&id).and_then(|file| brush.test(file, position))
+        {
+            found(&name);
         }
     }
     Ok(())

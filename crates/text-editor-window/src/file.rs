@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use text_editor_protocol::{Difference, Fault, FileId, Kind, Span};
+use text_editor_protocol::{Difference, Fault, FileId, Kind, Language, Span};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
@@ -83,8 +83,8 @@ pub struct File {
     pub shown: u64,
     pub kept: Kept,
     pub branch: Option<String>,
-    /// The name of the plugin that takes the file.
-    pub language: Option<String>,
+    /// What the plugin that takes the file tells about it.
+    pub language: Option<Language>,
     changes: VecDeque<Change>,
 }
 
@@ -218,7 +218,7 @@ impl File {
             part: mode::part(self.view.top, self.view.rows, text.line_count()),
             place: Some((place.line + 1, place.column + 1)),
             branch: self.branch.clone(),
-            language: self.language.clone().unwrap_or_else(|| "Text".into()),
+            language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             is_active,
         }

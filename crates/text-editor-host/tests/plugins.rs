@@ -5,8 +5,10 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, rust, talk, variant, version};
-use text_editor_protocol::{Answer, Call, Event, FileId, FromHost, Kind, Problem, Reply, Span};
+use shared::{bare, bring, go, rust, talk, variant, version};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, FromHost, Kind, Language, Problem, Reply, Span,
+};
 use text_editor_text::{Change, Edit};
 
 const FILE: FileId = FileId(0);
@@ -98,6 +100,40 @@ fn a_new_version_colors_the_open_files_again() {
     assert_eq!(colors(&new).0, [vec![], vec![span(0, 1, Kind::Constant)]]);
     calls.push(Call::Plugins { active: Vec::new() });
     assert_eq!(colors(&talk(data.path(), calls)).0, [[]; 0]);
+}
+
+fn languages(said: &[FromHost]) -> Vec<Option<Language>> {
+    let languages = said.iter().filter_map(|message| match message {
+        FromHost::Event(Event::Language { language, .. }) => Some(language.clone()),
+        _ => None,
+    });
+    languages.collect()
+}
+
+#[test]
+fn a_new_version_tells_its_comment_sign_for_the_open_files() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&bare("1.0.0", None)).to_vec();
+    calls.push(open(data.path(), ""));
+    calls.extend(bring(&bare("1.0.1", Some("//"))));
+    calls.push(Call::Plugins { active: Vec::new() });
+    let said = talk(data.path(), calls);
+    let rust =
+        |sign: Option<&str>| Some(Language { name: "Rust".into(), comment: sign.map(Into::into) });
+    assert_eq!(languages(&said), [rust(None), rust(Some("//")), None]);
+}
+
+#[test]
+fn a_go_file_has_its_language_and_asks_for_gopls() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("a.go");
+    fs::write(&path, "package a\n").unwrap();
+    let mut calls = bring(&go()).to_vec();
+    calls.push(Call::Open { path: path.to_str().unwrap().into() });
+    let said = talk(data.path(), calls);
+    let language = Language { name: "Go".into(), comment: Some("//".into()) };
+    assert_eq!(languages(&said), [Some(language)]);
+    assert_eq!(questions(&said), ["gopls"]);
 }
 
 #[test]

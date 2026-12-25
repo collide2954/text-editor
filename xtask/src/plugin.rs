@@ -68,7 +68,7 @@ mod tests {
         let text = fs::read_to_string(plugins().join("rust/plugin.toml")).unwrap();
         fs::write(&file, &text).unwrap();
         assert!(fits(&file).is_ok());
-        fs::write(&file, text.replace("^1.0", "^9.0")).unwrap();
+        fs::write(&file, text.replace("^1.1", "^9.0")).unwrap();
         assert!(fits(&file).unwrap_err().to_string().contains("^9.0"));
     }
 
