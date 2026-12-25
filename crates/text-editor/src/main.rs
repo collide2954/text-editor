@@ -96,6 +96,8 @@ enum Message {
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
+    /// What the mouse has selected in any program, for the place of a middle click.
+    PastedAt(Option<(usize, usize)>, Option<String>),
     Desktop(Setting),
     Opened(window::Id),
     /// The pixels of the screen for each pixel of the window.
@@ -211,6 +213,10 @@ impl App {
             Message::Input(Input::Click { row, cell, extend }) => {
                 effects = self.editor.click(row, cell, extend);
             }
+            Message::Input(Input::Release) => effects = self.editor.release(),
+            Message::Input(Input::ClickMiddle(place)) => {
+                return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));
+            }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
             Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
             Message::Input(Input::EnterPane) => self.editor.enter_pane(),
@@ -224,7 +230,12 @@ impl App {
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
-            Message::Pasted(text) => effects = self.editor.paste(&text.unwrap_or_default()),
+            Message::Pasted(text) => {
+                effects = text.map_or_default(|text| self.editor.paste(&text));
+            }
+            Message::PastedAt(place, text) => {
+                effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
+            }
             Message::Desktop(Setting::Mode(mode)) => self.grays = grays(mode),
             Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
@@ -264,6 +275,7 @@ impl App {
             }
             Effect::Copy(text) => clipboard::write(text),
             Effect::Paste => clipboard::read().map(Message::Pasted),
+            Effect::OfferSelection(text) => clipboard::write_primary(text),
             Effect::Quit => iced::exit(),
             Effect::Limit(call) => {
                 self.alarms.set(LIMIT, Message::Limit(call));

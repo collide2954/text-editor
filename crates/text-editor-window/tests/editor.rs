@@ -182,6 +182,31 @@ fn cut_and_paste_use_the_system_clipboard() {
 }
 
 #[test]
+fn what_the_mouse_selects_goes_to_a_middle_click() {
+    let mut session = Session::with("one two");
+    session.editor.screen(5, 40);
+    session.editor.click(0, 4, false);
+    assert_eq!(session.editor.release(), []);
+    session.editor.click(0, 7, true);
+    assert_eq!(session.editor.release(), [Effect::OfferSelection("two".into())]);
+    let effects = session.editor.paste_at(Some((0, 0)), "two");
+    session.take(effects);
+    assert_eq!(session.text(), "twoone two");
+}
+
+#[test]
+fn a_middle_click_pastes_into_an_open_prompt() {
+    let mut session = Session::with("one two");
+    session.editor.screen(5, 40);
+    session.press("C-e C-x C-f");
+    session.editor.paste_at(Some((0, 0)), "/b");
+    session.editor.paste_at(None, ".rs");
+    session.press("RET");
+    assert_eq!(session.calls.last().unwrap().call, Call::Open { path: "/b.rs".into() });
+    assert_eq!(session.editor.document().selections().primary().head, 7);
+}
+
+#[test]
 fn the_mark_lets_a_movement_select() {
     let mut session = Session::with("one two");
     session.press("C-SPC C-f C-f");

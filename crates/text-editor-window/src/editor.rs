@@ -38,6 +38,8 @@ pub enum Effect {
     Send(Request),
     Copy(String),
     Paste,
+    /// Offers what the mouse has selected for a middle click in any program.
+    OfferSelection(String),
     Quit,
     /// Calls [`Editor::give_up`] with the number of a call after a while.
     Limit(u64),
@@ -368,6 +370,29 @@ impl Editor {
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
         self.look_after_terminal()
+    }
+
+    /// Ends a selection with the mouse.
+    pub fn release(&self) -> Vec<Effect> {
+        let document = self.document();
+        if document.selections().iter().all(Selection::is_empty) {
+            return Vec::new();
+        }
+        vec![Effect::OfferSelection(document.copy())]
+    }
+
+    /// Pastes at a row and a cell of the screen, or else into the pane. An open prompt takes the
+    /// text in any case.
+    pub fn paste_at(&mut self, place: Option<(usize, usize)>, text: &str) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.prompt.is_none() {
+            match place {
+                Some((row, cell)) => effects = self.click(row, cell, false),
+                None => self.enter_pane(),
+            }
+        }
+        effects.extend(self.paste(text));
+        effects
     }
 
     /// Looks again when the keys have gone from the terminal to a file, whatever the way.

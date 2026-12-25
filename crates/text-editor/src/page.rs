@@ -142,6 +142,10 @@ pub enum Input {
         cell: usize,
         extend: bool,
     },
+    /// The end of a click or of a selection.
+    Release,
+    /// A middle click at a row and a cell of the file, or below it.
+    ClickMiddle(Option<(usize, usize)>),
     Wheel(isize),
     WheelInPane(isize),
     /// A click into the pane below the file.
@@ -340,14 +344,26 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                     shell.publish(Input::Click { row, cell, extend: state.shift });
                 }
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                let Some(at) = cursor.position_in(bounds) else { return };
+                let (pane, _) = self.pane();
+                if at.y <= bounds.height - 2.0 * BAR - pane {
+                    shell.publish(Input::ClickMiddle(Some(state.cell_at(at))));
+                } else if pane > 0.0 && at.y < bounds.height - BAR
+                    || self.screen.bottom_cursor.is_some()
+                {
+                    shell.publish(Input::ClickMiddle(None));
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_down => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let (row, cell) = state.cell_at(at);
                 let row = row.min(state.size.0.saturating_sub(1));
                 shell.publish(Input::Click { row, cell, extend: true });
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.is_down => {
                 state.is_down = false;
+                shell.publish(Input::Release);
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 state.wheel -= match delta {
@@ -1151,6 +1167,24 @@ pub mod tests {
         window.point_at(at);
         window.simulate(events);
         window.into_messages().collect()
+    }
+
+    #[test]
+    fn a_selection_ends_with_the_button_and_a_middle_click_pastes() {
+        let button = |button| Event::Mouse(mouse::Event::ButtonPressed(button));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let (left, middle) = (button(mouse::Button::Left), button(mouse::Button::Middle));
+        let text = Point::new(0.0, 30.0);
+        let inputs = reported(&screen(), text, [left, release.clone(), release]);
+        assert_eq!(inputs, [Input::Click { row: 1, cell: 0, extend: false }, Input::Release]);
+
+        let place = Input::ClickMiddle(Some((1, 0)));
+        assert_eq!(reported(&screen(), text, [middle.clone()]), [place]);
+        let below = |screen: &Screen, y| reported(screen, Point::new(0.0, y), [middle.clone()]);
+        assert_eq!(below(&with_terminal(), 120.0), [Input::ClickMiddle(None)]);
+        // The last line takes a paste only as a prompt.
+        assert_eq!(below(&screen(), 190.0), [Input::ClickMiddle(None)]);
+        assert_eq!(below(&with_terminal(), 190.0), []);
     }
 
     #[test]
