@@ -6,7 +6,10 @@ pub struct Known {
     pub extensions: &'static [&'static str],
 }
 
-pub const ALL: &[Known] = &[Known { id: "rust", name: "Rust", extensions: &["rs"] }];
+pub const ALL: &[Known] = &[
+    Known { id: "rust", name: "Rust", extensions: &["rs"] },
+    Known { id: "studio", name: "Studio", extensions: &["qmd"] },
+];
 
 /// The plugin for a file.
 pub fn for_file(name: &str) -> Option<Known> {

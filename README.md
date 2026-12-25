@@ -137,7 +137,7 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
 its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
-editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
+editor has the interface 1.1.0, and takes the newest release of a plugin that fits. A list in
 `text-editor-window` names each plugin, so that the editor can offer it without the internet.
 
 The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. Files from other

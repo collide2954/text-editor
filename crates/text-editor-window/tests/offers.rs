@@ -176,7 +176,8 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "M-x");
     session.write("install-pl");
     press(&mut session, "RET");
-    assert_eq!(session.editor.offers(), [("rust".into(), ".rs".into())]);
+    let offers = [("rust", ".rs"), ("studio", ".qmd")];
+    assert_eq!(session.editor.offers(), offers.map(|(id, files)| (id.into(), files.into())));
     session.write("Rust");
     press(&mut session, "RET");
     assert_eq!(jobs(&mut session), [install()]);

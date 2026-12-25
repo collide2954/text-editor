@@ -11,8 +11,8 @@ use shared::{bring, talk};
 use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
-/// A text with something to color for each extension that a plugin takes.
-const SAMPLES: [(&str, &str); 1] = [("rs", "// a\nfn a() {}\n")];
+/// A text for each extension that a plugin takes, with something to color if it has a grammar.
+const SAMPLES: [(&str, &str); 2] = [("rs", "// a\nfn a() {}\n"), ("qmd", "```{python}\n1\n```\n")];
 
 #[test]
 #[ignore = "it needs downloaded packages"]

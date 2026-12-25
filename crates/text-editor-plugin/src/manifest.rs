@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 /// The version of what plugins and the editor expect from each other. A new field of a manifest or
 /// a new ability raises the second number, and a change that breaks a plugin raises the first one.
-pub const INTERFACE: Version = Version::new(1, 0, 0);
+pub const INTERFACE: Version = Version::new(1, 1, 0);
 
 const LONGEST_NAME: usize = 64;
 
@@ -50,6 +50,8 @@ pub struct Manifest {
     pub extensions: Vec<String>,
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
+    /// Since 1.1.
+    pub kernel: Option<KernelProgram>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -70,6 +72,13 @@ pub struct ServerProgram {
     pub roots: Vec<String>,
 }
 
+/// A Python that runs the cells of a document in a Jupyter kernel. The user has to allow it first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KernelProgram {
+    pub program: String,
+}
+
 impl Manifest {
     /// Reads a manifest for this version of the interface.
     pub fn read(text: &str) -> Result<Self, String> {
@@ -83,7 +92,9 @@ impl Manifest {
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar has a name that is not a word".into());
         }
-        if manifest.server.as_ref().is_some_and(|server| !is_program(&server.program)) {
+        let server = manifest.server.as_ref().map(|server| &server.program);
+        let kernel = manifest.kernel.as_ref().map(|kernel| &kernel.program);
+        if server.into_iter().chain(kernel).any(|program| !is_program(program)) {
             return Err("its program is not a short name without a folder".into());
         }
         Ok(manifest)
@@ -139,7 +150,7 @@ mod tests {
         // A newer interface can have fields that this one does not know.
         let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
         let expected =
-            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
+            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.1.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
@@ -163,6 +174,15 @@ mod tests {
             let error = Manifest::read(&text).unwrap_err();
             assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
+    }
+
+    #[test]
+    fn a_plugin_can_name_the_python_of_a_document() {
+        let studio = include_str!("../../../plugins/studio/plugin.toml");
+        assert_eq!(Manifest::read(studio).unwrap().kernel.unwrap().program, "python3");
+        let text = studio.replace("\"python3\"", "\"./python3\"");
+        let error = Manifest::read(&text).unwrap_err();
+        assert_eq!(error, "its program is not a short name without a folder");
     }
 
     #[test]
