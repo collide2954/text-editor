@@ -18,6 +18,7 @@ pub struct Plugin {
     /// The SHA-256 of its package.
     pub hash: [u8; 32],
     extensions: Vec<String>,
+    pub comment: Option<String>,
     pub grammar: Option<Arc<Grammar>>,
     pub server: Option<ServerProgram>,
 }
@@ -39,6 +40,7 @@ impl Plugin {
             name: manifest.name,
             hash: sha256(bytes),
             extensions: manifest.extensions,
+            comment: manifest.comment,
             grammar,
             server: manifest.server,
         })

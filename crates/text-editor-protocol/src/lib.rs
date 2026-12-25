@@ -179,10 +179,10 @@ pub enum Event {
         edits: u64,
         differences: Vec<Difference>,
     },
-    /// The name of the plugin that takes a file.
+    /// What the plugin that takes a file tells about its language.
     Language {
         file: FileId,
-        name: Option<String>,
+        language: Option<Language>,
     },
     /// A plugin wants to run a program on the host for the first time.
     Asks {
@@ -200,6 +200,13 @@ pub enum Event {
         terminal: TerminalId,
     },
     Notice(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    pub name: String,
+    /// The sign that starts a comment until the end of the line.
+    pub comment: Option<String>,
 }
 
 /// Lines that are in the place of others. Without old lines they are new. Without new ones, the old

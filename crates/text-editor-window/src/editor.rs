@@ -626,9 +626,9 @@ impl Editor {
                     self.files[index].receive_differences(edits, differences);
                 }
             }
-            Event::Language { file, name } => {
+            Event::Language { file, language } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].language = name;
+                    self.files[index].language = language;
                 }
             }
             Event::Asks { plugin, name, program } => {
@@ -881,6 +881,7 @@ impl Editor {
                 return vec![Effect::Copy(self.document().copy())];
             }
             Command::Paste => return vec![Effect::Paste],
+            Command::Comment => return self.toggle_comment(),
             _ => return self.edit(command),
         }
         Vec::new()
@@ -921,6 +922,19 @@ impl Editor {
             effects.extend(self.complete(false));
         }
         effects
+    }
+
+    /// Changes the lines of the selections to comments, or back.
+    fn toggle_comment(&mut self) -> Vec<Effect> {
+        self.marking = false;
+        let file = self.file_mut();
+        let Some(sign) = file.language.as_ref().and_then(|language| language.comment.as_ref())
+        else {
+            self.message = "No plugin tells how a comment starts in this file".into();
+            return Vec::new();
+        };
+        let change = file.document.toggle_comment(sign);
+        self.changed([change])
     }
 
     fn add_cursor(&mut self, above: bool) {

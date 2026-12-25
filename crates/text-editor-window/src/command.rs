@@ -72,6 +72,7 @@ commands! {
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
     NewLine "new-line" "Starts a new line."
     Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
+    Comment "comment-lines" "Changes the line or the selected lines to comments, or back."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
 }
@@ -176,6 +177,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-d", Command::DeleteWordRight),
     ("RET", Command::NewLine),
     ("TAB", Command::Indent),
+    ("M-;", Command::Comment),
     ("C-z", Command::Undo),
     ("C-/", Command::Undo),
     ("C-S-z", Command::Redo),

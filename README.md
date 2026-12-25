@@ -79,6 +79,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-c r` | Rename in every file |
 | `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error |
+| `M-;` | Change the line or the selected lines to comments, or back |
 | `C-S-up`, `C-S-down` | Add a cursor |
 
 ## Window
@@ -136,13 +137,13 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
 its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
-editor has the interface 1.0.0, and takes the newest release of a plugin that fits. A list in
+editor has the interface 1.1.0, and takes the newest release of a plugin that fits. A list in
 `text-editor-window` names each plugin, so that the editor can offer it without the internet.
 
 The plugins for Go and Rust have a tree-sitter grammar in WebAssembly and name their language server,
-`gopls` or `rust-analyzer`, which you install yourself. Files from other projects have a lock with their
-version, address and SHA-256. The tests compare the files with it, and `cargo xtask grammars fetch`
-downloads them again.
+`gopls` or `rust-analyzer`, which you install yourself. As `comment` they name the sign that starts a
+comment. Files from other projects have a lock with their version, address and SHA-256. The tests
+compare the files with it, and `cargo xtask grammars fetch` downloads them again.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
 with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for

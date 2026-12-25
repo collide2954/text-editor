@@ -3,9 +3,10 @@ use serde::Deserialize;
 
 /// The version of what plugins and the editor expect from each other. A new field of a manifest or
 /// a new ability raises the second number, and a change that breaks a plugin raises the first one.
-pub const INTERFACE: Version = Version::new(1, 0, 0);
+pub const INTERFACE: Version = Version::new(1, 1, 0);
 
 const LONGEST_NAME: usize = 64;
+const LONGEST_SIGN: usize = 8;
 
 /// The part of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -48,6 +49,8 @@ pub struct Manifest {
     pub version: Version,
     pub interface: VersionReq,
     pub extensions: Vec<String>,
+    /// The sign that starts a comment until the end of the line.
+    pub comment: Option<String>,
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
 }
@@ -79,6 +82,9 @@ impl Manifest {
         let manifest: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
+        }
+        if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
+            return Err("its comment sign is not a few signs without spaces".into());
         }
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar has a name that is not a word".into());
@@ -114,6 +120,10 @@ fn is_program(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
+fn is_sign(text: &str) -> bool {
+    is_plain(text) && text.len() <= LONGEST_SIGN && !text.contains(' ')
+}
+
 fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
 }
@@ -132,14 +142,15 @@ mod tests {
             ("rust", &["rs".into()][..])
         );
         assert_eq!(manifest.server.unwrap().program, "rust-analyzer");
+        assert_eq!(manifest.comment.as_deref(), Some("//"));
     }
 
     #[test]
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
-        let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
+        let newer = format!("future = 1\n{}", RUST.replace("^1.1", "^2.3"));
         let expected =
-            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.0.0";
+            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.1.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
@@ -163,6 +174,19 @@ mod tests {
             let error = Manifest::read(&text).unwrap_err();
             assert_eq!(error, "its program is not a short name without a folder", "{program}");
         }
+    }
+
+    #[test]
+    fn a_comment_starts_with_a_short_sign() {
+        let with = |sign: &str| {
+            Manifest::read(&RUST.replace("comment = \"//\"", &format!("comment = \"{sign}\"")))
+        };
+        for sign in ["", " ", "# ", " #", "a\\nb", "é", "123456789"] {
+            let error = with(sign).unwrap_err();
+            assert_eq!(error, "its comment sign is not a few signs without spaces", "{sign}");
+        }
+        assert_eq!(with("--").unwrap().comment.as_deref(), Some("--"));
+        assert_eq!(Manifest::read(&RUST.replace("comment", "# ")).unwrap().comment, None);
     }
 
     #[test]

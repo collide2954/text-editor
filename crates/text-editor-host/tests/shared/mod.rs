@@ -33,6 +33,16 @@ pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
     pack(&files).unwrap().1
 }
 
+/// A Rust plugin with nothing but its name and perhaps a comment sign.
+pub fn bare(version: &str, comment: Option<&str>) -> Vec<u8> {
+    let comment = comment.map_or_default(|sign| format!("comment = '{sign}'\n"));
+    let manifest = format!(
+        "id = 'rust'\nname = 'Rust'\nversion = '{version}'\ninterface = '1'\n\
+         extensions = ['rs']\n{comment}"
+    );
+    pack(&[("plugin.toml".to_owned(), manifest.into_bytes())].into()).unwrap().1
+}
+
 pub fn version(package: &[u8]) -> PluginVersion {
     let manifest = Package::read(package).unwrap().manifest;
     let version = manifest.version.to_string();

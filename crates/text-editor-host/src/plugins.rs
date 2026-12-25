@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use text_editor_plugin::sha256;
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Problem};
+use text_editor_protocol::{Answer, Call, Event, FileId, Language, PluginVersion, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
@@ -139,6 +139,7 @@ impl Plugins {
             let Some(open) = self.files.get(&file) else { continue };
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
             if is_old && is_new && keeps_server {
+                self.tell_language(file);
                 self.color(file);
                 self.ask_first(file);
             } else if is_old || is_new {
@@ -205,15 +206,22 @@ impl Plugins {
         let Some(plugin) = self.owner(&path) else { return };
         let roots = self.all[&plugin].server.as_ref().map_or(&[][..], |server| &server.roots);
         let root = self.home(&plugin, &path, root(&path, roots));
-        let name = Some(self.all[&plugin].name.clone());
         if let Some(file) = self.files.get_mut(&id) {
             file.key = Some((plugin, root));
         }
-        (self.tell)(Event::Language { file: id, name });
+        self.tell_language(id);
         self.color(id);
         if !self.ask_first(id) {
             self.serve(id);
         }
+    }
+
+    fn tell_language(&self, id: FileId) {
+        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
+        let plugin = key.map(|(plugin, _)| &self.all[plugin]);
+        let language = plugin
+            .map(|plugin| Language { name: plugin.name.clone(), comment: plugin.comment.clone() });
+        (self.tell)(Event::Language { file: id, language });
     }
 
     /// Asks the user about the program for a file, unless it is allowed already. The window drops
@@ -241,7 +249,7 @@ impl Plugins {
             && file.key.take().is_some()
         {
             (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
-            (self.tell)(Event::Language { file: id, name: None });
+            self.tell_language(id);
         }
     }
 

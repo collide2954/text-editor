@@ -1,5 +1,5 @@
 use crate::history::History;
-use crate::{Change, Edit, Place, Selection, Selections, Text};
+use crate::{Change, Edit, Place, Selection, Selections, Side, Text, comment};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -131,6 +131,29 @@ impl Document {
             Edit::new(selection.head..end, "")
         });
         self.take(without_overlap(edits.collect()))
+    }
+
+    /// Changes the lines of the selections to comments with a sign, or back. The selections cover the
+    /// same letters after it, and the signs that are new.
+    pub fn toggle_comment(&mut self, sign: &str) -> Change {
+        let lines = comment::lines(&self.text, self.selections.iter());
+        let edits = comment::toggle(&self.text, &lines, sign);
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| {
+            let range = selection.range();
+            let end = change.map(range.end, Side::After);
+            let start = if range.is_empty() { end } else { change.map(range.start, Side::Before) };
+            if selection.head < selection.anchor {
+                Selection { anchor: end, head: start }
+            } else {
+                Selection { anchor: start, head: end }
+            }
+        });
+        self.columns.clear();
+        self.end_step();
+        let change = self.apply_with(change, after);
+        self.end_step();
+        change
     }
 
     pub fn end_step(&mut self) {
