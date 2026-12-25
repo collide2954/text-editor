@@ -15,6 +15,13 @@ pub struct Link {
     pub column: usize,
 }
 
+/// Top-level domains that are not extensions of text files. Many others are, such as `rs`, `py` and
+/// `sh`, so a name with one of those counts as a file.
+const DOMAINS: [&str; 16] = [
+    "ai", "app", "cloud", "co", "com", "de", "dev", "edu", "eu", "fr", "gov", "internal", "io",
+    "local", "net", "uk",
+];
+
 /// Returns the links in a terminal, from top to bottom.
 pub fn links(grid: &Grid) -> Vec<Link> {
     let rows = grid.rows.iter().enumerate();
@@ -57,7 +64,7 @@ fn read(row: usize, word: &[(char, usize)]) -> Option<Link> {
         let (line, rest) = number(&text[colon + 1..])?;
         Some((&text[..colon], line, rest))
     })?;
-    if !names_file(path) {
+    if !names_file(path) || is_host(path, line) {
         return None;
     }
     let column = rest.strip_prefix(':').and_then(number);
@@ -74,6 +81,18 @@ fn number(text: &str) -> Option<(usize, &str)> {
     let (number, rest) = text.split_at(digits);
     let number = number.parse().ok().filter(|number| *number > 0)?;
     (!rest.starts_with(char::is_alphanumeric)).then_some((number, rest))
+}
+
+/// Whether a name with a number is a host with a port, such as `example.com:443`, and not a file
+/// with a line. A path with a folder is always a file, and so is a hidden file. `org` is also the
+/// extension of Emacs notes, so it counts as a domain only before the ports of HTTP and HTTPS.
+fn is_host(path: &str, number: usize) -> bool {
+    let Some((_, extension)) = path.rsplit_once('.') else { return false };
+    let extension = extension.to_ascii_lowercase();
+    !path.contains(['/', '\\'])
+        && !path.starts_with('.')
+        && (DOMAINS.contains(&extension.as_str())
+            || extension == "org" && [80, 443].contains(&number))
 }
 
 /// Whether a path ends with a file name and an extension. This excludes times, IP addresses, URLs
@@ -122,6 +141,14 @@ mod tests {
             (r"C:\w\a.go:2:1: x", 0..13, r"C:\w\a.go", 2, 1),
             ("(a.go:2)", 1..7, "a.go", 2, 1),
             ("日本.go:2", 0..9, "日本.go", 2, 1),
+            ("main.rs:12", 0..10, "main.rs", 12, 1),
+            ("Cargo.toml:3", 0..12, "Cargo.toml", 3, 1),
+            ("run.sh:443", 0..10, "run.sh", 443, 1),
+            ("Makefile.in:8", 0..13, "Makefile.in", 8, 1),
+            ("notes.org:12: x", 0..12, "notes.org", 12, 1),
+            (".env.local:4", 0..12, ".env.local", 4, 1),
+            ("./example.com:3", 0..15, "./example.com", 3, 1),
+            ("github.com/a/b.go:9", 0..19, "github.com/a/b.go", 9, 1),
         ] {
             assert_eq!(found(line), [(cells, path.to_owned(), number, column)], "{line}");
         }
@@ -143,6 +170,11 @@ mod tests {
             "a.go:99999999999999999999999",
             ".go:1",
             "ok  example.com/a 0.002s",
+            "example.com:443",
+            "dial tcp: lookup api.example.org:443: no such host",
+            "Example.COM:80",
+            "printer.local:631",
+            "www.example.de:8080",
         ] {
             assert_eq!(found(line), [], "{line}");
         }
