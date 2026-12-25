@@ -505,3 +505,12 @@ fn a_file_that_waited_for_a_search_appears_after_the_wheel_closes_the_output() {
     session.editor.scroll_pane(1);
     assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"));
 }
+
+#[test]
+fn a_line_number_for_the_output_does_not_move_the_cursor_of_the_file() {
+    let mut session = reading("one\ntwo\nthree");
+    session.press("C-c t M-g g 3");
+    session.answer(Ok(Answer::Command(vec!["go".into()])));
+    session.press("RET");
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+}
