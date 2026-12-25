@@ -116,30 +116,20 @@ impl Document {
     }
 
     pub fn copy(&self) -> String {
-        self.cut_edits().iter().map(|edit| self.text.slice(edit.range.clone())).collect()
+        self.covered(&self.cut_edits())
     }
 
     pub fn cut(&mut self) -> (String, Change) {
-        self.end_step();
-        let text = self.copy();
-        let edits = self.cut_edits();
-        let change = self.apply(edits);
-        self.end_step();
-        (text, change)
+        self.take(self.cut_edits())
     }
 
     pub fn kill_line(&mut self) -> (String, Change) {
-        self.end_step();
         let edits = self.selections.iter().map(|selection| {
             let end = self.text.line_end(self.text.place(selection.head).line);
             let end = if end == selection.head { (end + 1).min(self.text.len()) } else { end };
             Edit::new(selection.head..end, "")
         });
-        let edits = without_overlap(edits.collect());
-        let text = edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect();
-        let change = self.apply(edits);
-        self.end_step();
-        (text, change)
+        self.take(without_overlap(edits.collect()))
     }
 
     pub fn end_step(&mut self) {
@@ -205,6 +195,19 @@ impl Document {
             };
             Edit::new(range, "")
         })
+    }
+
+    /// Removes parts of the text and returns them, or no text if the change is refused.
+    fn take(&mut self, edits: Vec<Edit>) -> (String, Change) {
+        self.end_step();
+        let text = self.covered(&edits);
+        let change = self.apply(edits);
+        self.end_step();
+        (if change.is_empty() { String::new() } else { text }, change)
+    }
+
+    fn covered(&self, edits: &[Edit]) -> String {
+        edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect()
     }
 
     fn replace(&mut self, edit: impl Fn(&Text, Selection) -> Edit) -> Change {

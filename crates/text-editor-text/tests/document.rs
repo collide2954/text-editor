@@ -285,6 +285,16 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
 }
 
 #[test]
+fn a_refused_cut_or_kill_returns_no_text() {
+    for lock in [Lock::Lines, Lock::All] {
+        let mut document = document("one\ntwo", &[(3, 3)]);
+        document.set_lock(lock);
+        assert_eq!(document.cut(), (String::new(), Change::default()));
+        assert_eq!(document.kill_line(), (String::new(), Change::default()));
+    }
+}
+
+#[test]
 fn locked_lines_can_change_and_undo() {
     let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
     document.set_lock(Lock::Lines);
