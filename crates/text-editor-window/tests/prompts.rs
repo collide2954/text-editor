@@ -404,3 +404,21 @@ fn git_is_asked_whenever_the_keys_go_from_the_terminal_to_a_file() {
         assert_eq!(looks(&session), 1, "{way}");
     }
 }
+
+#[test]
+fn a_shell_that_ends_takes_the_question_of_quitting_along() {
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    session.answer(Ok(Answer::Program(Some("vi".into()))));
+    assert!(session.editor.prompt().unwrap().label.starts_with("vi is running"));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.prompt(), None);
+
+    // Before the response, there is no question yet, and the editor quits as usual.
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    let call = session.last(|call| matches!(call, Call::Program { .. }));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    session.reply(call, Err(Problem::UnknownTerminal));
+    assert_eq!(session.effects.last(), Some(&Effect::Quit));
+}

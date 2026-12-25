@@ -878,9 +878,13 @@ impl Editor {
             self.cover = None;
         }
         let is_covered = self.cover.is_some() || self.prompt.as_ref().is_some_and(Prompt::has_pane);
-        if let Some(Prompt { purpose: Purpose::EndTerminal { .. }, .. }) = self.prompt {
-            self.prompt = None;
-        }
+        // Without the name of the program, the editor still quits after the response.
+        self.prompt.take_if(|Prompt { purpose, .. }| {
+            matches!(
+                purpose,
+                Purpose::EndTerminal { .. } | Purpose::QuitWithProgram { program: Some(_) }
+            )
+        });
         let terminal = self.terminal.take().filter(|_| !is_covered);
         self.leaving = terminal.map(|Terminal { grid, links, .. }| {
             let height = self.pane_height();
