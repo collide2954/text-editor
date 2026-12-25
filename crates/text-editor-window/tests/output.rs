@@ -462,3 +462,15 @@ fn a_search_in_the_output_goes_on_when_the_file_above_closes() {
     let shown = screen(&mut session);
     assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search: three", "1 of 1"));
 }
+
+#[test]
+fn a_search_in_the_output_does_not_go_on_in_the_file_when_a_test_starts() {
+    let mut session = reading("one two three");
+    session.press("C-c t C-s t w");
+    session.answer(Ok(Answer::Command(vec!["go".into()])));
+    assert!(screen(&mut session).terminal.is_some());
+    assert_eq!(session.editor.prompt(), None);
+    session.press("C-g");
+    // The cursor of the file does not move to the start of the search in the output.
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+}
