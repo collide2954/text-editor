@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+grammers-client.workspace = true
+grammers-mtproto.workspace = true
 jiff.workspace = true
 keyring-core.workspace = true
 postcard.workspace = true
