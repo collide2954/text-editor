@@ -40,6 +40,9 @@ pub struct Grays {
     quiet: Color,
     line: Color,
     selection: Color,
+    /// The background of the matches of a search, and of the match at the cursor.
+    found: Color,
+    found_now: Color,
     bar: Color,
     divider: Color,
     error: Color,
@@ -114,13 +117,18 @@ impl Grays {
 
 /// The dark theme. The grays of both themes are from libadwaita 1.10: the view, its text, dimmed
 /// text, a hovered row, the sidebar and the borders. The selection is its blue accent color at 30%
-/// opacity. The highlighting colors are not from libadwaita.
-pub const DARK: Grays = Grays {
+/// opacity, and a match of a search is its yellow accent color at 10% in the dark theme and at 12%
+/// in the light one. The match at the cursor has the same hue with more saturation, because more
+/// opacity would leave less than the contrast of 4.5:1 to comments. The highlighting colors are not
+/// from libadwaita.
+pub const DARK: &Grays = &Grays {
     page: color!(0x1d_1d_20),
     text: color!(0xff_ff_ff),
     quiet: color!(0x99_99_9b),
     line: color!(0x26_26_29),
     selection: color!(0x24_3c_5b),
+    found: color!(0x34_2e_25),
+    found_now: color!(0x43_2d_00),
     bar: color!(0x2e_2e32),
     divider: color!(0x3f_3f_41),
     error: color!(0xff_6b_5e),
@@ -133,12 +141,14 @@ pub const DARK: Grays = Grays {
     comment: color!(0x9a_99_96),
 };
 
-pub const LIGHT: Grays = Grays {
+pub const LIGHT: &Grays = &Grays {
     page: color!(0xff_ff_ff),
     text: color!(0x33_33_38),
     quiet: color!(0x6a_69_6e),
     line: color!(0xf7_f7_f7),
     selection: color!(0xc2_da_f7),
+    found: color!(0xf8_f1_e0),
+    found_now: color!(0xff_e9_b0),
     bar: color!(0xeb_eb_ed),
     divider: color!(0xd9_d9_da),
     error: color!(0xc0_1c_28),
@@ -181,7 +191,7 @@ pub enum Input {
 #[derive(Debug)]
 pub struct Page<'a> {
     screen: &'a Screen,
-    grays: Grays,
+    grays: &'static Grays,
     /// The scale factor of the window.
     scale: f32,
     /// The state of the animations in a snapshot test.
@@ -190,7 +200,7 @@ pub struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
-    pub const fn new(screen: &'a Screen, grays: Grays, scale: f32) -> Self {
+    pub const fn new(screen: &'a Screen, grays: &'static Grays, scale: f32) -> Self {
         Self {
             screen,
             grays,
@@ -244,9 +254,17 @@ impl<'a> Page<'a> {
         pane.map_or((0.0, false), |(rows, is_active)| (float(rows) * LINE + BAR, is_active))
     }
 
-    /// Returns the content of the minibuffer, truncated to `room` cells.
+    /// Returns the text at the right end of the minibuffer, truncated to half of its cells.
+    fn note(&self, room: usize) -> String {
+        cut(&self.screen.note, room / 2)
+    }
+
+    /// Returns the content of the minibuffer before its note, truncated to `room` cells in total.
     fn bottom(&self, room: usize) -> String {
-        let Screen { bottom, bottom_cursor, .. } = self.screen;
+        const GAP: usize = 3;
+        let Screen { bottom, bottom_cursor, note, .. } = self.screen;
+        let taken = if note.is_empty() { 0 } else { cells(&self.note(room)) + GAP };
+        let room = room.saturating_sub(taken);
         match bottom_cursor {
             Some(_) => cut_start(bottom, room.saturating_sub(1)),
             None => cut(bottom, room),
@@ -645,6 +663,11 @@ impl Page<'_> {
             let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, LINE, grays.selection);
         }
+        for found in &row.found {
+            let x = start + float(found.cells.start) * advance;
+            let color = if found.is_current { grays.found_now } else { grays.found };
+            brush.fill(x, y, float(found.cells.len()) * advance, LINE, color);
+        }
         if !self.screen.is_listing {
             let number = format!("{:>NUMBER$}", row.line);
             brush.write(&number, FRINGE, y, grays.quiet);
@@ -845,6 +868,7 @@ impl Page<'_> {
         if screen.bottom_cursor.is_some() {
             brush.fill(EDGE + float(cell) * advance, y + INSET, 2.0, LINE, grays.text);
         }
+        brush.write_right(&self.note(room), y + INSET, grays.quiet);
         brush.alpha = hint_alpha;
         for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
             brush.write(&part, EDGE + float(cell + at) * advance, y + INSET, grays.quiet);
@@ -897,7 +921,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Grid, Link, Mark, Moves, Part, Piece, Run};
+    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1022,12 +1046,16 @@ pub mod tests {
     }
 
     /// A theme with the page behind the text, which the real window takes from its style.
-    pub fn theme(grays: Grays) -> Theme {
+    pub fn theme(grays: &Grays) -> Theme {
         let palette = Palette { background: grays.page, ..Palette::DARK };
         Theme::custom("Page", palette)
     }
 
-    pub fn simulator(screen: &Screen, grays: Grays, size: Size) -> Simulator<'_, Input> {
+    pub fn simulator<'a>(
+        screen: &'a Screen,
+        grays: &'static Grays,
+        size: Size,
+    ) -> Simulator<'a, Input> {
         simulator_of(Page::new(screen, grays, 2.0), size)
     }
 
@@ -1219,6 +1247,27 @@ pub mod tests {
         screen
     }
 
+    /// A search with the mark, with matches on each color of the code and on the other lines.
+    fn with_matches() -> Screen {
+        let mut screen = screen();
+        let found = |cells| Found { cells, is_current: false };
+        screen.rows[0].found = vec![found(0..2), found(5..11)];
+        screen.rows[0].selected[0] = 3..11;
+        screen.rows[1].selected.push(0..19);
+        screen.rows[1].found = vec![
+            found(4..7),
+            found(8..13),
+            Found { cells: 16..19, is_current: true },
+            found(21..25),
+        ];
+        screen.rows[1].faults.clear();
+        screen.rows[1].fringe.has_error = None;
+        screen.rows[1].cursors = vec![19];
+        let bottom = "Search: let u8".to_owned();
+        let note = "3 of 6".into();
+        Screen { bottom_cursor: Some(bottom.len()), bottom, note, hint: None, ..screen }
+    }
+
     /// A file that has just gone down by a page.
     fn after_a_scroll() -> [Screen; 2] {
         let row = |line: usize| Row {
@@ -1295,9 +1344,37 @@ pub mod tests {
             ("completions", with_completions(), 480.0, 220.0),
             ("long-line", with_long_line(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
+            ("search", with_matches(), 480.0, 200.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
+    }
+
+    #[test]
+    fn each_color_of_a_text_can_be_read_on_a_match() {
+        for grays in [DARK, LIGHT] {
+            let Grays { text, quiet, error, keyword, kind, .. } = *grays;
+            let Grays { function, string, constant, comment, .. } = *grays;
+            for back in [grays.found, grays.found_now] {
+                for color in
+                    [text, quiet, error, keyword, kind, function, string, constant, comment]
+                {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_input_leaves_the_note_in_sight() {
+        let mut screen = with_matches();
+        let bottom = |screen: &Screen, room| Page::new(screen, DARK, 2.0).bottom(room);
+        assert_eq!(bottom(&screen, 40), "Search: let u8");
+        assert_eq!(bottom(&screen, 20), "\u{2026}h: let u8");
+        screen.note = "0123456789".repeat(9);
+        assert_eq!(Page::new(&screen, DARK, 2.0).note(20), "012345678\u{2026}");
+        assert_eq!(bottom(&screen, 20), "\u{2026}et u8");
     }
 
     /// The letters of other fonts have a width of their own.
