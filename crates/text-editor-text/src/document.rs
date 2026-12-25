@@ -290,7 +290,7 @@ fn vertical_target(text: &Text, head: usize, lines: usize, up: bool, column: usi
         return text.len();
     }
     let line = if up { line.saturating_sub(lines) } else { line.saturating_add(lines) };
-    text.position(Place { line: line.min(text.line_count() - 1), column })
+    text.character_start(text.position(Place { line: line.min(text.line_count() - 1), column }))
 }
 
 fn target(text: &Text, selection: Selection, motion: Motion, extend: bool) -> usize {

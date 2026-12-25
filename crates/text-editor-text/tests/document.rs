@@ -108,6 +108,15 @@ fn up_and_down_remember_the_column() {
 }
 
 #[test]
+fn up_and_down_stop_at_no_part_of_a_character() {
+    let mut document = document("abc\nx👩‍🚀y\nabc", &[(2, 2)]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [5]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [12]);
+}
+
+#[test]
 fn the_start_of_a_line_is_its_first_letter_and_then_its_edge() {
     let mut document = document("    let", &[(7, 7)]);
     document.move_to(Motion::LineStart, false);

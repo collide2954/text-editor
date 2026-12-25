@@ -138,6 +138,20 @@ impl Text {
             - before.graphemes(true).next_back().map_or(0, |character| character.chars().count())
     }
 
+    /// The start of what a reader sees as one character, if the position is inside of one.
+    pub(crate) fn character_start(&self, position: usize) -> usize {
+        let line = self.place(position).line;
+        let mut start = self.line_start(line);
+        for character in self.slice(start..self.line_end(line)).graphemes(true) {
+            let end = start + character.chars().count();
+            if end > position {
+                return start;
+            }
+            start = end;
+        }
+        position
+    }
+
     pub fn next_word(&self, position: usize) -> usize {
         let characters = self.rope.chars_at(position.min(self.len()));
         position + word_length(characters)
