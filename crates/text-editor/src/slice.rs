@@ -268,6 +268,14 @@ fn a_rust_file_goes_from_an_error_to_a_commit() {
     let screen =
         session.wait("cargo check", |screen| terminal_text(screen).contains("target(s) in"));
     draw(&screen, "slice-terminal");
+    session.press("C-x C-j");
+    let screen = session.wait("output as text", |screen| screen.documentation.is_some());
+    draw(&screen, "slice-output");
+    let lines = screen.documentation.unwrap().lines();
+    assert!(lines.iter().any(|line| line.contains("cargo check --color always")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("target(s) in")), "{lines:?}");
+    session.press("q");
+    assert!(session.screen().terminal.is_some_and(|pane| pane.is_active));
 
     assert_eq!(project.run("git log -1 --format=%s"), "Print a number");
     assert_eq!(project.run("git status --short src"), "");

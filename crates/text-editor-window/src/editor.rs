@@ -437,6 +437,7 @@ impl Editor {
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.stop_motion();
         self.message.clear();
+        self.pressed = None;
         self.marking = false;
         self.in_pane = false;
         self.close_list();

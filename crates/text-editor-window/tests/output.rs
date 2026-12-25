@@ -130,7 +130,9 @@ fn the_output_opens_as_text_and_the_same_key_returns_to_the_shell() {
 #[test]
 fn keys_do_not_reach_the_program_while_the_output_is_open() {
     let mut session = with_shell();
-    session.press("C-x C-j a C-n C-g C-w RET");
+    session.press("C-x C-j a C-w RET C-n");
+    assert_eq!(session.editor.message(), "");
+    session.press("C-g C-SPC M->");
     session.answer(Ok(Answer::Text("text".into())));
     session.press("a C-w");
     let message = "Press q to return to the shell, or C-x o to switch to the file";
@@ -292,7 +294,12 @@ fn a_selection_that_starts_in_a_link_opens_nothing() {
     assert_eq!(effects, [Effect::OfferSelection("a_test.go".into())]);
     session.press("C-g");
     assert_eq!(session.editor.release(), []);
-    assert_eq!(calls(&session), []);
+    // The button can go up outside of the window.
+    session.take_click(1, 4);
+    let effects = session.editor.click(0, 1, false);
+    session.take(effects);
+    assert_eq!(session.editor.release(), []);
+    assert!(!calls(&session).contains(&locate("a_test.go")));
 }
 
 #[test]

@@ -146,13 +146,14 @@ impl Editor {
     /// Runs a command that the read-only document does not run like a file. Returns `None` if the
     /// command works as usual.
     pub(super) fn run_in_documentation(&mut self, command: Command) -> Option<Vec<Effect>> {
-        let is_there = self.covering().is_some();
-        if !self.in_documentation() || is_there && command.only_reads() {
+        if !self.in_documentation() {
             return None;
         }
+        let reads = command.only_reads() || command == Command::Cancel;
         match command {
-            Command::Cancel if is_there => return None,
-            Command::Cancel => {}
+            _ if reads && self.covering().is_some() => return None,
+            // The output of the terminal has not arrived yet.
+            _ if reads => {}
             Command::NewLine if self.cover == Some(Cover::Output) => {
                 return Some(self.open_link_here());
             }

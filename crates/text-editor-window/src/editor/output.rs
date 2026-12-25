@@ -39,6 +39,7 @@ impl Editor {
             self.message = "The terminal is still starting".into();
             return Vec::new();
         };
+        self.close_list();
         self.in_pane = true;
         self.ask_for_output(terminal)
     }
@@ -47,7 +48,6 @@ impl Editor {
         let effect = self.send(Call::Scrollback { terminal }, Waiting::Output);
         // Without a host, the pane keeps the last screen of the terminal.
         if self.ended.is_none() {
-            self.close_list();
             self.cover = Some(Cover::Output);
             self.covers.output = Output::default();
         }
