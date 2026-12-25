@@ -174,7 +174,7 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
     let folder = folder(path);
     match action {
         Action::Stage => {
-            git(folder, |git| git.args(["add", "--"]).arg(path))?;
+            git(folder, |git| git.args(["--literal-pathspecs", "add", "--"]).arg(path))?;
             Ok(Answer::Done)
         }
         Action::Commit { message } => {

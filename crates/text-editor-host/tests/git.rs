@@ -206,3 +206,21 @@ fn line_ends_and_missing_rights_are_told() {
     fs::set_permissions(&path, old).unwrap();
     assert_eq!(kept, (true, true));
 }
+
+#[test]
+fn a_file_is_staged_alone() {
+    let folder = repository("one\n");
+    // The name of the last one is a pattern that fits the others.
+    for name in ["a.txt", "b.txt", "[ab].txt"] {
+        fs::write(folder.path().join(name), "new\n").unwrap();
+    }
+    let mut session = Session::open(folder);
+    let path = session.folder.path().join("[ab].txt");
+    session.send(Call::Open { path: path.to_str().unwrap().into() });
+    session.branch_of(FileId(1));
+    session.send(Call::Stage { file: FileId(1) });
+    session.branch_of(FileId(1));
+    let mut list = Command::new("git");
+    list.arg("-C").arg(session.folder.path()).args(["diff", "--cached", "--name-only"]);
+    assert_eq!(String::from_utf8(list.output().unwrap().stdout).unwrap(), "[ab].txt\n");
+}
