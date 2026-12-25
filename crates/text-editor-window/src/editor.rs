@@ -9,6 +9,7 @@ mod prompts;
 mod questions;
 mod rename;
 mod save;
+mod telegram;
 mod work;
 
 use std::collections::{HashMap, VecDeque};
@@ -18,7 +19,7 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Document, Motion, Selection, Selections, Side, Text};
 
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
+use crate::command::{CHAT_KEYS, CHATS_KEYS, Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS};
 use crate::completion::{List, Places};
 use crate::documentation::Documentation;
 use crate::file::{File, Kept};
@@ -38,6 +39,8 @@ pub use prompts::Prompt;
 use prompts::Purpose;
 use rename::Renaming;
 use save::Together;
+use telegram::Telegram;
+pub use telegram::TelegramJob;
 use work::{Past, Task};
 
 /// What the window has to do for the editor.
@@ -53,6 +56,8 @@ pub enum Effect {
     Limit(u64),
     /// Goes to the thread with the plugins.
     Plugins(PluginJob),
+    /// Goes to the program for Telegram.
+    Telegram(TelegramJob),
     /// Keeps the last command of `M-x` for the next start.
     Remember(Command),
 }
@@ -169,6 +174,9 @@ pub struct Editor {
     listing_keys: HashMap<Vec<Key>, Command>,
     /// The keys that go first in a listing with names that change.
     name_keys: HashMap<Vec<Key>, Command>,
+    /// The keys that go first in the list of the chats, and those in a chat.
+    chats_keys: HashMap<Vec<Key>, Command>,
+    chat_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
@@ -211,6 +219,7 @@ pub struct Editor {
     /// The last pane, until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
+    telegram: Telegram,
     /// The rows and cells of the window for the file and the terminal.
     size: (usize, usize),
 }
@@ -234,6 +243,8 @@ impl Default for Editor {
             keys: read(DEFAULT_KEYS),
             listing_keys: read(LISTING_KEYS),
             name_keys: read(NAME_KEYS),
+            chats_keys: read(CHATS_KEYS),
+            chat_keys: read(CHAT_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -264,6 +275,7 @@ impl Default for Editor {
             look: Look::Done,
             leaving: None,
             tracker: Tracker::default(),
+            telegram: Telegram::default(),
             size: (24, 80),
         }
     }
@@ -383,12 +395,17 @@ impl Editor {
             }
             None => self.message.clone(),
         };
+        let mut mode = file.mode(!is_active);
+        mode.chats = self.telegram.news();
+        if file.talk.is_some() {
+            self.standing_of_telegram().clone_into(&mut mode.language);
+        }
         Screen {
             above: file.rows(lines.start.saturating_sub(around)..lines.start),
             below: file.rows(lines.end..lines.end + around),
             rows: file.rows(lines),
-            is_listing: file.listing.is_some(),
-            mode: file.mode(!is_active),
+            is_listing: file.is_listing(),
+            mode,
             bottom_cursor: self.prompt.is_some().then(|| length(&bottom)),
             bottom,
             hint,
@@ -542,12 +559,13 @@ impl Editor {
                 self.message = LEAVE.into();
                 Vec::new()
             }
-            ([_], Some(_)) if self.in_listing() => {
+            ([_], Some(_)) if self.in_listing() || self.in_chats() => {
                 self.message = format!("{key} has no command here");
                 Vec::new()
             }
             ([_], Some(character)) => {
                 self.marking = false;
+                self.file_mut().go_to_input();
                 let change = self.file_mut().document.insert(character.encode_utf8(&mut [0; 4]));
                 let mut effects = self.changed([change]);
                 effects.extend(self.complete_typed(character));
@@ -578,6 +596,7 @@ impl Editor {
             return self.type_in(pasted(&text, has_marks));
         }
         self.close_list();
+        self.file_mut().go_to_input();
         let document = &mut self.file_mut().document;
         document.end_step();
         let change = document.insert(&text);
@@ -902,6 +921,8 @@ impl Editor {
             Command::Dired => self.ask_for_folder(),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),
+            Command::Telegram => return self.list_chats(),
+            command if command.needs_telegram() => return self.run_in_telegram(command),
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.in_documentation() => self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),

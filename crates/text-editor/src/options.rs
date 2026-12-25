@@ -2,13 +2,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::{env, io};
 
-pub const USAGE: &str = "text-editor [--host FILE] [--plugin FILE] [--no-format] [PATH]";
+pub const USAGE: &str =
+    "text-editor [--host FILE] [--telegram FILE] [--plugin FILE] [--no-format] [PATH]";
 
 /// What the user wrote after the name of the program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// The host program. Without one, it is the program beside this one.
     pub host: Option<PathBuf>,
+    /// The program for Telegram. Without one, it is the program beside this one.
+    pub telegram: Option<PathBuf>,
     /// The package of a plugin that takes the place of the installed one for this session.
     pub plugin: Option<PathBuf>,
     /// Saves files without the usual form of their language.
@@ -24,6 +27,7 @@ impl Options {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
             match word.as_str() {
                 "--host" => options.host = Some(value()?.into()),
+                "--telegram" => options.telegram = Some(value()?.into()),
                 "--plugin" => options.plugin = Some(value()?.into()),
                 "--no-format" => options.no_format = true,
                 _ if word.starts_with("--") => return Err(format!("{word} is not an option")),
@@ -41,12 +45,18 @@ impl Options {
 
     /// The command that starts the host.
     pub fn host_command(self) -> io::Result<Command> {
-        let beside = || -> io::Result<PathBuf> {
-            let name = format!("text-editor-host{}", env::consts::EXE_SUFFIX);
-            Ok(env::current_exe()?.with_file_name(name))
-        };
-        Ok(Command::new(self.host.map_or_else(beside, Ok)?))
+        Ok(Command::new(self.host.map_or_else(|| beside("text-editor-host"), Ok)?))
     }
+
+    /// The program for Telegram, which the user also starts in a terminal for a sign-in.
+    pub fn telegram_program(&self) -> io::Result<PathBuf> {
+        self.telegram.clone().map_or_else(|| beside("text-editor-telegram"), Ok)
+    }
+}
+
+/// The path of a program in the folder of this one.
+fn beside(name: &str) -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name(format!("{name}{}", env::consts::EXE_SUFFIX)))
 }
 
 #[cfg(test)]
@@ -87,5 +97,9 @@ mod tests {
         assert_eq!(program("--host other/host"), "other/host");
         let name = if cfg!(windows) { "text-editor-host.exe" } else { "text-editor-host" };
         assert_eq!(program("a.rs"), env::current_exe().unwrap().with_file_name(name));
+        let telegram = |line| read(line).unwrap().telegram_program().unwrap();
+        assert_eq!(telegram("--telegram other/telegram"), Path::new("other/telegram"));
+        let name = name.replace("host", "telegram");
+        assert_eq!(telegram("a.rs"), env::current_exe().unwrap().with_file_name(name));
     }
 }

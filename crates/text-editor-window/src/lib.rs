@@ -21,6 +21,7 @@ mod recent;
 mod releases;
 mod screen;
 mod shelf;
+mod talk;
 mod telegram;
 mod terminal;
 
@@ -29,7 +30,7 @@ pub use completion::ListPane;
 pub use connection::{Connection, News};
 pub use differences::Novelty;
 pub use documentation::DocumentationPane;
-pub use editor::{Editor, Effect, Here, Prompt};
+pub use editor::{Editor, Effect, Here, Prompt, TelegramJob};
 pub use key::{Key, Name, UnknownKey};
 pub use listing::{Piece, Tone};
 pub use mode::ModeLine;

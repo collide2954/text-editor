@@ -48,6 +48,7 @@ pub enum Purpose {
     TakeBack {
         work: u64,
     },
+    SignOut,
 }
 
 impl Purpose {
@@ -60,6 +61,7 @@ impl Purpose {
                 | Self::QuitAnyway
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
+                | Self::SignOut
         )
     }
 }
@@ -397,6 +399,7 @@ impl Editor {
         match (key.typed(), &prompt.purpose) {
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
             (Some('y'), Purpose::QuitAnyway) => return self.quit(),
+            (Some('y'), Purpose::SignOut) => return self.sign_out(),
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
             (Some('s'), Purpose::CloseChanged { file: Some(file) }) => {
                 return self.save_and_close(*file);

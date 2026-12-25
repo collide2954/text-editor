@@ -926,6 +926,7 @@ pub mod tests {
             branch: Some("main".into()),
             language: "Rust".into(),
             errors: 1,
+            chats: 0,
             is_active: true,
         }
     }

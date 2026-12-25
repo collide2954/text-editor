@@ -11,6 +11,7 @@ use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
 use crate::path;
 use crate::screen::{Row, View};
+use crate::talk::Talk;
 
 /// How many changes stay for answers that arrive late.
 const OLD_CHANGES: usize = 1000;
@@ -62,6 +63,8 @@ pub struct File {
     host: Option<Host>,
     /// The text is a listing of a folder, and not a file.
     pub listing: Option<Box<Listing>>,
+    /// The text belongs to Telegram, and is not a file.
+    pub talk: Option<Box<Talk>>,
     pub document: Document,
     pub view: View,
     /// The cells of the window.
@@ -131,14 +134,32 @@ impl File {
         }
     }
 
-    /// Whether it is neither a file nor a listing.
+    /// What tells the file from another one with its name.
+    pub fn about(&self) -> &str {
+        match self.talk.as_deref() {
+            Some(Talk::Chats(_)) => "The chats of Telegram",
+            Some(Talk::Chat(_)) => "A chat of Telegram",
+            None => self.path(),
+        }
+    }
+
+    /// Whether it is the empty text and nothing else.
     pub const fn is_scratch(&self) -> bool {
-        self.host.is_none() && self.listing.is_none()
+        self.host.is_none() && self.listing.is_none() && self.talk.is_none()
+    }
+
+    /// Whether the rows have no numbers and fringes beside them.
+    pub const fn is_listing(&self) -> bool {
+        self.listing.is_some() || self.talk.is_some()
     }
 
     /// The last part of the path.
     pub fn name(&self) -> &str {
-        self.listing.as_ref().map_or_else(|| path::name(self.path()), |listing| listing.name())
+        match (&self.listing, &self.talk) {
+            (Some(listing), _) => listing.name(),
+            (None, Some(talk)) => talk.name(),
+            (None, None) => path::name(self.path()),
+        }
     }
 
     /// What the user reads in a list of files.
@@ -149,12 +170,17 @@ impl File {
     pub fn not_saved(&self) -> String {
         match self.host {
             Some(_) => format!("{} is not saved", self.name()),
+            None if self.room().is_some() => format!("The message in {} is not sent", self.name()),
             None => "*scratch* is not saved".into(),
         }
     }
 
-    pub const fn is_modified(&self) -> bool {
-        self.revision != self.saved && self.listing.is_none()
+    /// Whether the user would lose something without a save, or in a chat without a send.
+    pub fn is_modified(&self) -> bool {
+        match self.room() {
+            Some(_) => !self.input().trim().is_empty(),
+            None => self.revision != self.saved && !self.is_listing(),
+        }
     }
 
     /// Whether the user saved the file and the host does not know it yet.
@@ -171,26 +197,53 @@ impl File {
         if let Some(listing) = &self.listing {
             return listing.rows(&self.view, lines, &self.document, self.width);
         }
+        if let Some(talk) = &self.talk {
+            return talk.rows(&self.view, lines, &self.document, self.width);
+        }
         self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
     }
 
     /// Takes the size of the window. The first number of cells is beside the numbers of the lines,
     /// which a listing does not have.
     pub fn fit(&mut self, rows: usize, cells: usize, width: usize) {
-        let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
+        self.set_width(width);
+        let cells = match (&self.listing, &self.talk) {
+            (Some(listing), _) => listing.room(width) + 1,
+            (None, Some(talk)) => talk.room(width),
+            (None, None) => cells,
+        };
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
-        self.width = width;
         if std::mem::take(&mut self.follows) {
             self.view.follow(&self.document);
+            let line = self.document.text().place(self.cursor()).line;
+            if self.talk.as_ref().is_some_and(|talk| !talk.moves_sideways(line)) {
+                self.view.left = 0;
+            }
+        }
+    }
+
+    /// Takes the cells of the window. The messages of a chat are as wide as it.
+    pub fn set_width(&mut self, width: usize) {
+        self.width = width;
+        if self.room().is_some_and(|room| room.width() != width) {
+            self.change_room(|room| room.set_width(width));
         }
     }
 
     /// The position at a row and a cell of the screen.
     pub fn position(&self, row: usize, cell: usize) -> usize {
         let line = self.view.top + row;
-        let start = self.listing.as_ref().map_or(0, |listing| listing.start(line, self.width));
-        self.view.position(self.document.text(), row, cell.saturating_sub(start))
+        let mut view = self.view;
+        let start = match (&self.listing, &self.talk) {
+            (Some(listing), _) => listing.start(line, self.width),
+            (None, Some(talk)) => {
+                view.left = if talk.moves_sideways(line) { view.left } else { 0 };
+                talk.start(line, self.width)
+            }
+            (None, None) => 0,
+        };
+        view.position(self.document.text(), row, cell.saturating_sub(start))
     }
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
@@ -209,6 +262,16 @@ impl File {
                 ..ModeLine::default()
             };
         }
+        if let Some(talk) = &self.talk {
+            let is_list = matches!(**talk, Talk::Chats(_));
+            return ModeLine {
+                signs: mode::signs(false, is_list, false),
+                name: talk.name().to_owned(),
+                part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
+                is_active,
+                ..ModeLine::default()
+            };
+        }
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
@@ -220,6 +283,7 @@ impl File {
             branch: self.branch.clone(),
             language: self.language.clone().unwrap_or_else(|| "Text".into()),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
+            chats: 0,
             is_active,
         }
     }

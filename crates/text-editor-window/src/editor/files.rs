@@ -133,7 +133,7 @@ impl Editor {
     /// The path of a file, or what else a buffer is.
     pub(super) fn about(&self, buffer: Buffer) -> &str {
         match buffer {
-            Buffer::File(index) => self.files[index].path(),
+            Buffer::File(index) => self.files[index].about(),
             Buffer::Terminal => "The shell below the file",
             Buffer::Help => "The last documentation of a name",
             Buffer::Completions => "The last list of all choices",

@@ -76,6 +76,11 @@ commands! {
     Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
     Undo "undo" "Takes the last step back."
     Redo "redo" "Does the step again that was taken back."
+    Telegram "telegram" "Lists the chats of Telegram."
+    TelegramOpen "telegram-open" "Opens the chat at the cursor."
+    TelegramSend "telegram-send" "Sends the text at the end of the chat."
+    TelegramQuit "telegram-quit" "Leaves the list of chats for the last file."
+    TelegramSignOut "telegram-sign-out" "Ends the session at Telegram and deletes its key from this computer."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
     DiredUp "dired-up" "Lists the folder above, with the cursor on this one."
     DiredUnfold "dired-unfold" "Opens the folder at the cursor in place, or closes it."
@@ -113,6 +118,14 @@ impl Command {
         self as usize >= Self::DiredOpen as usize
     }
 
+    /// Whether the command works only with Telegram.
+    pub const fn needs_telegram(self) -> bool {
+        matches!(
+            self,
+            Self::TelegramOpen | Self::TelegramSend | Self::TelegramQuit | Self::TelegramSignOut
+        )
+    }
+
     pub const fn is_deletion(self) -> bool {
         matches!(
             self,
@@ -143,6 +156,8 @@ impl Command {
                 | Self::InstallPlugin
                 | Self::UpdatePlugins
                 | Self::RestorePlugin
+                | Self::Telegram
+                | Self::TelegramSignOut
         )
     }
 }
@@ -192,6 +207,19 @@ pub const NAME_KEYS: &[(&str, Command)] = &[
     ("RET", Command::Down),
     ("TAB", Command::Down),
 ];
+
+/// The keys in the list of the chats.
+pub const CHATS_KEYS: &[(&str, Command)] = &[
+    ("n", Command::Down),
+    ("SPC", Command::Down),
+    ("p", Command::Up),
+    ("RET", Command::TelegramOpen),
+    ("q", Command::TelegramQuit),
+];
+
+/// The keys in a chat. All letters belong to the message.
+pub const CHAT_KEYS: &[(&str, Command)] =
+    &[("RET", Command::TelegramSend), ("S-RET", Command::NewLine), ("C-j", Command::NewLine)];
 
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),

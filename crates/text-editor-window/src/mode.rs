@@ -13,6 +13,8 @@ pub struct ModeLine {
     pub branch: Option<String>,
     pub language: String,
     pub errors: usize,
+    /// The number of chats with new messages.
+    pub chats: usize,
     /// The keys go to this pane.
     pub is_active: bool,
 }
@@ -24,6 +26,7 @@ impl ModeLine {
         words.extend(self.place.map(|(line, column)| format!("({line},{column})")));
         words.extend(self.branch.as_ref().map(|branch| format!("Git:{branch}")));
         words.push(format!("({})", self.language));
+        words.extend((self.chats > 0).then(|| format!("Telegram:{}", self.chats)));
         words.join("  ")
     }
 

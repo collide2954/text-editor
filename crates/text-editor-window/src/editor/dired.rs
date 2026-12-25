@@ -29,7 +29,13 @@ impl Editor {
 
     /// The keys that go before those of a file.
     pub(super) fn own_keys(&self) -> Option<&HashMap<Vec<Key>, Command>> {
-        let listing = self.file().listing.as_ref().filter(|_| !self.in_pane)?;
+        if self.in_pane {
+            return None;
+        }
+        if self.file().talk.is_some() {
+            return Some(if self.in_chats() { &self.chats_keys } else { &self.chat_keys });
+        }
+        let listing = self.file().listing.as_ref()?;
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
 

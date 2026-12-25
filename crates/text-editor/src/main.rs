@@ -14,18 +14,18 @@ mod speed;
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::time::Duration;
 
 use iced::advanced::text;
-use iced::futures::channel::mpsc::unbounded;
+use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 #[cfg(windows)]
 use iced::system;
 use iced::theme::Mode;
 use iced::{Element, Event, Font, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
     Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
-    data_folder,
+    TelegramJob, TelegramNews, TelegramProgram, data_folder,
 };
 
 use alarm::Alarms;
@@ -105,6 +105,7 @@ enum Message {
     Input(Input),
     News(News),
     Plugins(PluginNews),
+    Telegram(TelegramNews),
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
@@ -116,6 +117,7 @@ enum Message {
     Scale(f32),
     CloseRequested,
     Focused,
+    Unfocused,
 }
 
 struct App {
@@ -123,6 +125,10 @@ struct App {
     connection: Connection,
     plugins: Plugins,
     recent: Recent,
+    options: Options,
+    telegram: Option<TelegramProgram>,
+    /// The way for what the program for Telegram says.
+    telegram_news: UnboundedSender<TelegramNews>,
     alarms: Alarms<Message>,
     resting: Option<Here>,
     screen: Screen,
@@ -150,6 +156,7 @@ impl App {
             let _ = sender.unbounded_send(news);
         });
         let (recent, commands) = Recent::start(data);
+        let (telegram_news, news_of_telegram) = unbounded();
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
         let mode = desktop::watch(move |setting| {
@@ -160,6 +167,9 @@ impl App {
             connection,
             plugins,
             recent,
+            options: options.clone(),
+            telegram: None,
+            telegram_news,
             alarms: Alarms::start(move |message| {
                 let _ = sender.unbounded_send(message);
             }),
@@ -171,6 +181,9 @@ impl App {
         };
         app.editor.set_formats(!options.no_format);
         app.editor.set_recent(&commands);
+        if let Ok(program) = options.telegram_program() {
+            app.editor.set_telegram_program(program.display().to_string());
+        }
         // The host needs the plugins before it opens a file, so that the colors come at once.
         let mut effects = app.editor.set_plugins(active);
         effects.extend(app.editor.open(options.first()));
@@ -178,6 +191,7 @@ impl App {
             app.perform(effects),
             Task::run(news, Message::News),
             Task::run(plugin_news, Message::Plugins),
+            Task::run(news_of_telegram, Message::Telegram),
             Task::stream(alarms),
             #[cfg(windows)]
             system::theme().map(Setting::Mode).map(Message::Desktop),
@@ -202,6 +216,7 @@ impl App {
             event::listen_with(|event, _, _| match event {
                 Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scale(scale)),
                 Event::Window(window::Event::Focused) => Some(Message::Focused),
+                Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
                 _ => None,
             }),
         ])
@@ -240,6 +255,13 @@ impl App {
             Message::News(News::Event(event)) => effects = self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
+            Message::Telegram(TelegramNews::Said(message)) => {
+                effects = self.editor.hear_telegram(message);
+            }
+            Message::Telegram(TelegramNews::Ended(reason)) => {
+                self.telegram = None;
+                self.editor.lose_telegram(&reason);
+            }
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
             Message::Pasted(text) => {
@@ -253,7 +275,11 @@ impl App {
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
-            Message::Focused => effects = self.editor.look(),
+            Message::Focused => {
+                self.editor.set_focus(true);
+                effects = self.editor.look();
+            }
+            Message::Unfocused => self.editor.set_focus(false),
         }
         let task = self.perform(effects);
         let resting = self.editor.resting();
@@ -264,10 +290,22 @@ impl App {
             }
         }
         self.screen = self.editor.screen(self.size.0, self.size.1);
-        task
+        let effects = self.editor.after_screen();
+        Task::batch([task, self.perform(effects)])
     }
 
-    fn perform(&self, effects: Vec<Effect>) -> Task<Message> {
+    fn start_telegram(&mut self) {
+        let news = self.telegram_news.clone();
+        let options = self.options.clone();
+        self.telegram = Some(TelegramProgram::start(
+            move || options.telegram_program().map(process::Command::new),
+            move |message| {
+                let _ = news.unbounded_send(message);
+            },
+        ));
+    }
+
+    fn perform(&mut self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::Send(request) => {
                 #[cfg(feature = "speed")]
@@ -279,6 +317,16 @@ impl App {
             }
             Effect::Plugins(job) => {
                 self.plugins.send(job);
+                Task::none()
+            }
+            Effect::Telegram(TelegramJob::Start) => {
+                self.start_telegram();
+                Task::none()
+            }
+            Effect::Telegram(TelegramJob::Send(request)) => {
+                if let Some(telegram) = &self.telegram {
+                    telegram.send(request);
+                }
                 Task::none()
             }
             Effect::Remember(command) => {
