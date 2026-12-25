@@ -147,8 +147,12 @@ pub struct View {
 impl View {
     /// Scrolls by the smallest distance that makes the cursor visible.
     pub fn follow(&mut self, document: &Document) {
-        let text = document.text();
-        let Place { line, column } = text.place(document.selections().primary().head);
+        self.reveal(document.text(), document.selections().primary().head);
+    }
+
+    /// Scrolls by the smallest distance that makes a position visible.
+    pub fn reveal(&mut self, text: &Text, position: usize) {
+        let Place { line, column } = text.place(position);
         let last_top = line.saturating_sub(self.rows.saturating_sub(1));
         self.top = self.top.clamp(last_top.min(line), line);
         let cell = cell(&text.line(line).unwrap_or_default(), column);

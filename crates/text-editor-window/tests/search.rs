@@ -645,3 +645,36 @@ fn a_preview_that_is_read_again_keeps_the_search_at_a_match() {
     let place = documentation.unwrap().mode.place;
     assert_eq!((note.as_str(), place), ("1 of 1", Some((2, 4))));
 }
+
+#[test]
+fn a_match_beyond_an_edge_is_shown_with_its_cursor() {
+    let gap = "-".repeat(100);
+    for word in ["x", "needle"] {
+        let mut session = session(&format!("{gap}{word}{gap}{word}"));
+        session.press("C-s");
+        session.write(word);
+        session.press("C-s");
+        assert_eq!(note(&mut session), "2 of 2");
+        // The first match is beyond the left edge, and then the second one beyond the right edge.
+        for (key, count) in [("C-s", "1 of 2"), ("C-r", "2 of 2")] {
+            session.press(key);
+            assert_eq!(note(&mut session), count);
+            let mut found = found(&mut session).concat().into_iter();
+            let current = found.find(|(.., is_current)| *is_current);
+            assert_eq!(current.map(|(start, end, _)| end - start), Some(word.len()), "{word}");
+        }
+    }
+}
+
+#[test]
+fn a_paste_into_a_search_scrolls_the_preview_to_the_match() {
+    let mut session = listing();
+    session.press("C-n C-o");
+    session.answer(Ok(Answer::Text(format!("{}needle", "-".repeat(100)))));
+    session.press("C-x o C-s");
+    screen(&mut session);
+    session.editor.paste("needle");
+    let screen = screen(&mut session);
+    let row = &screen.documentation.unwrap().rows[0];
+    assert_eq!((screen.note.as_str(), row.cursors.len(), row.found.len()), ("1 of 1", 1, 1));
+}

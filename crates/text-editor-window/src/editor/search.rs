@@ -125,13 +125,16 @@ impl Search {
         }
     }
 
-    /// Returns the position of the cursor at a match: its end, or its start in a backward search.
-    const fn head(&self, range: &Range<usize>) -> usize {
-        if self.is_forward { range.end } else { range.start }
-    }
-
     fn current_range(&self) -> Option<Range<usize>> {
         self.matches.get(self.current?).cloned()
+    }
+
+    /// Returns the current match as a selection. The cursor is at its end, or at its start in a
+    /// backward search.
+    fn current_match(&self) -> Option<Selection> {
+        let Range { start, end } = self.current_range()?;
+        let (anchor, head) = if self.is_forward { (start, end) } else { (end, start) };
+        Some(Selection { anchor, head })
     }
 
     /// Updates the saved positions and the current match after a change of the document from `old` to
@@ -233,9 +236,8 @@ impl Editor {
         self.find_matches();
         let Some((search, _)) = self.search() else { return };
         search.seek();
-        let head = search.current_range().map(|range| search.head(&range));
-        let origin = search.origin.clone();
-        self.reach(Some(&origin), head);
+        let (origin, found) = (search.origin.clone(), search.current_match());
+        self.reach(Some(&origin), found);
         self.update_label();
     }
 
@@ -255,10 +257,9 @@ impl Editor {
             search.problem = Some("No earlier search".into());
         }
         search.step();
-        if let Some(range) = search.current_range() {
-            let head = search.head(&range);
-            search.from = range;
-            self.reach(None, Some(head));
+        if let Some(found) = search.current_match() {
+            search.from = found.range();
+            self.reach(None, Some(found));
             let origin = self.searched();
             let origin = origin.map(|focused| Position::of(focused.document, focused.view));
             if let (Some((search, _)), Some(origin)) = (self.search(), origin) {
@@ -415,18 +416,22 @@ impl Editor {
         }
     }
 
-    /// Restores a position, and then moves the cursor to `head`. The view scrolls if the cursor
-    /// would not be visible. With an active mark, the selection is extended.
-    fn reach(&mut self, from: Option<&Position>, head: Option<usize>) {
+    /// Restores a position, and then moves the cursor to the head of `found`, which is a match or an
+    /// empty selection. The view scrolls if they would not be visible. With an active mark, the
+    /// selection is extended.
+    fn reach(&mut self, from: Option<&Position>, found: Option<Selection>) {
         let Some(Focused { document, view, marking, .. }) = self.searched() else { return };
         let old = view.top;
         if let Some(from) = from {
             from.restore(document, view);
         }
-        if let Some(head) = head {
+        if let Some(Selection { anchor: other_end, head }) = found {
             let anchor = if *marking { document.selections().primary().anchor } else { head };
             document.select(&Selections::new(vec![Selection { anchor, head }]));
             view.approach(document);
+            // The cursor stays visible if the match is larger than the view.
+            view.reveal(document.text(), other_end);
+            view.reveal(document.text(), head);
         }
         if view.top != old {
             self.tracker.glide();
@@ -462,7 +467,7 @@ impl Editor {
         let head = document.text().position(place);
         let covering = self.covering().filter(|_| self.in_documentation());
         let head = covering.map_or(head, |covering| covering.position_of(place));
-        self.reach(None, Some(head));
+        self.reach(None, Some(Selection::cursor(head)));
         self.save_jump(old);
     }
 }
