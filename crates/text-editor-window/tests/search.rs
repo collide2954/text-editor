@@ -536,3 +536,15 @@ fn a_line_number_belongs_to_the_file_of_its_prompt() {
     assert_eq!((head(&session), session.text().as_str()), (0, "one\ntwo\nthree"));
     assert_eq!(session.editor.message(), "The line number was for another document");
 }
+
+#[test]
+fn late_documentation_does_not_take_a_line_number() {
+    let mut session = session("one\ntwo\nthree");
+    session.press("C-h .");
+    let describe = session.calls.last().unwrap().id;
+    session.press("M-g g 3");
+    let (title, text) = ("one".into(), "The number 1".into());
+    session.reply(describe, Ok(Answer::Description { title, text }));
+    session.press("RET");
+    assert_eq!(head(&session), 8);
+}
