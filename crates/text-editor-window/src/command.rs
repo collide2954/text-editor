@@ -25,8 +25,8 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
-    SwitchFile "switch-file" "Goes to another open file, the terminal or a list by a part of its name."
-    CloseFile "close-file" "Closes the file or the pane with the cursor. It asks before anything is lost."
+    SwitchFile "switch-file" "Goes to another open file or pane by its name."
+    CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Writes the file to the disk, in its usual form if its language has one."
     SaveAll "save-all" "Writes each changed file to the disk."
     Quit "quit" "Closes the editor. It asks first when a change is not saved."
