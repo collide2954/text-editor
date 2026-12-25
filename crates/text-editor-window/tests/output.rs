@@ -423,3 +423,17 @@ fn a_line_of_the_output_has_the_number_of_its_text() {
     session.press("M-g g 2 : 3 RET");
     assert_eq!(pane(&mut session).mode.place, Some((2, 3)));
 }
+
+#[test]
+fn a_test_that_starts_during_a_search_in_the_output_ends_the_search() {
+    let mut session = reading(&numbers(100));
+    session.press("C-x o C-n C-c t");
+    let test = session.last(|call| matches!(call, Call::Test { .. }));
+    session.press("C-x o C-r 1 2");
+    session.reply(test, Ok(Answer::Command(vec!["go".into()])));
+    let cursor = screen(&mut session).bottom_cursor;
+    session.press("C-g");
+    // The cursor of the file stays at its place.
+    let place = session.editor.document().selections().primary().head;
+    assert_eq!((cursor, place), (None, 4));
+}
