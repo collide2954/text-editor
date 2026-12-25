@@ -423,3 +423,94 @@ fn a_line_of_the_output_has_the_number_of_its_text() {
     session.press("M-g g 2 : 3 RET");
     assert_eq!(pane(&mut session).mode.place, Some((2, 3)));
 }
+
+#[test]
+fn a_search_in_the_output_extends_the_selection_of_its_own_mark() {
+    let mut session = reading("one two three");
+    session.press("M-< C-SPC C-s t w o RET M-w");
+    assert_eq!(session.effects, [Effect::Copy("one two".into())]);
+}
+
+#[test]
+fn the_mark_of_the_file_does_not_extend_a_search_in_the_output() {
+    // Without a selection, `M-w` copies the whole output.
+    let mut session = reading("one two three");
+    session.press("C-x o C-SPC C-x o M-< C-s t w o RET M-w");
+    assert_eq!(session.effects, [Effect::Copy("one two three".into())]);
+}
+
+#[test]
+fn a_change_of_the_file_does_not_move_the_start_of_a_search_in_the_output() {
+    let mut session = reading("one two three");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    session.press("M-< M-f C-s t h r");
+    session.answer(Ok(Answer::Text("zero\nONE\ntwo\nthree\n".into())));
+    session.press("C-g");
+    assert_eq!(pane(&mut session).mode.place, Some((1, 4)));
+}
+
+#[test]
+fn a_search_in_the_output_goes_on_when_the_file_above_closes() {
+    let mut session = reading("one two three");
+    session.press("C-x o x C-x k s");
+    let format = session.calls.last().unwrap().id;
+    session.press("C-x o M-< C-s t");
+    session.reply(format, Err(Problem::NoServer));
+    session.answer(Ok(Answer::Done));
+    session.press("h r e e");
+    let shown = screen(&mut session);
+    assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search: three", "1 of 1"));
+}
+
+#[test]
+fn a_search_in_the_output_does_not_go_on_in_the_file_when_a_test_starts() {
+    let mut session = reading("one two three");
+    session.press("C-c t C-s t w");
+    session.answer(Ok(Answer::Command(vec!["go".into()])));
+    assert!(screen(&mut session).terminal.is_some());
+    assert_eq!(session.editor.prompt(), None);
+    session.press("C-g");
+    // The cursor of the file does not move to the start of the search in the output.
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+}
+
+#[test]
+fn the_word_at_the_cursor_goes_into_the_input_beyond_a_split() {
+    let mut session = reading(&format!("{}needle two", "-".repeat(37)));
+    session.press("M-g g 1 : 3 8 RET C-s C-w");
+    assert_eq!(screen(&mut session).bottom, "Search: needle");
+    session.press("C-w");
+    assert_eq!(screen(&mut session).bottom, "Search: needle two");
+}
+
+#[test]
+fn a_search_backward_for_the_word_at_the_cursor_finds_it_after_a_split() {
+    let mut session = reading(&format!("two\n{}two", "-".repeat(40)));
+    // The cursor is before the split, and the word after it.
+    session.press("M-g g 2 RET C-e C-r C-w");
+    let shown = screen(&mut session);
+    assert_eq!((shown.bottom.as_str(), shown.note.as_str()), ("Search backward: two", "2 of 2"));
+}
+
+#[test]
+fn a_file_that_waited_for_a_search_appears_after_the_wheel_closes_the_output() {
+    let mut session = reading("one two three");
+    session.press("C-x o C-x C-f b RET");
+    let open = session.calls.last().unwrap().id;
+    session.press("C-x o C-s t");
+    let path = "/b.rs".into();
+    session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
+    assert_eq!(session.editor.name(), "a.rs");
+    session.editor.scroll_pane(1);
+    assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"));
+}
+
+#[test]
+fn a_line_number_for_the_output_does_not_move_the_cursor_of_the_file() {
+    let mut session = reading("one\ntwo\nthree");
+    session.press("C-c t M-g g 3");
+    session.answer(Ok(Answer::Command(vec!["go".into()])));
+    session.press("RET");
+    assert_eq!(session.editor.document().selections().primary().head, 0);
+}

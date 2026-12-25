@@ -373,6 +373,7 @@ impl Editor {
         if self.in_pane && self.size.1 != cells {
             // The lines of the pane are wrapped again, so the saved positions are not valid.
             self.end_search();
+            self.show_waiting();
         }
         self.size = (rows, cells);
         let (rows, cells) = self.terminal_size();
@@ -505,7 +506,6 @@ impl Editor {
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
         self.leave_places();
-        self.show_waiting();
         self.look_after_panes()
     }
 
@@ -533,9 +533,11 @@ impl Editor {
         effects
     }
 
-    /// Runs [`Editor::look`] if the keyboard focus has moved from the terminal to a file for any
-    /// reason, and updates the preview to the file at the cursor.
+    /// Shows the file and the question that waited for a prompt to close. Runs [`Editor::look`] if
+    /// the keyboard focus has moved from the terminal to a file for any reason, and updates the
+    /// preview to the file at the cursor.
     fn look_after_panes(&mut self) -> Vec<Effect> {
+        self.show_waiting();
         self.note_terminal();
         let mut effects = Vec::new();
         if !self.in_pane && std::mem::take(&mut self.look) == Look::Due {
@@ -582,7 +584,6 @@ impl Editor {
         if !self.kills.has_continued {
             self.kills = Kills::default();
         }
-        self.show_waiting();
         self.leave_places();
         effects.extend(self.look_after_panes());
         effects
@@ -881,11 +882,13 @@ impl Editor {
             self.cover = None;
         }
         let is_covered = self.cover.is_some() || self.prompt.as_ref().is_some_and(Prompt::has_pane);
-        if let Some(Prompt { purpose: Purpose::EndTerminal { .. }, .. }) = self.prompt {
-            self.prompt = None;
-            self.show_late();
-            self.ask_next();
-        }
+        // Without the name of the program, the editor still quits after the response.
+        self.prompt.take_if(|Prompt { purpose, .. }| {
+            matches!(
+                purpose,
+                Purpose::EndTerminal { .. } | Purpose::QuitWithProgram { program: Some(_) }
+            )
+        });
         let terminal = self.terminal.take().filter(|_| !is_covered);
         self.leaving = terminal.map(|Terminal { grid, links, .. }| {
             let height = self.pane_height();
@@ -929,7 +932,7 @@ impl Editor {
             return Vec::new();
         }
         self.prompt = None;
-        let effects = match result {
+        match result {
             Ok(Answer::Program(Some(program))) => {
                 let label = format!("{program} is running in the terminal. Stop it? (y/n) ");
                 self.ask(label, Purpose::EndTerminal { program: Some(program) });
@@ -940,10 +943,7 @@ impl Editor {
                 self.message = explain(&problem);
                 Vec::new()
             }
-        };
-        self.show_late();
-        self.ask_next();
-        effects
+        }
     }
 
     /// Ends the shell. The pane closes when the host reports that the shell has ended.
@@ -1018,7 +1018,9 @@ impl Editor {
         reason.clone_into(&mut self.message);
     }
 
+    /// Runs a command, which ends a search like the key of the command.
     pub fn run(&mut self, command: Command) -> Vec<Effect> {
+        self.end_search();
         self.run_with(command, false)
     }
 
@@ -1235,8 +1237,8 @@ impl Editor {
         effects
     }
 
-    /// Updates the positions of the completion list, of its pending request, of the tab stops and of
-    /// the search after a change.
+    /// Updates the positions of the completion list, of its pending request and of the tab stops
+    /// after a change.
     fn follow(&mut self, change: &Change) {
         if let Some(list) = &mut self.list {
             list.follow(change);
@@ -1247,20 +1249,17 @@ impl Editor {
         if let Some(places) = &mut self.places {
             places.follow(change);
         }
-        self.follow_in_search(change);
     }
 
-    /// Applies a change that was not typed, such as formatting. The line from `View::still_line`
+    /// Applies a change that was not typed, such as formatting. The line from [`View::keep_row`]
     /// keeps its row. The change can join an undo step.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let file = &mut self.files[index];
-        let old = file.view.still_line(&file.document);
-        let old_line = file.document.text().place(old).line;
+        let (old, cursor) = (file.document.text().clone(), file.cursor());
         let change = file.document.change(change, joins);
-        let new_line = file.document.text().place(change.map(old, Side::After)).line;
-        // A document that fits into the view stays whole.
-        if file.view.top > 0 || file.document.text().line_count() > file.view.rows {
-            file.view.top = (file.view.top + new_line).saturating_sub(old_line);
+        file.view.keep_row(cursor, &change, &old, file.document.text());
+        if index == self.current {
+            self.follow_in_search(&change, &old);
         }
         self.changed_in(index, [change])
     }

@@ -58,12 +58,17 @@ impl Editor {
             Err(problem) => explain(&problem),
         };
         let text = Documentation::preview(path::name(path), &text);
+        let (width, height) = (self.size.1, self.pane_height());
         // If the content is the same, the pane keeps its scroll position.
         if let Some(preview) = &mut self.covers.preview
             && preview.path == path
             && !preview.text.is_same(&text)
         {
             preview.text = text;
+            preview.text.fit(width, height);
+            if self.in_pane && self.cover == Some(Cover::Preview) {
+                self.search_again();
+            }
         }
     }
 }

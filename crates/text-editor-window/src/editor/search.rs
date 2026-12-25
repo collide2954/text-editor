@@ -2,12 +2,15 @@
 
 use std::ops::Range;
 
+use text_editor_protocol::FileId;
 use text_editor_text::{Change, Document, Place, Query, Selection, Selections, Side, Text};
 
+use super::disk::with_their_lines;
 use super::prompts::{Prompt, Purpose};
 use super::reading::Focused;
 use super::{CANCEL, Editor, Effect};
 use crate::command::Command;
+use crate::documentation::rest_of_word;
 use crate::key::{Key, Name};
 use crate::screen::{Row, View};
 
@@ -15,19 +18,18 @@ use crate::screen::{Row, View};
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Position {
     selections: Selections,
-    top: usize,
-    left: usize,
+    view: View,
 }
 
 impl Position {
     fn of(document: &Document, view: &View) -> Self {
-        Self { selections: document.selections().clone(), top: view.top, left: view.left }
+        Self { selections: document.selections().clone(), view: *view }
     }
 
     fn restore(&self, document: &mut Document, view: &mut View) {
         document.select(&self.selections);
-        view.top = self.top.min(document.text().line_count() - 1);
-        view.left = self.left;
+        view.top = self.view.top.min(document.text().line_count() - 1);
+        view.left = self.view.left;
     }
 }
 
@@ -123,23 +125,42 @@ impl Search {
         }
     }
 
-    /// Returns the position of the cursor at a match: its end, or its start in a backward search.
-    const fn head(&self, range: &Range<usize>) -> usize {
-        if self.is_forward { range.end } else { range.start }
-    }
-
     fn current_range(&self) -> Option<Range<usize>> {
         self.matches.get(self.current?).cloned()
     }
 
-    /// Updates the saved positions after a change of the document. The matches are updated later by
-    /// [`Editor::refresh_search`].
-    fn follow(&mut self, change: &Change) {
-        for position in [&mut self.start, &mut self.origin] {
-            position.selections = position.selections.moved(change);
+    /// Returns the current match as a selection. The cursor is at its end, or at its start in a
+    /// backward search.
+    fn current_match(&self) -> Option<Selection> {
+        let Range { start, end } = self.current_range()?;
+        let (anchor, head) = if self.is_forward { (start, end) } else { (end, start) };
+        Some(Selection { anchor, head })
+    }
+
+    /// Updates the saved positions and the current match after a change of the document from `old` to
+    /// `new`. The other matches are updated later by [`Editor::refresh_search`].
+    fn follow(&mut self, change: &Change, old: &Text, new: &Text) {
+        for Position { selections, view } in [&mut self.start, &mut self.origin] {
+            view.keep_row(selections.primary().head, change, old, new);
+            *selections = with_their_lines(selections, old, change);
         }
-        let start = change.map(self.from.start, Side::After);
-        self.from = start..change.map(self.from.end, Side::Before).max(start);
+        let current = self.current.and_then(|current| self.matches.get_mut(current));
+        for range in current.into_iter().chain([&mut self.from]) {
+            let start = change.map(range.start, Side::After);
+            *range = start..change.map(range.end, Side::Before).max(start);
+        }
+    }
+
+    /// Moves the saved positions after the document was replaced. `moved` maps a position in the old
+    /// document to the new one.
+    pub(super) fn relocate(&mut self, moved: impl Fn(usize) -> usize) {
+        for Position { selections, .. } in [&mut self.start, &mut self.origin] {
+            *selections = selections.map(|Selection { anchor, head }| Selection {
+                anchor: moved(anchor),
+                head: moved(head),
+            });
+        }
+        self.from = moved(self.from.start)..moved(self.from.end);
     }
 }
 
@@ -215,9 +236,8 @@ impl Editor {
         self.find_matches();
         let Some((search, _)) = self.search() else { return };
         search.seek();
-        let head = search.current_range().map(|range| search.head(&range));
-        let origin = search.origin.clone();
-        self.reach(Some(&origin), head);
+        let (origin, found) = (search.origin.clone(), search.current_match());
+        self.reach(Some(&origin), found);
         self.update_label();
     }
 
@@ -237,10 +257,9 @@ impl Editor {
             search.problem = Some("No earlier search".into());
         }
         search.step();
-        if let Some(range) = search.current_range() {
-            let head = search.head(&range);
-            search.from = range;
-            self.reach(None, Some(head));
+        if let Some(found) = search.current_match() {
+            search.from = found.range();
+            self.reach(None, Some(found));
             let origin = self.searched();
             let origin = origin.map(|focused| Position::of(focused.document, focused.view));
             if let (Some((search, _)), Some(origin)) = (self.search(), origin) {
@@ -263,16 +282,25 @@ impl Editor {
         self.refresh_search();
         let Some(Focused { document, .. }) = self.searched() else { return };
         let (text, cursor) = (document.text().clone(), document.selections().primary().head);
-        let Some((search, input)) = self.search() else { return };
+        let Some((search, _)) = self.search() else { return };
         let start = search.current_range().map_or(cursor, |range| range.end);
-        let end = text.next_word(start).min(text.line_end(text.place(start).line));
-        let mut word = text.slice(start..end);
+        let covering = self.covering().filter(|_| self.in_documentation());
+        let (mut word, range) = if let Some(covering) = covering {
+            covering.rest_of_word(start)
+        } else {
+            let range = rest_of_word(&text, start);
+            (text.slice(range.clone()), range)
+        };
+        let Some((search, input)) = self.search() else { return };
         if input.is_empty() {
             // Otherwise a backward search would skip the word at the cursor.
-            search.from = start..end;
+            search.from = range;
         }
-        if !Query::is_case_sensitive(input, search.is_regex) {
-            word = word.to_lowercase();
+        let lower = word.to_lowercase();
+        // The two lowercase characters of `İ` do not match it, so a word with it keeps its case.
+        let is_same_length = lower.chars().count() == word.chars().count();
+        if is_same_length && !Query::is_case_sensitive(input, search.is_regex) {
+            word = lower;
         }
         input.push_str(&if search.is_regex { Query::escape(&word) } else { word });
         self.search_again();
@@ -287,18 +315,20 @@ impl Editor {
     }
 
     /// Finds the matches again if the document has changed, for example because it was formatted.
-    /// The cursor does not move.
+    /// The current match stays the same, and the cursor does not move.
     pub(super) fn refresh_search(&mut self) {
         if !self.is_searching() {
             return;
         }
         let Some(Focused { document, .. }) = self.searched() else { return };
-        let (text, cursor) = (document.text().clone(), document.selections().primary().head);
+        let text = document.text().clone();
         let Some((search, _)) = self.search() else { return };
         if !search.text.is_same_version(&text) {
+            let old = search.current_range();
             self.find_matches();
             let Some((search, _)) = self.search() else { return };
-            search.current = search.matches.iter().position(|range| search.head(range) == cursor);
+            search.current = old
+                .and_then(|old| search.matches.iter().position(|range| range.start == old.start));
         }
     }
 
@@ -318,10 +348,14 @@ impl Editor {
         }
     }
 
-    /// Updates the saved positions of the search after a change of the document.
-    pub(super) fn follow_in_search(&mut self, change: &Change) {
-        if let Some((search, _)) = self.search() {
-            search.follow(change);
+    /// Updates the saved positions of a search in the file after a change of the file. `old` is the
+    /// text before the change.
+    pub(super) fn follow_in_search(&mut self, change: &Change, old: &Text) {
+        let new = self.document().text().clone();
+        if !self.in_pane
+            && let Some((search, _)) = self.search()
+        {
+            search.follow(change, old, &new);
         }
     }
 
@@ -377,24 +411,27 @@ impl Editor {
 
     /// Saves a position in the file for `go-back`, if the cursor has moved away from it.
     fn save_jump(&mut self, position: usize) {
-        if !self.in_pane && self.file().cursor() != position {
-            self.back.extend(self.file().id().map(|file| (file, position)));
+        if let Some(file) = self.searched_file().filter(|_| self.file().cursor() != position) {
+            self.back.push((file, position));
         }
     }
 
-    /// Restores a position, and then moves the cursor to `head`. The view scrolls if the cursor
-    /// would not be visible. With an active mark, the selection is extended.
-    fn reach(&mut self, from: Option<&Position>, head: Option<usize>) {
-        let extends = self.marking;
-        let Some(Focused { document, view, .. }) = self.searched() else { return };
+    /// Restores a position, and then moves the cursor to the head of `found`, which is a match or an
+    /// empty selection. The view scrolls if they would not be visible. With an active mark, the
+    /// selection is extended.
+    fn reach(&mut self, from: Option<&Position>, found: Option<Selection>) {
+        let Some(Focused { document, view, marking, .. }) = self.searched() else { return };
         let old = view.top;
         if let Some(from) = from {
             from.restore(document, view);
         }
-        if let Some(head) = head {
-            let anchor = if extends { document.selections().primary().anchor } else { head };
+        if let Some(Selection { anchor: other_end, head }) = found {
+            let anchor = if *marking { document.selections().primary().anchor } else { head };
             document.select(&Selections::new(vec![Selection { anchor, head }]));
             view.approach(document);
+            // The cursor stays visible if the match is larger than the view.
+            view.reveal(document.text(), other_end);
+            view.reveal(document.text(), head);
         }
         if view.top != old {
             self.tracker.glide();
@@ -403,14 +440,24 @@ impl Editor {
 
     pub(super) fn ask_for_line(&mut self) {
         if self.searched().is_some() {
-            self.ask("Go to line: ".into(), Purpose::Line);
+            self.ask("Go to line: ".into(), Purpose::Line { file: self.searched_file() });
         } else {
             self.message = SWITCH.into();
         }
     }
 
-    /// Jumps to the line from the prompt, and saves the current position for `go-back`.
-    pub(super) fn go_to_line(&mut self, input: &str) {
+    /// Returns the ID of the file with the keyboard focus, or `None` for any other document.
+    fn searched_file(&self) -> Option<FileId> {
+        self.file().id().filter(|_| !self.in_pane)
+    }
+
+    /// Jumps to the line from the prompt, and saves the current position for `go-back`. The file of
+    /// the prompt can have closed after a save.
+    pub(super) fn go_to_line(&mut self, file: Option<FileId>, input: &str) {
+        if file != self.searched_file() {
+            self.message = "The line number was for another document".into();
+            return;
+        }
         let Some(place) = place(input) else {
             self.message = format!("Not a line number: {input}");
             return;
@@ -420,7 +467,7 @@ impl Editor {
         let head = document.text().position(place);
         let covering = self.covering().filter(|_| self.in_documentation());
         let head = covering.map_or(head, |covering| covering.position_of(place));
-        self.reach(None, Some(head));
+        self.reach(None, Some(Selection::cursor(head)));
         self.save_jump(old);
     }
 }

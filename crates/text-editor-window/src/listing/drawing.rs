@@ -1,9 +1,10 @@
 use std::ops::Range;
+use std::slice;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use text_editor_protocol::{Item, ItemKind};
-use text_editor_text::Document;
+use text_editor_text::{Document, Text};
 
 use super::{End, FLAG, Line, Listing, Piece, Tone, shown};
 use crate::colors::Colors;
@@ -13,6 +14,8 @@ use crate::screen::{Row, View, cut, cut_start, length};
 /// The cell where the names start, after the mark.
 const NAME: usize = 2;
 const GAP: usize = 2;
+/// The text before the result of a plan.
+const ARROW: &str = "\u{2192} ";
 const SIGNS: usize = 2;
 const SIZE: usize = 5;
 const DATE: usize = 12;
@@ -83,9 +86,28 @@ impl Listing {
         }
     }
 
-    /// Returns the cell where the name on a line starts.
-    pub fn start(&self, line: usize, width: usize) -> usize {
-        self.line(line).map_or(NAME, |line| self.layout(width).name + line.indent())
+    /// Returns the view of the text on a line, and the cell where this view starts. `view` is that
+    /// of the names, and `width` is the width of the window in cells.
+    pub fn view_of(&self, view: &View, line: usize, width: usize) -> (View, usize) {
+        self.view_in(&self.layout(width), view, line, width)
+    }
+
+    /// The path in the first line is as wide as the window, and does not scroll with the names. If
+    /// it is too long, its end is visible. While the renames are shown, an edited name is at the end
+    /// of the new path.
+    fn view_in(&self, layout: &Layout, view: &View, line: usize, width: usize) -> (View, usize) {
+        let Some(file) = self.line(line) else {
+            let room = width.saturating_sub(NAME);
+            let left = length(&self.first_line()).saturating_sub(room);
+            return (View { left, cells: room + 1, ..*view }, NAME);
+        };
+        let typed = self.typed.as_ref().and_then(|typed| typed.get(line - 1));
+        if let (Some(End::At(path)), Some(name)) = (self.end(file), typed) {
+            let end = self.end_cell(file, layout) + length(ARROW) + length(&shown(path));
+            let start = end.saturating_sub(length(name));
+            return (View { left: 0, cells: width.saturating_sub(start), ..*view }, start);
+        }
+        (*view, layout.name + file.indent())
     }
 
     /// Returns the rows for a range of lines in a window of this width, in cells.
@@ -97,15 +119,15 @@ impl Listing {
         width: usize,
     ) -> Vec<Row> {
         let layout = self.layout(width);
-        let rows = view.rows(lines, document, &Colors::default(), &[], &Differences::default());
-        let decorate = |mut row: Row| {
-            let number = row.line - 1;
-            let start = self.line(number).map_or(NAME, |line| layout.name + line.indent());
+        let (colors, differences) = (Colors::default(), Differences::default());
+        let row = |number: usize| {
+            let (view, start) = self.view_in(&layout, view, number, width);
+            let rows = view.rows(number..number + 1, document, &colors, &[], &differences);
+            let mut row = rows.into_iter().next()?;
             row.pieces = if let Some(line) = self.line(number) {
                 self.pieces(line, &row.text(), &layout, width)
             } else {
-                let path = document.text().line(number).unwrap_or_default();
-                let text = cut_start(&path, width.saturating_sub(NAME));
+                let text = cut_start(&self.first_line(), width.saturating_sub(NAME));
                 vec![Piece { cell: NAME, text, tone: Tone::Plain }]
             };
             row.parts.clear();
@@ -114,21 +136,46 @@ impl Listing {
             row.cursors = row.cursors.iter().map(|cell| (cell + start).min(last)).collect();
             let moved = |cells: &Range<usize>| cells.start + start..(cells.end + start).min(width);
             row.selected = row.selected.iter().map(moved).collect();
-            row
+            Some(row)
         };
-        rows.into_iter().map(decorate).collect()
+        lines.map_while(row).collect()
     }
 
-    /// Shifts the matches of a search from the first cell of the names to their cells in a window of
-    /// this width.
-    pub fn shift_found(&self, rows: &mut [Row], width: usize) {
+    /// Adds the matches of a search to the rows of a window of this width. `current` is the index of
+    /// the match at the cursor.
+    pub fn mark_found(
+        &self,
+        view: &View,
+        rows: &mut [Row],
+        text: &Text,
+        matches: &[Range<usize>],
+        current: Option<usize>,
+        width: usize,
+    ) {
         let layout = self.layout(width);
         for row in rows {
-            let start = self.line(row.line - 1).map_or(NAME, |line| layout.name + line.indent());
+            let (view, start) = self.view_in(&layout, view, row.line - 1, width);
+            view.mark_found(slice::from_mut(row), text, matches, current);
             for found in &mut row.found {
                 found.cells = found.cells.start + start..(found.cells.end + start).min(width);
             }
         }
+    }
+
+    /// Returns the result of the shown plan for a file.
+    fn end(&self, line: &Line) -> Option<&End> {
+        self.plan.as_ref()?.ends.get(&line.path)
+    }
+
+    /// Returns the cell where the result of a plan starts.
+    fn end_cell(&self, line: &Line, layout: &Layout) -> usize {
+        if !self.is_long {
+            return layout.signs;
+        }
+        let slash = usize::from(line.is_folder());
+        let start = layout.name + line.indent();
+        let room = layout.name_end.saturating_sub(start + slash);
+        start + length(&cut(&shown(&line.item.name), room)) + slash + 1
     }
 
     fn pieces(&self, line: &Line, name: &str, layout: &Layout, width: usize) -> Vec<Piece> {
@@ -144,7 +191,7 @@ impl Listing {
             put(end.saturating_sub(length(&text)), text, Tone::Quiet);
         };
         let own = shown(&item.name);
-        let becomes = self.plan.as_ref().and_then(|plan| plan.ends.get(&line.path));
+        let becomes = self.end(line);
         let name = if becomes.is_some() { &own } else { name };
         let mark = self.marks.get(&line.path);
         let is_new = self.typed.is_some() && *name != own;
@@ -173,7 +220,7 @@ impl Listing {
                 End::At(place) => (shown(place), Tone::Changed),
                 End::InBin => ("recycle bin".into(), Tone::Danger),
             };
-            put(if self.is_long { end } else { layout.signs }, format!("\u{2192} {text}"), tone);
+            put(self.end_cell(line, layout), format!("{ARROW}{text}"), tone);
         } else if let ItemKind::Link { target, .. } = &item.kind {
             let cell = if self.is_long { end } else { layout.rest };
             put(cell, format!("-> {}", shown(target)), Tone::Quiet);

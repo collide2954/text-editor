@@ -54,6 +54,12 @@ fn locked(text: Text) -> Document {
     document
 }
 
+/// Returns the range of the rest of the word at a position, or of the rest of the line if no word
+/// follows in it.
+pub fn rest_of_word(text: &Text, position: usize) -> Range<usize> {
+    position..text.next_word(position).min(text.line_end(text.place(position).line))
+}
+
 /// The visible part of a read-only document, or of the completions of a prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentationPane {
@@ -163,6 +169,13 @@ impl Documentation {
     pub fn find(&self, query: &Query) -> Vec<Range<usize>> {
         let laid = |found: Range<usize>| self.laid(found.start)..self.laid(found.end - 1) + 1;
         query.find(&self.text).into_iter().map(laid).collect()
+    }
+
+    /// Returns the rest of the word at a position in `document`, without the line breaks of the
+    /// wrapping, and its range in `document`.
+    pub fn rest_of_word(&self, position: usize) -> (String, Range<usize>) {
+        let word = rest_of_word(&self.text, self.source(position));
+        (self.text.slice(word.clone()), self.laid(word.start)..self.laid(word.end))
     }
 
     /// Adds the matches of a search, as ranges in `document`, to the rows of the pane.

@@ -44,7 +44,10 @@ impl Editor {
 
     /// Runs a command in the terminal below a file, without moving the keyboard focus to it.
     fn run_in_terminal(&mut self, file: FileId, words: Vec<String>) -> Vec<Effect> {
-        self.in_pane &= self.cover.is_none();
+        if self.in_documentation() {
+            self.end_search();
+            self.in_pane = false;
+        }
         self.cover = None;
         let mut effects = self.start_terminal();
         let Some(terminal) = &mut self.terminal else { return effects };

@@ -455,3 +455,21 @@ fn an_edit_inside_the_input_looks_for_the_choices_again() {
     session.press("C-k g TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "git-g");
 }
+
+#[test]
+fn a_shell_that_ends_takes_the_question_of_quitting_along() {
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    session.answer(Ok(Answer::Program(Some("vi".into()))));
+    assert!(session.editor.prompt().unwrap().label.starts_with("vi is running"));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.prompt(), None);
+
+    // Before the response, there is no question yet, and the editor quits as usual.
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    let call = session.last(|call| matches!(call, Call::Program { .. }));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    session.reply(call, Err(Problem::UnknownTerminal));
+    assert_eq!(session.effects.last(), Some(&Effect::Quit));
+}

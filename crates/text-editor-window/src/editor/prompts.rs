@@ -63,7 +63,10 @@ pub enum Purpose {
         paths: Vec<String>,
     },
     MakeFolder,
-    Line,
+    /// A line in a file, or in a document without an ID, such as a listing or the one in the pane.
+    Line {
+        file: Option<FileId>,
+    },
     Search(Box<Search>),
     /// `task` is `None` until the host sends the plan, and until then `y` is ignored.
     Work {
@@ -579,8 +582,8 @@ impl Editor {
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),
-            (Purpose::Line, None) => {
-                self.go_to_line(&input);
+            (Purpose::Line { file }, None) => {
+                self.go_to_line(file, &input);
                 Vec::new()
             }
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),

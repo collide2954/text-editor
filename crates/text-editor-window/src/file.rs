@@ -197,9 +197,12 @@ impl File {
 
     /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
     pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
-        self.view.mark_found(rows, self.document.text(), matches, current);
-        if let Some(listing) = &self.listing {
-            listing.shift_found(rows, self.width);
+        let text = self.document.text();
+        match &self.listing {
+            Some(listing) => {
+                listing.mark_found(&self.view, rows, text, matches, current, self.width);
+            }
+            None => self.view.mark_found(rows, text, matches, current),
         }
     }
 
@@ -212,14 +215,20 @@ impl File {
         self.width = width;
         if std::mem::take(&mut self.follows) {
             self.view.follow(&self.document);
+            if self.listing.is_some() && self.document.text().place(self.cursor()).line == 0 {
+                // The view of the path does not depend on that of the names.
+                self.view.left = 0;
+            }
         }
     }
 
     /// Returns the position in the text at a row and a cell of the view.
     pub fn position(&self, row: usize, cell: usize) -> usize {
         let line = self.view.top + row;
-        let start = self.listing.as_ref().map_or(0, |listing| listing.start(line, self.width));
-        self.view.position(self.document.text(), row, cell.saturating_sub(start))
+        let listing = self.listing.as_ref();
+        let view = listing.map(|listing| listing.view_of(&self.view, line, self.width));
+        let (view, start) = view.unwrap_or((self.view, 0));
+        view.position(self.document.text(), row, cell.saturating_sub(start))
     }
 
     pub fn mode(&self, is_active: bool) -> ModeLine {

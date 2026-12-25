@@ -4,10 +4,10 @@
 mod session;
 
 use session::Session;
-use session::listing::{line, listing};
-use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
+use session::listing::{file, here, items, line, lines, listed, listing};
+use text_editor_protocol::{Answer, Call, Event, FileId, Step, TerminalId};
 use text_editor_text::{Change, Edit};
-use text_editor_window::{Effect, Found, Moves, Screen};
+use text_editor_window::{Command, Effect, Found, Moves, Screen};
 
 /// A file in a window with 12 rows.
 fn session(text: &str) -> Session {
@@ -493,4 +493,231 @@ fn a_jump_to_a_line_extends_the_selection_of_the_mark() {
     let mut session = session("one\ntwo\nthree");
     session.press("C-f C-SPC M-g g 3 RET");
     assert_eq!(selections(&session), [(1, 8)]);
+}
+
+#[test]
+fn a_file_that_waited_for_a_search_appears_after_a_click_beside_the_text_or_a_new_width() {
+    for way in ["a click on the pane", "a selection in the pane", "the mode line", "the width"] {
+        let mut session = session("one two");
+        session.press("C-h .");
+        session.answer(Ok(Answer::Description { title: "one".into(), text: String::new() }));
+        session.press("C-x o C-x C-f b RET");
+        let open = session.calls.last().unwrap().id;
+        // Only a search in the pane ends with the width.
+        session.press(if way == "the width" { "C-x o C-s n" } else { "C-s t" });
+        let path = "/b.rs".into();
+        session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
+        assert_eq!((note(&mut session).as_str(), session.editor.name()), ("1 of 1", "a.rs"));
+        let effects = match way {
+            "a click on the pane" => session.editor.click_pane(None),
+            "a selection in the pane" => {
+                session.editor.select_in_pane(0, 1);
+                Vec::new()
+            }
+            "the mode line" => session.editor.click_mode(),
+            _ => session.editor.set_size(12, 30),
+        };
+        session.take(effects);
+        assert_eq!((session.editor.prompt(), session.editor.name()), (None, "b.rs"), "{way}");
+    }
+}
+
+#[test]
+fn a_line_number_belongs_to_the_file_of_its_prompt() {
+    let mut session = session("one\ntwo\nthree");
+    session.open(FileId(1), "/b.rs", "four\nfive\nsix");
+    session.press("x C-x k s");
+    let format = session.calls.last().unwrap().id;
+    session.press("M-g g 3");
+    session.reply(format, Ok(Answer::Change(Change::default())));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.name(), "a.rs");
+    session.press("RET");
+    assert_eq!((head(&session), session.text().as_str()), (0, "one\ntwo\nthree"));
+    assert_eq!(session.editor.message(), "The line number was for another document");
+}
+
+#[test]
+fn late_documentation_does_not_take_a_line_number() {
+    let mut session = session("one\ntwo\nthree");
+    session.press("C-h .");
+    let describe = session.calls.last().unwrap().id;
+    session.press("M-g g 3");
+    let (title, text) = ("one".into(), "The number 1".into());
+    session.reply(describe, Ok(Answer::Description { title, text }));
+    session.press("RET");
+    assert_eq!(head(&session), 8);
+}
+
+#[test]
+fn a_question_of_the_window_ends_the_search_at_its_match() {
+    let mut session = session("one two and two");
+    session.press("x C-s t w o");
+    // The button of the window that closes it.
+    let effects = session.editor.run(Command::Quit);
+    session.take(effects);
+    session.press("n");
+    assert_eq!((head(&session), session.editor.prompt()), (8, None));
+    session.press("C-s C-s");
+    assert_eq!(bottom(&mut session), ("Search: two".into(), "2 of 2".into()));
+    session.press("C-g M-,");
+    assert_eq!(head(&session), 1);
+}
+
+#[test]
+fn a_word_with_a_capital_that_has_no_single_lowercase_letter_is_found() {
+    let mut session = session("\u{130}zmir");
+    session.press("C-s C-w");
+    assert_eq!(note(&mut session), "1 of 1");
+}
+
+#[test]
+fn a_canceled_search_returns_to_its_line_after_a_reload() {
+    let mut session = session("one\ntwo\nthree\n");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    let reload = session.calls.last().unwrap().id;
+    session.press("C-n C-s t h r");
+    session.reply(reload, Ok(Answer::Text("one\nnew\ntwo\nthree\n".into())));
+    session.press("C-g");
+    // Without the search, the cursor stays on its line too.
+    assert_eq!(screen(&mut session).mode.place, Some((3, 1)));
+}
+
+#[test]
+fn a_canceled_search_does_not_scroll_after_a_reload() {
+    let mut session = long();
+    session.press("M-g g 5 0 RET");
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    let reload = session.calls.last().unwrap().id;
+    session.press("C-s l i n e");
+    assert_eq!(first_line(&mut session), 46);
+    let new = format!("{}{}", "new\n".repeat(20), session.text());
+    session.reply(reload, Ok(Answer::Text(new)));
+    assert_eq!(first_line(&mut session), 66);
+    session.press("C-g");
+    assert_eq!((screen(&mut session).mode.place, first_line(&mut session)), (Some((70, 1)), 66));
+}
+
+#[test]
+fn a_match_that_moves_with_a_change_stays_the_current_one() {
+    let mut session = session("a {\nfoo();\nfoo();\n}");
+    session.press("M-> C-x C-s");
+    let format = session.calls.last().unwrap().id;
+    session.press("C-r f o o");
+    assert_eq!(note(&mut session), "2 of 2");
+    let edits = vec![Edit::new(4..4, "\t"), Edit::new(11..11, "\t")];
+    session.reply(format, Ok(Answer::Change(Change::new(edits).unwrap())));
+    assert_eq!(note(&mut session), "2 of 2");
+}
+
+#[test]
+fn a_canceled_search_in_a_listing_returns_to_its_file() {
+    for refresh in ["g", "C-x d RET"] {
+        let mut session = listing();
+        session.press("C-n C-n");
+        assert_eq!(here(&session), "b9.rs");
+        session.press(refresh);
+        let list = session.last(|call| matches!(call, Call::List { .. }));
+        session.press("C-s r s C-s");
+        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("3 of 3", "b10.rs"));
+        let new = items().into_iter().chain([file("a-long-name.rs", 1, 1)]).collect();
+        session.reply(list, Ok(listed("/home/work", new)));
+        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("4 of 4", "b10.rs"));
+        session.press("C-g");
+        assert_eq!(here(&session), "b9.rs", "{refresh}");
+    }
+}
+
+#[test]
+fn a_preview_that_is_read_again_keeps_the_search_at_a_match() {
+    let mut session = listing();
+    session.press("C-n C-o");
+    session.answer(Ok(Answer::Text("one\ntwo\n".into())));
+    session.press("C-x o");
+    let effects = session.editor.look();
+    session.take(effects);
+    session.press("C-s t w o");
+    let read = session.last(|call| matches!(call, Call::Read { .. }));
+    session.reply(read, Ok(Answer::Text("one\ntwo\nthree\n".into())));
+    let Screen { note, documentation, .. } = screen(&mut session);
+    let place = documentation.unwrap().mode.place;
+    assert_eq!((note.as_str(), place), ("1 of 1", Some((2, 4))));
+}
+
+#[test]
+fn a_match_beyond_an_edge_is_shown_with_its_cursor() {
+    let gap = "-".repeat(100);
+    for word in ["x", "needle"] {
+        let mut session = session(&format!("{gap}{word}{gap}{word}"));
+        session.press("C-s");
+        session.write(word);
+        session.press("C-s");
+        assert_eq!(note(&mut session), "2 of 2");
+        // The first match is beyond the left edge, and then the second one beyond the right edge.
+        for (key, count) in [("C-s", "1 of 2"), ("C-r", "2 of 2")] {
+            session.press(key);
+            assert_eq!(note(&mut session), count);
+            let mut found = found(&mut session).concat().into_iter();
+            let current = found.find(|(.., is_current)| *is_current);
+            assert_eq!(current.map(|(start, end, _)| end - start), Some(word.len()), "{word}");
+        }
+    }
+}
+
+#[test]
+fn a_paste_into_a_search_scrolls_the_preview_to_the_match() {
+    let mut session = listing();
+    session.press("C-n C-o");
+    session.answer(Ok(Answer::Text(format!("{}needle", "-".repeat(100)))));
+    session.press("C-x o C-s");
+    screen(&mut session);
+    session.editor.paste("needle");
+    let screen = screen(&mut session);
+    let row = &screen.documentation.unwrap().rows[0];
+    assert_eq!((screen.note.as_str(), row.cursors.len(), row.found.len()), ("1 of 1", 1, 1));
+}
+
+#[test]
+fn a_match_in_the_path_of_a_listing_hides_no_name() {
+    let mut session = listing();
+    let shown = lines(&mut session);
+    session.press("C-s / w o r k");
+    assert_eq!(lines(&mut session), shown);
+    let first = session.editor.screen(20, 60).rows.remove(0);
+    assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  /home/work:", &[12][..]));
+    assert_eq!(first.found, [Found { cells: 7..12, is_current: true }]);
+    // A narrow window shows the end of the path.
+    session.editor.set_size(20, 10);
+    let first = session.editor.screen(20, 10).rows.remove(0);
+    assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  \u{2026}e/work:", &[9][..]));
+    assert_eq!(first.found, [Found { cells: 4..9, is_current: true }]);
+    session.press("RET");
+    session.editor.click(0, 5, false);
+    assert_eq!(session.editor.screen(20, 10).rows[0].cursors, [5]);
+    assert_eq!(head(&session), 6);
+}
+
+#[test]
+fn a_new_name_in_a_listing_has_its_mark_while_the_renames_are_shown() {
+    // The second key shows all columns of `ls -l`, where the new name is directly after the old one.
+    for key in ["n", "( n"] {
+        let mut session = listing();
+        lines(&mut session);
+        session.press(key);
+        session.press("C-x C-q");
+        session.write("zebra-");
+        session.press("C-c C-c");
+        let (from, to) = ("/home/work/a.rs".into(), "/home/work/zebra-a.rs".into());
+        session.answer(Ok(Answer::Plan(vec![Step::Move { from, to }])));
+        session.press("C-s z e b r a");
+        let row = session.editor.screen(20, 60).rows.remove(2);
+        let text = line(&row);
+        assert_eq!(text.split_whitespace().last(), Some("zebra-a.rs"));
+        let start = text.chars().position(|character| character == 'z').unwrap();
+        let cells = start..start + 5;
+        assert_eq!(row.cursors, [cells.end]);
+        assert_eq!(row.found, [Found { cells, is_current: true }]);
+    }
 }

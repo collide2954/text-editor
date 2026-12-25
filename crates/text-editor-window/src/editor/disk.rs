@@ -1,7 +1,7 @@
 //! Changes of the open files by other programs, and edits that the host refused.
 
 use text_editor_protocol::{Answer, Call, FileId, Problem};
-use text_editor_text::{Change, Document, Selection, Selections, Side};
+use text_editor_text::{Change, Selection, Selections, Side, Text};
 
 use super::prompts::Purpose;
 use super::{Editor, Effect, Opening, Waiting, explain};
@@ -90,12 +90,11 @@ impl Editor {
             return if reverts { self.reload(index, true) } else { self.follow_disk(index) };
         }
         let change = self.files[index].change_to(&text);
-        let cursor = pushed_down(&self.files[index].document, &change);
+        let document = &self.files[index].document;
+        let selections = with_their_lines(document.selections(), document.text(), &change);
         let effects = self.change(index, &change, None);
         let file = &mut self.files[index];
-        if let Some(cursor) = cursor {
-            file.document.select(&Selections::new(vec![Selection::cursor(cursor)]));
-        }
+        file.document.select(&selections);
         let step = file.document.seal_step();
         file.document.set_saved(Some(step));
         file.changed_on_disk = false;
@@ -139,14 +138,16 @@ impl Editor {
     }
 }
 
-/// Returns the new position of a cursor at the start of a line, if a change inserts whole lines
-/// before that line. Without this, the cursor would stay before the new lines.
-fn pushed_down(document: &Document, change: &Change) -> Option<usize> {
-    let (selections, text) = (document.selections(), document.text());
+/// Returns the selections of the same text after a change of `text`. A cursor at the start of a line
+/// stays in its line if the change inserts whole lines before that line.
+pub fn with_their_lines(selections: &Selections, text: &Text, change: &Change) -> Selections {
     let at = selections.primary().head;
     let is_cursor = selections.len() == 1 && selections.primary().is_empty();
     let is_start = text.line_start(text.place(at).line) == at;
     let inserts =
         change.edits().iter().any(|edit| edit.range == (at..at) && edit.text.ends_with('\n'));
-    (is_cursor && is_start && inserts).then(|| change.map(at, Side::After))
+    if is_cursor && is_start && inserts {
+        return Selections::new(vec![Selection::cursor(change.map(at, Side::After))]);
+    }
+    selections.moved(change)
 }

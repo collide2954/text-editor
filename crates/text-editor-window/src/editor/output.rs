@@ -101,6 +101,7 @@ impl Editor {
         };
         if returns {
             self.close_documentation();
+            self.show_waiting();
         }
         Vec::new()
     }
