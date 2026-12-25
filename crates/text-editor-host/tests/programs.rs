@@ -196,6 +196,28 @@ fn a_flood_of_output_is_shown() {
 }
 
 #[test]
+fn the_text_of_a_terminal_has_the_lines_above_the_screen() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 5, cells: 40 }).unwrap();
+    for number in 10..30 {
+        let line = format!("echo a$(({number}+0))b\r");
+        session.send(Call::Type { terminal, bytes: line.into() });
+    }
+    let last = if cfg!(windows) { "a$((29+0))b" } else { "a29b" };
+    session.wait_for(last);
+    let Ok(Answer::Text(text)) = session.ask(Call::Scrollback { terminal }) else {
+        panic!("there is no text")
+    };
+    assert!(text.lines().count() > 20, "{text}");
+    assert!(cfg!(windows) || text.lines().any(|line| line == "a10b"), "{text}");
+    assert!(text.contains(last) && text.lines().all(|line| line.trim_end_matches(' ') == line));
+    let missing = session.ask(Call::Scrollback { terminal: TerminalId(9) });
+    assert_eq!(missing, Err(Problem::UnknownTerminal));
+}
+
+#[test]
 fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));

@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -95,6 +95,11 @@ pub enum Call {
     },
     /// Requests the name of the program that the shell of a terminal is running.
     Program {
+        terminal: TerminalId,
+    },
+    /// Requests the text of the scrollback and the screen of a terminal. The host joins the rows of
+    /// a wrapped line, and removes trailing spaces and the blank lines at the end.
+    Scrollback {
         terminal: TerminalId,
     },
     /// Runs a command in the folder of a file. The host sends the command line to the shell of the
@@ -399,6 +404,8 @@ pub struct Grid {
     pub has_application_arrows: bool,
     /// Whether the program turned on bracketed paste.
     pub has_bracketed_paste: bool,
+    /// Whether the program uses the alternate screen, as `vim` and `less` do.
+    pub has_alternate_screen: bool,
 }
 
 /// Adjacent characters with the same style.
@@ -501,7 +508,7 @@ pub enum Answer {
         branch: Option<String>,
         standings: Vec<Standing>,
     },
-    /// The start of a text file.
+    /// The start of a text file, or the text of a terminal.
     Text(String),
     Plan(Vec<Step>),
     /// The number of a finished file operation. With a `problem`, only some of its steps are done.

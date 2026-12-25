@@ -24,7 +24,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use text_editor_protocol::{
-    Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
+    Answer, Call, FileId, FromHost, Problem, Reply, Request, TerminalId, VERSION, read, write,
 };
 
 use bin::Bin;
@@ -212,28 +212,12 @@ impl Host {
                 let size = Size { rows: *rows, cells: *cells };
                 self.terminals.start(path.as_deref().and_then(Path::parent), size)?
             }
-            Call::Type { terminal, bytes } => {
-                self.terminals.get(*terminal)?.type_in(bytes.clone());
-                return Ok(None);
-            }
-            Call::Program { terminal } => {
-                let terminal = self.terminals.get(*terminal)?;
-                terminal.name_program(Later::new(id, self.sender.clone()));
-                return Ok(None);
-            }
-            Call::Run { terminal, file, words } => {
-                let path = self.files.path(*file)?;
-                let folder = path.parent().unwrap_or(&path).to_owned();
-                let later = Later::new(id, self.sender.clone()).or(Problem::UnknownTerminal);
-                self.terminals.get(*terminal)?.run(folder, words.clone(), later);
-                return Ok(None);
-            }
-            Call::Locate { terminal, path } => {
-                let found = self.terminals.get(*terminal)?.locate(path);
-                let missing = || format!("No file {path} in the folder of the shell");
-                let found = found.ok_or_else(|| Problem::System(missing()))?;
-                Answer::Path(found.to_string_lossy().into_owned())
-            }
+            Call::Type { terminal, .. }
+            | Call::Resize { terminal, .. }
+            | Call::Program { terminal }
+            | Call::Scrollback { terminal }
+            | Call::Run { terminal, .. }
+            | Call::Locate { terminal, .. } => return self.run_in_terminal(id, *terminal, call),
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
             Call::Complete { file, .. }
             | Call::Import { file, .. }
@@ -246,12 +230,39 @@ impl Host {
                 self.ask(id, *file, call.clone());
                 return Ok(None);
             }
-            Call::Resize { terminal, rows, cells } => {
-                self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
-                return Ok(None);
-            }
         };
         Ok(Some(answer))
+    }
+
+    /// Runs a call on a terminal, with the same result as `run`.
+    fn run_in_terminal(
+        &self,
+        id: u64,
+        terminal: TerminalId,
+        call: &Call,
+    ) -> Result<Option<Answer>, Problem> {
+        let later = || Later::new(id, self.sender.clone()).or(Problem::UnknownTerminal);
+        let terminal = self.terminals.get(terminal)?;
+        match call {
+            Call::Type { bytes, .. } => terminal.type_in(bytes.clone()),
+            Call::Resize { rows, cells, .. } => {
+                terminal.resize(Size { rows: *rows, cells: *cells });
+            }
+            Call::Program { .. } => terminal.name_program(later()),
+            Call::Scrollback { .. } => terminal.send_text(later()),
+            Call::Run { file, words, .. } => {
+                let path = self.files.path(*file)?;
+                let folder = path.parent().unwrap_or(&path).to_owned();
+                terminal.run(folder, words.clone(), later());
+            }
+            Call::Locate { path, .. } => {
+                let missing = || format!("No file {path} in the folder of the shell");
+                let found = terminal.locate(path).ok_or_else(|| Problem::System(missing()))?;
+                return Ok(Some(Answer::Path(found.to_string_lossy().into_owned())));
+            }
+            _ => {}
+        }
+        Ok(None)
     }
 
     fn work(&self, id: u64, call: Call) {
