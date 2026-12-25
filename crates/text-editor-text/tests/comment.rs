@@ -56,6 +56,23 @@ fn documentation_is_not_taken_apart() {
 }
 
 #[test]
+fn a_compiler_directive_is_no_comment() {
+    for text in ["//go:build linux", "\t//nolint:errcheck", "//a1:9"] {
+        let comment = text.replacen("//", "// //", 1);
+        assert_eq!(toggled(text, (0, 0)).0, comment);
+        assert_eq!(toggled(&comment, (0, 0)).0, text);
+    }
+    assert_eq!(
+        toggled("//go:embed a\nvar a string", (0, 14)).0,
+        "// //go:embed a\n// var a string"
+    );
+    for comment in ["//http://a", "//a: b", "//:a", "//A:b", "//a b:c", "//a_b:c", "//a:"] {
+        assert_eq!(toggled(comment, (0, 0)).0, comment[2..], "{comment}");
+    }
+    assert_eq!(toggled("// go:build linux", (0, 0)).0, "go:build linux");
+}
+
+#[test]
 fn an_empty_line_alone_gets_the_sign_before_the_cursor() {
     assert_eq!(toggled("a\n\t\nb", (3, 3)), case("a\n\t// \nb", (6, 6)));
     assert_eq!(toggled("", (0, 0)), case("// ", (3, 3)));
@@ -78,7 +95,7 @@ fn each_line_with_a_cursor_changes_once_and_with_one_undo() {
 proptest! {
     #[test]
     fn a_change_to_comments_can_always_be_taken_back(
-        text in "([ \t]{0,2}(/{0,3}|!)[ab]?[ ]?\n?){0,8}",
+        text in "([ \t]{0,2}(/{0,3}|!)(a|a:b)?[ ]?\n?){0,8}",
         anchor in 0..40_usize,
         head in 0..40_usize,
     ) {

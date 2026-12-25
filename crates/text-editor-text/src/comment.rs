@@ -43,9 +43,18 @@ pub fn toggle(text: &Text, lines: &BTreeSet<usize>, sign: &str) -> Vec<Edit> {
 }
 
 /// Whether a line starts with a removable line comment prefix. Doc comments such as `///` and `//!`
-/// count as code, because they would be invalid without the prefix.
+/// count as code, because they would be invalid without the prefix. So do compiler directives.
 fn is_comment(letters: &str, sign: &str) -> bool {
     let Some(after) = letters.strip_prefix(sign) else { return false };
     let next = after.chars().next();
-    next.is_none() || next != Some('!') && next != sign.chars().last()
+    let is_documentation = next.is_some() && (next == Some('!') || next == sign.chars().last());
+    !is_documentation && !is_directive(after)
+}
+
+/// Whether the text directly after the comment prefix is a compiler directive, such as
+/// `go:build linux`. The rule is `[a-z0-9]+:[a-z0-9]`, as in `gofmt`.
+fn is_directive(after: &str) -> bool {
+    let is_part = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+    let rest = after.trim_start_matches(is_part);
+    rest.len() < after.len() && rest.strip_prefix(':').is_some_and(|rest| rest.starts_with(is_part))
 }
