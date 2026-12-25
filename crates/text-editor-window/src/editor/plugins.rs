@@ -114,6 +114,7 @@ impl Editor {
             Purpose::InstallPlugin => {
                 let detail = |known: &Known| match version(known.id) {
                     Some(version) => format!("{version} is installed"),
+                    None if known.extensions.is_empty() => "theme".into(),
                     None => format!(".{}", known.extensions.join(" .")),
                 };
                 catalog::ALL.iter().map(|known| (known.id.to_owned(), detail(known))).collect()

@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, and a change that breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 2, 0);
+pub const INTERFACE: Version = Version::new(1, 3, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
@@ -49,6 +49,8 @@ pub struct Manifest {
     pub name: String,
     pub version: Version,
     pub interface: VersionReq,
+    /// The extensions of the files that the plugin is for. A theme does not have any.
+    #[serde(default)]
     pub extensions: Vec<String>,
     /// The line comment prefix, such as `//`.
     pub comment: Option<String>,
@@ -57,6 +59,8 @@ pub struct Manifest {
     pub grammar: Option<GrammarFiles>,
     pub server: Option<ServerProgram>,
     pub tests: Option<TestCommands>,
+    /// The name of the theme file.
+    pub theme: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -187,7 +191,7 @@ mod tests {
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
         let newer = format!("future = 1\n{}", RUST.replace("^1.2", "^2.3"));
-        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.2.0";
+        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.3.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));

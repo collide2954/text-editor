@@ -7,6 +7,7 @@ pub struct Known {
 }
 
 pub const ALL: &[Known] = &[
+    Known { id: "adwaita", name: "Adwaita", extensions: &[] },
     Known { id: "go", name: "Go", extensions: &["go"] },
     Known { id: "rust", name: "Rust", extensions: &["rs"] },
 ];

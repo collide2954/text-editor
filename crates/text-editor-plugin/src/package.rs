@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
 
 use crate::manifest::Manifest;
+use crate::theme::ThemeFile;
 
 pub const LONGEST_PACKAGE: usize = 32 * 1024 * 1024;
 const LONGEST_CONTENT: usize = 64 * 1024 * 1024;
@@ -65,7 +66,14 @@ impl Package {
         if let Some(tests) = &package.manifest.tests {
             package.text(&tests.query)?;
         }
+        package.theme()?;
         Ok(package)
+    }
+
+    /// Returns the theme of the plugin, if it has one.
+    pub fn theme(&self) -> Result<Option<ThemeFile>> {
+        let name = self.manifest.theme.as_ref();
+        name.map(|name| ThemeFile::read(self.text(name)?)).transpose()
     }
 
     pub fn file(&self, name: &str) -> Result<&[u8]> {
