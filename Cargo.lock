@@ -4144,6 +4144,7 @@ dependencies = [
 name = "text-editor-kernel"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "hmac",
  "proptest",
  "serde_json",

@@ -12,6 +12,7 @@ repository = "https://github.com/collide2954/text-editor"
 
 [workspace.dependencies]
 alacritty_terminal = "0.26.0"
+base64 = "0.22.1"
 dunce = "1.0.5"
 flate2 = "1.1.11"
 hmac = "0.12.1"
