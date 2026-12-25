@@ -1028,31 +1028,21 @@ impl Editor {
         if !command.is_deletion() {
             self.close_list();
         }
-        let motion = match command {
-            Command::Left => Motion::Left,
-            Command::Right => Motion::Right,
-            Command::Up => Motion::Up,
-            Command::Down => Motion::Down,
-            Command::WordLeft => Motion::WordLeft,
-            Command::WordRight => Motion::WordRight,
-            Command::StartOfLine => Motion::LineStart,
-            Command::EndOfLine => Motion::LineEnd,
-            Command::PageUp => Motion::LinesUp(self.page()),
-            Command::PageDown => Motion::LinesDown(self.page()),
-            Command::StartOfFile => Motion::Start,
-            Command::EndOfFile => Motion::End,
-            _ => return self.run_other(command),
-        };
-        if command.is_scroll() && !self.in_documentation() {
+        let is_scroll = command.is_scroll();
+        if is_scroll && !self.in_documentation() {
             self.tracker.glide();
         }
-        let Focused { document, marking, .. } = self.focused();
+        let Focused { document, view, marking, .. } = self.focused();
+        let motion = match command {
+            Command::PageUp => view.page_up(),
+            Command::PageDown => view.page_down(document.text()),
+            _ => match command.motion() {
+                Some(motion) => motion,
+                None => return self.run_other(command),
+            },
+        };
         document.move_to(motion, extend || *marking);
         Vec::new()
-    }
-
-    fn page(&mut self) -> usize {
-        self.focused().view.rows.saturating_sub(2).max(1)
     }
 
     fn run_other(&mut self, command: Command) -> Vec<Effect> {

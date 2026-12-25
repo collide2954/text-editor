@@ -407,18 +407,18 @@ fn a_preview_can_be_read_and_not_changed() {
     let text = (0..40).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
     session.answer(Ok(Answer::Text(text.clone())));
     assert!(preview(&mut session).unwrap().1.starts_with("0\n"));
-    session.press("C-x o next C-n C-n");
-    assert!(preview(&mut session).unwrap().1.starts_with("1\n"));
+    session.press("C-x o next");
+    assert!(preview(&mut session).unwrap().1.starts_with("6\n"));
     // The same text does not go back to its start.
     let effects = session.editor.look();
     session.take(effects);
     session.press("C-n");
     let (id, _) = read(&session);
     session.reply(id, Ok(Answer::Text(text)));
-    assert!(preview(&mut session).unwrap().1.starts_with("2\n"));
+    assert!(preview(&mut session).unwrap().1.starts_with("6\n"));
     session.press("x");
     assert!(session.editor.message().starts_with("Press q"));
-    assert!(preview(&mut session).unwrap().1.starts_with("2\n"));
+    assert!(preview(&mut session).unwrap().1.starts_with("6\n"));
     session.press("q");
     assert_eq!(preview(&mut session), None);
     session.press("n");

@@ -174,7 +174,7 @@ fn the_mode_line_tells_the_part_of_the_text() {
         press(&mut editor, keys);
         editor.screen(5, 40).mode.part
     };
-    assert_eq!([part("left"), part("next next"), part("M->")], ["Top", "2%", "Bot"]);
+    assert_eq!([part("left"), part("next next"), part("M->")], ["Top", "6%", "Bot"]);
 }
 
 #[test]

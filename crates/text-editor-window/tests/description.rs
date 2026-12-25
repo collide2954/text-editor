@@ -117,9 +117,9 @@ fn the_documentation_scrolls_and_breaks_long_lines() {
     let first = lines(&mut session);
     assert_eq!(first[2].trim_end(), "many words many words many words many");
     session.press("next");
-    assert_eq!((lines(&mut session), cursors(&mut session)), (first.clone(), vec![(6, 0)]));
-    session.press("C-n C-n");
-    assert_eq!((&lines(&mut session)[..7], cursors(&mut session)), (&first[1..], vec![(7, 0)]));
+    assert_eq!((&lines(&mut session)[..2], cursors(&mut session)), (&first[6..], vec![(0, 0)]));
+    session.press("prior");
+    assert_eq!((lines(&mut session), cursors(&mut session)), (first.clone(), vec![(0, 0)]));
     session.press("M->");
     let last = lines(&mut session);
     session.press("next C-n");

@@ -194,3 +194,36 @@ fn a_name_that_can_go_on_fades_in_until_the_next_letter() {
     let screen = press(&mut session, "u");
     assert!(screen.list.is_some() && screen.moves.list.is_none());
 }
+
+#[test]
+fn a_page_moves_the_text_and_the_way_back_is_the_same() {
+    let mut session = session();
+    session.press("down down");
+    let mut seen = |keys: &str| {
+        let rows = press(&mut session, keys).rows;
+        let cursor = rows.iter().find(|row| row.is_current).unwrap().line;
+        (rows[0].line, cursor)
+    };
+    // A page keeps two lines in sight, and the cursor stays in its row.
+    assert_eq!(seen("C-g"), (1, 3));
+    assert_eq!(seen("C-v"), (19, 21));
+    assert_eq!(seen("C-v"), (37, 39));
+    assert_eq!(seen("M-v"), (19, 21));
+    assert_eq!(seen("M-v"), (1, 3));
+    // Without more lines to show, only the cursor goes to the edge of the text.
+    assert_eq!(seen("M-v"), (1, 1));
+    seen("M->");
+    assert_eq!(seen("up"), (81, 99));
+    assert_eq!(seen("C-v"), (81, 100));
+    assert_eq!(seen("M-v"), (63, 82));
+}
+
+#[test]
+fn a_page_in_a_short_file_goes_to_its_end() {
+    let mut session = Session::with("one\ntwo\nthree");
+    session.editor.set_size(20, 40);
+    screen(&mut session);
+    let place = |screen: Screen| (screen.rows[0].line, screen.mode.place);
+    assert_eq!(place(press(&mut session, "C-v")), (1, Some((3, 1))));
+    assert_eq!(place(press(&mut session, "M-v")), (1, Some((1, 1))));
+}

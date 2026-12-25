@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use text_editor_protocol::{Fault, Kind, Span};
-use text_editor_text::{Document, Place, Text};
+use text_editor_text::{Document, Motion, Place, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
@@ -157,6 +157,25 @@ impl View {
         if cell < self.cells {
             self.left = 0;
         }
+    }
+
+    /// The number of lines in a scroll by a page, which keeps two lines visible.
+    fn page(&self) -> usize {
+        self.rows.saturating_sub(2).max(1)
+    }
+
+    /// Scrolls down by a page, up to the last page, and returns the motion that keeps the cursor in
+    /// its row. On the last page, the motion ends at the last line.
+    pub fn page_down(&mut self, text: &Text) -> Motion {
+        let last = text.line_count().saturating_sub(self.rows);
+        self.top = (self.top + self.page()).min(last.max(self.top));
+        Motion::LinesDown(self.page())
+    }
+
+    /// Scrolls up by a page, as `page_down` scrolls down.
+    pub fn page_up(&mut self) -> Motion {
+        self.top = self.top.saturating_sub(self.page());
+        Motion::LinesUp(self.page())
     }
 
     /// Scrolls to a cursor that is not visible, with a third of the rows above it.

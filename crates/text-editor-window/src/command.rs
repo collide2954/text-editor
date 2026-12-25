@@ -1,3 +1,5 @@
+use text_editor_text::Motion;
+
 macro_rules! commands {
     ($($command:ident $name:literal $help:literal)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -164,6 +166,24 @@ impl Command {
         let own = ALIASES.iter().filter(move |(_, command)| *command == self);
         own.map(|(alias, _)| *alias)
             .filter(move |alias| !input.is_empty() && alias.starts_with(input))
+    }
+
+    /// Returns the motion of a command that only moves the cursor. The motion of a page depends on
+    /// the view, so it is not included.
+    pub const fn motion(self) -> Option<Motion> {
+        Some(match self {
+            Self::Left => Motion::Left,
+            Self::Right => Motion::Right,
+            Self::Up => Motion::Up,
+            Self::Down => Motion::Down,
+            Self::WordLeft => Motion::WordLeft,
+            Self::WordRight => Motion::WordRight,
+            Self::StartOfLine => Motion::LineStart,
+            Self::EndOfLine => Motion::LineEnd,
+            Self::StartOfFile => Motion::Start,
+            Self::EndOfFile => Motion::End,
+            _ => return None,
+        })
     }
 
     /// Whether the command scrolls by a page or more.
