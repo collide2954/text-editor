@@ -2,7 +2,7 @@ use std::fmt;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan, Zoned};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use text_editor_telegram_protocol::Time;
 
 /// The time of this computer, in words for the window.
@@ -55,7 +55,7 @@ impl Clock {
     /// The second in which the next day begins.
     pub fn tomorrow(&self) -> i64 {
         let start = self.today().checked_add(1.day()).ok();
-        let start = start.and_then(|day| day.to_zoned(self.zone.clone()).ok());
+        let start = start.and_then(|day| day.to_zoned_datetime(self.zone.clone()).ok());
         start.map_or(i64::MAX, |start| start.timestamp().as_second())
     }
 
@@ -63,8 +63,8 @@ impl Clock {
         self.at(self.now()).date()
     }
 
-    fn at(&self, second: i64) -> Zoned {
-        Timestamp::from_second(second).unwrap_or_default().to_zoned(self.zone.clone())
+    fn at(&self, second: i64) -> ZonedDateTime {
+        Timestamp::from_second(second).unwrap_or_default().to_zoned_datetime(self.zone.clone())
     }
 }
 
