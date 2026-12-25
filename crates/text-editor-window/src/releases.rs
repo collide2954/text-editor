@@ -305,7 +305,10 @@ pub mod tests {
                         lines.map_while(|line| line.ok().filter(|line| !line.is_empty())).collect();
                     let path = lines.first().and_then(|line| line.split(' ').nth(1));
                     let answer = path.and_then(|path| own_files.lock().unwrap().get(path).cloned());
-                    let missing = || b"HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".to_vec();
+                    let missing = || {
+                        b"HTTP/1.1 404 No\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
+                            .to_vec()
+                    };
                     own_heard.lock().unwrap().extend(lines);
                     let _ = stream.write_all(&answer.unwrap_or_else(missing));
                     let _ = stream.shutdown(Shutdown::Write);
@@ -326,8 +329,11 @@ pub mod tests {
         }
 
         pub fn answer(&self, path: &str, answer: &str, body: &[u8]) {
-            let mut bytes =
-                format!("HTTP/1.1 {answer}\r\ncontent-length: {}\r\n\r\n", body.len()).into_bytes();
+            let mut bytes = format!(
+                "HTTP/1.1 {answer}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
             bytes.extend(body);
             self.files.lock().unwrap().insert(path.into(), bytes);
         }
