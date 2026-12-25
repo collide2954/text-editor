@@ -253,3 +253,32 @@ fn a_look_starts_no_program_of_the_repository() {
     session.branch();
     assert!(!session.folder.path().join("ran.txt").exists());
 }
+
+/// A clone can leave texts out until something needs them.
+#[test]
+fn a_look_asks_no_server_for_a_text() {
+    let folder = repository("one\n");
+    for (name, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", "ssh://example.invalid/a"),
+        ("core.sshCommand", "echo ran > ran.txt #"),
+    ] {
+        git(folder.path(), &["config", name, value]);
+    }
+    // The number of the text "one" and its line end.
+    let text = folder.path().join(".git/objects/56/26abf0f72e58d7a153368ba57db4c673c0e171");
+    let mut session = Session::open({
+        let mut rights = fs::metadata(&text).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "the file goes away")]
+        rights.set_readonly(false);
+        fs::set_permissions(&text, rights).unwrap();
+        fs::remove_file(&text).unwrap();
+        folder
+    });
+    session.branch();
+    session.send(Call::Look);
+    session.branch();
+    assert!(!session.folder.path().join("ran.txt").exists());
+}

@@ -191,7 +191,8 @@ fn run(path: &Path, action: Action) -> Result<Answer, String> {
 
 /// A look is not asked for, so it starts no program that the repository names.
 fn only_look(git: &mut Command) -> &mut Command {
-    git.args(["-c", "core.fsmonitor=false"])
+    // A clone can lack a text, and Git would ask its server for it.
+    git.args(["-c", "core.fsmonitor=false"]).env("GIT_NO_LAZY_FETCH", "1")
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {
