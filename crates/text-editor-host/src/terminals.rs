@@ -30,6 +30,11 @@ impl Terminals {
         Ok(Answer::Terminal { terminal })
     }
 
+    /// Ends a shell. The window hears of it when its thread has ended.
+    pub fn end(&mut self, terminal: TerminalId) -> Result<Answer, Problem> {
+        self.running.remove(&terminal).map(|_| Answer::Done).ok_or(Problem::UnknownTerminal)
+    }
+
     pub fn get(&self, terminal: TerminalId) -> Result<&Terminal, Problem> {
         self.running.get(&terminal).ok_or(Problem::UnknownTerminal)
     }

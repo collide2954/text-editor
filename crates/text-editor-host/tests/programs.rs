@@ -4,7 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
@@ -126,6 +127,47 @@ fn a_shell_runs_beside_the_file_and_ends() {
     session.send(Call::Resize { terminal, rows: 5, cells: 40 });
     session.send(Call::Type { terminal, bytes: "exit\r".into() });
     while session.next_news() != News::Event(Event::Ended { terminal }) {}
+}
+
+#[test]
+fn a_program_in_the_terminal_is_named_and_ends_with_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let terminal = TerminalId(0);
+    session.ask(start).unwrap();
+    let wait_for = |session: &mut Session, name: Option<&str>| {
+        let start = Instant::now();
+        loop {
+            let answer = session.ask(Call::Program { terminal });
+            let Ok(Answer::Program(program)) = answer else { panic!("{answer:?}") };
+            if program.as_deref().map(str::to_lowercase).as_deref() == name {
+                return;
+            }
+            assert!(start.elapsed() < LONG, "{program:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    session.send(Call::Type { terminal, bytes: "echo a$((40+2))b\r".into() });
+    session.wait_for("a");
+    wait_for(&mut session, None);
+    let (line, name) =
+        if cfg!(windows) { ("ping -n 100 127.0.0.1\r", "ping") } else { ("sleep 100\r", "sleep") };
+    session.send(Call::Type { terminal, bytes: line.into() });
+    wait_for(&mut session, Some(name));
+    let end = session.send(Call::EndTerminal { terminal });
+    let mut left = 2;
+    while left > 0 {
+        match session.next_news() {
+            News::Event(Event::Ended { .. }) => left -= 1,
+            News::Reply(Reply { id, result }) if id == end => {
+                assert_eq!(result, Ok(Answer::Done));
+                left -= 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(session.ask(Call::Program { terminal }), Err(Problem::UnknownTerminal));
 }
 
 #[test]

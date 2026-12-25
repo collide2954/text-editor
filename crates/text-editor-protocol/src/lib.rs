@@ -85,6 +85,14 @@ pub enum Call {
         rows: u16,
         cells: u16,
     },
+    /// Asks for the program that runs in a terminal besides the shell.
+    Program {
+        terminal: TerminalId,
+    },
+    /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
+    EndTerminal {
+        terminal: TerminalId,
+    },
     /// Asks how the name before a position can go on.
     Complete {
         file: FileId,
@@ -322,6 +330,8 @@ pub enum Answer {
     Terminal {
         terminal: TerminalId,
     },
+    /// The name of the program in a terminal, if one runs.
+    Program(Option<String>),
     Entries {
         list: u64,
         entries: Vec<Entry>,

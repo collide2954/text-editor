@@ -178,6 +178,12 @@ impl Host {
                 self.terminals.get(*terminal)?.type_in(bytes.clone());
                 return Ok(None);
             }
+            Call::Program { terminal } => {
+                let terminal = self.terminals.get(*terminal)?;
+                terminal.name_program(Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
+            Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
             Call::Complete { file, position } => {
                 return self.ask(id, *file, Question::Complete(*position));
             }

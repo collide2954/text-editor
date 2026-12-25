@@ -21,6 +21,9 @@ text-editor-protocol.workspace = true
 text-editor-text.workspace = true
 tree-sitter.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+sysinfo.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 text-editor-window.workspace = true
