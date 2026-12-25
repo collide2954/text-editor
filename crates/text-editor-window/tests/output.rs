@@ -489,3 +489,10 @@ fn each_key_moves_the_cursor_over_one_character_of_a_wrapped_line() {
         assert_eq!(column(&mut session), expected);
     }
 }
+
+#[test]
+fn the_search_adds_a_whole_word_that_the_pane_splits() {
+    let mut session = reading(&format!("{}needle {}", "-".repeat(37), "-".repeat(50)));
+    session.press("M-< C-s n e C-w");
+    assert_eq!(session.editor.prompt().unwrap().input, "needle");
+}

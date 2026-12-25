@@ -8,6 +8,7 @@ use super::prompts::{Prompt, Purpose};
 use super::reading::Focused;
 use super::{CANCEL, Editor, Effect};
 use crate::command::Command;
+use crate::documentation::rest_of_word;
 use crate::key::{Key, Name};
 use crate::screen::{Row, View};
 
@@ -263,10 +264,13 @@ impl Editor {
         self.refresh_search();
         let Some(Focused { document, .. }) = self.searched() else { return };
         let (text, cursor) = (document.text().clone(), document.selections().primary().head);
-        let Some((search, input)) = self.search() else { return };
+        let Some((search, _)) = self.search() else { return };
         let start = search.current_range().map_or(cursor, |range| range.end);
-        let end = text.next_word(start).min(text.line_end(text.place(start).line));
-        let mut word = text.slice(start..end);
+        let (mut word, end) = match self.covering().filter(|_| self.in_documentation()) {
+            Some(covering) => covering.rest_of_word(start),
+            None => rest_of_word(&text, start),
+        };
+        let Some((search, input)) = self.search() else { return };
         if input.is_empty() {
             // Otherwise a backward search would skip the word at the cursor.
             search.from = start..end;
