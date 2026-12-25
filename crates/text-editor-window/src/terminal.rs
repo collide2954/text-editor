@@ -1,4 +1,4 @@
-use text_editor_protocol::{Grid, TerminalId};
+use text_editor_protocol::{FileId, Grid, TerminalId};
 
 use crate::mode::ModeLine;
 
@@ -10,6 +10,8 @@ pub struct Terminal {
     pub grid: Grid,
     /// What the user typed before the shell ran.
     pub early: Vec<u8>,
+    /// The words of a command that waits for the shell, and the file with its folder.
+    pub command: Option<(FileId, Vec<String>)>,
     pub rows: u16,
     pub cells: u16,
 }

@@ -52,6 +52,8 @@ commands! {
     Commit "git-commit" "Makes a commit of all that is staged."
     StageFile "git-stage" "Adds the saved file to the next commit."
     OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
+    RunTest "run-test" "Runs the test at the cursor in the terminal."
+    RunTests "run-tests" "Runs all tests in the folder of the file in the terminal."
     OtherPane "other-pane" "Goes from the file to the pane below it and back."
     Accept "answer-yes" "Says yes to the question in the bottom line."
     Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
@@ -106,6 +108,8 @@ impl Command {
                 | Self::Commit
                 | Self::OpenTerminal
                 | Self::OtherPane
+                | Self::RunTest
+                | Self::RunTests
                 | Self::Accept
                 | Self::Refuse
                 | Self::InstallPlugin
@@ -160,6 +164,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x v c", Command::Commit),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
+    ("C-c t", Command::RunTest),
+    ("C-c T", Command::RunTests),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-S-up", Command::CursorAbove),

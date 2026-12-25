@@ -73,6 +73,7 @@ The keys are those of Emacs, and `M-x` lists every command. These are new:
 | `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
 | `C-x s` | Save every changed file |
 | `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
+| `C-c t`, `C-c T` | Run the test at the cursor, or all tests in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition of a name, or back |
 | `C-h .` | Show the documentation of a name in `*help*`, until `q` |

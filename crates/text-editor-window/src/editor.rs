@@ -7,6 +7,7 @@ mod prompts;
 mod questions;
 mod rename;
 mod save;
+mod testing;
 
 use std::collections::{HashMap, VecDeque};
 
@@ -113,6 +114,10 @@ enum Waiting {
     Commit,
     Terminal,
     Program,
+    Test {
+        file: FileId,
+        command: Command,
+    },
     /// The packages that the host lacks.
     Plugins,
     /// Only a failure of the call is of interest.
@@ -150,6 +155,8 @@ pub struct Editor {
     seen: Option<Question>,
     /// The questions with a no. They do not come again.
     refused: Vec<Question>,
+    /// The command that needs a yes to a question, and runs again after it.
+    after_yes: Option<(Question, Command)>,
     /// The active plugins, once they are known.
     plugins: Option<Vec<PluginVersion>>,
     /// The plugins that are on their way.
@@ -202,6 +209,7 @@ impl Default for Editor {
             asking: VecDeque::new(),
             seen: None,
             refused: Vec::new(),
+            after_yes: None,
             plugins: None,
             downloading: Vec::new(),
             late: None,
@@ -581,13 +589,17 @@ impl Editor {
             (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal: id })) => {
                 let Some(terminal) = &mut self.terminal else { return Vec::new() };
                 terminal.id = Some(id);
-                let early = std::mem::take(&mut terminal.early);
-                if !early.is_empty() {
-                    let call = Call::Type { terminal: id, bytes: early };
-                    return vec![self.send(call, Waiting::Nothing)];
-                }
+                let has_early = !terminal.early.is_empty();
+                let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
+                let command = terminal.command.take();
+                let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
+                let calls = has_early.then_some(early).into_iter().chain(run);
+                return calls.map(|call| self.send(call, Waiting::Nothing)).collect();
             }
             (Some(Waiting::Program), result) => return self.receive_program(result),
+            (Some(Waiting::Test { file, command }), result) => {
+                return self.receive_test(file, command, result);
+            }
             (Some(Waiting::Terminal), Err(problem)) => {
                 self.close_terminal();
                 self.message = explain(&problem);
@@ -671,6 +683,11 @@ impl Editor {
     fn open_terminal(&mut self) -> Vec<Effect> {
         self.cover = None;
         self.in_pane = true;
+        self.start_terminal()
+    }
+
+    /// Starts a shell, unless one runs.
+    fn start_terminal(&mut self) -> Vec<Effect> {
         if self.terminal.is_some() {
             return Vec::new();
         }
@@ -837,6 +854,7 @@ impl Editor {
                 let file = self.file().id();
                 self.ask("Commit message: ".into(), Purpose::Commit { file });
             }
+            Command::RunTest | Command::RunTests => return self.test(command),
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
             Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
