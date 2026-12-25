@@ -46,6 +46,22 @@ pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
     Some(if rest.is_empty() { to.to_owned() } else { join(to, rest) })
 }
 
+/// Returns the last full path in the input of a prompt that starts with a folder. As in Emacs, a
+/// `~` or a second absolute path replaces the path before it.
+pub fn last_full(typed: &str) -> &str {
+    let separates = separates(typed);
+    let starts_again = |rest: &str| {
+        let has_drive = rest.get(1..2) == Some(":") && typed.get(1..2) == Some(":");
+        let after_home = rest.strip_prefix('~');
+        rest.starts_with(separates)
+            || after_home.is_some_and(|rest| rest.is_empty() || rest.starts_with(separates))
+            || has_drive
+    };
+    let mut starts = typed.match_indices(separates).filter(|(at, _)| *at > 0);
+    let start = starts.rfind(|(at, _)| starts_again(&typed[at + 1..]));
+    start.map_or(typed, |(at, _)| &typed[at + 1..])
+}
+
 /// Whether a path is absolute or starts at the home folder.
 fn is_full(path: &str) -> bool {
     path.starts_with(['/', '\\', '~']) || path.get(1..2) == Some(":")
@@ -88,6 +104,24 @@ mod tests {
         assert_eq!(moved(r"C:\a\b", r"C:\a", r"C:\x"), Some(r"C:\x\b".into()));
         assert_eq!(moved("/ab", "/a", "/x"), None);
         assert_eq!(inside("/", "/a"), Some("a"));
+    }
+
+    #[test]
+    fn a_second_full_path_replaces_the_first() {
+        for (typed, meant) in [
+            ("/a/b", "/a/b"),
+            ("/a//b/c", "/b/c"),
+            ("/a/~/b", "~/b"),
+            ("/a//b/~/c", "~/c"),
+            ("/a/~b", "/a/~b"),
+            ("//a", "//a"),
+            ("a", "a"),
+            ("", ""),
+            (r"C:\a\D:\b", r"D:\b"),
+            (r"\\server\b", r"\\server\b"),
+        ] {
+            assert_eq!(last_full(typed), meant, "{typed}");
+        }
     }
 
     #[test]

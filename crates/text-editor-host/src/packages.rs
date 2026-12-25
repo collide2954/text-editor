@@ -24,7 +24,7 @@ impl Packages {
 
     pub fn add(&self, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.folder)?;
-        write_whole(&self.path(&sha256(bytes)), bytes)
+        write_whole(&self.path(&sha256(bytes)), bytes).map(drop)
     }
 
     fn path(&self, hash: &[u8; 32]) -> PathBuf {

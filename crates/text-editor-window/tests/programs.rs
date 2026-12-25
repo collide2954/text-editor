@@ -191,7 +191,7 @@ impl Session {
     }
 }
 
-const RUNS: &str = "cargo runs in the terminal. Quit anyway? (y/n) ";
+const RUNS: &str = "cargo is running in the terminal. Quit anyway? (y/n) ";
 
 #[test]
 fn quitting_asks_about_the_program_in_the_terminal() {

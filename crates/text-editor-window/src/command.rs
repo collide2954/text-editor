@@ -30,7 +30,9 @@ commands! {
     SwitchFile "switch-file" "Switches to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
     Save "save" "Formats the file, if its language has a formatter, and saves it."
+    SaveAs "save-as" "Saves the text under another name, and continues in the new file."
     SaveAll "save-all" "Saves every changed file."
+    Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
     Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."
     Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
@@ -126,6 +128,9 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("find-file", Command::OpenFile),
     ("forward-char", Command::Right),
     ("forward-word", Command::WordRight),
+    ("goto-line", Command::GoToLine),
+    ("isearch-backward", Command::SearchBackward),
+    ("isearch-forward", Command::Search),
     ("keyboard-quit", Command::Cancel),
     ("kill-buffer", Command::CloseFile),
     ("kill-line", Command::CutToEndOfLine),
@@ -135,6 +140,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("next-line", Command::Down),
     ("other-window", Command::OtherPane),
     ("previous-line", Command::Up),
+    ("revert-buffer", Command::Revert),
     ("save-buffer", Command::Save),
     ("save-buffers-kill-terminal", Command::Quit),
     ("save-some-buffers", Command::SaveAll),
@@ -145,6 +151,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("switch-to-buffer", Command::SwitchFile),
     ("undo-redo", Command::Redo),
     ("vc-next-action", Command::Commit),
+    ("write-file", Command::SaveAs),
     ("xref-find-definitions", Command::Define),
     ("xref-go-back", Command::GoBack),
     ("yank", Command::Paste),
@@ -213,7 +220,9 @@ impl Command {
                 | Self::SwitchFile
                 | Self::CloseFile
                 | Self::Save
+                | Self::SaveAs
                 | Self::SaveAll
+                | Self::Revert
                 | Self::Quit
                 | Self::RunCommand
                 | Self::Cancel
@@ -290,6 +299,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
+    ("C-x C-w", Command::SaveAs),
     ("C-x s", Command::SaveAll),
     ("C-x C-c", Command::Quit),
     ("M-x", Command::RunCommand),

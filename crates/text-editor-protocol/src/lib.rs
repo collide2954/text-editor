@@ -46,8 +46,31 @@ pub enum Call {
         file: FileId,
         change: Change,
     },
+    /// Replaces the text of a file after the host refused an edit with `OutOfSync`. `edits` is the
+    /// number of edits that the window has made in the file, and the host continues from it.
+    Replace {
+        file: FileId,
+        text: String,
+        edits: u64,
+    },
+    /// Reads a file from the disk again, and answers with its `Text`. The document does not change,
+    /// because an edit could be on its way. The window applies the difference and sends it as an
+    /// ordinary `Edit`. If this is the next edit, the host accepts the content that it read as the
+    /// known version of the file. Otherwise the next save still fails with `ChangedOnDisk`.
+    Reload {
+        file: FileId,
+    },
     Save {
         file: FileId,
+        overwrite: bool,
+    },
+    /// Writes a document to another path, and opens it there with the line endings of `file`. The host
+    /// creates missing folders. The old file does not change, and stays open until `Close`. If the
+    /// path is the one of `file`, this is an ordinary save, and the answer is `Done`.
+    SaveAs {
+        file: Option<FileId>,
+        path: String,
+        text: String,
         overwrite: bool,
     },
     Close {
@@ -260,6 +283,12 @@ pub enum Event {
         file: FileId,
         has_windows_line_ends: bool,
         is_read_only: bool,
+    },
+    /// Another program has changed or deleted an open file. The host sends this once for each
+    /// change that differs from the content that was last read or written.
+    DiskChanged {
+        file: FileId,
+        is_gone: bool,
     },
     /// The current branch in the repository of a file, or the abbreviated commit hash if `HEAD` is
     /// detached.
@@ -518,7 +547,8 @@ pub enum Answer {
         branch: Option<String>,
         standings: Vec<Standing>,
     },
-    /// The start of a text file, or the text of a terminal.
+    /// The start of a text file for a preview, the whole content for `Reload`, or the text of a
+    /// terminal.
     Text(String),
     Plan(Vec<Step>),
     /// The number of a finished file operation. With a `problem`, only some of its steps are done.
@@ -555,7 +585,14 @@ pub enum Problem {
     Outdated,
     NotText,
     BadChange,
+    /// The host refused an edit of this file, so its text differs from the one in the window. It also
+    /// refuses to save the file until the window sends `Replace`.
+    OutOfSync {
+        file: FileId,
+    },
     ChangedOnDisk,
+    /// The path of a `SaveAs` without `overwrite` already exists.
+    Exists,
     System(String),
 }
 

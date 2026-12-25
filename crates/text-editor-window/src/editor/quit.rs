@@ -34,7 +34,7 @@ impl Editor {
         }
         self.prompt = None;
         let Ok(Answer::Program(Some(program))) = result else { return self.quit() };
-        let label = format!("{program} runs in the terminal. Quit anyway? (y/n) ");
+        let label = format!("{program} is running in the terminal. Quit anyway? (y/n) ");
         self.ask(label, Purpose::QuitWithProgram { program: Some(program) });
         Vec::new()
     }

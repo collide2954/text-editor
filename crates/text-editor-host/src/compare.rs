@@ -13,6 +13,7 @@ const PAUSE: Duration = Duration::from_millis(20);
 enum Job {
     Open(FileId, Text),
     Edit(FileId, Text),
+    Replace(FileId, Text, u64),
     Staged(FileId, Option<String>),
     Close(FileId),
 }
@@ -46,6 +47,11 @@ impl Comparer {
     /// Sends the new text after one more edit.
     pub fn edit(&self, file: FileId, text: Text) {
         let _ = self.jobs.send(Job::Edit(file, text));
+    }
+
+    /// Sends the new text after a number of edits.
+    pub fn replace(&self, file: FileId, text: Text, edits: u64) {
+        let _ = self.jobs.send(Job::Replace(file, text, edits));
     }
 
     /// Sends the staged version of a file, if there is one.
@@ -88,6 +94,12 @@ fn take(files: &mut BTreeMap<FileId, File>, job: Job) {
             if let Some(file) = files.get_mut(&file) {
                 file.text = text;
                 file.edits += 1;
+                file.has_news |= file.staged.is_some();
+            }
+        }
+        Job::Replace(file, text, edits) => {
+            if let Some(file) = files.get_mut(&file) {
+                (file.text, file.edits) = (text, edits);
                 file.has_news |= file.staged.is_some();
             }
         }
@@ -182,6 +194,10 @@ mod tests {
         let is_last = |event: &Event| matches!(event, Event::Differences { edits: 2, differences, .. } if *differences == [last.clone()]);
         let long = Duration::from_secs(20);
         while !is_last(&told.recv_timeout(long).unwrap()) {}
+        comparer.replace(file, Text::from("a\n"), 7);
+        let same = Event::Differences { file, edits: 7, differences: Vec::new() };
+        assert_eq!(told.recv_timeout(long).unwrap(), same);
+        comparer.replace(file, Text::from("a\nb\n"), 2);
         comparer.stage(file, None);
         let nothing = Event::Differences { file, edits: 2, differences: Vec::new() };
         assert_eq!(told.recv_timeout(long).unwrap(), nothing);

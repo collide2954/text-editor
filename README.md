@@ -77,6 +77,7 @@ editing, these are the main ones:
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*` or `*Completions*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
+| `C-x C-w` | Save under another name, and continue in the new file. In `*scratch*`, `C-x C-s` does the same |
 | `C-s`, `C-r` | Search forward or backward |
 | `M-g g` | Go to a line such as `120`, or to a line and a column such as `120:8` |
 | `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
@@ -101,6 +102,11 @@ them.
 mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
+
+When another program changes an open file, the editor loads the new version, as one undo step. A file with
+unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
+the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
+deleted file stays open, and a save creates the file again.
 
 ## Search
 

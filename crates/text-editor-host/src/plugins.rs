@@ -206,11 +206,15 @@ impl Plugins {
     /// Forwards a successful call to the plugin of its file.
     pub fn follow(&mut self, call: Call, answer: Answer) {
         match (call, answer) {
-            (_, Answer::Opened { file, path, text }) => self.open(file, path.into(), &text),
-            (Call::Edit { file, change }, _) => self.edit(file, change),
-            (Call::Save { file, .. }, _) => {
-                self.restart(file);
-                self.tell_servers(|| server::Job::Save(file));
+            (call, Answer::Opened { file, path, text }) => {
+                self.open(file, path.into(), &text);
+                if matches!(call, Call::SaveAs { .. }) {
+                    self.saved(file);
+                }
+            }
+            (Call::Replace { file, text, edits }, _) => self.replace_text(file, &text, edits),
+            (Call::Save { file, .. } | Call::SaveAs { file: Some(file), .. }, _) => {
+                self.saved(file);
             }
             (Call::Close { file }, _) => {
                 self.paint(file, painter::Job::Close(file));
@@ -358,7 +362,24 @@ impl Plugins {
         self.servers.retain(|key, _| key == except || is_used(key));
     }
 
-    fn edit(&mut self, id: FileId, change: Change) {
+    /// Reports to the servers that a document is the same as its file on the disk.
+    pub fn saved(&mut self, file: FileId) {
+        self.restart(file);
+        self.tell_servers(|| server::Job::Save(file));
+    }
+
+    /// Replaces the text of a file, and continues with the number of edits in the window.
+    fn replace_text(&mut self, id: FileId, text: &str, edits: u64) {
+        let text = Text::from(text);
+        if let Some(file) = self.files.get_mut(&id) {
+            (file.text, file.edits) = (text.clone(), edits);
+        }
+        self.tell_servers(|| server::Job::Replace(id, text.clone(), edits));
+        self.paint(id, painter::Job::Close(id));
+        self.paint(id, painter::Job::Open(id, text, edits));
+    }
+
+    pub fn edit(&mut self, id: FileId, change: Change) {
         self.restart(id);
         if let Some(file) = self.files.get_mut(&id) {
             let _ = change.apply(&mut file.text);
