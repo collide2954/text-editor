@@ -3845,6 +3845,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "text-editor-cells"
+version = "0.1.0"
+
+[[package]]
 name = "text-editor-host"
 version = "0.1.0"
 dependencies = [

@@ -14,6 +14,7 @@ are still missing.
 | `text-editor` | The window, drawn with iced |
 | `text-editor-window` | The keys, the commands and the open file, without the drawing |
 | `text-editor-text` | The text, its cursors and an undo tree |
+| `text-editor-cells` | The cells of a document with Python, and which of their results are old |
 | `text-editor-protocol` | The messages between the window and the host |
 | `text-editor-plugin` | What a plugin says about itself, and the package that brings it |
 | `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
