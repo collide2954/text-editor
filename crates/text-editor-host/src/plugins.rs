@@ -738,6 +738,8 @@ done
             |text: &str| Change::new(vec![text_editor_text::Edit::new(0..0, text)]).unwrap();
         projects.plugins.edit(FileId(0), change("x"));
         assert_ne!(projects.find(0), Err(Problem::NoServer));
+        // The server of the other project writes to the same log.
+        assert_ne!(projects.find(2), Err(Problem::NoServer));
         projects.save(0);
         assert_eq!(notice(), "is not running: out of memory");
         fs::remove_file(projects.folder.path().join("log")).unwrap();
