@@ -237,7 +237,9 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
         }
         let at = number(column);
         let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        if cell.c == ' ' && back == Hue::Page {
+        // The emulator keeps a tab as one cell, with empty cells after it.
+        let shown = if cell.c == '\t' { ' ' } else { cell.c };
+        if shown == ' ' && back == Hue::Page {
             continue;
         }
         let is_bold = cell.flags.contains(Flags::BOLD);
@@ -247,7 +249,7 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
             runs.push(Run { cell: at, text: String::new(), width: 0, fore, back, is_bold });
         }
         if let Some(run) = runs.last_mut() {
-            run.text.push(cell.c);
+            run.text.push(shown);
             run.text.extend(cell.zerowidth().into_iter().flatten());
             run.width += width;
         }

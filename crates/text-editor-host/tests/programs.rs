@@ -129,6 +129,21 @@ fn a_shell_runs_beside_the_file_and_ends() {
     while session.next_news() != News::Event(Event::Ended { terminal }) {}
 }
 
+#[cfg(unix)]
+#[test]
+fn a_tab_in_a_terminal_is_a_gap() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::open(&folder.path().join("new.txt"));
+    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let terminal = TerminalId(0);
+    session.ask(start).unwrap();
+    session.send(Call::Type { terminal, bytes: "printf 'a\\tb%s\\n' c\r".into() });
+    let grid = session.wait_for("bc");
+    let runs: Vec<_> = grid.rows.iter().flatten().collect();
+    assert!(runs.iter().any(|run| run.cell == 8 && run.text.trim_end() == "bc"), "{runs:?}");
+    assert!(!runs.iter().any(|run| run.text.contains('\t')), "{runs:?}");
+}
+
 #[test]
 fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     let folder = tempfile::tempdir().unwrap();
