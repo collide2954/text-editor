@@ -1,0 +1,10 @@
+This program contains the following packages of other projects. Each list is followed by its license.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{#each used_by}}
+{{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

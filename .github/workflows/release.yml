@@ -8,15 +8,24 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_ABOUT: 0.9.3
+
 jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release --locked --package text-editor --package text-editor-host
+      - run: cargo install cargo-about --locked --version "$CARGO_ABOUT" --features cli
       # The folders are those of ~/.local, so that the package can be unpacked there.
       - run: |
           mkdir --parents out text-editor/bin text-editor/share/doc/text-editor
+          for program in text-editor text-editor-host; do
+            cargo about generate --locked --fail --target x86_64-unknown-linux-gnu \
+              --manifest-path "crates/$program/Cargo.toml" \
+              --output-file "text-editor/share/doc/text-editor/LICENSES-$program" about.hbs
+          done
           cp target/release/text-editor target/release/text-editor-host text-editor/bin
           cp --recursive crates/text-editor/linux/share text-editor
           cp README.md LICENSE text-editor/share/doc/text-editor
@@ -37,8 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release --locked --package text-editor --package text-editor-host
+      - run: cargo install cargo-about --locked --version "$CARGO_ABOUT" --features cli
       - run: |
           mkdir --parents out/text-editor
+          for program in text-editor text-editor-host; do
+            cargo about generate --locked --fail --target x86_64-pc-windows-msvc \
+              --manifest-path "crates/$program/Cargo.toml" \
+              --output-file "out/text-editor/LICENSES-$program" about.hbs
+          done
           cp target/release/text-editor.exe target/release/text-editor-host.exe README.md LICENSE out/text-editor
           cp crates/text-editor/fonts/AdwaitaFonts-LICENSE.txt out/text-editor/LICENSE-fonts
           cd out
