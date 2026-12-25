@@ -38,6 +38,15 @@ pub struct Document {
     history: History,
     columns: Vec<usize>,
     lock: Lock,
+    run: Run,
+}
+
+/// The last edit of a run of typed characters or of single deletions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Run {
+    is_deletion: bool,
+    /// The last character that was typed or deleted.
+    last: Option<char>,
 }
 
 impl Document {
@@ -63,7 +72,10 @@ impl Document {
         self.lock = lock;
     }
 
+    /// Inserts text at each cursor, or replaces the selections with it. Consecutive calls share an
+    /// undo step up to the start of the next word or line.
     pub fn insert(&mut self, text: &str) -> Change {
+        self.continue_run(false, text.chars().next(), text.chars().next_back());
         self.columns.clear();
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
@@ -104,20 +116,37 @@ impl Document {
         self.history.has_step(step)
     }
 
+    /// Ends the current undo step for good and returns its number, which then stands for exactly
+    /// one text.
+    pub fn seal_step(&mut self) -> usize {
+        self.history.seal_step()
+    }
+
+    /// Sets the undo step whose text was saved, or `None` if no step has the saved text. The step
+    /// must be sealed. A new document counts as saved.
+    pub const fn set_saved(&mut self, step: Option<usize>) {
+        self.history.set_saved(step);
+    }
+
+    /// Whether the text is that of the saved undo step.
+    pub fn is_saved(&self) -> bool {
+        self.history.is_saved()
+    }
+
     pub fn delete_backward(&mut self) -> Change {
-        self.delete(Text::previous_character)
+        self.delete_character(Text::previous_character)
     }
 
     pub fn delete_forward(&mut self) -> Change {
-        self.delete(Text::next_character)
+        self.delete_character(Text::next_character)
     }
 
     pub fn delete_word_backward(&mut self) -> Change {
-        self.delete(Text::previous_word)
+        self.delete_alone(Text::previous_word)
     }
 
     pub fn delete_word_forward(&mut self) -> Change {
-        self.delete(Text::next_word)
+        self.delete_alone(Text::next_word)
     }
 
     pub fn copy(&self) -> String {
@@ -211,6 +240,38 @@ impl Document {
             };
             Selection { anchor: if extend { selection.anchor } else { head }, head }
         });
+    }
+
+    /// Ends the undo step before a typed or deleted character, unless the character continues the
+    /// run. A run is one word with the whitespace after it, or a line break.
+    fn continue_run(&mut self, is_deletion: bool, first: Option<char>, last: Option<char>) {
+        let is_space = |character: Option<char>| character.is_some_and(char::is_whitespace);
+        let old = std::mem::replace(&mut self.run, Run { is_deletion, last });
+        let starts_word = is_space(old.last) && !is_space(first);
+        if old.is_deletion != is_deletion || old.last == Some('\n') || starts_word {
+            self.end_step();
+        }
+    }
+
+    /// Deletes the selections, or else a character at each cursor. The deleted characters of
+    /// consecutive calls share undo steps in the same way as typed ones.
+    fn delete_character(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
+        if self.selections.iter().any(|selection| !selection.is_empty()) {
+            return self.delete_alone(to);
+        }
+        let head = self.selections.primary().head;
+        let range = Selection { anchor: head, head: to(&self.text, head) }.range();
+        let character = self.text.slice(range).chars().next();
+        self.continue_run(true, character, character);
+        self.delete(to)
+    }
+
+    /// Deletes as a separate undo step.
+    fn delete_alone(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
+        self.end_step();
+        let change = self.delete(to);
+        self.end_step();
+        change
     }
 
     fn delete(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
