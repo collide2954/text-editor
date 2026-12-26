@@ -12,8 +12,11 @@ const EXCLUDED: [&str; 2] = [":(exclude,glob)**/.git*", ":(exclude,glob)**/.git*
 pub fn pack(root: &Path, out: &Path) -> Result<String> {
     let folder = format!("text-editor-{}", env!("CARGO_PKG_VERSION"));
     let prefix = format!("--prefix={folder}/");
-    // For a commit, but not for its tree, Git writes the hash of the commit into the zip file.
-    let archive = ["archive", "--format=zip", &prefix, "HEAD^{tree}", "--", "."];
+    // For a commit, but not for its tree, Git writes the hash of the commit into the zip file. For a
+    // tree, it gives all files the current time, so the same commit would not give the same file.
+    let time = git(root, &["log", "-1", "--format=--mtime=@%ct"])?;
+    let time = String::from_utf8_lossy(&time);
+    let archive = ["archive", "--format=zip", time.trim(), &prefix, "HEAD^{tree}", "--", "."];
     let bytes = git(root, &[&archive[..], &EXCLUDED].concat())?;
     let has_changes = !git(root, &["status", "--porcelain"])?.is_empty();
     let path = out.join(folder + ".zip");
@@ -35,6 +38,9 @@ fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -72,6 +78,8 @@ mod tests {
             assert!(!has(part), "{part}");
         }
 
+        // The first file has the time of the commit, also a second later.
+        thread::sleep(Duration::from_millis(1100));
         write("a b.rs", "changed");
         assert!(pack(&root, &out).unwrap().ends_with("not committed"));
         assert_eq!(fs::read(&path).unwrap(), zip);
