@@ -755,7 +755,7 @@ pub struct Fault {
 pub struct Passage {
     pub text: String,
     pub form: Form,
-    /// The columns of names and of other code in a text.
+    /// The columns of names and of other code in a passage of the form `Text`.
     pub names: Vec<Range<usize>>,
 }
 

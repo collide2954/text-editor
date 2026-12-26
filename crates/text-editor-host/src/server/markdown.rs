@@ -2,8 +2,8 @@
 
 use text_editor_protocol::{Form, Passage};
 
-/// Reads the lines of a Markdown text. The result has no empty passage at its start or its end, and
-/// never two of them after each other outside code.
+/// Reads the lines of a Markdown document. The result does not start or end with an empty passage, and
+/// two of them never follow each other outside code.
 pub fn read<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Passage> {
     let mut reader = Reader::default();
     lines.into_iter().for_each(|line| reader.read(line));
@@ -182,7 +182,7 @@ fn closes(text: &str, sign: &str) -> bool {
     })
 }
 
-/// Returns the code between backquotes at the start of a text, and the text after it.
+/// Returns the code between two backticks at the start of a line, and the rest of the line.
 fn quoted(text: &str) -> Option<(&str, &str)> {
     let length = text.len() - text.trim_start_matches('`').len();
     let (sign, inner) = text.split_at_checked(length).filter(|(sign, _)| !sign.is_empty())?;

@@ -15,7 +15,7 @@ pub struct Highlights {
     lines: Vec<Vec<Span>>,
     /// The lines that are headings.
     headings: Vec<usize>,
-    /// The lines with code that has no highlights yet.
+    /// The lines with code that still lacks highlights.
     code: Vec<Range<usize>>,
     /// The highlights of the wrapped text.
     laid: Colors,
@@ -33,7 +33,7 @@ impl Highlights {
         }
     }
 
-    /// Creates the highlights of a text that is only code.
+    /// Creates the highlights of a document that is only code.
     pub fn of_code(line_count: usize) -> Self {
         Self {
             headings: Vec::new(),
@@ -81,7 +81,7 @@ impl Highlights {
     }
 }
 
-/// Returns the highlight of a name in a text.
+/// Returns the highlight of a name in a passage.
 fn name(columns: &Range<usize>) -> Span {
     let [start, end] = [columns.start, columns.end].map(|at| u32::try_from(at).unwrap_or(u32::MAX));
     Span { start, end, kind: Kind::Function }
