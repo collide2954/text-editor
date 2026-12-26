@@ -102,6 +102,15 @@ fn a_run_is_interrupted() {
 }
 
 #[test]
+fn an_interrupt_waits_for_the_start_of_the_code() {
+    let session = Session::new(launch("slow"));
+    assert_eq!(session.run(1, "print a").0, [text("a\n")]);
+    session.kernel().run(2, "forever");
+    session.kernel().interrupt();
+    assert_eq!(session.done(2).1, End::Failed);
+}
+
+#[test]
 fn an_interrupt_without_a_run_does_nothing() {
     let session = Session::new(launch("plain"));
     assert_eq!(session.run(1, "print a").0, [text("a\n")]);

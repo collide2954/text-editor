@@ -184,6 +184,10 @@ struct Run {
     /// The error in the reply.
     fault: Option<Fault>,
     is_idle: bool,
+    /// Whether the kernel has started the code.
+    has_begun: bool,
+    /// Whether the user wants to interrupt the code, and the kernel does not know it yet.
+    stops: bool,
 }
 
 enum Heard {
@@ -228,6 +232,12 @@ impl<'a> Client<'a> {
             {
                 return Stop::Ended(error.to_string());
             }
+            if let Some(sockets) = &mut sockets
+                && let Some(request) = self.interruption(signer)
+                && send(&mut sockets.control, request).await.is_err()
+            {
+                (self.tell)(Told::Notice("The kernel did not receive the interrupt".into()));
+            }
             let wake = self.wake();
             tokio::select! {
                 result = &mut connecting, if sockets.is_none() => match result {
@@ -237,7 +247,7 @@ impl<'a> Client<'a> {
                 heard = hear(&mut sockets) => self.take(signer, heard),
                 job = jobs.recv() => match job {
                     Some(Job::Run(number, work)) => self.waiting.push_back((number, work)),
-                    Some(Job::Interrupt) => self.interrupt(signer, sockets.as_mut()).await,
+                    Some(Job::Interrupt) => self.interrupt(),
                     None => {
                         if shut_down(signer, sockets.as_mut()).await {
                             let end = async { while program.next().await.is_some() {} };
@@ -316,6 +326,8 @@ impl<'a> Client<'a> {
             end: None,
             fault: None,
             is_idle: false,
+            has_begun: false,
+            stops: false,
         });
         if !is_silent {
             (self.tell)(Told::Started(number));
@@ -394,16 +406,21 @@ impl<'a> Client<'a> {
         }
     }
 
-    async fn interrupt(&mut self, signer: &Signer, sockets: Option<&mut Sockets>) {
+    fn interrupt(&mut self) {
         self.skip(INTERRUPTED);
-        if let Some(sockets) = sockets
-            && self.current.is_some()
-        {
-            let (_, request) = signer.request("interrupt_request", &json!({}));
-            if send(&mut sockets.control, request).await.is_err() {
-                (self.tell)(Told::Notice("The kernel did not receive the interrupt".into()));
-            }
+        if let Some(run) = &mut self.current {
+            // A second interrupt goes out even if the message about the start was lost.
+            run.has_begun |= run.stops;
+            run.stops = true;
         }
+    }
+
+    /// Returns the request to interrupt the running code, if one is due. The kernel ignores an
+    /// interrupt before the start of the code, and the request can overtake the code on its way.
+    fn interruption(&mut self, signer: &Signer) -> Option<Vec<Vec<u8>>> {
+        let run = self.current.as_mut().filter(|run| run.has_begun && run.stops)?;
+        run.stops = false;
+        Some(signer.request("interrupt_request", &json!({})).1)
     }
 
     /// Ends all runs after the end of the kernel.
@@ -440,7 +457,12 @@ impl Run {
                     }));
                 }
             }
-            "status" => self.is_idle |= state == &Value::from("idle"),
+            "status" => {
+                self.is_idle |= state == "idle";
+                // The kernel does not send `execute_input` for an expression.
+                self.has_begun |= self.answer.is_some() && state == "busy";
+            }
+            "execute_input" => self.has_begun = true,
             _ => {
                 if self.answer.is_none() && self.outputs.hear(message) {
                     self.changed.get_or_insert(now);

@@ -175,6 +175,12 @@ fn the_real_kernel_is_interrupted_and_ends() {
         let Some(Output::Fault(fault)) = outputs.last() else { panic!("{outputs:?}") };
         assert_eq!(fault.name, "KeyboardInterrupt");
     }
+    // The request must not overtake the code.
+    for _ in 0..20 {
+        session.kernel().run(1, "while True: pass");
+        session.kernel().interrupt();
+        assert_eq!(session.done(1).1, End::Failed);
+    }
     // An expression of the editor can also take too long.
     session.kernel().ask(1, "all(True for _ in iter(int, 1))");
     thread::sleep(Duration::from_millis(500));

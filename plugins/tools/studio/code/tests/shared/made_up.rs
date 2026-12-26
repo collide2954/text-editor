@@ -8,6 +8,7 @@ use std::{env, process};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use tokio::time::timeout;
 use zeromq::{Endpoint, PubSocket, RouterSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 struct Kernel {
@@ -160,6 +161,10 @@ impl Kernel {
     }
 
     async fn answer(&mut self, request: &Request) {
+        if self.mode == "slow" && request.header["msg_type"] == "execute_request" {
+            // As in `ipykernel`, an interrupt before the start of the code is lost.
+            let _ = timeout(Duration::from_millis(200), self.control.recv()).await;
+        }
         self.state("busy", request).await;
         let (kind, reply) = if request.header["msg_type"] == "kernel_info_request" {
             let language = json!({"name": "python", "version": "3.99"});
@@ -168,7 +173,11 @@ impl Kernel {
             assert_eq!(request.header["msg_type"], "execute_request");
             assert_eq!(request.content["allow_stdin"], false);
             let expression = request.content["user_expressions"]["value"].as_str();
-            self.count += usize::from(expression.is_none());
+            if expression.is_none() {
+                self.count += 1;
+                let input = json!({"code": request.content["code"], "execution_count": self.count});
+                self.tell("execute_input", request, input).await;
+            }
             let status = self.execute(request).await;
             let values = json!({"value": expression.map(|expression| self.evaluate(expression))});
             let count = self.count;
