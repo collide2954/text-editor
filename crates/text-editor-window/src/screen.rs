@@ -391,6 +391,7 @@ fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) 
                 match character {
                     '\t' => text.extend((at..next).filter(|at| shown.contains(at)).map(|_| ' ')),
                     _ if is_cut => text.push(' '),
+                    '\u{2028}' | '\u{2029}' => text.push('\u{fffd}'),
                     _ if character.is_control() => text.push('\u{fffd}'),
                     _ => text.push(character),
                 }

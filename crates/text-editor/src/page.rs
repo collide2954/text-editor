@@ -897,7 +897,8 @@ const fn glyph(icon: Icon) -> &'static str {
 
 /// Splits a string into pieces, each with its first cell. A character that does not take exactly
 /// one cell is a separate piece, because the glyphs of its fallback font are not as wide as the
-/// cells.
+/// cells. A character that ends a paragraph is a separate piece too, because `cosmic-text` panics if
+/// the paragraphs of a line have different directions.
 fn pieces(text: &str) -> Vec<(usize, &str)> {
     if text.is_ascii() {
         return vec![(0, text)];
@@ -906,7 +907,7 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
     let (mut cell, mut start, mut start_cell) = (0, 0, 0);
     for (at, letter) in text.grapheme_indices(true) {
         let width = cells(letter);
-        if width != 1 {
+        if width != 1 || letter.contains(|end: char| end.is_control() || end == '\u{2029}') {
             pieces.extend([(start_cell, &text[start..at]), (cell, letter)]);
             (start, start_cell) = (at + letter.len(), cell + width);
         }
@@ -2016,6 +2017,17 @@ pub mod tests {
         ];
         assert_eq!(pieces(text), expected);
         assert_eq!(pieces("let a = 1;"), [(0, "let a = 1;")]);
+    }
+
+    #[test]
+    fn a_paragraph_separator_before_a_letter_from_right_to_left_is_drawn() {
+        for end in ["\n", "\r", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let mut screen = screen();
+            screen.bottom = format!("Hello{end}\u{5d0}\u{5d1}{end}end");
+            let page = Page::new(&screen, DARK, 2.0);
+            let mut window = simulator_of(page, Size::new(480.0, 200.0));
+            assert!(window.snapshot(&theme(DARK)).is_ok(), "{end:?}");
+        }
     }
 
     #[test]
