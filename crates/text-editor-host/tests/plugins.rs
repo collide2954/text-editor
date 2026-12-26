@@ -294,8 +294,10 @@ fn a_whole_name_takes_precedence_over_the_extension_of_another_plugin() {
     let active = packages.iter().map(|package| version(package)).collect();
     let mut calls = vec![Call::Plugins { active }];
     calls.extend(packages.map(|bytes| Call::Package { bytes }));
-    for name in ["a.lock", "b.lock", "a.json", "Makefile", "makefile"] {
+    // On Windows, two names in a folder cannot differ only in their case.
+    for name in ["a.lock", "b.lock", "a.json", "Makefile", "other/makefile"] {
         let path = data.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "").unwrap();
         calls.push(Call::Open { path: path.to_str().unwrap().into() });
     }
