@@ -198,12 +198,12 @@ fn packages_are_added_removed_and_updated_in_each_table() {
         "[workspace]\nname = 'demo'\nchannels = ['conda-forge']\nplatforms = ['PLATFORM']\n\
          [feature.tools.tasks]\nx = 'x'\n[environments]\ntools = ['tools']\n",
     );
-    let mut change = Change::new("jq=1.7", Source::Conda);
+    let mut change = Change::new("ripgrep=14", Source::Conda);
     folder.run(&change.add());
     // In a project with several environments, this command only changes the lock file.
-    assert_eq!(folder.state(), (State::Missing, vec!["jq".into()]));
+    assert_eq!(folder.state(), (State::Missing, vec!["ripgrep".into()]));
     folder.run(&install("default"));
-    assert_eq!(folder.state(), (State::Installed, vec!["jq".into()]));
+    assert_eq!(folder.state(), (State::Installed, vec!["ripgrep".into()]));
     change.group = Group::Feature("tools".into());
     change.platform = Some(PLATFORMS.0.into());
     folder.run(&change.add());
@@ -217,9 +217,9 @@ fn packages_are_added_removed_and_updated_in_each_table() {
     groups.sort();
     let tools = Group::Feature("tools".into());
     assert_eq!(groups, [Group::Default, tools, Group::Environment("own".into())]);
-    folder.run(&update(&["jq".into()]));
+    folder.run(&update(&["ripgrep".into()]));
     for dependency in dependencies {
-        assert_eq!(dependency.name, "jq");
+        assert_eq!(dependency.name, "ripgrep");
         folder.run(&Change::from(dependency).remove());
     }
     assert_eq!(Manifest::read("pixi.toml", &folder.text()).dependencies(), []);
@@ -270,7 +270,7 @@ fn an_active_environment_has_the_variables_of_the_project() {
     let folder = Folder::new(
         "pixi.toml",
         "[workspace]\nname = 'demo'\nchannels = ['conda-forge']\nplatforms = ['PLATFORM']\n\
-         [dependencies]\njq = '*'\n[activation.env]\nOWN = 'value'\n",
+         [dependencies]\nripgrep = '*'\n[activation.env]\nOWN = 'value'\n",
     );
     let variables = || now(folder.project.variables("default", &folder.computer));
     assert_ne!(variables().unwrap_err(), "");
