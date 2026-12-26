@@ -1,0 +1,105 @@
+//! The steps in a repository that need no server, and the question about unsaved text before them.
+
+use text_editor_interface::text::plain_name;
+use text_editor_protocol::{Answer, Call, FileId, GitStep, Problem};
+
+use super::{GitAct, GitCall, GitQuestion, named, offer};
+use crate::editor::{Editor, Effect, Waiting};
+use crate::file::File;
+use crate::path;
+
+/// A step in a repository that needs no server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalStep {
+    pub(super) folder: String,
+    pub(super) step: GitStep,
+    /// The message after the step.
+    pub(super) about: String,
+}
+
+impl Editor {
+    /// Runs a step that changes files. If a file in the repository has unsaved text, a question comes
+    /// first. `verb` starts it, such as `Switch`.
+    pub(super) fn start_when_saved(&mut self, verb: &str, step: LocalStep) -> Vec<Effect> {
+        let unsaved = self.unsaved_in(&step.folder);
+        if unsaved.is_empty() {
+            return self.start_local_step(step);
+        }
+        let has = if unsaved.len() == 1 { "has" } else { "have" };
+        let names = named(unsaved.into_iter().map(|(_, name)| name));
+        let start = format!("{names} {has} unsaved text. {verb}");
+        let help = "Saves the text before that.";
+        let own = GitQuestion::SaveFirst(step.clone());
+        let offers = vec![
+            offer('s', "after a save", help, own),
+            offer(
+                'w',
+                "without one",
+                "The text stays unsaved in the editor.",
+                GitQuestion::Local(step),
+            ),
+        ];
+        self.prompt = Some(Self::with_options(&start, offers));
+        Vec::new()
+    }
+
+    /// Returns the files with unsaved text in a folder, with their paths there.
+    fn unsaved_in(&self, folder: &str) -> Vec<(FileId, String)> {
+        let files = self.files.iter().filter(|file| file.is_modified());
+        let own = |file: &File| Some((file.id()?, plain_name(path::inside(folder, file.path())?)));
+        files.filter_map(own).collect()
+    }
+
+    /// Saves the files of the repository, and runs the step after the last one.
+    pub(super) fn save_before(&mut self, step: LocalStep) -> Vec<Effect> {
+        let files = self.unsaved_in(&step.folder);
+        let is_changed = |id: FileId| {
+            let index = self.index(id);
+            index.is_some_and(|index| self.files[index].changed_on_disk)
+        };
+        if let Some((_, name)) = files.iter().find(|(id, _)| is_changed(*id)) {
+            self.message = format!("{name} changed on disk. Save it on its own first");
+            return Vec::new();
+        }
+        let files: Vec<_> = files.into_iter().map(|(id, _)| id).collect();
+        if files.is_empty() {
+            return self.start_local_step(step);
+        }
+        self.git_view.after_saves = Some((files.clone(), step));
+        files.into_iter().flat_map(|file| self.save(file)).collect()
+    }
+
+    /// Runs the step that waits for the end of all saves. After a failed save, it does not run.
+    pub(in crate::editor) fn step_after_save(&mut self, id: FileId, is_saved: bool) -> Vec<Effect> {
+        let Some((files, _)) = &mut self.git_view.after_saves else { return Vec::new() };
+        let Some(place) = files.iter().position(|file| *file == id) else { return Vec::new() };
+        files.swap_remove(place);
+        let is_last = files.is_empty();
+        if is_saved && !is_last {
+            return Vec::new();
+        }
+        let waiting = self.git_view.after_saves.take().filter(|_| is_saved);
+        waiting.map_or_default(|(_, step)| self.start_local_step(step))
+    }
+
+    pub(super) fn start_local_step(&mut self, own: LocalStep) -> Vec<Effect> {
+        let call = Call::Git { folder: own.folder.clone(), step: own.step.clone() };
+        vec![self.send(call, Waiting::Git(GitCall::Local(own)))]
+    }
+
+    pub(super) fn receive_local_step(
+        &mut self,
+        own: LocalStep,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        match result {
+            Ok(Answer::Branched(done)) => self.finish_branch_step(own, done),
+            Ok(_) => {}
+            Err(Problem::Outdated) => {
+                self.message = "The branch is different now. Nothing has changed, try again".into();
+            }
+            Err(problem) => self.receive_failure(problem, GitAct::Local(own)),
+        }
+        self.refresh_status()
+    }
+}

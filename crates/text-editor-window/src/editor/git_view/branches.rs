@@ -2,16 +2,14 @@
 
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
-    Answer, Branch, Branched, Branches, Call, Commit, DeletedBranch, FileId, GitStep, Problem,
-    Start, Switch,
+    Answer, Branch, Branched, Branches, Call, Commit, GitStep, Problem, Start, Switch,
 };
 
+use super::step::LocalStep;
 use super::undo::Undo;
-use super::{GitAct, GitCall, GitQuestion, many, named, offer};
+use super::{GitCall, GitQuestion, many, named};
 use crate::editor::prompts::{Prompt, Purpose};
 use crate::editor::{Editor, Effect, Waiting, explain};
-use crate::file::File;
-use crate::path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchDeal {
@@ -41,15 +39,6 @@ pub struct Listed {
     pub title: String,
     commit: String,
     start: Start,
-}
-
-/// A step with a branch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BranchStep {
-    folder: String,
-    step: GitStep,
-    /// The message after the step.
-    about: String,
 }
 
 impl Listed {
@@ -156,13 +145,13 @@ impl Branching {
         Ok(if shows_list { prompt.with_pane() } else { prompt })
     }
 
-    fn step(&self, step: GitStep, about: String) -> BranchStep {
-        BranchStep { folder: self.folder.clone(), step, about }
+    fn step(&self, step: GitStep, about: String) -> LocalStep {
+        LocalStep { folder: self.folder.clone(), step, about }
     }
 
     /// Returns the switch to a branch in the list. For one on a server, this creates a local branch
     /// that follows it.
-    fn switch(&self, listed: Listed) -> BranchStep {
+    fn switch(&self, listed: Listed) -> LocalStep {
         let server = self.branches.list.iter().find(|own| own.name == listed.name);
         let server = server.and_then(|own| own.server.as_ref());
         let (to, start) = match (listed.start, server) {
@@ -218,13 +207,17 @@ impl Editor {
         match own.deal {
             BranchDeal::Switch => {
                 let step = own.switch(listed);
-                if is_same { self.start_branch_step(step) } else { self.switch_when_saved(step) }
+                if is_same {
+                    self.start_local_step(step)
+                } else {
+                    self.start_when_saved("Switch", step)
+                }
             }
             BranchDeal::Delete => {
                 let Listed { name, commit, .. } = listed;
                 let about = format!("Deleted {name}. C-/ brings it back");
                 let step = GitStep::DeleteBranch { name, commit, is_sure: false };
-                self.start_branch_step(own.step(step, about))
+                self.start_local_step(own.step(step, about))
             }
             BranchDeal::Create { .. } | BranchDeal::Rename => {
                 let is_renamed = own.deal == BranchDeal::Rename;
@@ -251,117 +244,34 @@ impl Editor {
             BranchDeal::Rename => {
                 let about = format!("Renamed {} to {name}", listed.name);
                 let step = GitStep::RenameBranch { from: listed.name, to: name };
-                self.start_branch_step(own.step(step, about))
+                self.start_local_step(own.step(step, about))
             }
             BranchDeal::Create { switches: false } => {
                 let about = format!("Created {name}");
                 let step = GitStep::CreateBranch { name, start: listed.start };
-                self.start_branch_step(own.step(step, about))
+                self.start_local_step(own.step(step, about))
             }
             _ => {
                 let about = format!("Created {name} and switched to it");
                 let switch = Switch { to: name, start: Some(listed.start), stashes: false };
                 let step = own.step(GitStep::Switch(switch), about);
-                if is_same { self.start_branch_step(step) } else { self.switch_when_saved(step) }
+                if is_same {
+                    self.start_local_step(step)
+                } else {
+                    self.start_when_saved("Switch", step)
+                }
             }
         }
     }
 
-    /// Switches to another branch. If a file in the repository has unsaved text, a question comes
-    /// first.
-    fn switch_when_saved(&mut self, step: BranchStep) -> Vec<Effect> {
-        let unsaved = self.unsaved_in(&step.folder);
-        if unsaved.is_empty() {
-            return self.start_branch_step(step);
-        }
-        let has = if unsaved.len() == 1 { "has" } else { "have" };
-        let names = named(unsaved.into_iter().map(|(_, name)| name));
-        let start = format!("{names} {has} unsaved text. Switch");
-        let help = "Saves the text on this branch first.";
-        let own = GitQuestion::SaveFirst(step.clone());
-        let offers = vec![
-            offer('s', "after a save", help, own),
-            offer(
-                'w',
-                "without one",
-                "The text stays unsaved in the editor.",
-                GitQuestion::Branch(step),
-            ),
-        ];
-        self.prompt = Some(Self::with_options(&start, offers));
-        Vec::new()
-    }
-
-    /// Returns the files with unsaved text in a folder, with their paths there.
-    fn unsaved_in(&self, folder: &str) -> Vec<(FileId, String)> {
-        let files = self.files.iter().filter(|file| file.is_modified());
-        let own = |file: &File| Some((file.id()?, plain_name(path::inside(folder, file.path())?)));
-        files.filter_map(own).collect()
-    }
-
-    /// Saves the files of the repository, and runs the step after the last one.
-    pub(super) fn save_before(&mut self, step: BranchStep) -> Vec<Effect> {
-        let files = self.unsaved_in(&step.folder);
-        let is_changed = |id: FileId| {
-            let index = self.index(id);
-            index.is_some_and(|index| self.files[index].changed_on_disk)
-        };
-        if let Some((_, name)) = files.iter().find(|(id, _)| is_changed(*id)) {
-            self.message = format!("{name} changed on disk. Save it on its own first");
-            return Vec::new();
-        }
-        let files: Vec<_> = files.into_iter().map(|(id, _)| id).collect();
-        if files.is_empty() {
-            return self.start_branch_step(step);
-        }
-        self.git_view.after_saves = Some((files.clone(), step));
-        files.into_iter().flat_map(|file| self.save(file)).collect()
-    }
-
-    /// Runs the step that waits for the end of all saves. After a failed save, it does not run.
-    pub(in crate::editor) fn switch_after_save(
-        &mut self,
-        id: FileId,
-        is_saved: bool,
-    ) -> Vec<Effect> {
-        let Some((files, _)) = &mut self.git_view.after_saves else { return Vec::new() };
-        let Some(place) = files.iter().position(|file| *file == id) else { return Vec::new() };
-        files.swap_remove(place);
-        let is_last = files.is_empty();
-        if is_saved && !is_last {
-            return Vec::new();
-        }
-        let waiting = self.git_view.after_saves.take().filter(|_| is_saved);
-        waiting.map_or_default(|(_, step)| self.start_branch_step(step))
-    }
-
-    pub(super) fn start_branch_step(&mut self, own: BranchStep) -> Vec<Effect> {
-        let call = Call::Git { folder: own.folder.clone(), step: own.step.clone() };
-        vec![self.send(call, Waiting::Git(GitCall::Branch(own)))]
-    }
-
-    pub(super) fn receive_branched(
-        &mut self,
-        own: BranchStep,
-        result: Result<Answer, Problem>,
-    ) -> Vec<Effect> {
-        match result {
-            Ok(Answer::Branched(done)) => self.finish_branch_step(own, done),
-            Ok(_) => {}
-            Err(Problem::Outdated) => {
-                self.message = "The branch is different now. Nothing has changed, try again".into();
-            }
-            Err(problem) => self.receive_failure(problem, GitAct::Branch(own)),
-        }
-        self.refresh_status()
-    }
-
-    fn finish_branch_step(&mut self, own: BranchStep, done: Branched) {
-        let BranchStep { folder, step, about } = own;
+    pub(super) fn finish_branch_step(&mut self, own: LocalStep, done: Branched) {
+        let LocalStep { folder, step, about } = own;
         let (label, step) = match (done, step) {
             (Branched::Deleted(deleted), _) => {
                 self.message = about;
-                self.git_view.undo = Some(Undo::Branch { folder, own: deleted });
+                let about = format!("Brought back {}", deleted.name);
+                let step = GitStep::RestoreBranch(deleted);
+                self.git_view.undo = Some(Undo::Step(LocalStep { folder, step, about }));
                 return;
             }
             (Branched::InWay { paths }, GitStep::Switch(own)) => {
@@ -387,16 +297,9 @@ impl Editor {
                 return;
             }
         };
-        let own = GitQuestion::Branch(BranchStep { folder, step, about });
+        let own = GitQuestion::Local(LocalStep { folder, step, about });
         // The user can be in another prompt by now.
         self.questions.push_back(Prompt::new(label, String::new(), Purpose::Git(own)));
         self.ask_next();
-    }
-
-    /// Creates a deleted branch again.
-    pub(super) fn restore_branch(&mut self, folder: String, own: DeletedBranch) -> Vec<Effect> {
-        let step = GitStep::RestoreBranch(own.clone());
-        let waiting = Waiting::Git(GitCall::Undo(Undo::Branch { folder: folder.clone(), own }));
-        vec![self.send(Call::Git { folder, step }, waiting)]
     }
 }

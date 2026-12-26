@@ -4,6 +4,7 @@ mod branches;
 mod commit;
 mod log;
 mod server;
+mod step;
 mod undo;
 
 use std::collections::HashMap;
@@ -16,10 +17,11 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
-use branches::{BranchDeal, BranchStep};
+use branches::BranchDeal;
 pub use branches::{Branching, Listed};
 pub use server::{Choosing, Deal};
 use server::{Joining, Running, ServerStep};
+use step::LocalStep;
 use undo::Undo;
 
 use super::dired::Reading;
@@ -63,7 +65,7 @@ pub struct GitView {
     /// The last act, if `C-/` can undo it.
     undo: Option<Undo>,
     /// The files that are being saved, and the step after that.
-    after_saves: Option<(Vec<FileId>, BranchStep)>,
+    after_saves: Option<(Vec<FileId>, LocalStep)>,
     /// The step with a server that is running.
     running: Option<Running>,
     /// The output of Git and the server in the last one.
@@ -130,7 +132,7 @@ pub enum GitCall {
         /// The commit at the cursor.
         here: Option<Listed>,
     },
-    Branch(BranchStep),
+    Local(LocalStep),
     Log {
         count: usize,
         shows: bool,
@@ -149,7 +151,7 @@ pub enum GitAct {
     Undo(Undo),
     Server(ServerStep),
     Join(Joining),
-    Branch(BranchStep),
+    Local(LocalStep),
 }
 
 /// A question of the Git view.
@@ -173,10 +175,10 @@ pub enum GitQuestion {
     ForceTo { label: String, own: ServerStep },
     /// Combines the current branch with another one.
     Join(Joining),
-    /// A step with a branch, after a question about the consequences.
-    Branch(BranchStep),
+    /// A step after a question about its consequences.
+    Local(LocalStep),
     /// The same after the files with unsaved text are saved.
-    SaveFirst(BranchStep),
+    SaveFirst(LocalStep),
 }
 
 impl File {
@@ -333,7 +335,7 @@ impl Editor {
             (GitCall::Branches { deal, folder, here }, result) => {
                 return self.receive_branches(id, (deal, folder, here), result);
             }
-            (GitCall::Branch(own), result) => return self.receive_branched(own, result),
+            (GitCall::Local(own), result) => return self.receive_local_step(own, result),
             (GitCall::Draft { .. }, Err(problem)) => self.message = explain(&problem),
             (GitCall::State | GitCall::Draft { .. }, _) => {}
         }
@@ -466,7 +468,7 @@ impl Editor {
             GitAct::Undo(own) => self.take_back_in_git(own),
             GitAct::Server(own) => self.start_step(own),
             GitAct::Join(own) => self.join(own),
-            GitAct::Branch(own) => self.start_branch_step(own),
+            GitAct::Local(own) => self.start_local_step(own),
         }
     }
 
@@ -483,7 +485,7 @@ impl Editor {
                 Vec::new()
             }
             GitQuestion::Undo(own) => self.take_back_in_git(own),
-            GitQuestion::Branch(own) => self.start_branch_step(own),
+            GitQuestion::Local(own) => self.start_local_step(own),
             GitQuestion::SaveFirst(own) => self.save_before(own),
             GitQuestion::Server(own) => self.start_step(own),
             GitQuestion::Join(own) => self.join(own),

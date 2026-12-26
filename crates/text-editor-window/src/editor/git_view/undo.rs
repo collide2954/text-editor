@@ -1,23 +1,30 @@
-//! The undo in the `*git*` buffer, which brings discarded changes and a deleted branch back.
+//! The undo in the `*git*` buffer, such as the one of a discard or of a deleted branch.
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{Answer, Call, DeletedBranch, Discard, GitStep, Problem};
+use text_editor_protocol::{Answer, Call, Discard, GitStep, Problem};
 
+use super::step::LocalStep;
 use super::{GitAct, GitCall, GitQuestion, full, named};
 use crate::editor::prompts::Purpose;
 use crate::editor::{Editor, Effect, Waiting, explain};
 
-/// The discarded changes or the deleted branch that an undo brings back. `folder` is the repository.
+/// What takes the last act back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undo {
-    Discard { folder: String, id: String, paths: Vec<String> },
-    Branch { folder: String, own: DeletedBranch },
+    Discard {
+        folder: String,
+        id: String,
+        paths: Vec<String>,
+    },
+    /// Another step, such as one that creates a deleted branch again.
+    Step(LocalStep),
 }
 
 impl Undo {
     fn folder(&self) -> &str {
         match self {
-            Self::Discard { folder, .. } | Self::Branch { folder, .. } => folder,
+            Self::Discard { folder, .. } => folder,
+            Self::Step(own) => &own.folder,
         }
     }
 }
@@ -61,9 +68,7 @@ impl Editor {
     pub(super) fn take_back_in_git(&mut self, own: Undo) -> Vec<Effect> {
         let (folder, id, paths) = match &own {
             Undo::Discard { folder, id, paths } => (folder, id, paths),
-            Undo::Branch { folder, own } => {
-                return self.restore_branch(folder.clone(), own.clone());
-            }
+            Undo::Step(step) => return self.start_local_step(step.clone()),
         };
         let is_changed = |path: &&String| {
             let index = self.with_path(&full(folder, path));
@@ -83,11 +88,10 @@ impl Editor {
         own: Undo,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
-        let what = match (&own, result) {
-            (_, Ok(Answer::Restored { paths })) => named(paths.iter().map(|path| plain_name(path))),
-            (Undo::Branch { own, .. }, Ok(_)) => own.name.clone(),
-            (_, Ok(_)) => return Vec::new(),
-            (_, Err(problem)) => {
+        let what = match result {
+            Ok(Answer::Restored { paths }) => named(paths.iter().map(|path| plain_name(path))),
+            Ok(_) => return Vec::new(),
+            Err(problem) => {
                 self.receive_failure(problem, GitAct::Undo(own));
                 return self.refresh_status();
             }

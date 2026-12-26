@@ -240,7 +240,7 @@ impl Editor {
         if index.is_some_and(|index| self.files[index].saving.is_some()) {
             return Vec::new();
         }
-        let effects = self.switch_after_save(id, is_saved);
+        let effects = self.step_after_save(id, is_saved);
         if !effects.is_empty() {
             return effects;
         }
