@@ -238,6 +238,10 @@ impl Editor {
         if index.is_some_and(|index| self.files[index].saving.is_some()) {
             return Vec::new();
         }
+        let effects = self.switch_after_save(id, is_saved);
+        if !effects.is_empty() {
+            return effects;
+        }
         let action = self.after_save.take_if(|(file, _)| *file == id);
         let (Some((_, action)), Some(index), true) = (action, index, is_saved) else {
             return Vec::new();

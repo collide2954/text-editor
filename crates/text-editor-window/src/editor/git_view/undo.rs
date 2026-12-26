@@ -1,18 +1,25 @@
-//! The undo in the `*git*` buffer, which brings discarded changes back.
+//! The undo in the `*git*` buffer, which brings discarded changes and a deleted branch back.
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{Answer, Call, Discard, GitStep, Problem};
+use text_editor_protocol::{Answer, Call, DeletedBranch, Discard, GitStep, Problem};
 
 use super::{GitAct, GitCall, GitQuestion, full, named};
 use crate::editor::prompts::Purpose;
 use crate::editor::{Editor, Effect, Waiting, explain};
 
-/// The changes that an undo brings back.
+/// The discarded changes or the deleted branch that an undo brings back. `folder` is the repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Undo {
-    pub folder: String,
-    pub id: String,
-    pub paths: Vec<String>,
+pub enum Undo {
+    Discard { folder: String, id: String, paths: Vec<String> },
+    Branch { folder: String, own: DeletedBranch },
+}
+
+impl Undo {
+    fn folder(&self) -> &str {
+        match self {
+            Self::Discard { folder, .. } | Self::Branch { folder, .. } => folder,
+        }
+    }
 }
 
 impl Editor {
@@ -25,13 +32,13 @@ impl Editor {
         if self.in_git_status() { self.undo_in_git() } else { self.undo_in_listing() }
     }
 
-    /// Brings the discarded changes back if the discard was the last act. Otherwise this looks for the
-    /// last one and asks, because the user may have another act in mind.
+    /// Takes the last act back. Without one, this looks for the last discarded changes and asks, because
+    /// the user may have another act in mind.
     fn undo_in_git(&mut self) -> Vec<Effect> {
         let folder = self.status().map(|status| status.repository().folder.clone());
         let Some(folder) = folder else { return Vec::new() };
-        if let Some(own) = self.git_view.undo.clone().filter(|own| own.folder == folder) {
-            return self.undo_discard(own);
+        if let Some(own) = self.git_view.undo.clone().filter(|own| own.folder() == folder) {
+            return self.take_back_in_git(own);
         }
         let waiting = Waiting::Git(GitCall::LastDiscard { folder: folder.clone() });
         vec![self.send(Call::Git { folder, step: GitStep::LastDiscard }, waiting)]
@@ -43,7 +50,7 @@ impl Editor {
             Ok(Answer::LastDiscard(Some(Discard { id, paths, age }))) if self.prompt.is_none() => {
                 let what = named(paths.iter().map(|path| plain_name(path)));
                 let label = format!("Bring back {what}, discarded {}? (y/n) ", ago(age));
-                let own = Undo { folder, id, paths };
+                let own = Undo::Discard { folder, id, paths };
                 self.ask(label, Purpose::Git(GitQuestion::Undo(own)));
             }
             Ok(_) => {}
@@ -51,19 +58,23 @@ impl Editor {
         }
     }
 
-    pub(super) fn undo_discard(&mut self, own: Undo) -> Vec<Effect> {
+    pub(super) fn take_back_in_git(&mut self, own: Undo) -> Vec<Effect> {
+        let (folder, id, paths) = match &own {
+            Undo::Discard { folder, id, paths } => (folder, id, paths),
+            Undo::Branch { folder, own } => {
+                return self.restore_branch(folder.clone(), own.clone());
+            }
+        };
         let is_changed = |path: &&String| {
-            let index = self.with_path(&full(&own.folder, path));
+            let index = self.with_path(&full(folder, path));
             index.is_some_and(|index| self.files[index].is_modified())
         };
-        if let Some(path) = own.paths.iter().find(is_changed) {
+        if let Some(path) = paths.iter().find(is_changed) {
             self.message = format!("Save {} first", plain_name(path));
             return Vec::new();
         }
-        let call = Call::Git {
-            folder: own.folder.clone(),
-            step: GitStep::UndoDiscard { id: own.id.clone() },
-        };
+        let step = GitStep::UndoDiscard { id: id.clone() };
+        let call = Call::Git { folder: folder.clone(), step };
         vec![self.send(call, Waiting::Git(GitCall::Undo(own)))]
     }
 
@@ -72,15 +83,17 @@ impl Editor {
         own: Undo,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
-        match result {
-            Ok(Answer::Restored { paths }) => {
-                self.message =
-                    format!("Brought back {}", named(paths.iter().map(|path| plain_name(path))));
-                self.git_view.undo = None;
+        let what = match (&own, result) {
+            (_, Ok(Answer::Restored { paths })) => named(paths.iter().map(|path| plain_name(path))),
+            (Undo::Branch { own, .. }, Ok(_)) => own.name.clone(),
+            (_, Ok(_)) => return Vec::new(),
+            (_, Err(problem)) => {
+                self.receive_failure(problem, GitAct::Undo(own));
+                return self.refresh_status();
             }
-            Ok(_) => {}
-            Err(problem) => self.receive_failure(problem, GitAct::Undo(own)),
-        }
+        };
+        self.message = format!("Brought back {what}");
+        self.git_view.undo = None;
         self.refresh_status()
     }
 }

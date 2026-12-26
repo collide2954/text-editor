@@ -6,7 +6,7 @@ use text_editor_protocol::{
     Target, can_force,
 };
 
-use super::{GitAct, GitCall, GitQuestion, named};
+use super::{GitAct, GitCall, GitQuestion, many, named, offer};
 use crate::documentation::Documentation;
 use crate::editor::options::Pick;
 use crate::editor::prompts::{Prompt, Purpose};
@@ -53,10 +53,6 @@ pub struct Choosing {
     pub deal: Deal,
     folder: String,
     remotes: Box<Remotes>,
-}
-
-fn many(count: u64, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 impl ServerStep {
@@ -244,10 +240,6 @@ impl Choosing {
     }
 }
 
-fn offer(letter: char, name: &str, help: &str, act: GitQuestion) -> Pick {
-    Pick { letter, name: name.into(), help: help.into(), applies: true, act }
-}
-
 /// Describes what a push sends to a branch.
 fn about_push(target: &Target) -> String {
     match target.distance {
@@ -310,7 +302,7 @@ impl Editor {
         self.press_early_keys(keys)
     }
 
-    fn open_question(&mut self, question: Result<Prompt, String>) {
+    pub(super) fn open_question(&mut self, question: Result<Prompt, String>) {
         match question {
             Ok(prompt) => self.prompt = Some(prompt),
             Err(reason) => self.message = reason,
@@ -382,6 +374,7 @@ impl Editor {
 
     /// Forgets the running step, because the host has ended.
     pub(in crate::editor) fn lose_step(&mut self) {
+        self.git_view.after_saves = None;
         self.set_running(None);
     }
 

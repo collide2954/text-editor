@@ -245,11 +245,14 @@ deleted    src/old.rs
 | `n`, `p` | Go to the next or the previous file or block |
 | `TAB` | Show the changes of the file, or hide them. On a block or a section, fold it |
 | `s`, `u`, `k` | Stage the changes, take them out of the staged ones, or discard them |
-| `C-/` | Bring the last discarded changes back |
+| `C-/` | Bring the last discarded changes or a deleted branch back |
 | `RET` | Open the file at the line of the cursor |
 | `c c`, `c a` | Commit the staged changes, or change the last commit |
 | `P` | Push the commits of the branch to a server |
 | `f`, `F` | Fetch the new commits, or pull them into the branch |
+| `b b` | Switch to another branch |
+| `b c`, `b n` | Create a branch and switch to it, or only create it |
+| `b m`, `b k` | Rename a branch, or delete one |
 | `C-c C-k` | Stop the push, the fetch or the pull |
 | `$` | Show what Git and the server have written |
 | `g`, `q` | Refresh the view, or go back to the last file |
@@ -300,6 +303,20 @@ message names these files.
 You can continue to work during these steps, and the mode line of `*git*` shows the running one. Git never
 asks for a password here. It uses your credential helper or the SSH agent, and if a password is missing, the
 step fails with a message.
+
+### Branches
+
+`b b` lists the other branches with their last commits. The branch that you have left last is the first one, so
+`b b RET` goes back to it. The list also has the branches on servers that you do not have yet. A switch to
+one of them creates a local branch that follows it.
+
+Your changes come along to the other branch. If some of them do not fit to it, the minibuffer offers to put
+them into the stash. If a file has unsaved text, it asks whether to save the text first. A switch never
+replaces a file that Git does not track.
+
+`b c` asks where the new branch starts, and then for its name. `RET` at the first question chooses the current
+branch. `b k` deletes a branch at once if other branches have all of its commits. If not, it tells you how many
+commits only this branch has, and asks first. `C-/` brings the last deleted branch back.
 
 ## Window
 
@@ -1187,8 +1204,8 @@ terminal do not have modes, so `C-x o` leaves the terminal.
 In a listing, in `*git*`, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`,
 `G`, `/`, `?`, `n`, `N`, `C-d`, `C-u`, `v`, `V`, `y`, `:`, `\` and counts. All other keys of the view stay,
 so `d` still flags a file in `dired`. `gr` stands for its `g`, and `\` for each other key that it shares with
-Vim, such as `\k` in `*git*`. The movements that the view does not use, such as `w` and `$`, work too. In
-`*git*`, `V` selects lines, and `s` and `u` then stage them or take them out.
+Vim, such as `\k` in `*git*`. The movements that the view does not use, such as `w`, work too. In `*git*`,
+`V` selects lines, and `s` and `u` then stage them or take them out.
 
 These differences from Vim are intended or known:
 

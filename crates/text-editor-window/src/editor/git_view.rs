@@ -1,5 +1,6 @@
 //! The `*git*` buffer, which shows the changes of a repository. Its keys stage and discard them.
 
+mod branches;
 mod commit;
 mod server;
 mod undo;
@@ -9,16 +10,19 @@ use std::ops::RangeInclusive;
 
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, Problem,
-    Repository, StageAct,
+    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, FileId,
+    Problem, Repository, StageAct,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
+use branches::{BranchDeal, BranchStep};
+pub use branches::{Branching, Listed};
 pub use server::{Choosing, Deal};
 use server::{Joining, Running, ServerStep};
 use undo::Undo;
 
 use super::dired::Reading;
+use super::options::Pick;
 use super::prompts::Purpose;
 use super::questions::Blocked;
 use super::{Editor, Effect, Opening, Waiting, bindings, explain};
@@ -47,8 +51,10 @@ pub struct GitView {
     /// The text of the last message without a commit, and whether it was for a change of the last
     /// commit.
     canceled: Option<(bool, String)>,
-    /// The discard that was the last act.
+    /// The last act, if `C-/` can undo it.
     undo: Option<Undo>,
+    /// The files that are being saved, and the step after that.
+    after_saves: Option<(Vec<FileId>, BranchStep)>,
     /// The step with a server that is running.
     running: Option<Running>,
     /// The output of Git and the server in the last one.
@@ -66,6 +72,7 @@ impl Default for GitView {
             is_old: false,
             canceled: None,
             undo: None,
+            after_saves: None,
             running: None,
             output: None,
         }
@@ -103,6 +110,11 @@ pub enum GitCall {
     },
     Server(ServerStep),
     Join(Joining),
+    Branches {
+        deal: BranchDeal,
+        folder: String,
+    },
+    Branch(BranchStep),
 }
 
 /// An action of the Git view that waits for the trust of the user.
@@ -113,6 +125,7 @@ pub enum GitAct {
     Undo(Undo),
     Server(ServerStep),
     Join(Joining),
+    Branch(BranchStep),
 }
 
 /// A question of the Git view.
@@ -136,6 +149,10 @@ pub enum GitQuestion {
     ForceTo { label: String, own: ServerStep },
     /// Combines the current branch with another one.
     Join(Joining),
+    /// A step with a branch, after a question about the consequences.
+    Branch(BranchStep),
+    /// The same after the files with unsaved text are saved.
+    SaveFirst(BranchStep),
 }
 
 impl File {
@@ -210,6 +227,15 @@ impl Editor {
             Command::GitPush => return self.ask_for_server(Deal::Push),
             Command::GitFetch => return self.ask_for_server(Deal::Fetch),
             Command::GitPull => return self.ask_for_server(Deal::Pull),
+            Command::GitSwitch => return self.ask_for_branch(BranchDeal::Switch),
+            Command::GitCreate => {
+                return self.ask_for_branch(BranchDeal::Create { switches: true });
+            }
+            Command::GitCreateOnly => {
+                return self.ask_for_branch(BranchDeal::Create { switches: false });
+            }
+            Command::GitRename => return self.ask_for_branch(BranchDeal::Rename),
+            Command::GitDelete => return self.ask_for_branch(BranchDeal::Delete),
             Command::GitOutput => self.read_output(),
             Command::GitStage => return self.arrange_here(StageAct::Stage),
             Command::GitUnstage => return self.arrange_here(StageAct::Unstage),
@@ -260,6 +286,10 @@ impl Editor {
             }
             (GitCall::Server(own), result) => return self.receive_step(own, result),
             (GitCall::Join(own), result) => return self.receive_joined(own, result),
+            (GitCall::Branches { deal, folder }, result) => {
+                return self.receive_branches(id, (deal, folder), result);
+            }
+            (GitCall::Branch(own), result) => return self.receive_branched(own, result),
             (GitCall::Draft { .. }, Err(problem)) => self.message = explain(&problem),
             (GitCall::State | GitCall::Draft { .. }, _) => {}
         }
@@ -386,9 +416,10 @@ impl Editor {
                 vec![self.send(call, Waiting::Git(GitCall::Arrange(own)))]
             }
             GitAct::Commit => self.finish_message(),
-            GitAct::Undo(own) => self.undo_discard(own),
+            GitAct::Undo(own) => self.take_back_in_git(own),
             GitAct::Server(own) => self.start_step(own),
             GitAct::Join(own) => self.join(own),
+            GitAct::Branch(own) => self.start_branch_step(own),
         }
     }
 
@@ -404,7 +435,9 @@ impl Editor {
                 self.open_message(CommitContent::Amended, *draft);
                 Vec::new()
             }
-            GitQuestion::Undo(own) => self.undo_discard(own),
+            GitQuestion::Undo(own) => self.take_back_in_git(own),
+            GitQuestion::Branch(own) => self.start_branch_step(own),
+            GitQuestion::SaveFirst(own) => self.save_before(own),
             GitQuestion::Server(own) => self.start_step(own),
             GitQuestion::Join(own) => self.join(own),
             GitQuestion::Elsewhere(own) => {
@@ -433,7 +466,7 @@ impl Editor {
                 let Arrangement { folder, parts, .. } = own;
                 let paths = parts.into_iter().map(|part| part.path).collect();
                 self.git_view.undo = match answer {
-                    Answer::Discarded { id } => Some(Undo { folder, id, paths }),
+                    Answer::Discarded { id } => Some(Undo::Discard { folder, id, paths }),
                     _ => None,
                 };
             }
@@ -528,6 +561,15 @@ impl File {
             self.write_status(old, line);
         }
     }
+}
+
+fn many(count: u64, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// Creates an option of a question.
+fn offer(letter: char, name: &str, help: &str, act: GitQuestion) -> Pick {
+    Pick { letter, name: name.into(), help: help.into(), applies: true, act }
 }
 
 /// Returns the full path of a file in the repository.

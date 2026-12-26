@@ -7,7 +7,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
-use super::git_view::{Choosing, Deal, GitQuestion};
+use super::git_view::{Branching, Choosing, Deal, GitQuestion, Listed};
 use super::letters::Targets;
 use super::names::Names;
 use super::options::{Options, Pick};
@@ -126,6 +126,7 @@ pub enum Purpose {
     Options(Options),
     /// The branch or the remote of a push, a fetch or a pull.
     Elsewhere(Choosing),
+    Branch(Branching),
 }
 
 impl Purpose {
@@ -390,6 +391,15 @@ impl Prompt {
                 };
                 own.names(self.typed()).into_iter().map(choice).collect()
             }
+            Purpose::Branch(own) => {
+                let choice = |(index, own): (usize, Listed)| Choice {
+                    name: own.name,
+                    detail: own.upstream,
+                    help: own.title,
+                    goal: Goal::Choice(index),
+                };
+                own.matches(self.typed()).into_iter().map(choice).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -409,6 +419,7 @@ impl Prompt {
             | Purpose::Choose(_)
             | Purpose::Act { .. } => true,
             Purpose::Elsewhere(ref own) => own.deal == Deal::Fetch,
+            Purpose::Branch(ref own) => own.needs_choice(),
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
         }
@@ -723,6 +734,7 @@ impl Editor {
             Some(Purpose::Visit(Places { list, query: None, .. })) => list.len(),
             Some(Purpose::Choose(Choices { list, query: None, .. })) => list.len(),
             Some(Purpose::Options(options)) => options.offers().len(),
+            Some(Purpose::Branch(own)) => own.list().len(),
             Some(Purpose::SelectTheme) => self.themes.fitting("").len(),
             Some(Purpose::SelectModeLine) => self.mode_lines.fitting("").len(),
             Some(Purpose::SelectKeys) => self.key_tables.fitting("").len(),
@@ -1164,6 +1176,7 @@ impl Editor {
                 let act = options.offers().get(index).map(|own| own.act.clone());
                 act.map_or_default(|act| self.agree_in_git(act))
             }
+            (Purpose::Branch(own), Some(Goal::Choice(index))) => self.choose_branch(own, index),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
             (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
@@ -1186,6 +1199,7 @@ impl Editor {
             (Purpose::SaveAs { file }, None) => self.save_as_typed(file, &input),
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Elsewhere(own), None) => self.go_elsewhere(&own, &input),
+            (Purpose::Branch(own), None) if !own.needs_choice() => self.name_branch(&own, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),
             (Purpose::TrustFolder, None) => self.trust_typed(&input),
@@ -1206,6 +1220,7 @@ impl Editor {
                     Purpose::Act { .. } => "action",
                     Purpose::Visit(places) => places.noun,
                     Purpose::Elsewhere(_) => "remote",
+                    Purpose::Branch(_) => "branch",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

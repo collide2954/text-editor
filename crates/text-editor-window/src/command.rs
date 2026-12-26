@@ -128,6 +128,11 @@ commands! {
     GitPush "changes-push" "Pushes the commits of the current branch to a server. A question offers the branches there."
     GitFetch "changes-fetch" "Gets the new commits of a server, without a change to the files."
     GitPull "changes-pull" "Gets the new commits of a branch on a server, and adds them to the current branch."
+    GitSwitch "branch-switch" "Switches to another branch, or to one from a server. Your changes come along."
+    GitCreate "branch-create" "Creates a branch and switches to it."
+    GitCreateOnly "branch-create-only" "Creates a branch, and stays on the current one."
+    GitRename "branch-rename" "Renames a branch."
+    GitDelete "branch-delete" "Deletes a branch. It asks first if the branch has commits that no other branch has."
     GitStop "changes-stop" "Stops the push, the fetch or the pull that is running."
     GitOutput "changes-output" "Shows what Git and the server have written in the last push, fetch or pull."
     GitFinish "commit-finish" "Commits with the message in *commit*."
@@ -472,6 +477,11 @@ pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
     ("P", Command::GitPush),
     ("f", Command::GitFetch),
     ("F", Command::GitPull),
+    ("b b", Command::GitSwitch),
+    ("b c", Command::GitCreate),
+    ("b n", Command::GitCreateOnly),
+    ("b m", Command::GitRename),
+    ("b k", Command::GitDelete),
     ("$", Command::GitOutput),
     ("C-c C-k", Command::GitStop),
     ("q", Command::QuitView),
