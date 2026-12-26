@@ -561,6 +561,9 @@ A typed letter always goes to the input at the end of the chat. `C-c C-a` sends 
 to 10 MB as pictures, which Telegram compresses. The text in the input is the caption of a file. A voice
 message goes out without the text, which stays in the input.
 
+A reply shows the start of its original above its text. The reactions are below a message, and your own one
+has the color of the text. `C-c !` finds a reaction by its name, such as `heart`. All emoji have one color.
+
 The editor never opens a downloaded file. A saved file gets a new name if one with the same name exists. On
 Linux, sound requires PipeWire with its PulseAudio server, or PulseAudio.
 
