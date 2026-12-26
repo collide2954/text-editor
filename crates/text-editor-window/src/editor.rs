@@ -136,7 +136,10 @@ enum Lookup {
         query: String,
         revisions: Revisions,
     },
-    Actions(Here),
+    Actions {
+        here: Here,
+        only_fixes: bool,
+    },
     SyntaxNodes(Here),
 }
 
@@ -890,7 +893,7 @@ impl Editor {
     fn drop_late_lists(&mut self) {
         for waiting in self.waiting.values_mut() {
             if let Waiting::Lookup(
-                Lookup::Actions(_) | Lookup::References { .. } | Lookup::Symbols { .. },
+                Lookup::Actions { .. } | Lookup::References { .. } | Lookup::Symbols { .. },
             ) = waiting
             {
                 *waiting = Waiting::GivenUp;
@@ -913,7 +916,9 @@ impl Editor {
             Lookup::ProjectSymbols { query, revisions } => {
                 return self.receive_matches(&query, revisions, result);
             }
-            Lookup::Actions(here) => self.receive_actions(here, result),
+            Lookup::Actions { here, only_fixes } => {
+                return self.receive_actions(here, only_fixes, result);
+            }
             Lookup::SyntaxNodes(here) => self.receive_syntax_nodes(here, result),
         }
         Vec::new()
@@ -1278,7 +1283,8 @@ impl Editor {
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),
             Command::Rename => self.ask_for_name(),
-            Command::Actions => return self.ask_for_actions(),
+            Command::Actions => return self.ask_for_actions(false),
+            Command::Fix => return self.ask_for_actions(true),
             Command::References => return self.ask_for_references(),
             Command::GoToSymbol => return self.ask_for_symbols(),
             Command::SearchSymbols => self.search_symbols(),

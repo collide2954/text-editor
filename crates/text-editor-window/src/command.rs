@@ -55,6 +55,7 @@ commands! {
     SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
     References "find-references" "Lists every use of the name at the cursor, and jumps to one."
+    Fix "apply-fix" "Applies the fix for the error at the cursor. If there are several, it lists them."
     GoToSymbol "go-to-symbol" "Lists the functions, types and other symbols of the file, and jumps to one."
     SearchSymbols "search-symbols" "Searches the symbols of the project while you type, and jumps to one."
     GoBack "go-back" "Returns to the position before the last jump."
@@ -134,6 +135,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("beginning-of-line", Command::StartOfLine),
     ("comment-dwim", Command::Comment),
     ("comment-line", Command::Comment),
+    ("eglot-code-action-quickfix", Command::Fix),
     ("eglot-code-actions", Command::Actions),
     ("eglot-rename", Command::Rename),
     ("eldoc-doc-buffer", Command::Describe),
@@ -383,6 +385,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
     ("C-c a", Command::Actions),
+    ("C-c f", Command::Fix),
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),

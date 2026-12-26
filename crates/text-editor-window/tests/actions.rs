@@ -107,6 +107,29 @@ fn one_action_needs_no_pane() {
 }
 
 #[test]
+fn a_single_fix_is_applied_at_once() {
+    let mut session = Session::with("one");
+    session.press("C-c f");
+    assert_eq!(session.calls[0].call, Call::Actions { file: A, range: 0..0 });
+    let extract = action(0, "Extract", ActionKind::Extract);
+    let fixes = [action(1, "Import `A`", ActionKind::Fix), action(2, "B", ActionKind::Fix)];
+    session.answer(Ok(Answer::Actions(vec![fixes[0].clone(), extract.clone()])));
+    assert!(session.editor.prompt().is_none());
+    let id = fixes[0].id;
+    assert_eq!(session.calls.last().unwrap().call, Call::Act { file: A, action: id });
+    session.answer(Ok(Answer::Changes(vec![change("/a.rs", "use a;\n")])));
+    assert_eq!(session.text(), "use a;\none");
+    assert_eq!(session.editor.message(), "Applied: Import `A`");
+
+    session.press("C-c f");
+    session.answer(Ok(Answer::Actions(vec![extract.clone()])));
+    assert_eq!(session.editor.message(), "No fix here");
+    session.press("C-c f");
+    session.answer(Ok(Answer::Actions([fixes.to_vec(), vec![extract]].concat())));
+    assert_eq!(offers(&session), ["Import `A`", "B"]);
+}
+
+#[test]
 fn only_the_last_request_opens_a_list() {
     let mut session = Session::with("one");
     session.press("C-c a");
