@@ -143,6 +143,7 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         let Rectangle { width: all, height, .. } = self.area;
         let (size, gap) = (f32::from(file.space.text), f32::from(file.space.gap));
         let back = fill(grays, if mode.is_active { file.bar.active } else { file.bar.idle });
+        let ink = self.look.on_bar(back);
         let margin = if file.bar.inset { space.pad } else { 0.0 };
         let bar =
             Rectangle { x: margin, y: 0.0, width: all - 2.0 * margin, height: height - margin };
@@ -158,6 +159,7 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         if ends {
             self.fill(0.0, height - 1.0, all, 1.0, grays.divider);
         }
+        self.draw_edge(bar, true);
         let advance = self.advance * size / SIZE;
         let start = space.pad + EDGE;
         let room = all - 2.0 * start;
@@ -175,18 +177,20 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
             let mut x = start + offset;
             for (index, piece) in side.iter().enumerate() {
                 let color = match piece.tone {
-                    ModeTone::Text if mode.is_active => grays.text,
-                    ModeTone::Text | ModeTone::Quiet => grays.quiet,
-                    ModeTone::Accent => grays.accent,
-                    ModeTone::Error => grays.error,
-                    ModeTone::Warning => grays.warning,
+                    ModeTone::Text if mode.is_active => ink.text,
+                    ModeTone::Text | ModeTone::Quiet => ink.quiet,
+                    ModeTone::Accent => ink.accent,
+                    ModeTone::Error => ink.error,
+                    ModeTone::Warning => ink.warning,
                 };
                 self.write_small(&piece.text, piece.is_bold, size, x, bar.height, color);
                 x += float(cells(&piece.text)) * advance;
                 let Some(next) = side.get(index + 1) else { break };
                 let space = between(piece, next, file.space);
                 if file.bar.lines && piece.group != next.group {
-                    self.fill((x + space / 2.0).floor(), 0.0, 1.0, bar.height, grays.divider);
+                    let edge = self.look.space.edge;
+                    let (x, height) = ((x + space / 2.0).floor(), bar.height - 2.0 * edge);
+                    self.fill(x, edge, 1.0, height, grays.divider);
                 }
                 x += space;
             }

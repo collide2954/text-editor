@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer};
 /// The rows of the window that the mode line of a second pane takes, with the space around it.
 const ROWS_OF_A_MODE_LINE: u8 = 2;
 const WIDEST: u8 = 24;
+const WIDEST_EDGE: u8 = 3;
 
 /// The theme file of a plugin. It contains only data, and the editor draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -35,6 +36,9 @@ pub struct ThemeSpace {
     /// Width of the soft shadow around the completion list.
     #[serde(default)]
     pub shadow: u8,
+    /// Width of the beveled edge of each pane, of its mode line and of the completion list.
+    #[serde(default)]
+    pub edge: u8,
 }
 
 /// The colors of the dark or of the light version of a theme.
@@ -60,6 +64,8 @@ pub struct ThemeColors {
     /// The background of the completion list.
     pub list: Rgb,
     pub divider: Rgb,
+    #[serde(default)]
+    pub edge: Option<ThemeEdge>,
     /// The light at the bottom of the minibuffer while a question there waits for an answer.
     #[serde(default)]
     pub glow: Option<Rgb>,
@@ -73,6 +79,15 @@ pub struct ThemeColors {
     pub string: Rgb,
     pub constant: Rgb,
     pub comment: Rgb,
+}
+
+/// The colors of a beveled edge, with the light from the top left. The text of a pane is in a sunken
+/// area, and a mode line and the completion list are raised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeEdge {
+    pub lit: Rgb,
+    pub shaded: Rgb,
 }
 
 /// A color, written as `#rrggbb`.
@@ -96,11 +111,20 @@ impl<'de> Deserialize<'de> for Rgb {
 impl ThemeFile {
     pub fn read(text: &str) -> Result<Self, String> {
         let theme: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
-        let ThemeSpace { gap, pad, corner, round, line, bar, shadow } = theme.space;
+        let ThemeSpace { gap, pad, corner, round, line, bar, shadow, edge } = theme.space;
         if [gap, pad, corner, round, shadow].into_iter().any(|size| size > WIDEST) {
             return Err(format!(
                 "a gap, pad, corner, round or shadow of its theme is over {WIDEST}"
             ));
+        }
+        if [theme.dark, theme.light].iter().any(|colors| colors.edge.is_some() != (edge > 0)) {
+            return Err("an edge of its theme needs a width and colors for both versions".into());
+        }
+        if edge > WIDEST_EDGE || edge > pad {
+            return Err(format!("the edge of its theme is over {WIDEST_EDGE} or over the pad"));
+        }
+        if edge > 0 && corner.max(round) > 0 {
+            return Err("an edge of its theme needs a corner and a round of 0".into());
         }
         if !(16..=40).contains(&line) || bar < line {
             return Err("a line of its theme must be 16 to 40 high, and a bar not lower".into());
@@ -119,6 +143,7 @@ mod tests {
     use super::*;
 
     const ADWAITA: &str = include_str!("../../../plugins/themes/adwaita/theme.toml");
+    const BEVEL: &str = include_str!("../../../plugins/themes/bevel/theme.toml");
 
     #[test]
     fn a_theme_is_read() {
@@ -147,6 +172,27 @@ mod tests {
             let error = ThemeFile::read(&text).unwrap_err();
             assert_eq!(error, format!("{color:?} is not a color such as #1d1d20"));
         }
+    }
+
+    #[test]
+    fn an_edge_has_a_width_and_colors() {
+        let read = |from: &str, to: &str| {
+            let text = BEVEL.replace(from, to);
+            assert_ne!(text, BEVEL, "{from}");
+            ThemeFile::read(&text)
+        };
+        assert!(ThemeFile::read(BEVEL).unwrap().light.edge.is_some());
+        assert!(read("edge = 2", "edge = 3").is_ok());
+        // Neither a width without colors, nor colors without a width.
+        assert!(read("edge = {", "glow = \"#808080\" # {").is_err());
+        let dark = "edge = { lit = \"#767676\", shaded = \"#000000\" }";
+        assert!(read(dark, "").unwrap_err().contains("both versions"));
+        assert!(read("edge = 2", "edge = 0").unwrap_err().contains("both versions"));
+        // An edge that is too wide, that covers the text, or that has round corners.
+        assert!(read("edge = 2", "edge = 4").is_err());
+        assert!(read("pad = 4", "pad = 1").is_err());
+        assert!(read("corner = 0", "corner = 6").is_err());
+        assert!(read("round = 0", "round = 6").is_err());
     }
 
     #[test]

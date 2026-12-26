@@ -21,8 +21,8 @@ use iced::{
 use text_editor_window::{
     Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
     ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon,
-    Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone,
-    cells, cut, cut_start, rest,
+    Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeEdge,
+    ThemeSpace, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -68,13 +68,15 @@ pub struct Space {
     mode: f32,
     /// Width of the shadow around the completion list.
     shadow: f32,
+    /// Width of the beveled edges.
+    edge: f32,
 }
 
 impl Space {
     /// Returns the space between the frame of the completion list and its rows. The corners of the
     /// frame and of the selected row have the same center.
     const fn rim(&self) -> f32 {
-        if self.round > 0.0 { 4.0 } else { 0.0 }
+        if self.round > 0.0 { 4.0 } else { self.edge }
     }
 
     /// Returns the space above and below the text in a mode line.
@@ -124,6 +126,8 @@ struct Areas {
 #[derive(Clone, Debug)]
 pub struct Look {
     pub grays: Grays,
+    /// The colors of the other version of a theme.
+    other: Option<Grays>,
     pub space: Space,
     /// The mode line of a plugin, or `None` for the one of Emacs.
     pub mode_line: Option<Arc<ModeLineFile>>,
@@ -139,8 +143,14 @@ impl Look {
         let is_light = mode == Mode::Light;
         let look = match theme {
             Some(WindowTheme { file, .. }) => {
-                let colors = if is_light { &file.light } else { &file.dark };
-                Self { grays: colors.into(), space: file.space.into(), mode_line: None }
+                let (colors, other) =
+                    if is_light { (&file.light, &file.dark) } else { (&file.dark, &file.light) };
+                Self {
+                    grays: colors.into(),
+                    other: Some(other.into()),
+                    space: file.space.into(),
+                    mode_line: None,
+                }
             }
             None if is_light => LIGHT.clone(),
             None => DARK.clone(),
@@ -159,6 +169,21 @@ impl Look {
         self.mode_line = Some(file);
         self
     }
+
+    /// Returns the colors for the text on a mode line with this background. A dark mode line in the
+    /// light version has the colors of the dark version, and the other way round.
+    fn on_bar(&self, back: Color) -> &Grays {
+        let contrast = |grays: &Grays| grays.text.relative_contrast(back);
+        let other = self.other.as_ref().filter(|other| contrast(other) > contrast(&self.grays));
+        other.unwrap_or(&self.grays)
+    }
+}
+
+/// The colors of a beveled edge.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    lit: Color,
+    shaded: Color,
 }
 
 /// The colors of the window: grays, and colors for the selection, diagnostics and code.
@@ -180,6 +205,7 @@ pub struct Grays {
     /// The background of the completion list.
     list: Color,
     divider: Color,
+    edge: Option<Edge>,
     /// The light in the minibuffer while a question waits for an answer.
     glow: Option<Color>,
     error: Color,
@@ -223,6 +249,9 @@ impl From<&ThemeColors> for Grays {
             idle_bar: color(colors.idle_bar),
             list: color(colors.list),
             divider: color(colors.divider),
+            edge: colors
+                .edge
+                .map(|ThemeEdge { lit, shaded }| Edge { lit: color(lit), shaded: color(shaded) }),
             glow: colors.glow.map(color),
             error: color(colors.error),
             warning: color(colors.warning),
@@ -249,10 +278,11 @@ const fn meet(one: &Range<usize>, other: &Range<usize>) -> bool {
 }
 
 impl From<ThemeSpace> for Space {
-    fn from(ThemeSpace { gap, pad, corner, round, line, bar, shadow }: ThemeSpace) -> Self {
-        let [gap, pad, corner, round, line, bar, shadow] =
-            [gap, pad, corner, round, line, bar, shadow].map(f32::from);
-        Self { gap, pad, corner, round, line, bar, mode: bar, shadow }
+    fn from(space: ThemeSpace) -> Self {
+        let ThemeSpace { gap, pad, corner, round, line, bar, shadow, edge } = space;
+        let [gap, pad, corner, round, line, bar, shadow, edge] =
+            [gap, pad, corner, round, line, bar, shadow, edge].map(f32::from);
+        Self { gap, pad, corner, round, line, bar, mode: bar, shadow, edge }
     }
 }
 
@@ -308,9 +338,9 @@ impl Grays {
 /// opacity. A match of a search has the hue of its yellow accent color, and is as strong as the
 /// contrast of 4.5:1 to comments allows. The match at the cursor has more saturation and an edge. The
 /// highlighting colors are not from libadwaita.
-pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN, mode_line: None };
+pub const DARK: &Look = &Look { grays: DARK_GRAYS, other: None, space: PLAIN, mode_line: None };
 
-pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN, mode_line: None };
+pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, other: None, space: PLAIN, mode_line: None };
 
 /// The sizes without a theme, where the panes fill the window.
 const PLAIN: Space = Space {
@@ -322,6 +352,7 @@ const PLAIN: Space = Space {
     bar: 24.0,
     mode: 24.0,
     shadow: 0.0,
+    edge: 0.0,
 };
 
 const DARK_GRAYS: Grays = Grays {
@@ -337,6 +368,7 @@ const DARK_GRAYS: Grays = Grays {
     idle_bar: color!(0x26_26_29),
     list: color!(0x26_26_29),
     divider: color!(0x3f_3f_41),
+    edge: None,
     glow: None,
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
@@ -362,6 +394,7 @@ const LIGHT_GRAYS: Grays = Grays {
     idle_bar: color!(0xf7_f7_f7),
     list: color!(0xf7_f7_f7),
     divider: color!(0xd9_d9_da),
+    edge: None,
     glow: None,
     error: color!(0xc0_1c_28),
     warning: color!(0x90_54_00),
@@ -964,9 +997,11 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         }
         brush.pulse = 0.0;
         self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
+        self.draw_well(&mut brush, areas.file, areas.mode);
         if hidden == 0.0 || hidden < height {
             self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
             self.draw_pane(&mut brush, &areas);
+            self.draw_well(&mut brush, areas.pane, areas.pane_mode);
         }
         if !motion.moves_text() {
             // The frame of a list that ends in the last row is in front of the mode line.
@@ -1011,6 +1046,24 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         let bounds = self.place(area.x, area.y, area.width, area.height);
         let quad = Quad { bounds, border: border::rounded(radius), ..Quad::default() };
         self.renderer.fill_quad(quad, color.scale_alpha(self.alpha));
+    }
+
+    /// Draws the beveled edge inside an area, if the theme has one.
+    fn draw_edge(&mut self, area: Rectangle, is_raised: bool) {
+        let Some(Edge { lit, shaded }) = self.look.grays.edge else { return };
+        let (above, below) = if is_raised { (lit, shaded) } else { (shaded, lit) };
+        let Rectangle { x, y, width, height } = area;
+        // Each line of the edge is separate, so that the two colors meet in a diagonal.
+        let mut inside = 0.0;
+        while inside < self.look.space.edge {
+            let (left, top) = (x + inside, y + inside);
+            let (right, bottom) = (x + width - inside - 1.0, y + height - inside - 1.0);
+            self.fill(left, top, right - left, 1.0, above);
+            self.fill(left, top, 1.0, bottom - top, above);
+            self.fill(left, bottom, right - left + 1.0, 1.0, below);
+            self.fill(right, top, 1.0, bottom - top, below);
+            inside += 1.0;
+        }
     }
 
     /// Lights an area from its lower edge.
@@ -1451,7 +1504,10 @@ impl Page<'_> {
         brush.renderer.start_layer(area);
         brush.alpha = alpha;
         let rim = self.look.space.rim();
-        if brush.alpha < 1.0 || round > 0.0 {
+        if grays.edge.is_some() {
+            brush.fill(x, y, width, height, grays.list);
+            brush.draw_edge(Rectangle { x, y, width, height }, true);
+        } else if brush.alpha < 1.0 || round > 0.0 {
             // One rectangle with a border, because a separate rectangle for the border would be
             // visible through the transparent list.
             let color = if round > 0.0 { grays.divider } else { grays.quiet };
@@ -1513,6 +1569,19 @@ impl Page<'_> {
         brush.fill_round(area, space.corner, grays.page);
     }
 
+    /// Draws the sunken edge around the text of a pane, in front of its last row.
+    fn draw_well<Renderer>(&self, brush: &mut Brush<'_, Renderer>, rows: Rectangle, mode: Rectangle)
+    where
+        Renderer: Draw,
+    {
+        let y = rows.y - self.look.space.pad;
+        // A mode line with space around it is inside the edge.
+        let is_inside = self.look.mode_line.as_ref().is_some_and(|file| file.bar.inset);
+        let end = if is_inside { mode.y + mode.height } else { mode.y };
+        brush.area = Rectangle { y, height: end - y, ..mode };
+        brush.draw_edge(Rectangle { x: 0.0, y: 0.0, ..brush.area }, false);
+    }
+
     /// Draws a mode line in its area, dimmed if its pane is not active. The minibuffer starts at
     /// `end`. A divider separates the mode line from the minibuffer or from a pane without a gap.
     fn draw_mode<Renderer>(
@@ -1525,8 +1594,9 @@ impl Page<'_> {
         Renderer: Draw,
     {
         let Look { grays, space, .. } = self.look;
-        let (bar, text) =
-            if mode.is_active { (grays.bar, grays.text) } else { (grays.idle_bar, grays.quiet) };
+        let bar = if mode.is_active { grays.bar } else { grays.idle_bar };
+        let ink = self.look.on_bar(bar);
+        let text = if mode.is_active { ink.text } else { ink.quiet };
         brush.area = area;
         let Rectangle { width, height, .. } = area;
         // The corners become round while an opening pane moves the mode line up.
@@ -1540,14 +1610,15 @@ impl Page<'_> {
         if space.gap == 0.0 || below == 0.0 {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
+        brush.draw_edge(Rectangle { x: 0.0, y: 0.0, ..area }, true);
         let servers = mode.servers.iter().map(|server| {
-            (FONT, server.to_string(), if server.is_off { grays.warning } else { text })
+            (FONT, server.to_string(), if server.is_off { ink.warning } else { text })
         });
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
             (FONT, mode.details(), text),
-            (FONT, mode.errors().unwrap_or_default(), grays.error),
+            (FONT, mode.errors().unwrap_or_default(), ink.error),
         ];
         let mut x = space.pad + EDGE;
         let parts = parts.into_iter().chain(servers).filter(|(_, part, _)| !part.is_empty());
@@ -1596,7 +1667,8 @@ impl Page<'_> {
             let room = text_cells(brush.area.width - 2.0 * pad, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
             if mode.is_active && has_room && self.look.mode_line.is_none() {
-                brush.write_right(pane.key_help, pad + EDGE, inset, grays.quiet);
+                let ink = self.look.on_bar(grays.bar);
+                brush.write_right(pane.key_help, pad + EDGE, inset, ink.quiet);
             }
         } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
         {
@@ -1649,6 +1721,7 @@ impl Page<'_> {
             let area = Rectangle { y: height - space.bar, height: space.bar, ..page };
             brush.glow(area, space.corner, glow.scale_alpha(GLOW * motion.glow()));
         }
+        brush.draw_edge(page, false);
         for (index, row) in screen.guide.iter().enumerate() {
             self.draw_text(brush, row, EDGE, float(index) * line_height, false);
         }
@@ -1771,12 +1844,29 @@ pub mod tests {
     const LINE: f32 = PLAIN.line;
     const BAR: f32 = PLAIN.bar;
 
-    /// The dark and the light version of the theme in this repository.
-    fn adwaita() -> [Look; 2] {
-        let text = include_str!("../../../plugins/themes/adwaita/theme.toml");
+    /// The dark and the light version of a theme file.
+    fn versions(text: &str) -> [Look; 2] {
         let file = ThemeFile::read(text).unwrap();
-        let theme = WindowTheme { id: "adwaita".into(), name: "Adwaita".into(), file };
+        let theme = WindowTheme { id: "theme".into(), name: "Theme".into(), file };
         [Mode::Dark, Mode::Light].map(|mode| Look::new(Some(&theme), None, mode))
+    }
+
+    fn adwaita() -> [Look; 2] {
+        versions(include_str!("../../../plugins/themes/adwaita/theme.toml"))
+    }
+
+    fn bevel() -> [Look; 2] {
+        versions(include_str!("../../../plugins/themes/bevel/theme.toml"))
+    }
+
+    /// Both versions of each theme in this repository.
+    fn themes() -> impl Iterator<Item = Look> {
+        adwaita().into_iter().chain(bevel())
+    }
+
+    /// Both versions of the look without a theme, and of each theme.
+    fn looks() -> impl Iterator<Item = Look> {
+        [DARK.clone(), LIGHT.clone()].into_iter().chain(themes())
     }
 
     fn hint() -> Hint {
@@ -2530,9 +2620,11 @@ pub mod tests {
 
     #[test]
     fn each_color_of_a_mode_line_can_be_read() {
-        for Look { grays, .. } in [DARK.clone(), LIGHT.clone()].into_iter().chain(adwaita()) {
-            for (back, text) in [(grays.bar, grays.text), (grays.idle_bar, grays.quiet)] {
-                for color in [text, grays.error, grays.warning] {
+        for look in looks() {
+            let (active, idle) = (look.grays.bar, look.grays.idle_bar);
+            let (ink, idle_ink) = (look.on_bar(active), look.on_bar(idle));
+            for (back, text, ink) in [(active, ink.text, ink), (idle, idle_ink.quiet, idle_ink)] {
+                for color in [text, ink.error, ink.warning] {
                     let contrast = color.relative_contrast(back);
                     assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
                 }
@@ -2560,6 +2652,24 @@ pub mod tests {
         assert_picture_in([dark, light], "adwaita-opening", &new, (480.0, 260.0), Some(&moment));
     }
 
+    #[test]
+    fn a_theme_draws_beveled_panes() {
+        let [dark, light] = &bevel();
+        for (name, screen, width, height) in [
+            ("bevel-documentation", with_documentation(), 500.0, 260.0),
+            ("bevel-terminal", with_terminal(), 500.0, 260.0),
+            ("bevel-list", with_list(), 600.0, 240.0),
+            ("bevel-dired", with_icons(), 500.0, 260.0),
+            ("bevel-guide", with_guide(screen()), 600.0, 240.0),
+            ("bevel-question", with_question(), 700.0, 240.0),
+        ] {
+            assert_picture_in([dark, light], name, &screen, (width, height), None);
+        }
+        let [old, new] = after_an_opening();
+        let moment = between(&old, &new, 25);
+        assert_picture_in([dark, light], "bevel-opening", &new, (500.0, 260.0), Some(&moment));
+    }
+
     fn with_question() -> Screen {
         let bottom = "Trust ~/work and start rust-analyzer? C-c y for yes, C-c n for no".into();
         Screen { bottom, bottom_cursor: None, has_question: true, ..screen() }
@@ -2567,7 +2677,7 @@ pub mod tests {
 
     #[test]
     fn a_question_can_be_read_on_its_light() {
-        for Look { grays, .. } in adwaita() {
+        for Look { grays, .. } in themes() {
             let Color { r, g, b, .. } = grays.glow.unwrap();
             let mix = |page: f32, glow: f32| page + (glow - page) * GLOW;
             let Color { r: red, g: green, b: blue, .. } = grays.page;
@@ -2578,25 +2688,28 @@ pub mod tests {
 
     #[test]
     fn a_click_on_the_list_of_a_theme_reaches_the_row_below_the_mouse() {
-        let [look, _] = &adwaita();
-        let Space { gap, pad, line, .. } = look.space;
-        let rim = look.space.rim();
         let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let click = |screen: &Screen, y| {
-            let mut window = simulator(screen, look, Size::new(600.0, 300.0));
-            window.point_at(Point::new(gap + pad + gutter(8.4) + 8.4 * 12.0, gap + pad + y));
-            window.simulate([press.clone()]);
-            window.into_messages().collect::<Vec<_>>()
-        };
-        let mut screen = with_list();
-        for (y, row) in [(0.0, 0), (rim + line - 1.0, 0), (rim + line + 1.0, 1)] {
-            assert_eq!(click(&screen, 2.0 * line + y), [Input::ClickList(row)]);
+        for look in themes() {
+            let Space { gap, pad, line, .. } = look.space;
+            let rim = look.space.rim();
+            let click = |screen: &Screen, y| {
+                let mut window = simulator(screen, &look, Size::new(600.0, 300.0));
+                window.point_at(Point::new(gap + pad + gutter(8.4) + 8.4 * 12.0, gap + pad + y));
+                window.simulate([press.clone()]);
+                window.into_messages().collect::<Vec<_>>()
+            };
+            let mut screen = with_list();
+            for (y, row) in [(0.0, 0), (rim + line - 1.0, 0), (rim + line + 1.0, 1)] {
+                assert_eq!(click(&screen, 2.0 * line + y), [Input::ClickList(row)]);
+            }
+            let above = click(&screen, 2.0 * line - 1.0);
+            assert!(matches!(above[..], [Input::Click { row: 1, .. }]));
+            // A list above the cursor ends where its row starts.
+            screen.list.as_mut().unwrap().is_above = true;
+            assert_eq!(click(&screen, 6.0 * line - rim - 1.0), [Input::ClickList(3)]);
+            let below = click(&screen, 6.0 * line + 1.0);
+            assert!(matches!(below[..], [Input::Click { row: 6, .. }]));
         }
-        assert!(matches!(click(&screen, 2.0 * line - 1.0)[..], [Input::Click { row: 1, .. }]));
-        // A list above the cursor ends where its row starts.
-        screen.list.as_mut().unwrap().is_above = true;
-        assert_eq!(click(&screen, 6.0 * line - rim - 1.0), [Input::ClickList(3)]);
-        assert!(matches!(click(&screen, 6.0 * line + 1.0)[..], [Input::Click { row: 6, .. }]));
     }
 
     /// A changed file above its documentation, with a value in each field that is not always
@@ -2617,6 +2730,7 @@ pub mod tests {
     #[test]
     fn the_mode_lines_of_the_plugin_look_as_they_did() {
         let [dark, light] = &adwaita();
+        let [bevel_dark, bevel_light] = &bevel();
         let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/themes/adwaita-mode-line");
         let with = |look: &Look, name: &str| {
             let text = std::fs::read_to_string(format!("{plugin}/{name}.toml")).unwrap();
@@ -2629,6 +2743,8 @@ pub mod tests {
             ("mode-line-rounded-bar", "rounded-bar", [dark, light], 800.0),
             ("mode-line-narrow", "status-bar", [dark, light], 330.0),
             ("mode-line-plain", "status-bar", [DARK, LIGHT], 800.0),
+            ("mode-line-bevel", "status-bar", [bevel_dark, bevel_light], 800.0),
+            ("mode-line-bevel-inset", "rounded-bar", [bevel_dark, bevel_light], 800.0),
         ] {
             let [dark, light] = looks.map(|look| with(look, name));
             assert_picture_in([&dark, &light], picture, &screen, (width, 260.0), None);
@@ -2637,13 +2753,13 @@ pub mod tests {
 
     #[test]
     fn each_text_of_a_theme_can_be_read() {
-        for Look { grays, .. } in adwaita() {
-            let Grays { page, line, list, bar, idle_bar, window, selection, .. } = grays;
+        for Look { grays, .. } in themes() {
+            let Grays { page, line, list, window, selection, .. } = grays;
             let on = [
-                (grays.text, vec![page, line, list, bar, window, selection]),
-                (grays.quiet, vec![page, line, list, idle_bar, window]),
+                (grays.text, vec![page, line, list, window, selection]),
+                (grays.quiet, vec![page, line, list, window]),
                 (grays.accent, vec![page, line]),
-                (grays.error, vec![page, line, bar, idle_bar]),
+                (grays.error, vec![page, line]),
             ];
             for (color, backs) in on {
                 for back in backs {
@@ -2726,9 +2842,10 @@ pub mod tests {
 
     #[test]
     fn each_tone_of_a_mode_line_can_be_read() {
-        for Look { grays, .. } in [DARK.clone(), LIGHT.clone()].into_iter().chain(adwaita()) {
-            for back in [grays.bar, grays.idle_bar] {
-                for color in [grays.quiet, grays.accent, grays.error, grays.warning] {
+        for look in looks() {
+            for back in [look.grays.bar, look.grays.idle_bar] {
+                let ink = look.on_bar(back);
+                for color in [ink.quiet, ink.accent, ink.error, ink.warning] {
                     let contrast = color.relative_contrast(back);
                     assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
                 }
@@ -2738,10 +2855,9 @@ pub mod tests {
 
     #[test]
     fn each_color_of_a_text_can_be_read_on_a_match() {
-        let [dark, light] = &adwaita();
-        for Look { grays, .. } in [DARK, LIGHT, dark, light] {
-            let Grays { text, quiet, error, keyword, kind, .. } = *grays;
-            let Grays { function, string, constant, comment, .. } = *grays;
+        for Look { grays, .. } in looks() {
+            let Grays { text, quiet, error, keyword, kind, .. } = grays;
+            let Grays { function, string, constant, comment, .. } = grays;
             for back in [grays.found, grays.found_now] {
                 for color in
                     [text, quiet, error, keyword, kind, function, string, constant, comment]
