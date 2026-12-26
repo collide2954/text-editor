@@ -90,4 +90,8 @@ fn code_waits_for_a_yes_to_the_interpreter_and_to_the_project() {
     session.calls.clear();
     session.press("C-c y");
     assert_eq!(calls(&session), [Call::Trust { project }, again]);
+    session.answer(Ok(Answer::Code(code())));
+    let screen = session.editor.screen(20, 100);
+    assert!(screen.terminal.is_some());
+    assert_eq!((screen.documentation, screen.leaving), (None, None), "the terminal is visible");
 }

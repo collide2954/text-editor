@@ -1351,6 +1351,7 @@ impl Editor {
         }
         let (rows, cells) = self.terminal_size();
         self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
+        self.leaving = None;
         let file = self.file().id();
         vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
     }
