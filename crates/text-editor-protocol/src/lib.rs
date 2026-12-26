@@ -5,6 +5,7 @@
 mod branches;
 mod log;
 mod repository;
+mod stash;
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
@@ -20,8 +21,9 @@ pub use repository::{
     Diff, Discard, Draft, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Push, RemoteBranch,
     Remotes, Repository, StageAct, Target, Upstream, can_force,
 };
+pub use stash::{Stash, StashStep, Stashed};
 
-pub const VERSION: u32 = 25;
+pub const VERSION: u32 = 26;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -971,6 +973,7 @@ pub enum Answer {
     Branched(Branched),
     Log(Box<Log>),
     Commit(Box<WholeCommit>),
+    Stashed(Stashed),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

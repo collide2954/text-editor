@@ -234,6 +234,11 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     let commit = log::show(&Look::new(Path::new(folder))?, id)?;
                     Ok(Answer::Commit(Box::new(commit)))
                 }
+                GitStep::ShowStash { id } => {
+                    let commit = log::show_stash(&Look::new(Path::new(folder))?, id)?;
+                    Ok(Answer::Commit(Box::new(commit)))
+                }
+                GitStep::Stash(step) => stash::change(&look(folder)?, step).map(Answer::Stashed),
                 GitStep::Switch(_)
                 | GitStep::CreateBranch { .. }
                 | GitStep::RenameBranch { .. }

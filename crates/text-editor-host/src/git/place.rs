@@ -81,15 +81,24 @@ impl Coming {
     pub fn check(&self, look: &Look, what: &str) -> Result<(), Problem> {
         let tracked = look.git(&["ls-files", "-z"]).map_err(Problem::System)?;
         let tracked = Paths::new(self.ignores_case, tracked.split_terminator('\0'));
+        self.check_beside(look, &format!("{what} would overwrite the untracked"), &tracked)
+    }
+
+    /// Checks that no file is in the place of a new one.
+    pub fn check_all(&self, look: &Look, what: &str) -> Result<(), Problem> {
+        let none = Paths::new(self.ignores_case, []);
+        self.check_beside(look, &format!("{what} would overwrite"), &none)
+    }
+
+    fn check_beside(&self, look: &Look, start: &str, tracked: &Paths) -> Result<(), Problem> {
         let coming = self.changes.iter().filter(|own| !own.is_deleted);
         let in_way: BTreeSet<_> =
-            coming.filter_map(|own| in_way(look, &own.path, &tracked)).collect();
+            coming.filter_map(|own| in_way(look, &own.path, tracked)).collect();
         if in_way.is_empty() {
             return Ok(());
         }
         let it = if in_way.len() == 1 { "it" } else { "them" };
-        let names = list_of(&in_way);
-        refuse(format!("{what} would overwrite the untracked {names}. Move {it} away first"))
+        refuse(format!("{start} {}. Move {it} away first", list_of(&in_way)))
     }
 }
 

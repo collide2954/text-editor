@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::branches::{DeletedBranch, Start, Switch};
 use crate::log::Commit;
+use crate::stash::{Stash, StashStep};
 
 /// The branch of a repository and its changes since the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub struct Repository {
     pub upstream: Option<Upstream>,
     /// The branch or the commit that a merge in progress brings in.
     pub merges: Option<String>,
+    /// The changes in the stash, with the newest first.
+    pub stashes: Vec<Stash>,
     /// The last commits that the upstream does not have. `Upstream::distance` counts all of them.
     pub unpushed: Vec<Commit>,
     /// The last commits that only the upstream has.
@@ -198,6 +201,11 @@ pub enum GitStep {
         /// The hash.
         id: String,
     },
+    /// Reads changes in the stash like a commit.
+    ShowStash {
+        id: String,
+    },
+    Stash(StashStep),
 }
 
 impl GitStep {

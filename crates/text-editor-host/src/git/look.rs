@@ -16,7 +16,7 @@ use text_editor_protocol::{
 };
 
 use super::patch::{FilePatch, quoted};
-use super::{command, first_line, log, only_look, own_filters};
+use super::{command, first_line, log, only_look, own_filters, stash};
 use crate::files::system;
 use crate::trusted::repository;
 
@@ -203,6 +203,7 @@ impl Look {
             last,
             upstream: head.upstream,
             merges: self.merged(),
+            stashes: stash::list(self)?,
             unpushed,
             unpulled,
             files: entries.iter().map(file).collect(),

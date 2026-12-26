@@ -14,6 +14,8 @@ mod look;
 #[path = "repository/remote.rs"]
 mod remote;
 mod shared;
+#[path = "repository/stash.rs"]
+mod stash;
 #[path = "repository/undo.rs"]
 mod undo;
 

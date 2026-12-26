@@ -225,8 +225,9 @@ fn make_room(
     if !own.stashes {
         return Ok(Room::Taken(changed));
     }
-    let is_stashed = stash::save(look, &format!("Changes before the switch to {}", own.to))?;
-    if is_stashed { Ok(Room::Stashed) } else { Ok(Room::Taken(changed)) }
+    let message = format!("Changes before the switch to {}", own.to);
+    let own = stash::save(look, &message, false)?;
+    if own.is_some() { Ok(Room::Stashed) } else { Ok(Room::Taken(changed)) }
 }
 
 /// Whether Git can keep the changes in the index and in the files during a switch.

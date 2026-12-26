@@ -79,6 +79,27 @@ pub fn log(look: &Look, count: usize) -> Result<Log, String> {
 
 /// Returns a commit with its message and its changes.
 pub fn show(look: &Look, id: &str) -> Result<WholeCommit, Problem> {
+    let (mut own, parents) = without_changes(look, id)?;
+    let parents: Vec<_> = parents.iter().map(String::as_str).collect();
+    own.files = changes(look, id, &parents).map_err(Problem::System)?;
+    Ok(own)
+}
+
+/// Returns changes in the stash as a commit after the one that was the last then. The untracked files
+/// are the last ones.
+pub fn show_stash(look: &Look, id: &str) -> Result<WholeCommit, Problem> {
+    let (mut own, parents) = without_changes(look, id)?;
+    let [base, _, rest @ ..] = &*parents else { return Err(Problem::BadChange) };
+    own.files = changes(look, id, &[base]).map_err(Problem::System)?;
+    if let Some(untracked) = rest.first() {
+        own.files.extend(changes(look, untracked, &[]).map_err(Problem::System)?);
+    }
+    own.parents.truncate(1);
+    Ok(own)
+}
+
+/// Returns a commit with its message, and the hashes of its parents.
+fn without_changes(look: &Look, id: &str) -> Result<(WholeCommit, Vec<String>), Problem> {
     if id.len() < 40 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(Problem::BadChange);
     }
@@ -105,15 +126,15 @@ pub fn show(look: &Look, id: &str) -> Result<WholeCommit, Problem> {
     let time = time.parse().unwrap_or_default();
     let is_other = (name, other) != (own.author.as_str(), mail);
     let committer = Committer { name: name.to_owned(), mail: other.to_owned(), time };
-    let parents_in_full: Vec<_> = all.split_whitespace().collect();
-    Ok(WholeCommit {
+    let whole = WholeCommit {
         mail: mail.to_owned(),
         committer: is_other.then_some(committer),
         parents: parents.split_whitespace().map(str::to_owned).collect(),
         message: message.trim_end_matches(['\0', '\n']).to_owned(),
-        files: changes(look, id, &parents_in_full).map_err(Problem::System)?,
+        files: Vec::new(),
         commit: own,
-    })
+    };
+    Ok((whole, all.split_whitespace().map(str::to_owned).collect()))
 }
 
 /// Returns the changes of a commit. For a merge, these are only the ones that none of its parents has,
