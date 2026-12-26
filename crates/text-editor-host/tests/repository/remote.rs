@@ -403,6 +403,63 @@ fn a_pull_refuses_if_local_changes_are_in_the_way() {
     assert_eq!((pair.session.status().as_str(), pair.session.read("b").as_str()), (" M b", "3\n"));
 }
 
+/// Git overwrites or deletes an ignored file without a message.
+#[test]
+fn a_pull_keeps_a_file_that_an_own_commit_has_taken_out_of_git() {
+    let mut pair = Pair::new(&[("a", "1\n"), ("settings", "default\n")]);
+    pair.other_pushes("a", "2\n", "main");
+    pair.session.git(&["rm", "--quiet", "--cached", "settings"]);
+    pair.session.commit_file(".gitignore", "settings\nlog\n");
+    // Another own commit has a file only for a while.
+    pair.session.commit_file("log", "old\n");
+    pair.session.git(&["rm", "--quiet", "--cached", "log"]);
+    pair.session.git(&["commit", "--quiet", "-m", "Without the log"]);
+    pair.session.write("settings", "mine\n");
+    fs::remove_file(pair.session.path("log")).unwrap();
+    let refused = |name: &str| {
+        let text = format!("The rebase would overwrite the untracked {name}. Move it away first");
+        Err(Problem::System(text))
+    };
+    let before = state(&pair.session, &["settings", "a"]);
+    assert_eq!(pair.session.pull("main", Some(Combine::Rebase)), refused("settings"));
+    assert_eq!(state(&pair.session, &["settings", "a"]), before);
+    fs::rename(pair.session.path("settings"), pair.session.path("log")).unwrap();
+    assert_eq!(pair.session.pull("main", Some(Combine::Rebase)), refused("log"));
+    assert_eq!(pair.session.read("log"), "mine\n");
+    // A merge does not write these files.
+    fs::rename(pair.session.path("log"), pair.session.path("settings")).unwrap();
+    let start = pair.session.id("HEAD");
+    let merged = pair.session.pull("main", Some(Combine::Merge));
+    assert_eq!(merged, Ok(Combined::Merged { commits: 1 }));
+    assert_eq!(pair.session.read("settings"), "mine\n");
+    pair.session.git(&["reset", "--hard", "--quiet", &start]);
+    fs::remove_file(pair.session.path("settings")).unwrap();
+    let rebased = pair.session.pull("main", Some(Combine::Rebase));
+    assert_eq!(rebased, Ok(Combined::Rebased { own: 3, commits: 1 }));
+}
+
+/// Git puts a new file of the other side into the folder with the new name.
+#[test]
+fn a_pull_keeps_an_ignored_file_in_a_renamed_folder() {
+    let mut pair = Pair::new(&[("old/1", "1\n2\n3\n"), ("old/2", "a\nb\nc\n"), ("a", "1\n")]);
+    pair.other_pushes("old/new", "theirs\n", "main");
+    pair.session.git(&["mv", "old", "own"]);
+    pair.session.commit_file(".gitignore", "own/new\n");
+    pair.session.write("own/new", "mine\n");
+    let before = state(&pair.session, &["own/new"]);
+    for (how, what) in [(Combine::Merge, "merge"), (Combine::Rebase, "rebase")] {
+        let reason =
+            format!("The {what} would overwrite the untracked own/new. Move it away first");
+        assert_eq!(pair.session.pull("main", Some(how)), Err(Problem::System(reason)));
+        assert_eq!(state(&pair.session, &["own/new"]), before);
+    }
+    fs::remove_file(pair.session.path("own/new")).unwrap();
+    pair.session.git(&["config", "merge.directoryRenames", "true"]);
+    let merged = pair.session.pull("main", Some(Combine::Merge));
+    assert_eq!(merged, Ok(Combined::Merged { commits: 1 }));
+    assert_eq!(pair.session.read("own/new"), "theirs\n");
+}
+
 /// On Windows and macOS, `Readme` and `README` are the same file. Elsewhere, a hard link stands for that.
 #[test]
 fn a_pull_finds_a_file_whose_name_has_another_case() {

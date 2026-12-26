@@ -10,7 +10,8 @@ use std::fs;
 use text_editor_protocol::{Area, Problem};
 
 use super::look::{Entry, Look};
-use super::{list_of, refuse};
+use super::{command, list_of, refuse, run_with_input};
+use crate::files::system;
 
 /// Paths in a repository. `Readme` and `README` are the same file on most disks of Windows and macOS, and
 /// `core.ignorecase` is true there.
@@ -61,9 +62,44 @@ impl Coming {
         while let (Some(sign), Some(path)) = (parts.next(), parts.next()) {
             changes.push(Change { path: path.to_owned(), is_deleted: sign == "D" });
         }
-        let ignores_case = look.git(&["config", "--type=bool", "--get", "core.ignorecase"]);
-        let ignores_case = ignores_case.is_ok_and(|value| value.trim_end() == "true");
-        Ok(Self { ignores_case, changes })
+        Ok(Self { ignores_case: ignores_case(look), changes })
+    }
+
+    /// Returns all files that some commits change. A rebase writes each of these versions, so the list has
+    /// also the files that the last commit no longer has.
+    pub fn on_the_way(look: &Look, base: &str, commit: &str) -> Result<Self, Problem> {
+        let list = look.git(&["rev-list", &format!("{base}..{commit}"), "--"]);
+        let options =
+            ["--stdin", "-r", "-m", "-z", "--name-only", "--no-commit-id", "--no-renames"];
+        let mut git = look.command();
+        git.arg("diff-tree").args(options);
+        let paths = list.and_then(|list| run_with_input(&mut git, list.into_bytes()));
+        let paths = String::from_utf8_lossy(&paths.map_err(Problem::System)?).into_owned();
+        let paths: BTreeSet<_> = paths.split_terminator('\0').collect();
+        let change = |path: &str| Change { path: path.to_owned(), is_deleted: false };
+        let changes = paths.into_iter().map(change).collect();
+        Ok(Self { ignores_case: ignores_case(look), changes })
+    }
+
+    /// Returns the files that a merge of two commits changes in the first one. If one side has renamed a
+    /// folder, Git moves the new files of the other side into it. Returns `None` if Git cannot tell this,
+    /// which is so before version 2.38.
+    pub fn merged(look: &Look, commit: &str, other: &str) -> Result<Option<Self>, Problem> {
+        // The repository is trusted, because a merge can run its programs.
+        let mut git = command(&look.top);
+        let output =
+            git.args(["merge-tree", "--write-tree", "--no-messages", commit, other]).output();
+        let output = output.map_err(system)?;
+        // A merge with conflicts has the code 1.
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let tree =
+            text.lines().next().filter(|line| line.bytes().all(|own| own.is_ascii_hexdigit()));
+        tree.filter(|tree| !tree.is_empty())
+            .map(|tree| Self::new(look, Some(commit), tree))
+            .transpose()
     }
 
     /// Returns the files with changes of the user that the other version changes too.
@@ -100,6 +136,11 @@ impl Coming {
         let it = if in_way.len() == 1 { "it" } else { "them" };
         refuse(format!("{start} {}. Move {it} away first", list_of(&in_way)))
     }
+}
+
+fn ignores_case(look: &Look) -> bool {
+    let value = look.git(&["config", "--type=bool", "--get", "core.ignorecase"]);
+    value.is_ok_and(|value| value.trim_end() == "true")
 }
 
 /// Returns what is in the place of a new file and not in Git.

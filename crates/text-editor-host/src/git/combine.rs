@@ -34,16 +34,17 @@ pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
     let Ok(base) = look.git(&["merge-base", commit, &own.other]) else {
         return refuse(format!("{} and {} do not have a common commit", own.branch, own.from));
     };
-    check_place(look, Some(base.trim_end()), &own.other, &entries)?;
+    let base = base.trim_end();
+    check_place(look, Some(base), &own.other, &entries)?;
     if ahead == 0 {
         forward(look, &own.other)?;
         return Ok(Combined::Forward { commits: behind });
     }
     match own.how.or_else(|| setting(look, &own.branch)) {
         None => Ok(Combined::Undecided { own: ahead, commits: behind }),
-        Some(Combine::Merge) => merge(look, own, &entries, behind),
+        Some(Combine::Merge) => merge(look, own, commit, &entries, behind),
         Some(Combine::Rebase) => {
-            let paths = rebase(look, own, &entries)?;
+            let paths = rebase(look, own, base, commit, &entries)?;
             if paths.is_empty() {
                 Ok(Combined::Rebased { own: ahead, commits: behind })
             } else {
@@ -92,6 +93,7 @@ fn forward(look: &Look, other: &str) -> Result<(), Problem> {
 fn merge(
     look: &Look,
     own: &Combination,
+    tip: &str,
     entries: &[Entry],
     commits: u64,
 ) -> Result<Combined, Problem> {
@@ -100,6 +102,7 @@ fn merge(
             "Commit {names} first, because a merge would commit the staged changes too"
         ));
     }
+    let setting = check_result(look, tip, &own.other, "The merge")?;
     let into = if ["main", "master"].contains(&&*own.branch) {
         String::new()
     } else {
@@ -111,7 +114,7 @@ fn merge(
     let is_name = !own.from.starts_with('-')
         && commit(look, &own.from).is_ok_and(|commit| commit == own.other);
     let other = if is_name { &own.from } else { &own.other };
-    let arguments = [&["merge"], &options[..], &["-m", &message, other]].concat();
+    let arguments = [setting, &["merge"], &options[..], &["-m", &message, other]].concat();
     // After a hook has refused the commit, the merge stays open.
     let Err(problem) = act(look, "Not merged yet", &arguments) else {
         return Ok(Combined::Merged { commits });
@@ -125,13 +128,22 @@ fn merge(
 
 /// Moves the own commits after the other ones. If one of them does not fit, the rebase stops there, and
 /// this returns the files with conflicts.
-fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<Vec<String>, Problem> {
+fn rebase(
+    look: &Look,
+    own: &Combination,
+    base: &str,
+    tip: &str,
+    entries: &[Entry],
+) -> Result<Vec<String>, Problem> {
     if let Some(names) = names(entries, |area| area != Area::Untracked) {
         return refuse(format!("Commit or discard the changes in {names} first, before a rebase"));
     }
+    // Git writes the version of the other side and then each own commit again.
+    Coming::on_the_way(look, base, tip)?.check(look, "The rebase")?;
+    let mut arguments = check_result(look, tip, &own.other, "The rebase")?.to_vec();
     let value = pull_setting(look, &own.branch);
     let keeps_merges = value.is_some_and(|value| ["merges", "m"].contains(&&*value));
-    let mut arguments = vec!["rebase", "--quiet", "--no-autostash", "--no-autosquash"];
+    arguments.extend(["rebase", "--quiet", "--no-autostash", "--no-autosquash"]);
     arguments.extend(keeps_merges.then_some("--rebase-merges"));
     arguments.push(&own.other);
     let Err(problem) = act(look, "Not rebased", &arguments) else { return Ok(Vec::new()) };
@@ -163,6 +175,20 @@ fn check_place(
     }
     let act = format!("Commit or discard your changes in {} first", list(&own));
     refuse(format!("{act}, because the new commits change the same files"))
+}
+
+/// Checks that no file outside of Git is in the place of a file that Git moves into a renamed folder.
+/// Returns a setting for the Git command, which turns such moves off if Git cannot tell them before.
+fn check_result(
+    look: &Look,
+    tip: &str,
+    other: &str,
+    what: &str,
+) -> Result<&'static [&'static str], Problem> {
+    let Some(coming) = Coming::merged(look, tip, other)? else {
+        return Ok(&["-c", "merge.directoryRenames=false"]);
+    };
+    coming.check(look, what).map(|()| &[][..])
 }
 
 /// Returns the names of the changed files in some areas, or `None` without any.
