@@ -21,8 +21,8 @@ pub enum Origin {
 #[derive(Debug, Default)]
 pub struct Registers {
     pieces: HashMap<char, Piece>,
-    /// Whether the clipboard still has the content of its register. The editor cannot see a change by
-    /// another program at once.
+    /// Whether the clipboard still has the content of its register. Another program can change it while
+    /// the window has no focus, and the editor cannot see that.
     pub is_current: bool,
 }
 

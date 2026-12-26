@@ -180,6 +180,7 @@ impl Editor {
     /// read, and the list of the next keys closes.
     pub fn set_focus(&mut self, has_focus: bool) {
         self.code.has_focus = has_focus;
+        self.registers.is_current = false;
         if !has_focus {
             self.guides.close();
         }

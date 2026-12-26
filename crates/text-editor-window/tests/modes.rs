@@ -46,6 +46,12 @@ fn contents(keys: Vec<KeyTable>) -> Contents {
     Contents { keys, ..Contents::default() }
 }
 
+/// Moves the focus to another window and back.
+fn leave(session: &mut Session) {
+    session.editor.set_focus(false);
+    session.editor.set_focus(true);
+}
+
 fn paste(session: &mut Session, text: &str) {
     let effects = session.editor.paste(text);
     session.take(effects);
@@ -198,6 +204,18 @@ fn keys_wait_for_the_clipboard() {
     session.press("p");
     paste(&mut session, "X");
     assert_eq!(marked(&session), "on|Xe two");
+}
+
+/// The user can copy a text in another program.
+#[test]
+fn the_clipboard_is_read_again_after_the_window_had_no_focus() {
+    let mut session = with("one two");
+    session.press("x p");
+    assert!(!session.effects.contains(&Effect::Paste));
+    leave(&mut session);
+    session.press("p");
+    paste(&mut session, "new");
+    assert_eq!(session.text(), "nonewe two");
 }
 
 #[test]
