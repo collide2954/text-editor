@@ -12,6 +12,8 @@ accepted = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "Unicode-3.0",
+    # An older form of the license above, for the names of characters in the Python parser of the Studio.
+    "Unicode-DFS-2016",
 ]
 private = { ignore = true }
 ignore-build-dependencies = true
@@ -138,3 +140,39 @@ license = "MIT"
 [[wayland-protocols-plasma.clarify.files]]
 path = "LICENSE.txt"
 checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"
+
+# The file also has the licenses of the projects that parts of these crates come from.
+[ruff_python_ast.clarify]
+license = "MIT"
+
+[[ruff_python_ast.clarify.git]]
+path = "LICENSE"
+checksum = "f8cefa12192e013795946d1156753043cf70aeaf21995c2e0679e6abb7bed54e"
+
+[ruff_python_parser.clarify]
+license = "MIT"
+
+[[ruff_python_parser.clarify.git]]
+path = "LICENSE"
+checksum = "f8cefa12192e013795946d1156753043cf70aeaf21995c2e0679e6abb7bed54e"
+
+[ruff_python_trivia.clarify]
+license = "MIT"
+
+[[ruff_python_trivia.clarify.git]]
+path = "LICENSE"
+checksum = "f8cefa12192e013795946d1156753043cf70aeaf21995c2e0679e6abb7bed54e"
+
+[ruff_source_file.clarify]
+license = "MIT"
+
+[[ruff_source_file.clarify.git]]
+path = "LICENSE"
+checksum = "f8cefa12192e013795946d1156753043cf70aeaf21995c2e0679e6abb7bed54e"
+
+[ruff_text_size.clarify]
+license = "MIT"
+
+[[ruff_text_size.clarify.git]]
+path = "LICENSE"
+checksum = "f8cefa12192e013795946d1156753043cf70aeaf21995c2e0679e6abb7bed54e"
