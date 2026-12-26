@@ -1,18 +1,10 @@
 //! The list of chats.
 
-use text_editor_interface::text::{cut, length, plain, wrap};
-use text_editor_interface::{Line, Piece, Tone};
+use text_editor_interface::chat::{Entry, list, notice};
+use text_editor_interface::{Line, Tone};
 
 use super::label::{label, sender};
-use super::{GAP, cell};
 use crate::messages::{Chat, ChatId, Content, Message};
-
-/// The width of the number of unread messages.
-const COUNT: usize = 5;
-/// The cell where the names start.
-pub const NAME: usize = COUNT + GAP;
-/// The maximum width of a name.
-const LONGEST_NAME: usize = 24;
 
 pub const fn item(chat: ChatId) -> u64 {
     chat.0.cast_unsigned()
@@ -23,42 +15,26 @@ pub const fn chat_of(item: u64) -> ChatId {
 }
 
 /// Returns the lines for a window with `width` cells. Without chats, they contain the notice.
-pub fn lines(chats: &[Chat], notice: &str, width: usize) -> Vec<Line> {
+pub fn lines(chats: &[Chat], text: &str, width: usize) -> Vec<Line> {
     if chats.is_empty() {
-        let line = |text| Line {
-            pieces: vec![Piece { cell: 0, text, tone: Tone::Plain }],
-            ..Line::default()
-        };
-        return wrap(&plain(notice), width.max(8)).into_iter().map(line).collect();
+        return notice(text, width);
     }
-    let widest = |part: fn(&Chat) -> &str| {
-        chats.iter().map(|chat| length(part(chat))).max().unwrap_or_default()
-    };
-    let longest = widest(|chat| &chat.name).clamp(1, LONGEST_NAME);
-    let when = NAME + longest.min(width.saturating_sub(NAME).max(1)) + GAP;
-    let last = when + widest(|chat| &chat.when) + GAP;
-    let line = |chat: &Chat| {
-        let mut pieces = Vec::new();
-        let mut put = |start: usize, end: usize, text: &str, tone| {
-            let text = cut(&plain(text), end.min(width).saturating_sub(start));
-            if !text.is_empty() {
-                pieces.push(Piece { cell: cell(start), text, tone });
-            }
-        };
-        let (name, count) =
+    let entry = |chat: &Chat| {
+        let (name_tone, count_tone) =
             if chat.is_muted { (Tone::Quiet, Tone::Quiet) } else { (Tone::Plain, Tone::New) };
-        if chat.unread > 0 {
-            let text = chat.unread.to_string();
-            put(COUNT.saturating_sub(length(&text)), COUNT, &text, count);
+        Entry {
+            item: item(chat.id),
+            count: usize::try_from(chat.unread).unwrap_or(usize::MAX),
+            count_tone,
+            indent: 0,
+            name: chat.name.clone(),
+            name_tone,
+            when: chat.when.clone(),
+            last: chat.last.as_ref().map_or_default(|message| summary(chat, message)),
+            last_tone: Tone::Quiet,
         }
-        put(NAME, when - GAP, &chat.name, name);
-        put(when, last - GAP, &chat.when, Tone::Quiet);
-        if let Some(message) = &chat.last {
-            put(last, width, &summary(chat, message), Tone::Quiet);
-        }
-        Line { pieces, item: Some(item(chat.id)), strip: None }
     };
-    chats.iter().map(line).collect()
+    list(&chats.iter().map(entry).collect::<Vec<_>>(), width)
 }
 
 /// Returns a message in one line. It starts with the sender if that is not the name of the chat.

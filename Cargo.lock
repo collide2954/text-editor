@@ -5411,7 +5411,6 @@ dependencies = [
  "futures-util",
  "grammers-client",
  "grammers-mtproto",
- "jiff 1.1.1",
  "opus-pure",
  "postcard",
  "proptest",

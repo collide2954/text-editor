@@ -3,7 +3,6 @@
 
 mod account;
 mod chats;
-mod clock;
 pub mod messages;
 mod picture;
 mod plugin;
@@ -17,12 +16,12 @@ pub mod voice;
 
 pub use account::{Account, Told, worded};
 pub use chats::Chats;
-pub use clock::Clock;
 pub use plugin::run;
 pub use real::Grammers;
 pub use secrets::{Identity, Kept, Secrets, Session};
 pub use serve::{LONGEST_TEXT, PAGE, serve};
 pub use sign_in::{Ask, sign_in, sign_out};
+pub use text_editor_interface::clock::Clock;
 pub use transfer::LONGEST_CAPTION;
 
 #[cfg(target_os = "wasi")]

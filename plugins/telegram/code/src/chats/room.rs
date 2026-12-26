@@ -4,18 +4,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
+use text_editor_interface::chat::{Talk, cell, items_before, line};
 use text_editor_interface::picture::area;
-use text_editor_interface::text::{cut, length, plain, plain_name, wrap};
-use text_editor_interface::{Line, Mirror, PictureId, Piece, SelectedFile, Strip, Tone, ViewId};
+use text_editor_interface::text::{cut, plain, plain_name};
+use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId};
 
 use super::label::{Transfer, file_label, label, sender};
-use super::{GAP, cell};
 use crate::messages::{ChatId, Content, Form, Message, MessageId};
 
-/// The width of a time.
-const TIME: usize = 5;
-/// The maximum width of the name of a sender.
-const LONGEST_SENDER: usize = 16;
 /// The maximum width of a picture in cells, and its maximum height in rows.
 const LARGEST: [usize; 2] = [48, 16];
 /// The maximum number of pictures of a chat in memory.
@@ -108,22 +104,6 @@ struct Shown {
     loading: Loading,
 }
 
-#[derive(Clone, Debug, Default)]
-struct Row {
-    line: Line,
-    /// The message that ends in this line.
-    ends: Option<MessageId>,
-    /// Whether this is the line before the first new message.
-    is_border: bool,
-}
-
-impl Row {
-    fn new(start: usize, text: impl Into<String>, tone: Tone) -> Self {
-        let pieces = vec![Piece { cell: cell(start), text: text.into(), tone }];
-        Self { line: Line { pieces, ..Line::default() }, ..Self::default() }
-    }
-}
-
 /// The state of the messages of a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loaded {
@@ -161,7 +141,9 @@ pub struct Room {
     /// The files that are being saved, and the voice message that is playing.
     transfers: HashMap<MessageId, Transfer>,
     /// The lines above the input.
-    rows: Vec<Row>,
+    lines: Vec<Line>,
+    /// The line before the first new message.
+    border: Option<usize>,
     width: usize,
 }
 
@@ -183,7 +165,8 @@ impl Room {
             pictures: HashMap::new(),
             forgotten: Vec::new(),
             transfers: HashMap::new(),
-            rows: Vec::new(),
+            lines: Vec::new(),
+            border: None,
             width,
         };
         room.arrange();
@@ -385,12 +368,12 @@ impl Room {
 
     /// Returns the visible pictures that are not requested yet, with their areas.
     pub fn missing_pictures(&self, lines: Range<usize>) -> Vec<(MessageId, [usize; 2])> {
-        let count = self.rows.len();
-        let rows = &self.rows[lines.start.min(count)..lines.end.min(count)];
-        let mut missing: Vec<_> = rows
+        let count = self.lines.len();
+        let lines = &self.lines[lines.start.min(count)..lines.end.min(count)];
+        let mut missing: Vec<_> = lines
             .iter()
-            .filter_map(|row| {
-                let (message, strip) = (picture_of(&row.line)?, row.line.strip?);
+            .filter_map(|line| {
+                let (message, strip) = (picture_of(line)?, line.strip?);
                 Some((message, [strip.width.into(), strip.height.into()]))
             })
             .filter(|(message, area)| {
@@ -424,8 +407,8 @@ impl Room {
             return;
         }
         let mut distances = HashMap::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            if let Some(message) = picture_of(&row.line) {
+        for (index, line) in self.lines.iter().enumerate() {
+            if let Some(message) = picture_of(line) {
                 let above = visible.start.saturating_sub(index);
                 let distance = above.max((index + 1).saturating_sub(visible.end));
                 let nearest = distances.entry(message).or_insert(distance);
@@ -476,108 +459,81 @@ impl Room {
     }
 
     /// Returns the line before the first new message.
-    pub fn border(&self) -> Option<usize> {
-        self.rows.iter().position(|row| row.is_border)
+    pub const fn border(&self) -> Option<usize> {
+        self.border
     }
 
     /// Returns the last message that ends above a line.
     pub fn last_above(&self, line: usize) -> Option<MessageId> {
-        self.rows[..line.min(self.rows.len())].iter().rev().find_map(|row| row.ends)
+        items_before(&self.lines, line).find_map(|item| match Item::new(item) {
+            Item::Message(message) => Some(message),
+            _ => None,
+        })
     }
 
     /// Returns the lines above the input.
     pub fn lines(&self) -> Vec<Line> {
-        self.rows.iter().map(|row| row.line.clone()).collect()
+        self.lines.clone()
     }
 
-    /// Returns the lines for the content and the text of a message. The text of the lines starts at
-    /// the cell `start` and has at most `cells` cells.
-    fn content_lines(&self, message: &Message, start: usize, cells: usize) -> Vec<Row> {
-        let mut rows = Vec::new();
-        let mut write = |text: &str, tone| {
-            rows.extend(
-                wrap(&plain(text), cells).into_iter().map(|line| Row::new(start, line, tone)),
-            );
-        };
+    /// Returns the lines for the content and the text of a message.
+    fn content_lines(&self, message: &Message, talk: &Talk) -> Vec<Line> {
         if message.content == Content::Notice {
-            write(&format!("{} {}", sender(message), message.text), Tone::Quiet);
-            return rows;
+            return talk.text(&format!("{} {}", sender(message), message.text), Tone::Quiet);
         }
+        let mut lines = Vec::new();
         let shown = self.pictures.get(&message.id);
         if let Some(Shown { loading: Loading::Failed(reason), .. }) = shown {
-            write(&format!("[Picture: {reason}]"), Tone::Quiet);
+            lines = talk.text(&format!("[Picture: {reason}]"), Tone::Quiet);
         } else if let Some(label) = label(&message.content, self.transfers.get(&message.id)) {
-            write(&label, Tone::Quiet);
+            lines = talk.text(&label, Tone::Quiet);
             if let Content::Picture { size } = message.content {
-                let [width, height] = area(size, [cells.min(LARGEST[0]), LARGEST[1]]);
-                rows.resize(height, Row::default());
-                for (row, index) in rows.iter_mut().zip(0..) {
-                    row.line.strip = Some(Strip {
+                let [width, height] = area(size, [talk.cells().min(LARGEST[0]), LARGEST[1]]);
+                lines.resize(height, Line::default());
+                for (line, row) in lines.iter_mut().zip(0..) {
+                    line.strip = Some(Strip {
                         picture: self.picture_id(message.id),
-                        cell: cell(start),
+                        cell: cell(talk.start()),
                         width: cell(width),
                         height: cell(height),
-                        row: index,
+                        row,
                     });
                 }
             }
         }
-        if !message.text.is_empty() || rows.is_empty() {
-            let text = wrap(&plain(&message.text), cells).into_iter();
-            rows.extend(text.map(|line| Row::new(start, line, Tone::Plain)));
+        if !message.text.is_empty() || lines.is_empty() {
+            lines.extend(talk.text(&message.text, Tone::Plain));
         }
-        rows
+        lines
     }
 
     /// Arranges all messages in lines.
     fn arrange(&mut self) {
-        let senders = self.messages.values().map(|message| length(&plain(sender(message))));
-        let own = self.sending.first_key_value().map(|_| 3);
-        let names = senders.chain(own).max().unwrap_or_default().min(LONGEST_SENDER);
-        let start = TIME + GAP + names + GAP;
-        let cells = self.width.saturating_sub(start).max(8);
-        let mut rows = Vec::new();
-        let mut day = "";
-        let mut last = None;
+        let own = self.sending.first_key_value().map(|_| "You");
+        let mut talk = Talk::new(self.messages.values().map(sender).chain(own), self.width);
+        self.border = None;
         for message in self.messages.values() {
-            if message.time.day != day {
-                if !day.is_empty() {
-                    rows.push(Row::default());
-                }
-                day = &message.time.day;
-                rows.push(Row::new(0, day, Tone::Quiet));
-                last = None;
-            }
+            talk.day(&message.time.day);
             if self.first_new == Some(message.id) {
-                let border = Row::new(0, "New messages", Tone::New);
-                rows.push(Row { is_border: true, ..border });
-                last = None;
+                self.border = Some(talk.mark_new());
             }
-            let sender = (message.content != Content::Notice).then(|| sender(message));
-            let from = sender.filter(|_| last != sender).unwrap_or_default();
-            last = sender;
-            let content = self.content_lines(message, start, cells);
-            let head = [(0, message.time.clock.as_str()), (TIME + GAP, from)];
-            add(&mut rows, head, start, Item::Message(message.id), content);
-            if let Some(row) = rows.last_mut() {
-                row.ends = Some(message.id);
-            }
+            let from = (message.content != Content::Notice).then(|| (sender(message), Tone::Quiet));
+            let content = self.content_lines(message, &talk);
+            talk.add(Item::Message(message.id).number(), &message.time.clock, from, content);
         }
         for (id, Outgoing { text, extra, done }) in &self.sending {
-            let from = if last == Some("You") { "" } else { "You" };
-            last = Some("You");
             let label = extra.as_ref().map(|extra| extra.label(done.as_deref()));
             let words = label.iter().chain(Some(text).filter(|text| !text.is_empty()));
-            let content = words.flat_map(|text| wrap(&plain(text), cells));
-            let content = content.map(|line| Row::new(start, line, Tone::Quiet)).collect();
-            add(&mut rows, [(0, "..."), (TIME + GAP, from)], start, Item::Outgoing(*id), content);
+            let content = words.flat_map(|text| talk.text(text, Tone::Quiet)).collect();
+            talk.add(Item::Outgoing(*id).number(), "...", Some(("You", Tone::Quiet)), content);
         }
-        if rows.is_empty() {
+        let mut lines = talk.into_lines();
+        if lines.is_empty() {
             let text = match self.loaded {
                 Loaded::Nothing => "Loading messages",
                 _ => "No messages yet",
             };
-            rows.push(Row::new(0, text, Tone::Quiet));
+            lines.push(line(0, text, Tone::Quiet));
         }
         if let Some(draft) = &self.draft {
             let text = match draft {
@@ -585,11 +541,9 @@ impl Room {
                 Extra::Voice { length, .. } => format!("Recording: {length}"),
             };
             let text = cut(&plain(&text), self.width.max(1));
-            let mut row = Row::new(0, text, Tone::Plain);
-            row.line.item = Some(Item::Draft.number());
-            rows.push(row);
+            lines.push(Line { item: Some(Item::Draft.number()), ..line(0, text, Tone::Plain) });
         }
-        self.rows = rows;
+        self.lines = lines;
         self.is_changed = true;
     }
 }
@@ -600,27 +554,6 @@ fn picture_of(line: &Line) -> Option<MessageId> {
         Item::Message(message) => Some(message),
         _ => None,
     })
-}
-
-/// Adds the lines of a message. The first line starts with its time and its sender.
-fn add(
-    rows: &mut Vec<Row>,
-    head: [(usize, &str); 2],
-    start: usize,
-    item: Item,
-    mut content: Vec<Row>,
-) {
-    for row in &mut content {
-        row.line.item = Some(item.number());
-    }
-    if let Some(row) = content.first_mut() {
-        let head = head.into_iter().filter(|(_, text)| !text.is_empty()).map(|(first, text)| {
-            let text = cut(&plain(text), start - GAP - first);
-            Piece { cell: cell(first), text, tone: Tone::Quiet }
-        });
-        row.line.pieces.splice(0..0, head);
-    }
-    rows.append(&mut content);
 }
 
 #[cfg(test)]
@@ -649,9 +582,9 @@ mod tests {
 
     fn text(room: &Room) -> String {
         let mut text = String::new();
-        for row in &room.rows {
+        for row in &room.lines {
             let mut line = String::new();
-            for piece in &row.line.pieces {
+            for piece in &row.pieces {
                 line = format!("{line:width$}{}", piece.text, width = usize::from(piece.cell));
             }
             text.push_str(&line);
@@ -662,7 +595,10 @@ mod tests {
 
     /// Returns the last line of a message.
     fn end_of(room: &Room, message: i32) -> usize {
-        room.rows.iter().position(|row| row.ends == Some(MessageId(message))).unwrap()
+        (1..=room.lines.len())
+            .find(|end| room.last_above(*end) == Some(MessageId(message)))
+            .unwrap()
+            - 1
     }
 
     #[test]
@@ -722,7 +658,7 @@ Friday, 25 December 2026
     #[test]
     fn only_the_visible_pictures_are_requested_once() {
         let mut room = room_with_pictures(4);
-        assert_eq!(room.rows.len(), 13);
+        assert_eq!(room.lines.len(), 13);
         // The first line is the date, and the picture of the second message is visible in part.
         let missing = [(MessageId(1), [10, 3]), (MessageId(2), [10, 3])];
         assert_eq!(room.missing_pictures(0..5), missing);
@@ -737,7 +673,7 @@ Friday, 25 December 2026
         room.request_picture(MessageId(1), [10, 3]);
         assert!(room.receive_picture(MessageId(1)));
         assert_eq!(room.missing_pictures(0..4), []);
-        let strip = room.rows[1].line.strip.unwrap();
+        let strip = room.lines[1].strip.unwrap();
         assert_eq!((strip.cell, strip.width, strip.height, strip.row), (12, 10, 3, 0));
 
         // An edited message can have another picture. The old one stays until it is loaded.
@@ -753,7 +689,7 @@ Friday, 25 December 2026
         room.request_picture(MessageId(1), [10, 3]);
         room.lose_picture(MessageId(1), Some("damaged".into()));
         assert_eq!(text(&room).lines().nth(1), Some("18:02  Ben  [Picture: damaged]"));
-        assert_eq!(room.rows.len(), 5, "no rows are reserved");
+        assert_eq!(room.lines.len(), 5, "no rows are reserved");
         assert_eq!(room.missing_pictures(0..2), []);
     }
 
@@ -775,7 +711,7 @@ Friday, 25 December 2026
         for id in 1..=10 {
             room.request_picture(MessageId(id), [10, 3]);
             assert!(room.receive_picture(MessageId(id)));
-            room.limit_pictures(0..room.rows.len());
+            room.limit_pictures(0..room.lines.len());
         }
         assert_eq!(room.pictures.len(), 40);
         room.delete(&[MessageId(1)]);

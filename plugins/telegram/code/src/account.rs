@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::clock::Clock;
+use text_editor_interface::clock::Clock;
+
 use crate::messages::{self, ChatId, ChatKind, MessageId};
 use crate::telegram::{Dialog, Listing, Message, Muted, News, Whom};
 

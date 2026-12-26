@@ -7,13 +7,13 @@ use std::pin::pin;
 use std::time::Duration;
 
 use text_editor_interface::Calls;
+use text_editor_interface::clock::Clock;
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{sleep, timeout};
 
 use crate::account::{Account, Told, worded};
-use crate::clock::Clock;
 use crate::messages::{
     Answer, Call, Chat, ChatId, Event, FromTelegram, MessageId, Problem, Question, Reply, Request,
     Secret, State,

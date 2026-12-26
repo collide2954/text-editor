@@ -4,7 +4,9 @@
 use std::fmt;
 use std::rc::Rc;
 
+pub use text_editor_interface::Secret;
 use text_editor_interface::SelectedFile;
+pub use text_editor_interface::clock::Time;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChatId(pub i64);
@@ -80,16 +82,6 @@ pub enum Call {
     Cancel {
         id: u64,
     },
-}
-
-/// A string that no debug output shows.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(pub String);
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(hidden)")
-    }
 }
 
 /// The form in which Telegram shows a file.
@@ -243,15 +235,6 @@ pub struct Message {
     pub content: Content,
     /// The text of the message, or the caption of a picture or a file.
     pub text: String,
-}
-
-/// A formatted time in the time zone of this computer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Time {
-    /// Such as `Friday, 25 December 2026`.
-    pub day: String,
-    /// Such as `14:02`.
-    pub clock: String,
 }
 
 /// The content of a message besides its text.

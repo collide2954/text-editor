@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use text_editor_interface::chat::{NAME, cell};
 use text_editor_interface::text::{plain_name, short};
 use text_editor_interface::{
     Calls, FromPlugin, Input, Line, Mirror, ToPlugin, View, ViewId, picture,
@@ -22,8 +23,6 @@ use crate::messages::{
 use label::{duration, with_plain_names};
 use room::{Loaded, Room};
 
-/// The number of cells between two columns.
-const GAP: usize = 2;
 /// The prompt of the input.
 const PROMPT: &str = "> ";
 /// The maximum number of new messages that are loaded when a chat opens.
@@ -34,10 +33,6 @@ const MOST_NEW: usize = 500;
 const SHARPNESS: f32 = 2.0;
 /// The view with the list. The numbers after it are for the chats.
 const LIST: ViewId = ViewId(1);
-
-fn cell(count: usize) -> u16 {
-    u16::try_from(count).unwrap_or(u16::MAX)
-}
 
 /// The purpose of a request to the client.
 #[derive(Debug)]
@@ -435,7 +430,7 @@ impl Chats {
             let _ = self.editor.send(message);
         }
         if is_first {
-            self.tell(FromPlugin::Go { view: LIST, line: 0, cell: cell(list::NAME) });
+            self.tell(FromPlugin::Go { view: LIST, line: 0, cell: cell(NAME) });
         }
     }
 

@@ -30,11 +30,16 @@ impl fmt::Debug for Clock {
 
 impl Clock {
     pub fn system() -> Self {
-        Self::new(|| Timestamp::now().as_millisecond())
+        Self::with_milliseconds(|| Timestamp::now().as_millisecond())
+    }
+
+    /// Creates a clock from a function that returns the seconds since 1970.
+    pub fn new(now: impl Fn() -> i64 + 'static) -> Self {
+        Self::with_milliseconds(move || now().saturating_mul(1000))
     }
 
     /// Creates a clock from a function that returns the milliseconds since 1970.
-    pub fn new(now: impl Fn() -> i64 + 'static) -> Self {
+    pub fn with_milliseconds(now: impl Fn() -> i64 + 'static) -> Self {
         Self { zone: RefCell::new(TimeZone::UTC), now: Box::new(now) }
     }
 
@@ -106,7 +111,7 @@ mod tests {
     const NOW: i64 = 1_798_228_920;
 
     fn clock() -> Clock {
-        let clock = Clock::new(|| NOW * 1000);
+        let clock = Clock::new(|| NOW);
         clock.set_zone("America/Chicago");
         clock
     }

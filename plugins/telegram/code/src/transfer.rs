@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
+use text_editor_interface::clock::Clock;
 use text_editor_interface::{self as interface, Calls, NewFile, Outcome, RATE, SelectedFile};
 use tokio::io::{AsyncWriteExt as _, DuplexStream, duplex};
 use tokio::select;
@@ -16,7 +17,6 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::time::{Instant, sleep_until};
 
-use crate::clock::Clock;
 use crate::messages::{Answer, Call, ChatId, Event, Form, FromTelegram, MessageId, Problem};
 use crate::picture;
 use crate::serve::{Client, LIMIT, SEND_LIMIT, problem, within};

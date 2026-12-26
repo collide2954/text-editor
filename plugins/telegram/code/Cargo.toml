@@ -18,12 +18,10 @@ workspace = true
 futures-util.workspace = true
 grammers-client.workspace = true
 grammers-mtproto.workspace = true
-# A plugin cannot read the time zones of the computer.
-jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 opus-pure.workspace = true
 postcard.workspace = true
 serde.workspace = true
-text-editor-interface = { workspace = true, features = ["tokio"] }
+text-editor-interface = { workspace = true, features = ["clock", "tokio"] }
 tokio.workspace = true
 zune-jpeg.workspace = true
 

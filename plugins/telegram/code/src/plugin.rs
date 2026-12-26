@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
+use text_editor_interface::clock::Clock;
 use text_editor_interface::{Calls, FromPlugin, ToPlugin};
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::chats::Chats;
-use crate::clock::Clock;
 use crate::serve::serve;
 use crate::telegram::Connect;
 
