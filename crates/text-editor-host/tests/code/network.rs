@@ -115,9 +115,9 @@ fn the_last_data_arrives() {
     window.run("flood 16");
     window.run("hang 1");
     assert_eq!(heard.recv().unwrap(), 16 * 64 * 1024);
-    for _ in 0..=16 {
-        assert_eq!(window.say(), DONE);
-    }
+    // The answers of the server can arrive before the last command.
+    let said = std::iter::repeat_with(|| window.say()).filter(|said| !said.contains("received"));
+    assert_eq!(said.take(17).collect::<Vec<_>>(), vec![DONE; 17]);
     window.stop();
 }
 
