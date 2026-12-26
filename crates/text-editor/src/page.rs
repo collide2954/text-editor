@@ -301,7 +301,7 @@ const DARK_GRAYS: Grays = Grays {
     quiet: color!(0x99_99_9b),
     line: color!(0x26_26_29),
     selection: color!(0x24_3c_5b),
-    found: color!(0x34_2e_25),
+    found: color!(0x3a_2f_1c),
     found_now: color!(0x43_2d_00),
     bar: color!(0x2e_2e32),
     idle_bar: color!(0x26_26_29),
@@ -325,7 +325,7 @@ const LIGHT_GRAYS: Grays = Grays {
     quiet: color!(0x6a_69_6e),
     line: color!(0xf7_f7_f7),
     selection: color!(0xc2_da_f7),
-    found: color!(0xf8_f1_e0),
+    found: color!(0xfb_eb_cb),
     found_now: color!(0xff_e9_b0),
     bar: color!(0xeb_eb_ed),
     idle_bar: color!(0xf7_f7_f7),
@@ -1220,8 +1220,14 @@ impl Page<'_> {
         }
         for found in &row.found {
             let x = start + float(found.cells.start) * advance;
-            let color = if found.is_current { grays.found_now } else { grays.found };
-            brush.fill(x, y, float(found.cells.len()) * advance, line, color);
+            let area = Rectangle { x, y, width: float(found.cells.len()) * advance, height: line };
+            let radius = self.look.space.round / 2.0;
+            if found.is_current {
+                brush.fill_round(area, radius, grays.warning);
+                brush.fill_round(area.shrink(1.0), (radius - 1.0).max(0.0), grays.found_now);
+            } else {
+                brush.fill_round(area, radius, grays.found);
+            }
         }
         if let Some(RowIcon { cell, icon, is_ignored }) = row.icon {
             let is_accented = icon == Icon::Folder && !is_ignored;
