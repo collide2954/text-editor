@@ -7,8 +7,22 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[lints]
-workspace = true
+# A copy of the lints of the workspace. Only `unsafe_code` differs, for the module `sparse`.
+[lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+dbg_macro = "warn"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
 
 [dependencies]
 alacritty_terminal.workspace = true
@@ -38,7 +52,7 @@ wasmtime-wasi.workspace = true
 cpal.workspace = true
 filedescriptor.workspace = true
 sysinfo.workspace = true
-windows = { workspace = true, features = ["Storage"] }
+windows = { workspace = true, features = ["Storage", "Win32_System_IO", "Win32_System_Ioctl"] }
 windows-native-keyring-store.workspace = true
 
 [target.'cfg(unix)'.dependencies]

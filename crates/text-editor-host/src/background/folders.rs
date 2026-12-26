@@ -295,7 +295,13 @@ impl Folder {
             self.record.sync()?;
         }
         match base.open_with(name, Options::new().read(true).write(true).create_new(true)) {
-            Ok(file) => Ok(file.into_std()),
+            Ok(file) => {
+                let file = file.into_std();
+                // A disk that does not support gaps still takes the content.
+                #[cfg(windows)]
+                let _ = super::sparse::allow_gaps(&file);
+                Ok(file)
+            }
             Err(error) => {
                 self.record.remove(name)?;
                 let exists = error.kind() == ErrorKind::AlreadyExists;

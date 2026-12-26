@@ -10,6 +10,8 @@ mod runner;
 mod secrets;
 mod services;
 mod sound;
+#[cfg(windows)]
+mod sparse;
 mod tls;
 
 use std::collections::BTreeMap;
