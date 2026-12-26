@@ -501,6 +501,32 @@ fn a_change_with_the_same_size_and_time_is_not_overwritten() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "two");
 }
 
+/// The window has only UTF-8 text for a path, so the path would be that of another file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_with_a_name_that_is_not_utf8_does_not_open() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let folder = TempDir::new().unwrap();
+    let odd = folder.path().join(OsStr::from_bytes(b"b\xffd"));
+    fs::create_dir(&odd).unwrap();
+    fs::write(odd.join("a.txt"), "one").unwrap();
+    std::os::unix::fs::symlink(&odd, folder.path().join("link")).unwrap();
+    let shown = folder.path().join("b\u{fffd}d");
+    let mut files = Files::default();
+    let refused = |path: &Path| system(&format!("The name of {} is not UTF-8", path.display()));
+    for path in [shown.clone(), shown.join("a.txt"), folder.path().join("link/a.txt")] {
+        let path = path.to_str().unwrap();
+        assert_eq!(files.open(path), Err(refused(&shown)), "{path}");
+        assert_eq!(files.save_as(None, path, "two", false), Err(refused(&shown)), "{path}");
+    }
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(odd.join("a.txt")).unwrap(), "one");
+    let new = folder.path().join("\u{fffd}.txt");
+    assert!(files.open(new.to_str().unwrap()).is_ok(), "no file has this name");
+}
+
 #[test]
 fn a_file_without_the_right_to_write_is_not_saved() {
     let folder = TempDir::new().unwrap();

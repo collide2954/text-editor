@@ -55,6 +55,7 @@ pub struct Files {
 impl Files {
     pub fn open(&mut self, path: &str) -> Result {
         let path = resolved(&from_home(path)).map_err(system)?;
+        check_name(&path)?;
         let version = Version::read(&path)?;
         Ok(self.add(path.clone(), Disk::new(path, version)))
     }
@@ -64,6 +65,7 @@ impl Files {
     pub fn reopen(&mut self, old: FileId, path: &str) -> Result {
         let path = Path::new(path);
         let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        check_name(&path)?;
         let disk = lock(&self.file(old)?.disk).moved(path.clone())?;
         Ok(self.add(path, disk))
     }
@@ -127,6 +129,7 @@ impl Files {
     ) -> Result {
         let is_folder = path.ends_with(std::path::is_separator);
         let path = resolved(&from_home(path)).map_err(system)?;
+        check_name(&path)?;
         if is_folder || path.is_dir() {
             return Err(Problem::System(format!("{} is a folder", path.display())));
         }
@@ -215,6 +218,28 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
         Err(error) if error.kind() == ErrorKind::NotFound => new_path(path),
         result => result,
     }
+}
+
+/// Refuses a path that is not UTF-8. The window has only its visible form, which can be the path of no
+/// file or of another one.
+fn check_name(path: &Path) -> std::result::Result<(), Problem> {
+    let refuse =
+        |path: &Path| Err(Problem::System(format!("The name of {} is not UTF-8", path.display())));
+    if let Some(own) = path.ancestors().filter(|path| path.to_str().is_none()).last() {
+        return refuse(own);
+    }
+    let missing = path.ancestors().take_while(|path| fs::symlink_metadata(path).is_err()).last();
+    let parts = missing.and_then(|path| Some((path, path.parent()?, path.file_name()?.to_str()?)));
+    let is_visible =
+        |(_, _, name): &(&Path, &Path, &str)| name.contains(char::REPLACEMENT_CHARACTER);
+    if let Some((path, folder, name)) = parts.filter(is_visible) {
+        let names = fs::read_dir(folder).into_iter().flatten().flatten().map(|own| own.file_name());
+        let mut odd = names.filter(|own| own.to_str().is_none());
+        if odd.any(|own| own.to_string_lossy() == name) {
+            return refuse(path);
+        }
+    }
+    Ok(())
 }
 
 /// Returns the path that a missing file will have when it is created. It resolves a broken symbolic
