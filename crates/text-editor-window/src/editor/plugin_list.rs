@@ -20,8 +20,6 @@ use crate::releases::Newest;
 /// The plugin of this view. No plugin has this ID, because an ID starts with a letter.
 const EDITOR: &str = "";
 const LIST: ViewId = ViewId(0);
-/// The number of lines above the first plugin.
-const HEAD: usize = 1;
 const INDENT: usize = 2;
 const GAP: usize = 3;
 /// The cells of the label before a detail.
@@ -30,8 +28,17 @@ const LABEL: usize = 10;
 const DETAIL: usize = 2 * INDENT + LABEL;
 /// The smallest width for the help beside a command.
 const HELP: usize = 24;
-const KEYS_HELP: &str =
-    "i install, d remove, r restore, U update, g check GitHub, l load a file, RET details";
+/// The keys above the list with their actions.
+const KEYS: [(&str, &str); 8] = [
+    ("i", "install"),
+    ("d", "remove"),
+    ("r", "restore the previous version"),
+    ("RET", "show or hide details"),
+    ("l", "load from a file"),
+    ("U", "update all plugins"),
+    ("g", "show versions on GitHub"),
+    ("q", "close this list"),
+];
 
 #[derive(Debug, Default)]
 pub(super) struct PluginList {
@@ -189,7 +196,9 @@ impl Editor {
         let state = kind + widest("Kind", |entry| length(entry.kind));
         let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
         let head = heads.map(|(cell, text)| piece(cell, text, Tone::Quiet)).to_vec();
-        let mut lines = vec![Line { pieces: head, item: None, strip: None }];
+        let mut lines = self.key_lines();
+        lines.push(Line::default());
+        lines.push(Line { pieces: head, item: None, strip: None });
         for entry in &entries {
             let tone = if entry.active.is_some() { Tone::Plain } else { Tone::Quiet };
             let (text, state_tone) = entry.state();
@@ -210,6 +219,24 @@ impl Editor {
             }
         }
         lines
+    }
+
+    /// Returns the keys and their actions, in as many columns as the window has room for.
+    fn key_lines(&self) -> Vec<Line> {
+        let widest = |part: fn(&(&str, &str)) -> usize| KEYS.iter().map(part).max().unwrap_or(0);
+        let action = widest(|(key, _)| length(key)) + 2;
+        let column = action + widest(|(_, action)| length(action)) + GAP;
+        let room = (self.size.1.saturating_sub(INDENT) + GAP) / column;
+        let rows = KEYS.len().div_ceil(room.clamp(1, 4));
+        let line = |row| {
+            let columns = KEYS.iter().skip(row).step_by(rows).enumerate();
+            let pieces = columns.flat_map(|(index, (key, help))| {
+                let cell = INDENT + index * column;
+                [piece(cell, *key, Tone::Plain), piece(cell + action, *help, Tone::Quiet)]
+            });
+            Line { pieces: pieces.collect(), item: None, strip: None }
+        };
+        (0..rows).map(line).collect()
     }
 
     /// Returns a detail as lines that fit into the window, with the label before the first one.
@@ -279,6 +306,7 @@ impl Editor {
     /// Shows the list, and reads the manifests of the plugins for it.
     pub(super) fn list_plugins(&mut self) -> Vec<Effect> {
         let view = self.plugin_list_view();
+        let first = self.key_lines().len() + 2;
         if let Some(folder) = self.folder().map(str::to_owned) {
             self.plugin_list.folder = Some(folder);
         }
@@ -287,13 +315,12 @@ impl Editor {
             index
         } else {
             let mut file = File::of_view(view, "", self.size.1);
-            file.go_to_cell(HEAD, INDENT, self.size.0);
+            file.go_to_cell(first, INDENT, self.size.0);
             self.files.push(file);
             self.files.len() - 1
         };
         self.in_pane = false;
         self.show(index);
-        self.message = KEYS_HELP.into();
         vec![Effect::Plugins(PluginJob::Contents)]
     }
 
@@ -450,6 +477,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::PLUGIN_LIST_KEYS;
     use crate::plugins::{Contents, PluginNews};
     use crate::releases::tests::release;
 
@@ -460,6 +488,14 @@ mod tests {
     /// The last column for each plugin of the catalog.
     fn states(editor: &Editor) -> Vec<(String, Tone)> {
         editor.plugin_entries().iter().map(Entry::state).collect()
+    }
+
+    #[test]
+    fn the_page_explains_each_key() {
+        for (key, _) in PLUGIN_LIST_KEYS {
+            // TAB is the same as RET.
+            assert!(*key == "TAB" || KEYS.iter().any(|(own, _)| own == key), "{key}");
+        }
     }
 
     #[test]

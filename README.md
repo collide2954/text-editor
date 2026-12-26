@@ -239,7 +239,7 @@ offers to install it. The editor contacts GitHub only after you answer yes, or w
 check a plugin yourself.
 
 `M-x list-plugins` opens `*plugins*`, a list of all plugins with their versions, like `list-packages` in
-Emacs. Its keys act on the plugin at the cursor.
+Emacs. The page shows its keys above the list. They act on the plugin at the cursor.
 
 | Key | Command | Action |
 |:--|:--|:--|

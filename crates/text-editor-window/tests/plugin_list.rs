@@ -78,6 +78,13 @@ fn rows(session: &mut Session) -> Vec<String> {
     rows.map(text).collect()
 }
 
+/// The rows of the list from its first line, below the keys.
+fn list(session: &mut Session) -> Vec<String> {
+    let mut rows = rows(session);
+    let head = rows.iter().position(|row| row.starts_with("  Plugin")).unwrap();
+    rows.split_off(head)
+}
+
 /// Moves the cursor to the line of a plugin.
 fn go_to(session: &mut Session, name: &str) {
     session.press("M-<");
@@ -92,7 +99,16 @@ fn go_to(session: &mut Session, name: &str) {
 fn the_list_has_the_known_plugins_and_the_active_ones() {
     let mut session = listed();
     assert_eq!(
-        rows(&mut session),
+        rows(&mut session)[..4],
+        [
+            "  i    install                        l    load from a file",
+            "  d    remove                         U    update all plugins",
+            "  r    restore the previous version   g    show versions on GitHub",
+            "  RET  show or hide details           q    close this list",
+        ]
+    );
+    assert_eq!(
+        list(&mut session),
         [
             "  Plugin     Version   Kind          State",
             "  Adwaita              theme",
@@ -106,7 +122,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
     let screen = session.editor.screen(24, 90);
     assert_eq!((screen.mode.name.as_str(), screen.mode.is_active), ("*plugins*", true));
     assert!(screen.mode.details().contains("2 active"), "{}", screen.mode.details());
-    assert!(screen.bottom.starts_with("i install"), "{}", screen.bottom);
+    assert_eq!(screen.bottom, "", "the page has the keys");
     session.press("q");
     assert_eq!(session.editor.screen(24, 90).mode.name, "a.txt");
     // The second list is the same buffer, so the file is the other one.
@@ -122,7 +138,7 @@ fn a_key_installs_updates_restores_and_removes_the_plugin_at_the_cursor() {
     session.press("i");
     let install = PluginJob::Download(Download::Install { id: "go".into() });
     assert_eq!(jobs(&mut session), [install]);
-    assert!(rows(&mut session)[3].ends_with("downloading"));
+    assert!(list(&mut session)[3].ends_with("downloading"));
     session.press("d");
     assert_eq!(session.editor.message(), "The Go plugin is not installed");
     go_to(&mut session, "Rust");
@@ -146,7 +162,7 @@ fn the_details_name_the_rights_and_the_commands() {
     let mut session = listed();
     go_to(&mut session, "Chat");
     session.press("RET");
-    let shown = rows(&mut session);
+    let shown = list(&mut session);
     assert_eq!(
         shown[3..7],
         [
@@ -164,10 +180,10 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(rows(&mut session).len(), 7);
+    assert_eq!(list(&mut session).len(), 7);
     go_to(&mut session, "Python");
     session.press("RET");
-    assert_eq!(rows(&mut session)[5..7], ["    Files     .py .pyi", "              Not installed"]);
+    assert_eq!(list(&mut session)[5..7], ["    Files     .py .pyi", "              Not installed"]);
 }
 
 #[test]
@@ -211,10 +227,11 @@ fn a_narrow_window_wraps_the_details() {
     session.press("RET");
     set_size(&mut session, 24, 40);
     let rows = session.editor.screen(24, 40).rows;
-    let pieces = rows.iter().skip(3).flat_map(|row| &row.pieces);
+    assert!(rows[7].pieces[1].text.starts_with("close"), "the keys are in one column");
+    let pieces = rows.iter().skip(12).flat_map(|row| &row.pieces);
     let mut texts = pieces.map(|piece| (piece.cell + piece.text.chars().count(), &piece.text));
     assert!(texts.all(|(end, text)| end <= 40 && !text.contains('\u{2026}')));
-    assert!(rows.len() > 10);
+    assert!(rows.len() > 20);
 }
 
 #[test]
