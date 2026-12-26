@@ -38,7 +38,7 @@ use address::uri;
 use place::Unit;
 
 /// Maximum number of versions kept of each document, for diagnostics that refer to an older one.
-const OLD_TEXTS: usize = 100;
+const OLD_VERSIONS: usize = 100;
 /// Maximum number of completion lists kept for each file. A request can refer to the previous list
 /// when the window has not received the newest one yet.
 const LISTS: usize = 2;
@@ -333,16 +333,63 @@ fn feed(mut input: impl Write + Send + 'static) -> Pipe {
 struct Open {
     uri: String,
     path: PathBuf,
-    /// The last versions of the document, oldest first, each with its number of edits.
-    texts: Vec<(u64, Text)>,
-    /// The last diagnostics as the server sent them, for the version with this number of edits.
-    reports: (u64, Vec<Value>),
+    /// The last versions of the document, oldest first.
+    versions: Vec<Version>,
+    /// The last diagnostics of the server, for the version with this number of edits.
+    reports: (u64, Vec<Report>),
+}
+
+struct Version {
+    edits: u64,
+    text: Text,
+    /// The change of the version before to this one.
+    change: Change,
+}
+
+/// A diagnostic as the server sent it, with its range in the text.
+struct Report {
+    value: Value,
+    range: Option<Range<usize>>,
 }
 
 impl Open {
-    fn newest(&self) -> (u64, Text) {
-        self.texts.last().cloned().unwrap_or_default()
+    fn new(uri: String, path: PathBuf, text: Text, edits: u64) -> Self {
+        let first = Version { edits, text, change: Change::default() };
+        Self { uri, path, versions: vec![first], reports: (0, Vec::new()) }
     }
+
+    fn newest(&self) -> (u64, Text) {
+        self.versions.last().map(|last| (last.edits, last.text.clone())).unwrap_or_default()
+    }
+
+    /// Returns the last diagnostics with their ranges in the version with this number of edits, or
+    /// nothing if a change since then is no longer known.
+    fn reports_in(&self, edits: u64) -> Vec<Report> {
+        let (from, reports) = &self.reports;
+        let known = |edits| self.versions.iter().position(|version| version.edits == edits);
+        let (Some(from), Some(to)) = (known(*from), known(edits)) else { return Vec::new() };
+        let later = self.versions.get(from + 1..=to).unwrap_or_default();
+        let moved = |range: &Range<usize>| {
+            let one = |position, side| {
+                later.iter().fold(position, |position, version| version.change.map(position, side))
+            };
+            let start = one(range.start, Side::After);
+            start..one(range.end, Side::Before).max(start)
+        };
+        let report = |Report { value, range }: &Report| Report {
+            value: value.clone(),
+            range: range.as_ref().map(moved),
+        };
+        reports.iter().map(report).collect()
+    }
+}
+
+/// Whether the server sent exactly these diagnostics of a source before.
+fn is_repeated(source: &Value, new: &[&Value], old: &[Report]) -> bool {
+    let new = new.iter().filter(|new| new["source"] == *source);
+    let old = old.iter().filter(|old| old.value["source"] == *source);
+    new.clone().count() == old.clone().count()
+        && new.clone().all(|new| old.clone().any(|old| old.value == **new))
 }
 
 /// The LSP items of a completion list that was sent to the window.
@@ -527,8 +574,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     "version": edits,
                     "text": text.to_string(),
                 });
-                let texts = vec![(edits, text)];
-                self.files.insert(id, Open { uri, path, texts, reports: (0, Vec::new()) });
+                self.files.insert(id, Open::new(uri, path, text, edits));
                 self.notify("textDocument/didOpen", json!({ "textDocument": document }))
             }
             Job::OpenElsewhere(id, path, text) => {
@@ -551,12 +597,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 });
                 let changes: Vec<_> = changes.collect();
                 change.apply(&mut text).map_err(io::Error::other)?;
-                file.texts.push((edits + 1, text));
-                if file.texts.len() > OLD_TEXTS {
-                    file.texts.remove(0);
-                }
                 for list in self.lists.get_mut(&id).into_iter().flatten() {
                     list.position = change.map(list.position, Side::After);
+                }
+                file.versions.push(Version { edits: edits + 1, text, change });
+                if file.versions.len() > OLD_VERSIONS {
+                    file.versions.remove(0);
                 }
                 let document = json!({ "uri": file.uri, "version": edits + 1 });
                 let parameters = json!({ "textDocument": document, "contentChanges": changes });
@@ -587,7 +633,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             let document = json!({ "uri": file.uri, "version": edits });
             let changes = json!([{ "text": text.to_string() }]);
             // The older versions have other numbers than in the window.
-            file.texts = vec![(edits, text)];
+            file.versions = vec![Version { edits, text, change: Change::default() }];
+            file.reports = (edits, Vec::new());
             let parameters = json!({ "textDocument": document, "contentChanges": changes });
             self.notify("textDocument/didChange", parameters)?;
         }
@@ -640,7 +687,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             }
             Question::Actions(range) => {
                 let place = |position| self.unit.write(&text, position);
-                let context = json!({ "diagnostics": self.reports(file, range), "triggerKind": 1 });
+                let context =
+                    json!({ "diagnostics": Self::reports(file, range), "triggerKind": 1 });
                 let range = json!({ "start": place(range.start), "end": place(range.end) });
                 (
                     "textDocument/codeAction",
@@ -700,14 +748,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     /// Returns the diagnostics of the current text that touch a range.
-    fn reports<'b>(&self, file: &'b Open, range: &Range<usize>) -> Vec<&'b Value> {
-        let (edits, text) = file.newest();
-        let touches = |report: &&Value| {
-            let own = self.unit.range(&text, &report["range"]);
-            own.is_some_and(|own| own.start <= range.end && range.start <= own.end)
+    fn reports(file: &Open, range: &Range<usize>) -> Vec<Value> {
+        let touches = |Report { range: own, .. }: &Report| {
+            own.as_ref().is_some_and(|own| own.start <= range.end && range.start <= own.end)
         };
-        let (version, reports) = &file.reports;
-        reports.iter().filter(|_| *version == edits).filter(touches).collect()
+        let reports = file.reports_in(file.newest().0).into_iter();
+        reports.filter(touches).map(|report| report.value).collect()
     }
 
     /// Requests the edits of a code action, unless the list already had them.
@@ -1081,21 +1127,33 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             return;
         };
         let version = parameters["version"].as_u64();
-        let known = file.texts.iter().find(|(edits, _)| Some(*edits) == version).cloned();
+        let known = file.versions.iter().find(|known| Some(known.edits) == version);
+        let known = known.map(|known| (known.edits, known.text.clone()));
         let (edits, text) = known.unwrap_or_else(|| file.newest());
-        let faults = parameters["diagnostics"].as_array().into_iter().flatten();
-        file.reports = (edits, faults.clone().cloned().collect());
-        let faults = faults.filter(|fault| fault["severity"].as_u64().unwrap_or(1) <= 2);
-        let faults = faults.filter_map(|fault| {
-            let range = self.unit.range(&text, &fault["range"])?;
+        let new: Vec<_> = parameters["diagnostics"].as_array().into_iter().flatten().collect();
+        // After an edit, a server can send the results of its last check again with the positions
+        // that they had in the saved file.
+        let old = file.reports_in(edits);
+        let reports = new.iter().map(|value| {
+            let same = old.iter().find(|old| old.value == **value);
+            let range = match same.filter(|_| is_repeated(&value["source"], &new, &old)) {
+                Some(same) => same.range.clone(),
+                None => self.unit.range(&text, &value["range"]),
+            };
+            Report { value: (*value).clone(), range }
+        });
+        let reports: Vec<_> = reports.collect();
+        let faults = reports.iter().filter_map(|Report { value, range }| {
+            let range = range.clone().filter(|_| value["severity"].as_u64().unwrap_or(1) <= 2)?;
             Some(Fault {
                 start: range.start,
                 end: range.end,
-                is_error: fault["severity"] != 2,
-                message: fault["message"].as_str()?.to_owned(),
+                is_error: value["severity"] != 2,
+                message: value["message"].as_str()?.to_owned(),
             })
         });
         let faults = faults.collect();
+        file.reports = (edits, reports);
         (self.tell)(Event::Faults { file: *id, index: *index, edits, faults });
     }
 
@@ -1320,6 +1378,39 @@ mod tests {
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
         assert_eq!(events, [Event::Faults { file: ID, index: 0, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn repeated_faults_of_a_check_move_with_the_text() {
+        let place = |line| json!({ "line": line, "character": 0 });
+        let fault = |source: &str, line: u64| {
+            let range = json!({ "start": place(line), "end": place(line + 1) });
+            json!({ "range": range, "severity": 2, "source": source, "message": source })
+        };
+        let say = |version: u64, faults: &[Value]| {
+            let faults = json!({ "uri": OWN, "version": version, "diagnostics": faults });
+            let method = "textDocument/publishDiagnostics";
+            Job::Heard(Ok(json!({ "method": method, "params": faults })))
+        };
+        let (_, events) = talk(vec![
+            open("a\nb\nc\n"),
+            ready(),
+            say(0, &[fault("check", 1), fault("own", 2)]),
+            edit(0, "x\n"),
+            say(1, &[fault("check", 1), fault("own", 3)]),
+            edit(0, "y\n"),
+            edit(0, "z\n"),
+            say(3, &[fault("check", 1), fault("own", 5)]),
+            Job::Save(ID),
+            say(3, &[fault("check", 4), fault("own", 5)]),
+            say(3, &[fault("check", 1), fault("check", 4)]),
+        ]);
+        let starts = events.iter().map(|event| match event {
+            Event::Faults { faults, .. } => faults.iter().map(|fault| fault.start / 2).collect(),
+            _ => Vec::new(),
+        });
+        let expected = [vec![1, 2], vec![2, 3], vec![4, 5], vec![4, 5], vec![1, 4]];
+        assert_eq!(starts.collect::<Vec<_>>(), expected);
     }
 
     #[test]
