@@ -261,7 +261,7 @@ fn view(app: &App) -> Element<'_, Event, Theme, Timed> {
 
 #[cfg(test)]
 mod tests {
-    use text_editor_window::{Kind, Moves, Row};
+    use text_editor_window::{Kind, Moves};
 
     use super::*;
 
