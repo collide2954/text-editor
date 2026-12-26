@@ -1,16 +1,20 @@
+mod look;
+mod patch;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Event, FileId, Problem, Reply, Standing};
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Standing};
 
 use crate::compare::Comparer;
 use crate::files::decode;
 use crate::later::Later;
 use crate::trusted::{Trusted, repository};
+use look::Look;
 
 /// The maximum size in bytes of a staged version that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
@@ -33,6 +37,7 @@ enum Job {
     Look(FileId, PathBuf),
     Forget(FileId),
     Standings(PathBuf, Later),
+    View(Call, Later),
 }
 
 /// Runs Git commands one after the other on a separate thread, because a hook can take a long time.
@@ -79,6 +84,11 @@ impl Git {
     pub fn standings(&self, folder: PathBuf, later: Later) {
         let _ = self.jobs.send(Job::Standings(folder, later));
     }
+
+    /// Queues a call of the Git view.
+    pub fn view(&self, call: Call, later: Later) {
+        let _ = self.jobs.send(Job::View(call, later));
+    }
 }
 
 struct Watch<Tell> {
@@ -122,6 +132,9 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     let standings = standings.unwrap_or_default();
                     later.answer(Ok(Answer::Standings { branch, standings }));
                 }
+                Ok(Job::View(call, later)) => {
+                    later.answer(view(&call));
+                }
                 Err(TryRecvError::Empty) => self.look_into_a_folder(),
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -159,6 +172,17 @@ impl<Tell: Fn(Event)> Watch<Tell> {
 
 fn folder(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+/// Runs a call of the Git view.
+fn view(call: &Call) -> Result<Answer, Problem> {
+    match call {
+        Call::Repository { folder, open } => {
+            let repository = Look::new(Path::new(folder))?.repository(open);
+            repository.map(Answer::Repository).map_err(Problem::System)
+        }
+        _ => Ok(Answer::Done),
+    }
 }
 
 /// Returns the blob IDs of the staged versions of some files in a folder, by file name. A file with
@@ -299,6 +323,13 @@ fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Str
 
 /// Runs Git and returns its output, or the first line of its error message.
 fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
+    let output = fill(&mut command(folder)).output();
+    let output = output.map_err(|error| format!("Could not start Git: {error}"))?;
+    if output.status.success() { Ok(output.stdout) } else { Err(first_line(&output)) }
+}
+
+/// Creates a Git command in a folder. It has no input and asks for nothing.
+fn command(folder: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());
     // The editor cannot show a password prompt of Git, so the command fails instead.
@@ -313,13 +344,14 @@ fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<
             command.env_remove(name);
         }
     }
-    let output = fill(crate::server::quiet(&mut command)).output();
-    let output = output.map_err(|error| format!("Could not start Git: {error}"))?;
-    if output.status.success() {
-        return Ok(output.stdout);
-    }
+    crate::server::quiet(&mut command);
+    command
+}
+
+/// Returns the first line of the error message of Git.
+fn first_line(output: &Output) -> String {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let all = text(&output.stderr) + "\n" + &text(&output.stdout);
     let first = all.lines().find(|line| !line.trim().is_empty() && !line.starts_with("On branch"));
-    Err(first.unwrap_or("Git failed without an error message").to_owned())
+    first.unwrap_or("Git failed without an error message").to_owned()
 }

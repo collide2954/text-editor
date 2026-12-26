@@ -2,6 +2,8 @@
 //!
 //! Each message has a length prefix, a little-endian `u32`, and a body in the postcard format.
 
+mod repository;
+
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
 
@@ -9,7 +11,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
-pub const VERSION: u32 = 21;
+pub use repository::{
+    Area, ChangeState, ChangedFile, Diff, Hunk, HunkLine, HunkLineKind, LastCommit, Repository,
+    Upstream,
+};
+
+pub const VERSION: u32 = 22;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -323,6 +330,11 @@ pub enum Call {
     ProjectFor {
         plugin: String,
         path: String,
+    },
+    /// Requests the state of the repository around a folder, with the diffs of some files.
+    Repository {
+        folder: String,
+        open: Vec<(Area, String)>,
     },
 }
 
@@ -887,6 +899,7 @@ pub enum Answer {
         /// The folder of the environment in use.
         environment: Option<String>,
     },
+    Repository(Repository),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -929,7 +942,8 @@ pub enum Problem {
     },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
-    /// The document changed before the language server answered, or the answer took too long.
+    /// The document changed before the language server answered, or the answer took too long. For a
+    /// change in a repository, the window shows an older state.
     Outdated,
     NotText,
     BadChange,

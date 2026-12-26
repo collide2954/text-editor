@@ -229,6 +229,10 @@ impl Host {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
                 return Ok(None);
             }
+            Call::Repository { .. } => {
+                self.git.view(call.clone(), Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
             Call::Edit { file, change } => return self.edit(*file, change).map(|()| None),
             Call::Replace { file, text, edits } => self.replace(*file, text, *edits)?,
             Call::Reload { file } => self.files.reload(*file)?,
