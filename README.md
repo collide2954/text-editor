@@ -1135,6 +1135,8 @@ plots of `matplotlib` and `seaborn`. In a document it appears below its cell, an
 | `C-c C-e` | Render the document with Quarto |
 | `RET` in a pane | Go to the cell of a result, or load the next rows of a table |
 
+The long lines of a Quarto document are wrapped, also the ones in its cells. `M-x wrap-lines` switches this.
+
 In a Quarto document, each Python cell has a button after its first line. `Run` does the same as `C-c C-c`.
 On the running cell the button is `Stop`, which does the same as `C-c C-i`, so it also removes the waiting
 cells. A waiting cell shows `Waiting` in this place.

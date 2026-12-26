@@ -261,6 +261,22 @@ fn a_cell_runs_from_its_keys_to_the_result_below_it() {
 }
 
 #[test]
+fn the_result_is_below_the_last_row_of_a_wrapped_line() {
+    let project = Project::new();
+    let words = "word ".repeat(20);
+    let text = format!("```{{python}}\nprint {}\n```\n\n{words}\n", words.trim_end());
+    let mut window = Window::new(project.0.path(), &text);
+    window.press("down");
+    window.run();
+    let screen = window.wait(|screen| !results(screen).is_empty());
+    let rows: Vec<_> = screen.rows.iter().map(|row| (row.line, row.is_block)).collect();
+    let first_block = rows.iter().position(|(_, is_block)| *is_block).unwrap();
+    assert_eq!(rows[..first_block], [(1, false), (2, false), (2, false), (3, false)]);
+    assert_eq!(rows.iter().filter(|row| **row == (5, false)).count(), 2);
+    assert!(screen.mode.language.ends_with(" Wrap"), "{}", screen.mode.language);
+}
+
+#[test]
 fn the_console_and_the_variables_are_below_the_file() {
     let project = Project::new();
     let mut window = Window::new(project.0.path(), "```{python}\nvalue 1\n```\n");
