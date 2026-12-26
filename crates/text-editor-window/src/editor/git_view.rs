@@ -127,6 +127,8 @@ pub enum GitCall {
     Branches {
         deal: BranchDeal,
         folder: String,
+        /// The commit at the cursor.
+        here: Option<Listed>,
     },
     Branch(BranchStep),
     Log {
@@ -328,8 +330,8 @@ impl Editor {
             }
             (GitCall::Server(own), result) => return self.receive_step(own, result),
             (GitCall::Join(own), result) => return self.receive_joined(own, result),
-            (GitCall::Branches { deal, folder }, result) => {
-                return self.receive_branches(id, (deal, folder), result);
+            (GitCall::Branches { deal, folder, here }, result) => {
+                return self.receive_branches(id, (deal, folder, here), result);
             }
             (GitCall::Branch(own), result) => return self.receive_branched(own, result),
             (GitCall::Draft { .. }, Err(problem)) => self.message = explain(&problem),

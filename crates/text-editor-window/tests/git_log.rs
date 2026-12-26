@@ -5,8 +5,9 @@ mod session;
 
 use session::{Session, line};
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChangedFile, Commit, Committer, Diff, FileId, GitStep, Hunk,
-    HunkLine, HunkLineKind, LastCommit, Log, Problem, Repository, Upstream, WholeCommit,
+    Answer, Area, Branch, Branches, Call, ChangeState, ChangedFile, Commit, Committer, Diff,
+    FileId, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Log, Problem, Repository, Start,
+    Switch, Upstream, WholeCommit,
 };
 
 /// January 2, 2024, 10:04:05 UTC. This is the same day in almost every time zone.
@@ -364,4 +365,56 @@ fn the_view_lists_the_commits_that_only_one_side_has() {
     assert_eq!(here(&mut session), "bbbbbbb  origin/main Add a parser");
     session.press("p p C-p TAB");
     assert_eq!(here(&mut session), "Not pushed to origin/main (3)\u{2026}");
+}
+
+/// Gives the request for the branches its answer.
+fn tell_branches(session: &mut Session) {
+    assert_eq!(last(session), GitStep::Branches);
+    let main = Branch {
+        name: "main".into(),
+        server: None,
+        commit: "c".repeat(40),
+        title: "Count the words".into(),
+        upstream: None,
+    };
+    let (current, commit) = (Some("main".into()), Some("c".repeat(40)));
+    let own = Branches { current, commit, list: vec![main] };
+    answer(session, Answer::Branches(Box::new(own)));
+}
+
+fn offers(session: &Session) -> Vec<String> {
+    session.editor.offers().into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn a_new_branch_can_start_at_the_commit_under_the_cursor() {
+    let mut session = opened();
+    session.press("n b c");
+    tell_branches(&mut session);
+    assert_eq!(offers(&session), ["bbbbbbb", "main"]);
+    session.press("RET");
+    assert_eq!(session.editor.prompt().unwrap().label, "New branch from bbbbbbb: ");
+    session.press("x RET");
+    let start = Start::Commit("b".repeat(40));
+    let switch = Switch { to: "x".into(), start: Some(start.clone()), stashes: false };
+    assert_eq!(last(&session), GitStep::Switch(switch));
+
+    // The same in `*git*`, and the branches stay in the list.
+    session.press("q M-< n n b n");
+    tell_branches(&mut session);
+    session.press("RET y RET");
+    assert_eq!(last(&session), GitStep::CreateBranch { name: "y".into(), start });
+    session.press("b n");
+    tell_branches(&mut session);
+    session.press("m a i n RET z RET");
+    let start = Start::Branch("main".into());
+    assert_eq!(last(&session), GitStep::CreateBranch { name: "z".into(), start });
+
+    // Other acts and other lines have only the branches.
+    session.press("b m");
+    tell_branches(&mut session);
+    assert_eq!(offers(&session), ["main"]);
+    session.press("C-g M-< b c");
+    tell_branches(&mut session);
+    assert_eq!(offers(&session), ["main"]);
 }

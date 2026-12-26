@@ -496,6 +496,8 @@ pub const GIT_LOG_KEYS: &[(&str, Command)] = &[
     ("n", Command::GitNext),
     ("p", Command::GitPrevious),
     ("RET", Command::GitVisit),
+    ("b c", Command::GitCreate),
+    ("b n", Command::GitCreateOnly),
     ("+", Command::GitLogMore),
     ("g", Command::GitRefresh),
     ("q", Command::QuitView),

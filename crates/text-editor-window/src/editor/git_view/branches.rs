@@ -2,8 +2,8 @@
 
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
-    Answer, Branch, Branched, Branches, Call, DeletedBranch, FileId, GitStep, Problem, Start,
-    Switch,
+    Answer, Branch, Branched, Branches, Call, Commit, DeletedBranch, FileId, GitStep, Problem,
+    Start, Switch,
 };
 
 use super::undo::Undo;
@@ -27,6 +27,8 @@ pub struct Branching {
     pub deal: BranchDeal,
     folder: String,
     branches: Box<Branches>,
+    /// The commit at the cursor, where a new branch can start.
+    here: Option<Listed>,
     /// The branch that the user has chosen. The prompt is then for the new name.
     chosen: Option<Listed>,
 }
@@ -66,6 +68,17 @@ impl Listed {
         }
     }
 
+    /// A commit in a list, by its abbreviated hash.
+    fn of_commit(own: &Commit) -> Self {
+        Self {
+            name: own.short.clone(),
+            upstream: String::new(),
+            title: plain_name(&own.title),
+            commit: own.id.clone(),
+            start: Start::Commit(own.id.clone()),
+        }
+    }
+
     /// The current commit without a branch.
     fn of_head(commit: &str) -> Self {
         Self {
@@ -99,7 +112,8 @@ impl Branching {
             matches!(self.deal, BranchDeal::Create { .. }) && !list.iter().any(is_current)
         });
         let head = head.map(|commit| Listed::of_head(commit));
-        head.into_iter().chain(offered.into_iter().map(Listed::new)).collect()
+        let first = self.here.clone().into_iter().chain(head);
+        first.chain(offered.into_iter().map(Listed::new)).collect()
     }
 
     /// Returns the branches whose names match an input, each with its place in the list. The name that
@@ -169,23 +183,26 @@ impl Branching {
 impl Editor {
     /// Reads the branches for a prompt.
     pub(super) fn ask_for_branch(&mut self, deal: BranchDeal) -> Vec<Effect> {
-        let folder = self.status().map(|status| status.repository().folder.clone());
-        let Some(folder) = folder else { return Vec::new() };
+        let Some(folder) = self.file().git.as_ref().map(|git| git.folder().to_owned()) else {
+            return Vec::new();
+        };
+        let here = self.commit_here().filter(|_| matches!(deal, BranchDeal::Create { .. }));
+        let here = here.map(Listed::of_commit);
         self.ask_options_later("Branch: ".into(), self.next_call);
-        let waiting = Waiting::Git(GitCall::Branches { deal, folder: folder.clone() });
+        let waiting = Waiting::Git(GitCall::Branches { deal, folder: folder.clone(), here });
         vec![self.send(Call::Git { folder, step: GitStep::Branches }, waiting)]
     }
 
     pub(super) fn receive_branches(
         &mut self,
         call: u64,
-        (deal, folder): (BranchDeal, String),
+        (deal, folder, here): (BranchDeal, String, Option<Listed>),
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let Some(keys) = self.take_early_keys(call) else { return Vec::new() };
         let question = match result {
             Ok(Answer::Branches(branches)) => {
-                Branching { deal, folder, branches, chosen: None }.question()
+                Branching { deal, folder, branches, here, chosen: None }.question()
             }
             Ok(_) => return Vec::new(),
             Err(problem) => Err(explain(&problem)),

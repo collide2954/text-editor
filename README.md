@@ -334,7 +334,7 @@ them into the stash. If a file has unsaved text, it asks whether to save the tex
 replaces a file that Git does not track.
 
 `b c` asks where the new branch starts, and then for its name. `RET` at the first question chooses the current
-branch. `b k` deletes a branch at once if other branches have all of its commits. If not, it tells you how many
+branch, or the commit at the cursor if there is one. `b k` deletes a branch at once if other branches have all of its commits. If not, it tells you how many
 commits only this branch has, and asks first. `C-/` brings the last deleted branch back.
 
 ### Commits
@@ -347,6 +347,7 @@ branches and tags are before the title of their commit.
 |:--|:--|
 | `n`, `p` | Go to the next or the previous commit |
 | `RET` | Show the commit with its message and its changes in the pane below |
+| `b c`, `b n` | Create a branch that starts at the commit |
 | `+` | List twice as many commits. The first list has 256 |
 | `g`, `q` | Read the commits again, or go back to `*git*` |
 

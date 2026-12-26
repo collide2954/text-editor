@@ -1,9 +1,10 @@
 //! The `*git log*` buffer with the commits of a branch, and the pane with one commit.
 
 use jiff::tz::TimeZone;
-use text_editor_protocol::{Answer, Call, GitStep, Log, Problem, WholeCommit};
+use text_editor_protocol::{Answer, Call, Commit, GitStep, Log, Problem, WholeCommit};
 use text_editor_text::{Selection, Selections, Text};
 
+use super::branches::BranchDeal;
 use super::{GitCall, locked};
 use crate::command::Command;
 use crate::editor::reading::Cover;
@@ -81,6 +82,10 @@ impl Editor {
                     return self.ask_for_commit(folder, id, true);
                 }
                 self.message = "No commit here".into();
+            }
+            Command::GitCreate | Command::GitCreateOnly => {
+                let switches = command == Command::GitCreate;
+                return self.ask_for_branch(BranchDeal::Create { switches });
             }
             Command::GitNext | Command::GitPrevious => {
                 let is_down = command == Command::GitNext;
@@ -178,17 +183,18 @@ impl Editor {
         if self.cover != Some(Cover::Commit) {
             return Vec::new();
         }
-        let line = self.document().text().place(self.file().cursor()).line;
-        let own = match (self.file().commits(), self.file().git_status()) {
-            (Some(own), _) => {
-                own.commit(line).map(|commit| (own.log().folder.clone(), commit.id.clone()))
-            }
-            (_, Some(own)) => {
-                own.commit(line).map(|commit| (own.repository().folder.clone(), commit.id.clone()))
-            }
-            _ => None,
-        };
+        let id = self.commit_here().map(|commit| commit.id.clone());
+        let folder = self.file().git.as_ref().map(|git| git.folder().to_owned());
+        let own = folder.zip(id);
         own.map_or_default(|(folder, id)| self.ask_for_commit(folder, id, false))
+    }
+
+    /// Returns the commit at the cursor in `*git log*` or `*git*`.
+    pub(super) fn commit_here(&self) -> Option<&Commit> {
+        let line = self.document().text().place(self.file().cursor()).line;
+        let file = self.file();
+        let in_log = file.commits().and_then(|commits| commits.commit(line));
+        in_log.or_else(|| file.git_status()?.commit(line))
     }
 
     pub(super) fn receive_whole_commit(
