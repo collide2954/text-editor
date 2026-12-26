@@ -31,6 +31,7 @@ wasmtime-wasi.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 cpal.workspace = true
+filedescriptor.workspace = true
 sysinfo.workspace = true
 windows = { workspace = true, features = ["Storage"] }
 windows-native-keyring-store.workspace = true

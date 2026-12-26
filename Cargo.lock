@@ -5115,6 +5115,7 @@ dependencies = [
  "alacritty_terminal",
  "cpal",
  "dunce",
+ "filedescriptor",
  "getrandom 0.4.4",
  "interprocess",
  "jiff 1.1.1",
