@@ -2,8 +2,8 @@
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
 extension language. Each programming language, each theme, each mode line, each chat client, the torrent
-client and the list of the next keys is a separate plugin with its own version and download. All code of
-plugins is WebAssembly.
+client, the list of the next keys and the keys of Vim are separate plugins with their own versions and
+downloads. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -83,8 +83,8 @@ neither the history nor the files for Git, such as `.gitignore` and `.github`.
 
 ## Keys
 
-The key bindings are those of Emacs, and `M-x` lists every command. Besides the keys for movement and
-editing, these are the main ones:
+The key bindings are those of Emacs, and `M-x` lists every command. A plugin can replace them, such as
+[the one for Vim](#vim). Besides the keys for movement and editing, these are the main ones:
 
 | Key | Action |
 |:--|:--|
@@ -823,6 +823,57 @@ last key of the sequence or with `C-g`. While it is open, it has these keys:
 |:--|:--|
 | `C-h n`, `C-h p` | Show the next or the previous page, if the list has more than one |
 | `C-h d` | Add the descriptions of the commands, or remove them |
+
+## Vim
+
+`M-x install-plugin` installs the plugin `vim`. `M-x select-keys` with `vim` then uses its keys in the whole
+editor, also after the next start, and `plain` returns to the usual ones. The mode line shows the mode in
+the way of Evil, such as `<N>`, `<I>` and `<V>`. The cursor is a block in normal mode, a thin bar in insert
+mode, and a line below the text in replace mode or after an operator.
+
+| Keys | Action |
+|:--|:--|
+| `h j k l`, `w b e ge`, `W B E gE`, `0 ^ $ g_`, `\|`, `gg G`, `{ }`, `%`, `f F t T ; ,`, `[(`, `])` | Move the cursor |
+| `d c y`, `> < =`, `gu gU g~`, `gc` | Operators, which take a movement or a text object. Twice, they take lines |
+| `iw aw iW aW`, `ip ap`, `it at`, quotes and brackets | Text objects |
+| `x X s S D C Y p P gp gP J gJ ~ r R` | Change the text |
+| `i a I A o O` | Insert text |
+| `v V C-v`, then `o O I A` | Select characters, lines or a block |
+| `u`, `C-r`, `.` | Undo, redo, or repeat the last change |
+| `"` and a letter | Use a register. `"_` drops the text, and `"+` is the clipboard |
+
+A count works before each of them. Sentences are missing, so `(`, `)`, `is` and `as` do nothing. The
+plugin does not have these keys yet:
+
+- the search with `/`, `?`, `n`, `N`, `*` and `#`
+- marks and macros
+- the scrolling keys such as `C-d` and `zz`
+- the command line after `:`
+
+Until then, `C-s` searches, `M-g g` goes to a line, and `C-d`, `C-f` and other keys have their meaning in
+Emacs.
+
+The clipboard is the unnamed register. In insert mode, `ESC` returns to normal mode and `C-o` runs one
+command. All other keys are those of the editor. `C-x`, `C-c` and `M-x` work in each mode, and `\` passes the
+next key sequence to the editor.
+
+A prompt starts in insert mode. `ESC` leads to normal mode in the prompt, and a second `ESC` closes it. The
+input of a chat starts in insert mode too. A question, a search and the terminal do not have modes.
+
+In a listing, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`, `G`, `v`,
+`V`, `y`, `\` and counts. All other keys of the view stay, so `d` still flags a file in `dired`. `gr` stands
+for its `g`, and `\` for each other key that it shares with Vim. The movements that the view does not use,
+such as `w` and `$`, work too.
+
+These differences from Vim are intended or known:
+
+- A new line has the indentation of the editor, and the editor removes the spaces of an empty line.
+- `p` with lines over a block puts them below the whole block. Vim puts them below its first line.
+- `.` after a `p` over a selection puts the text again. Vim only deletes.
+- A text object with a count that is too large does nothing. Vim still moves the cursor.
+- `>` and `<` over a block shift whole lines.
+- A tab counts as one column.
+- A count that would make a text larger than 256 MB, the largest file for the editor, inserts nothing.
 
 ## Use
 

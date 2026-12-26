@@ -189,6 +189,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("rust", ".rs"),
         ("telegram", "chat client"),
         ("typescript", ".ts .mts .cts .tsx"),
+        ("vim", "key bindings"),
         ("which-key", "key hints"),
     ];
     assert_eq!(session.editor.offers(), all.map(|(id, files)| (id.into(), files.into())));

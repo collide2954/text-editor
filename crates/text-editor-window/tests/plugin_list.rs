@@ -124,6 +124,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Rust                1.0.0     language          installed",
             "  Telegram                      chat client       not installed",
             "  TypeScript                    language          not installed",
+            "  Vim                           key bindings      not installed",
             "  which-key                     key hints         not installed",
         ]
     );
@@ -189,7 +190,7 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 15);
+    assert_eq!(list(&mut session).len(), 16);
     go_to(&mut session, "Python");
     session.press("RET");
     let rust = "  Rust                1.0.0     language          installed";

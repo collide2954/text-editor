@@ -37,6 +37,7 @@ pub const ALL: &[Known] = &[
         kind: "language",
         extensions: &["ts", "mts", "cts", "tsx"],
     },
+    Known { id: "vim", name: "Vim", kind: "key bindings", extensions: &[] },
     Known { id: "which-key", name: "which-key", kind: "key hints", extensions: &[] },
 ];
 

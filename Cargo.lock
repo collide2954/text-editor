@@ -5499,6 +5499,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "text-editor-vim"
+version = "2026.12.2"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "text-editor-interface",
+ "text-editor-plugin",
+ "text-editor-protocol",
+ "text-editor-window",
+]
+
+[[package]]
 name = "text-editor-window"
 version = "2026.12.2"
 dependencies = [
