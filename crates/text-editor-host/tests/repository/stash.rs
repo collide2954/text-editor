@@ -240,7 +240,7 @@ fn a_stash_refuses_what_git_would_lose() {
     session.commit_file("b", "1\n");
     session.git(&["merge", "--quiet", "--no-commit", "main"]);
     assert_eq!(reason(session.save("", false)), "Finish the merge first");
-    assert_eq!(session.look(&[]).merges, Some("main".into()));
+    assert_eq!(session.merges(), Some("main".into()));
 }
 
 #[test]

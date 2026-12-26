@@ -2,9 +2,10 @@
 
 use std::fs;
 
-use text_editor_protocol::{Area, ChangeState, ChangedFile, CommitContent, Draft, Problem};
+use text_editor_protocol::{Area, ChangedFile, CommitContent, Draft, Problem};
 
 use super::look::{Diffs, Look, number};
+use super::stopped::check_conflicts;
 use super::{command, git, not_done, run_with_output};
 
 /// Returns what a commit would contain, with the start of its message.
@@ -54,9 +55,7 @@ pub fn commit(
 fn compare(look: &Look, content: CommitContent) -> Result<(u64, Diffs), Problem> {
     let refuse = |text: &str| Err(Problem::System(text.into()));
     let entries = look.entries().map_err(Problem::System)?;
-    if entries.iter().any(|entry| matches!(entry.state, ChangeState::Conflict { .. })) {
-        return refuse("Solve the conflicts and stage their files first");
-    }
+    check_conflicts(&entries)?;
     let last = look.git(&["rev-parse", "--verify", "--quiet", "HEAD"]).ok();
     let empty = look.git(&["hash-object", "-t", "tree", "--stdin"]);
     let empty = empty.map_err(Problem::System)?.trim().to_owned();

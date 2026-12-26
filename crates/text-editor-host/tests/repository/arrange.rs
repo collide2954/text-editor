@@ -325,7 +325,7 @@ fn a_solved_conflict_is_staged_and_nothing_else_happens_to_it() {
         (session.status().as_str(), session.read("a").as_str()),
         (" M a\nMM b", "2 and 3\n")
     );
-    assert_eq!(session.look(&[]).merges.as_deref(), Some("other"));
+    assert_eq!(session.merges().as_deref(), Some("other"));
 }
 
 #[test]

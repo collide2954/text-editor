@@ -7,7 +7,7 @@ use session::{Session, line};
 use text_editor_protocol::{
     Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Discard, Draft,
     Event, FileId, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Problem, Project, Repository,
-    StageAct, Upstream,
+    StageAct, StepKind, Stopped, Upstream,
 };
 use text_editor_window::Tone;
 
@@ -171,19 +171,27 @@ fn a_state_of_the_branch_has_its_words() {
     session.press("g");
     let call = session.last(|call| matches!(call, Call::Repository { .. }));
     let upstream = Upstream { name: "origin/x".into(), distance: None };
+    let stopped = Stopped {
+        kind: StepKind::Merge,
+        other: Some("other".into()),
+        branch: None,
+        commit: None,
+        progress: None,
+    };
     let state = Repository {
         branch: None,
         upstream: Some(upstream),
-        merges: Some("other".into()),
+        stopped: Some(stopped),
         ..repository(Vec::new())
     };
     session.reply(call, Ok(Answer::Repository(Box::new(state))));
     assert_eq!(
-        lines(&mut session)[..3],
+        lines(&mut session)[..4],
         [
             "Head:     detached at a1b2c3d  Add a list",
             "Upstream: origin/x  does not exist any more",
-            "Merging:  other"
+            "Merging:  other",
+            "          m m commits the merge, m a aborts it"
         ]
     );
     session.press("g");

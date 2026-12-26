@@ -3,31 +3,18 @@
 
 use std::collections::BTreeSet;
 
-use text_editor_protocol::{Area, ChangeState, Combination, Combine, Combined, Problem};
+use text_editor_protocol::{Area, Combination, Combine, Combined, Problem};
 
+use super::branches::commit;
 use super::look::{Entry, Look};
 use super::place::Coming;
+use super::stopped::conflicts;
 use super::{act, list, list_of, refuse};
-
-impl Look {
-    /// Returns the name of a step that has stopped before its end, such as a merge with conflicts.
-    pub fn stopped_step(&self) -> Option<&'static str> {
-        let steps = [
-            ("MERGE_HEAD", "merge"),
-            ("rebase-merge", "rebase"),
-            ("rebase-apply", "rebase"),
-            ("CHERRY_PICK_HEAD", "cherry-pick"),
-            ("REVERT_HEAD", "revert"),
-        ];
-        let is_there = |name: &str| self.own_file(name).is_some_and(|path| path.exists());
-        steps.into_iter().find(|(name, _)| is_there(name)).map(|(_, step)| step)
-    }
-}
 
 /// Moves the current branch forward, or merges or rebases it.
 pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
-    if let Some(step) = look.stopped_step() {
-        return refuse(format!("Finish the {step} first"));
+    if let Some(step) = look.stopped_kind() {
+        return refuse(format!("Finish the {} first", step.name()));
     }
     if look.current() != (Some(own.branch.clone()), own.commit.clone()) {
         return Err(Problem::Outdated);
@@ -56,8 +43,12 @@ pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
         None => Ok(Combined::Undecided { own: ahead, commits: behind }),
         Some(Combine::Merge) => merge(look, own, &entries, behind),
         Some(Combine::Rebase) => {
-            rebase(look, own, &entries)?;
-            Ok(Combined::Rebased { own: ahead, commits: behind })
+            let paths = rebase(look, own, &entries)?;
+            if paths.is_empty() {
+                Ok(Combined::Rebased { own: ahead, commits: behind })
+            } else {
+                Ok(Combined::Conflicts { how: Combine::Rebase, paths })
+            }
         }
     }
 }
@@ -116,17 +107,25 @@ fn merge(
     };
     let message = format!("Merge remote-tracking branch '{}'{into}", own.from);
     let options = ["--quiet", "--no-edit", "--ff", "--commit", "--no-squash", "--no-autostash"];
-    let arguments = [&["merge"], &options[..], &["-m", &message, &own.other]].concat();
+    // Git writes this name above its version of a conflict.
+    let is_name = !own.from.starts_with('-')
+        && commit(look, &own.from).is_ok_and(|commit| commit == own.other);
+    let other = if is_name { &own.from } else { &own.other };
+    let arguments = [&["merge"], &options[..], &["-m", &message, other]].concat();
     // After a hook has refused the commit, the merge stays open.
     let Err(problem) = act(look, "Not merged yet", &arguments) else {
         return Ok(Combined::Merged { commits });
     };
     let paths = conflicts(look)?;
-    if paths.is_empty() { Err(problem) } else { Ok(Combined::Conflicts { paths }) }
+    if paths.is_empty() {
+        return Err(problem);
+    }
+    Ok(Combined::Conflicts { how: Combine::Merge, paths })
 }
 
-/// Moves the own commits after the other ones. If they do not fit, everything stays as it is.
-fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<(), Problem> {
+/// Moves the own commits after the other ones. If one of them does not fit, the rebase stops there, and
+/// this returns the files with conflicts.
+fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<Vec<String>, Problem> {
     if let Some(names) = names(entries, |area| area != Area::Untracked) {
         return refuse(format!("Commit or discard the changes in {names} first, before a rebase"));
     }
@@ -135,25 +134,18 @@ fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<(), Probl
     let mut arguments = vec!["rebase", "--quiet", "--no-autostash", "--no-autosquash"];
     arguments.extend(keeps_merges.then_some("--rebase-merges"));
     arguments.push(&own.other);
-    let Err(problem) = act(look, "Not rebased", &arguments) else { return Ok(()) };
+    let Err(problem) = act(look, "Not rebased", &arguments) else { return Ok(Vec::new()) };
     let paths = conflicts(look)?;
-    if look.stopped_step().is_some() {
-        act(look, "The rebase is still open", &["rebase", "--abort"])?;
+    if !paths.is_empty() {
+        return Ok(paths);
     }
-    if paths.is_empty() {
-        return Err(problem);
+    match problem {
+        Problem::GitFailed { reason, output, is_clear } if look.stopped_kind().is_some() => {
+            let reason = reason.replacen("Not rebased", "Not rebased yet", 1);
+            Err(Problem::GitFailed { reason, output, is_clear })
+        }
+        problem => Err(problem),
     }
-    let names = list(&paths);
-    let reason = format!("The commits of {} conflict with {} in {names}", own.branch, own.from);
-    refuse(format!("{reason}, so nothing has changed"))
-}
-
-/// Returns the files with conflicts.
-pub fn conflicts(look: &Look) -> Result<Vec<String>, Problem> {
-    let entries = look.entries().map_err(Problem::System)?;
-    let conflicts =
-        entries.into_iter().filter(|entry| matches!(entry.state, ChangeState::Conflict { .. }));
-    Ok(conflicts.map(|entry| entry.path).collect())
 }
 
 /// Checks that no file which the other version changes has changes of the user, and that no file outside

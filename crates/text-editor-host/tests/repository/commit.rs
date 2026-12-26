@@ -146,7 +146,7 @@ fn a_merge_ends_with_the_message_of_git() {
     assert_eq!((draft.message.as_str(), draft.files.len()), ("Merge branch 'other'", 0));
     session.make(Staged, draft.id, &draft.message).unwrap();
     assert_eq!(session.git(&["rev-list", "--count", "--merges", "HEAD"]), "1\n");
-    assert_eq!(session.look(&[]).merges, None);
+    assert_eq!(session.stopped(), None);
 }
 
 #[test]

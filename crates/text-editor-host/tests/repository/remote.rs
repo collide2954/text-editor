@@ -56,7 +56,7 @@ impl Session {
     }
 
     /// Fetches a branch and adds its commits to the current one.
-    fn pull(&mut self, branch: &str, how: Option<Combine>) -> Result<Combined, Problem> {
+    pub fn pull(&mut self, branch: &str, how: Option<Combine>) -> Result<Combined, Problem> {
         let answer = self.step(GitStep::FetchBranch(on_origin(branch)))?;
         let Answer::Fetched { commit: Some(other), .. } = answer else { panic!("{answer:?}") };
         let current = self.git(&["symbolic-ref", "--short", "HEAD"]).trim().to_owned();
@@ -450,24 +450,18 @@ fn a_merge_and_a_rebase_say_what_a_hook_has_stopped() {
     assert_eq!(reason, "Not merged yet. A hook or Git stopped it: The tests fail");
     assert!(output.starts_with("The tests fail:\none\n"), "{output}");
     // The next commit can still finish the merge.
-    assert_eq!(pair.session.look(&[]).merges.as_deref(), Some("origin/main"));
+    assert_eq!(pair.session.merges().as_deref(), Some("origin/main"));
 }
 
 #[test]
-fn a_conflict_stops_a_merge_and_takes_a_rebase_back() {
-    let mut pair = Pair::new(&[("a", "1\n"), ("b", "1\n")]);
+fn a_pull_waits_for_the_end_of_a_merge() {
+    let mut pair = Pair::new(&[("a", "1\n")]);
     pair.other_pushes("a", "theirs\n", "main");
-    pair.session.commit_file("b", "2\n");
     pair.session.commit_file("a", "mine\n");
-    let before = state(&pair.session, &["a", "b"]);
-    let problem = pair.session.pull("main", Some(Combine::Rebase)).unwrap_err();
-    let expected = "The commits of main conflict with origin/main in a, so nothing has changed";
-    assert_eq!(problem, Problem::System(expected.into()));
-    assert_eq!(state(&pair.session, &["a", "b"]), before);
-    assert_eq!(pair.session.look(&[]).branch.as_deref(), Some("main"));
     let merged = pair.session.pull("main", Some(Combine::Merge));
-    assert_eq!(merged, Ok(Combined::Conflicts { paths: vec!["a".into()] }));
-    assert_eq!(pair.session.look(&[]).merges.as_deref(), Some("origin/main"));
+    let paths = vec!["a".into()];
+    assert_eq!(merged, Ok(Combined::Conflicts { how: Combine::Merge, paths }));
+    assert_eq!(pair.session.merges().as_deref(), Some("origin/main"));
     let problem = pair.session.pull("main", None).unwrap_err();
     assert_eq!(problem, Problem::System("Finish the merge first".into()));
 }

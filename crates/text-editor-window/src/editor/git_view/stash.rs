@@ -1,7 +1,7 @@
 //! The stash in the `*git*` buffer, with the prompts for its steps.
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{Area, GitStep, Stash, StashStep, Stashed};
+use text_editor_protocol::{Area, GitStep, Stash, StashStep, Stashed, StepKind};
 
 use super::step::LocalStep;
 use super::undo::Undo;
@@ -66,6 +66,9 @@ impl Editor {
         if own.last.is_none() {
             let branch = own.branch.as_deref().unwrap_or_default();
             self.message = format!("{branch} does not have a commit yet");
+        } else if let Some(step) = own.stopped.as_ref().filter(|own| own.kind != StepKind::Rebase) {
+            // The stash would end this step.
+            self.message = format!("Finish the {} first", step.kind.name());
         } else if !is_tracked && names.is_empty() {
             self.message = "There are no changes for the stash".into();
         } else if !is_tracked {

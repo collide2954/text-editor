@@ -194,7 +194,7 @@ impl Look {
                 diff: own.map(Compared::diff),
             }
         };
-        let last = head.has_commit.then(|| self.last_commit()).flatten();
+        let last = head.has_commit.then(|| self.commit_line("HEAD")).flatten();
         let distance = head.upstream.as_ref().and_then(|upstream| upstream.distance);
         let [unpushed, unpulled] = log::sides(self, distance.unwrap_or_default())?;
         Ok(Repository {
@@ -202,7 +202,7 @@ impl Look {
             branch: head.branch,
             last,
             upstream: head.upstream,
-            merges: self.merged(),
+            stopped: self.stopped(),
             stashes: stash::list(self)?,
             unpushed,
             unpulled,
@@ -244,10 +244,10 @@ impl Look {
         Ok((head, entries))
     }
 
-    /// Returns the last commit, without a check of its signature by another program.
-    fn last_commit(&self) -> Option<LastCommit> {
-        let line = self.git(&["log", "-1", "--no-show-signature", "--no-color", "--format=%h %s"]);
-        let line = line.ok()?;
+    /// Returns a commit, without a check of its signature by another program.
+    pub fn commit_line(&self, name: &str) -> Option<LastCommit> {
+        let options = ["log", "-1", "--no-show-signature", "--no-color", "--format=%h %s"];
+        let line = self.git(&[&options[..], &[name, "--"]].concat()).ok()?;
         let (id, title) = line.trim_end().split_once(' ').unwrap_or((line.trim_end(), ""));
         Some(LastCommit { id: id.into(), title: title.into() })
     }
@@ -256,17 +256,6 @@ impl Look {
     pub fn own_file(&self, name: &str) -> Option<PathBuf> {
         let path = self.git(&["rev-parse", "--git-path", name]).ok()?;
         Some(self.top.join(path.strip_suffix('\n').unwrap_or(&path)))
-    }
-
-    /// Returns the branch or the commit that a merge in progress brings in.
-    fn merged(&self) -> Option<String> {
-        self.own_file("MERGE_HEAD").filter(|file| file.exists())?;
-        let format = "--format=%(refname:short)";
-        let names = ["refs/heads", "refs/remotes"];
-        let name =
-            self.git(&["for-each-ref", "--points-at=MERGE_HEAD", format, names[0], names[1]]);
-        let name = name.ok().and_then(|names| names.lines().next().map(str::to_owned));
-        name.or_else(|| Some(self.git(&["rev-parse", "--short", "MERGE_HEAD"]).ok()?.trim().into()))
     }
 
     /// Returns the diff of each entry. All of them are in the same area.

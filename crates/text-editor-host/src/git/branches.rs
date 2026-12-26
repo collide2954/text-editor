@@ -1,14 +1,14 @@
 //! The list of the branches, and the steps that switch, create, rename and delete them.
 
 use text_editor_protocol::{
-    Area, Branch, Branched, Branches, ChangeState, DeletedBranch, GitStep, Problem, Start, Switch,
+    Area, Branch, Branched, Branches, DeletedBranch, GitStep, Problem, Start, Switch,
 };
 
 use super::look::{Entry, Look};
 use super::place::Coming;
 use super::remotes::split;
-
-use super::{act, command, list as named, refuse, stash};
+use super::stopped::check_conflicts;
+use super::{act, command, refuse, stash};
 
 /// The folders of the references that Git keeps for its own branches, and for the ones on servers.
 const LOCAL: &str = "refs/heads/";
@@ -139,8 +139,8 @@ fn check_folders(look: &Look, name: &str) -> Result<(), Problem> {
 }
 
 fn switch(look: &Look, own: &Switch) -> Result<Branched, Problem> {
-    if let Some(step) = look.stopped_step() {
-        return refuse(format!("Finish the {step} first"));
+    if let Some(step) = look.stopped_kind() {
+        return refuse(format!("Finish the {} first", step.name()));
     }
     let to = own.to.as_str();
     let start = own.start.as_ref().map(|start| Origin::new(look, start)).transpose()?;
@@ -200,11 +200,7 @@ fn make_room(
     target: &str,
 ) -> Result<Room, Problem> {
     let entries = look.entries().map_err(Problem::System)?;
-    let conflicts = entries.iter().filter(|own| matches!(own.state, ChangeState::Conflict { .. }));
-    let conflicts: Vec<_> = conflicts.map(|own| own.path.clone()).collect();
-    if !conflicts.is_empty() {
-        return refuse(format!("Solve the conflicts in {} first", named(&conflicts)));
-    }
+    check_conflicts(&entries)?;
     let coming = Coming::new(look, commit, target)?;
     coming.check(look, &own.to)?;
     let is_tracked = |own: &Entry| own.area != Area::Untracked;

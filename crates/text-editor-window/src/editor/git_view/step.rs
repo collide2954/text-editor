@@ -95,10 +95,12 @@ impl Editor {
         match result {
             Ok(Answer::Branched(done)) => self.finish_branch_step(own, done),
             Ok(Answer::Stashed(done)) => self.finish_stash_step(own, done),
+            Ok(Answer::Resumed(done)) => self.finish_resumed(own, done),
             Ok(_) => {}
             Err(Problem::Outdated) => {
                 let what = match own.step {
                     GitStep::Stash(_) => "stash",
+                    GitStep::Resume { .. } => "repository",
                     _ => "branch",
                 };
                 self.message =

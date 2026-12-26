@@ -324,8 +324,12 @@ fn a_pull_gets_the_commits_and_adds_them() {
             "Pulled 2 commits from origin/topic, and moved your 1 commit after them",
         ),
         (
-            Combined::Conflicts { paths: vec!["a.rs".into(), "b".into()] },
-            "The merge has conflicts in a.rs and b. Solve and stage them, then commit",
+            Combined::Conflicts { how: Combine::Merge, paths: vec!["a.rs".into(), "b".into()] },
+            "The merge has conflicts in a.rs and b. Solve and stage them, then press m m",
+        ),
+        (
+            Combined::Conflicts { how: Combine::Rebase, paths: vec!["a.rs".into()] },
+            "The rebase has conflicts in a.rs. Solve and stage them, then press r r",
         ),
     ] {
         pull(&mut session);

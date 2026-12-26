@@ -16,6 +16,8 @@ mod remote;
 mod shared;
 #[path = "repository/stash.rs"]
 mod stash;
+#[path = "repository/stopped.rs"]
+mod stopped;
 #[path = "repository/undo.rs"]
 mod undo;
 

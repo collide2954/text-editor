@@ -3,9 +3,10 @@
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
     Answer, Call, Combination, Combine, Combined, GitStep, Problem, Push, RemoteBranch, Remotes,
-    Target, can_force,
+    StepKind, Target, can_force,
 };
 
+use super::stopped::about_conflicts;
 use super::{GitAct, GitCall, GitQuestion, many, named, offer};
 use crate::documentation::Documentation;
 use crate::editor::options::Pick;
@@ -464,10 +465,13 @@ impl Editor {
                         many(commits, "commit"),
                         many(own, "commit")
                     ),
-                    Combined::Conflicts { paths } => format!(
-                        "The merge has conflicts in {}. Solve and stage them, then commit",
-                        named(paths.iter().map(|path| plain_name(path)))
-                    ),
+                    Combined::Conflicts { how, paths } => {
+                        let kind = match how {
+                            Combine::Merge => StepKind::Merge,
+                            Combine::Rebase => StepKind::Rebase,
+                        };
+                        about_conflicts(kind, &paths)
+                    }
                     Combined::Undecided { own, commits } => {
                         self.ask_how(&joining, own, commits);
                         return self.refresh_status();

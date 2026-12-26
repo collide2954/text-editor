@@ -41,7 +41,7 @@ impl Editor {
         if self.prompt.is_some() {
             return;
         }
-        let is_merge = self.status().is_some_and(|status| status.repository().merges.is_some());
+        let is_merge = self.status().is_some_and(Status::is_merging);
         if content == CommitContent::Staged && draft.files.is_empty() && !is_merge {
             self.ask_to_commit_all();
             return;

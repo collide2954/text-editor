@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::branches::{DeletedBranch, Start, Switch};
 use crate::log::Commit;
 use crate::stash::{Stash, StashStep};
+use crate::stopped::{StopAct, Stopped};
 
 /// The branch of a repository and its changes since the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,8 +17,8 @@ pub struct Repository {
     /// The last commit, or `None` before the first one.
     pub last: Option<LastCommit>,
     pub upstream: Option<Upstream>,
-    /// The branch or the commit that a merge in progress brings in.
-    pub merges: Option<String>,
+    /// The step that has stopped before its end, such as a merge with conflicts.
+    pub stopped: Option<Stopped>,
     /// The changes in the stash, with the newest first.
     pub stashes: Vec<Stash>,
     /// The last commits that the upstream does not have. `Upstream::distance` counts all of them.
@@ -206,6 +207,12 @@ pub enum GitStep {
         id: String,
     },
     Stash(StashStep),
+    /// Continues or aborts a stopped step.
+    Resume {
+        /// The step in the answer that the window shows.
+        stopped: Stopped,
+        act: StopAct,
+    },
 }
 
 impl GitStep {
@@ -321,8 +328,9 @@ pub enum Combined {
         own: u64,
         commits: u64,
     },
-    /// The merge waits until the user solves the conflicts in these files.
+    /// The merge or the rebase waits until the user solves the conflicts in these files.
     Conflicts {
+        how: Combine,
         paths: Vec<String>,
     },
 }

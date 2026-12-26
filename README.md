@@ -274,6 +274,8 @@ Not pushed to origin/main (1)
 | `z z` | Move the changes into the stash |
 | `z a`, `z p` | Apply the changes in the stash, and with `z p` also remove them there |
 | `z k` | Drop the changes in the stash |
+| `m m`, `m a` | Commit a merge that has stopped for a conflict, or abort it |
+| `r r`, `r s`, `r a` | Continue a rebase that has stopped, skip its commit, or abort it |
 | `l l` | List the commits of the branch |
 | `C-c C-k` | Stop the push, the fetch or the pull |
 | `$` | Show what Git and the server have written |
@@ -316,8 +318,8 @@ pushed since your last fetch, it changes nothing. `main` and `master` never get 
 
 `F` fetches the branch and moves yours forward. If both have new commits, the setting `pull.rebase` of Git
 decides between a merge and a rebase. Without this setting, the editor asks. It also asks if only Git for
-Windows has set it, which it does for every user. A merge with conflicts stays open until you have solved and
-staged them, and `c c` finishes it. A rebase with conflicts goes back to the start.
+Windows has set it, which it does for every user. If the commits of both sides change the same lines, the pull
+stops for you to [solve the conflicts](#conflicts).
 
 A pull changes nothing if one of your changed files is in its way, or a file that Git does not track. The
 message names these files.
@@ -355,6 +357,27 @@ elsewhere they ask with a list.
 come back staged, unless they conflict with the ones that you have now. If another file is in the way, nothing
 changes. After a conflict in the text, the changes stay in the stash until you drop them. `z k` and `k` drop
 changes after a question. `C-/` takes the last `z z` or `z k` back.
+
+### Conflicts
+
+A merge or a rebase stops if both sides have changed the same lines. `*git*` then shows a line about it with
+its keys, and the files with a conflict in red:
+
+```text
+Head:     detached at b6f04e1  Count the lines too
+Rebasing: main  onto origin/main, commit 1 of 2, 22cd301 Add the list of words
+          r r continues, r s skips the commit, r a aborts
+
+Unstaged changes (1)
+conflict   src/count.rs
+```
+
+`RET` on the file opens it at the conflict. Solve all conflicts, save the file, and stage it with `s`. After
+the last file, `m m` opens the message of the merge, or `r r` continues the rebase with its next commit.
+
+`m a` and `r a` ask first, and then return to the state before the merge or the rebase. `r s` leaves the commit
+out that has the conflict. The keys also work for a cherry-pick or a revert that you have started in the
+terminal.
 
 ### Commits
 

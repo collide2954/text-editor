@@ -6,6 +6,7 @@ mod branches;
 mod log;
 mod repository;
 mod stash;
+mod stopped;
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
@@ -22,6 +23,7 @@ pub use repository::{
     Remotes, Repository, StageAct, Target, Upstream, can_force,
 };
 pub use stash::{Stash, StashStep, Stashed};
+pub use stopped::{Resumed, StepKind, StopAct, Stopped};
 
 pub const VERSION: u32 = 26;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
@@ -974,6 +976,7 @@ pub enum Answer {
     Log(Box<Log>),
     Commit(Box<WholeCommit>),
     Stashed(Stashed),
+    Resumed(Resumed),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

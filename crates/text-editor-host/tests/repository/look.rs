@@ -133,7 +133,7 @@ fn a_conflict_shows_both_sides() {
     assert!(!merge.output().unwrap().status.success());
     session.write("b", "2 and 3\n");
     let state = session.look(&[(Area::Unstaged, "a")]);
-    assert_eq!(state.merges.as_deref(), Some("other"));
+    assert_eq!(state.stopped.unwrap().other.as_deref(), Some("other"));
     let conflict = |has_marks| ChangeState::Conflict { has_marks };
     let found: Vec<_> = state.files.iter().map(|file| (file.area, file.state.clone())).collect();
     assert_eq!(found, [(Area::Unstaged, conflict(true)), (Area::Unstaged, conflict(false))]);

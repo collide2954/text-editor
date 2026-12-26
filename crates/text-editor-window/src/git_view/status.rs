@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
+use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
     Area, ChangeState, ChangedFile, ChosenPart, Commit, Hunk, HunkLineKind, Repository, Stash,
+    StepKind, Stopped,
 };
 
 use super::lines::{Spot, Words, of_commits, of_diff, of_file, of_stashes, pieces, text};
@@ -12,7 +14,7 @@ use crate::listing::Tone;
 use crate::screen::{Fringe, Row, View};
 
 /// The width of the labels above the sections.
-const LABEL: usize = 10;
+const LABEL: usize = 9;
 
 /// A part of the buffer with a title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -245,15 +247,19 @@ impl Status {
         }
     }
 
+    pub fn is_merging(&self) -> bool {
+        self.repository.stopped.as_ref().is_some_and(|own| own.kind == StepKind::Merge)
+    }
+
     /// Returns the lines about the branch.
     fn head(&self) -> Vec<(Part, Words)> {
-        let Repository { branch, last, upstream, merges, .. } = &self.repository;
+        let Repository { branch, last, upstream, stopped, .. } = &self.repository;
         let line = |label: &str, name: String, rest: String| {
-            let label = (format!("{label:<LABEL$}"), Tone::Quiet);
+            let label = (format!("{label:<LABEL$} "), Tone::Quiet);
             (Part::Other, vec![label, (name, Tone::Plain), (rest, Tone::Quiet)])
         };
         let title = last.as_ref().map_or("no commits yet", |last| &last.title);
-        let title = text_editor_interface::text::plain_name(title);
+        let title = plain_name(title);
         let name = match (branch, last) {
             (Some(branch), _) => branch.clone(),
             (None, last) => format!("detached at {}", last.as_ref().map_or("", |last| &last.id)),
@@ -269,8 +275,14 @@ impl Status {
             };
             lines.push(line("Upstream:", upstream.name.clone(), distance));
         }
-        if let Some(merged) = merges {
-            lines.push(line("Merging:", merged.clone(), String::new()));
+        if let Some(own) = stopped {
+            let (label, name, rest) = describe(own);
+            lines.push(line(label, name, rest));
+            let keys = match own.kind {
+                StepKind::Merge => "m m commits the merge, m a aborts it",
+                _ => "r r continues, r s skips the commit, r a aborts",
+            };
+            lines.push(line("", String::new(), keys.into()));
         }
         lines
     }
@@ -456,7 +468,7 @@ impl Status {
             }
             let is_divisible = file.diff.as_ref().is_some_and(|diff| diff.is_divisible);
             if lines.is_some() && !is_divisible {
-                let name = text_editor_interface::text::plain_name(&file.path);
+                let name = plain_name(&file.path);
                 return Err(format!(
                     "{name} changes only as a whole. Go to the line with its name"
                 ));
@@ -600,6 +612,26 @@ impl Status {
         let before = SECTIONS.iter().rev().filter(|other| **other < section);
         after.chain(before).find_map(|section| line_of(Part::Section(*section))).unwrap_or(0)
     }
+}
+
+/// Returns the label, the name and the rest of the line about a stopped step.
+fn describe(own: &Stopped) -> (&'static str, String, String) {
+    let number = own.progress.map(|(now, all)| format!("commit {now} of {all}"));
+    let commit = own.commit.as_ref().map(|own| format!("{} {}", own.id, plain_name(&own.title)));
+    let name = |name: &Option<String>| name.as_deref().map_or_default(plain_name);
+    let label = match own.kind {
+        StepKind::Merge => return ("Merging:", name(&own.other), String::new()),
+        StepKind::Rebase => {
+            let base = format!("  onto {}", name(&own.other));
+            let parts: Vec<_> = [Some(base), number, commit].into_iter().flatten().collect();
+            let branch = own.branch.as_deref().map_or_else(|| "HEAD".into(), plain_name);
+            return ("Rebasing:", branch, parts.join(", "));
+        }
+        StepKind::CherryPick => "Picking:",
+        StepKind::Revert => "Reverting:",
+        StepKind::Mails => "Applying:",
+    };
+    (label, commit.or(number).unwrap_or_else(|| "the next commit".into()), String::new())
 }
 
 fn fold_of(file: &ChangedFile, hunk: &Hunk) -> Fold {

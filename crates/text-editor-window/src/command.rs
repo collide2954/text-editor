@@ -138,6 +138,9 @@ commands! {
     GitStashApply "stash-apply" "Applies the changes in the stash at the cursor or from a list, and keeps them there."
     GitStashPop "stash-pop" "Applies the changes in the stash at the cursor or from a list, and removes them there."
     GitStashDrop "stash-drop" "Removes the changes in the stash at the cursor or from a list, after a question."
+    GitContinue "step-continue" "Continues a merge, a rebase or another step that has stopped for a conflict."
+    GitSkip "step-skip" "Leaves out the commit at which a rebase has stopped, after a question."
+    GitAbort "step-abort" "Aborts a merge, a rebase or another step that has stopped, after a question."
     GitLog "log" "Lists the commits of the current branch."
     GitLogMore "log-more" "Lists twice as many commits in *git log*."
     GitStop "changes-stop" "Stops the push, the fetch or the pull that is running."
@@ -493,6 +496,11 @@ pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
     ("z a", Command::GitStashApply),
     ("z p", Command::GitStashPop),
     ("z k", Command::GitStashDrop),
+    ("m m", Command::GitContinue),
+    ("m a", Command::GitAbort),
+    ("r r", Command::GitContinue),
+    ("r s", Command::GitSkip),
+    ("r a", Command::GitAbort),
     ("l l", Command::GitLog),
     ("$", Command::GitOutput),
     ("C-c C-k", Command::GitStop),

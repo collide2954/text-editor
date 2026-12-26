@@ -6,6 +6,7 @@ mod log;
 mod server;
 mod stash;
 mod step;
+mod stopped;
 mod undo;
 
 use std::collections::HashMap;
@@ -14,7 +15,7 @@ use std::ops::RangeInclusive;
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
     Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, FileId,
-    GitStep, Problem, Repository, StageAct,
+    GitStep, Problem, Repository, StageAct, StopAct,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
@@ -282,6 +283,9 @@ impl Editor {
             Command::GitRename => return self.ask_for_branch(BranchDeal::Rename),
             Command::GitDelete => return self.ask_for_branch(BranchDeal::Delete),
             Command::GitStash => self.ask_to_stash(),
+            Command::GitContinue => return self.resume(StopAct::Continue),
+            Command::GitSkip => return self.resume(StopAct::Skip),
+            Command::GitAbort => return self.resume(StopAct::Abort),
             Command::GitStashApply => return self.act_on_stash(StashDeal::Apply),
             Command::GitStashPop => return self.act_on_stash(StashDeal::Pop),
             Command::GitStashDrop => return self.act_on_stash(StashDeal::Drop),

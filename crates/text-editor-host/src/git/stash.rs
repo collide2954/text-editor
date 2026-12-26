@@ -1,11 +1,11 @@
 //! The stash, which keeps changes beside the commits.
 
-use text_editor_protocol::{Area, ChangeState, Problem, Stash, StashStep, Stashed};
+use text_editor_protocol::{Area, ChangeState, Problem, Stash, StashStep, Stashed, StepKind};
 
 use super::branches::commit;
-use super::combine::conflicts;
 use super::look::{Entry, Look};
 use super::place::Coming;
+use super::stopped::{check_conflicts, conflicts};
 use super::{act, list_of, refuse, run_with_output};
 
 const FORMAT: &str = "--format=%H%x00%gs%x00%ct";
@@ -58,8 +58,8 @@ pub fn change(look: &Look, step: &StashStep) -> Result<Stashed, Problem> {
 /// if Git found nothing to move.
 pub fn save(look: &Look, message: &str, with_untracked: bool) -> Result<Option<Stash>, Problem> {
     // A rebase keeps its state in another place, so the stash does not end it.
-    if let Some(step) = look.stopped_step().filter(|step| *step != "rebase") {
-        return refuse(format!("Finish the {step} first"));
+    if let Some(step) = look.stopped_kind().filter(|step| *step != StepKind::Rebase) {
+        return refuse(format!("Finish the {} first", step.name()));
     }
     if let (branch, None) = look.current() {
         return refuse(format!("{} does not have a commit yet", branch.unwrap_or_default()));
@@ -84,15 +84,6 @@ pub fn save(look: &Look, message: &str, with_untracked: bool) -> Result<Option<S
         return Ok(None);
     }
     Ok(list(look).map_err(Problem::System)?.into_iter().next())
-}
-
-fn check_conflicts(entries: &[Entry]) -> Result<(), Problem> {
-    let is_conflict = |own: &&Entry| matches!(own.state, ChangeState::Conflict { .. });
-    let own: Vec<_> = entries.iter().filter(is_conflict).map(|own| &own.path).collect();
-    if own.is_empty() {
-        return Ok(());
-    }
-    refuse(format!("Solve the conflicts in {} first", list_of(own)))
 }
 
 /// Returns the index of some changes in the stash.

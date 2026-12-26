@@ -10,6 +10,7 @@ mod patch;
 mod place;
 mod remotes;
 mod stash;
+mod stopped;
 mod undo;
 
 use std::collections::BTreeMap;
@@ -239,6 +240,9 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     Ok(Answer::Commit(Box::new(commit)))
                 }
                 GitStep::Stash(step) => stash::change(&look(folder)?, step).map(Answer::Stashed),
+                GitStep::Resume { stopped, act } => {
+                    stopped::resume(&look(folder)?, stopped, *act).map(Answer::Resumed)
+                }
                 GitStep::Switch(_)
                 | GitStep::CreateBranch { .. }
                 | GitStep::RenameBranch { .. }
