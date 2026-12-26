@@ -227,6 +227,80 @@ fn a_new_file_comes_back_from_the_patch_too() {
     assert_eq!(fs::read(session.path("deep/other")).unwrap(), b"\0\x01");
 }
 
+/// Such as the filter for a notebook, which takes the results out of the version in Git.
+#[test]
+fn a_text_that_a_filter_hides_comes_back_too() {
+    let settings = tempfile::NamedTempFile::new().unwrap();
+    let filter = "[filter \"f\"]\n\tclean = grep -v result || true\n\tsmudge = cat\n";
+    fs::write(settings.path(), filter).unwrap();
+    let mut host = std::process::Command::new(super::shared::HOST);
+    host.env("GIT_CONFIG_GLOBAL", settings.path());
+    let mut session = Session::with(host);
+    session.ask(super::shared::trust(session.folder.path())).unwrap();
+    session.git(&["config", "filter.f.clean", "grep -v result || true"]);
+    session.git(&["config", "filter.f.smudge", "cat"]);
+    session.commit(&[(".gitattributes", "*.nb filter=f\n"), ("a.nb", "code\n"), ("b", "1\n")]);
+    let (old, new) = ("code\nresult of a day\nmore\n", "code\nnewer result\n");
+    session.write("a.nb", old);
+    session.throw(Unstaged, "a.nb", None);
+    assert_eq!(session.read("a.nb"), "code\n");
+    assert_eq!(session.undo(), Ok(vec!["a.nb".into()]));
+    assert_eq!(session.read("a.nb"), old);
+
+    // The patch would delete the newer result too.
+    session.throw(Unstaged, "a.nb", None);
+    session.write("a.nb", new);
+    let reason = session.undo().unwrap_err();
+    assert_eq!(reason, "a.nb is different now, so the old text does not fit");
+    assert_eq!(session.read("a.nb"), new);
+    session.write("a.nb", "code\n");
+    session.undo().unwrap();
+    assert_eq!(session.read("a.nb"), old);
+
+    session.git(&["add", "a.nb"]);
+    let staged = session.staged("a.nb");
+    session.throw(Staged, "a.nb", None);
+    assert_eq!(session.undo(), Ok(vec!["a.nb".into()]));
+    assert_eq!((session.read("a.nb").as_str(), session.staged("a.nb")), (old, staged));
+
+    session.git(&["reset", "--quiet"]);
+    session.git(&["mv", "a.nb", "c.nb"]);
+    session.write("c.nb", "code\nresult of a week\n");
+    session.throw(Staged, "c.nb", None);
+    assert_eq!((session.read("a.nb").as_str(), session.path("c.nb").exists()), ("code\n", false));
+    assert_eq!(session.undo(), Ok(vec!["c.nb".into()]));
+    let back = (session.read("c.nb"), session.path("a.nb").exists());
+    assert_eq!(back, ("code\nresult of a week\n".into(), false));
+}
+
+#[test]
+fn line_ends_come_back_as_they_were() {
+    for (setting, old) in [("true", "1\nnew\n3\n"), ("true", "1\r\nnew\n"), ("input", "1\r\nnew\n")]
+    {
+        let mut session = Session::new(&[("a", "1\n2\n3\n")]);
+        session.git(&["config", "core.autocrlf", setting]);
+        session.write("a", old);
+        session.throw(Unstaged, "a", None);
+        assert_ne!(session.read("a"), old);
+        session.undo().unwrap();
+        assert_eq!(session.read("a"), old, "{setting}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_comes_back_with_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut session = Session::new(&[("a", "1\n")]);
+    session.write("a", "2\n");
+    fs::set_permissions(session.path("a"), fs::Permissions::from_mode(0o700)).unwrap();
+    session.throw(Unstaged, "a", None);
+    session.undo().unwrap();
+    let mode = fs::metadata(session.path("a")).unwrap().permissions().mode();
+    assert_eq!((mode & 0o777, session.read("a").as_str()), (0o700, "2\n"));
+}
+
 #[test]
 fn the_last_discard_of_the_repository_comes_first() {
     let mut session = Session::new(&[("a", "1\n"), ("b", "1\n")]);

@@ -4,6 +4,7 @@
 //! applies a patch only where the lines around it are still the same, and never over an existing file.
 
 use std::fs;
+use std::path::Path;
 use std::process::Stdio;
 
 use text_editor_protocol::{Discard, Problem};
@@ -11,6 +12,7 @@ use text_editor_protocol::{Discard, Problem};
 use super::arrange::{Stores, apply};
 use super::discarded::Record;
 use super::look::Look;
+use super::originals::Original;
 use super::patch::quoted;
 use super::run_with_input;
 use crate::bin::{Bin, Kept};
@@ -38,9 +40,9 @@ pub fn describe(look: &Look, id: String, stores: &Stores) -> Result<Discard, Pro
 /// Brings the changes of a discard back, and returns the names of their files.
 pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>, Problem> {
     let record = read(stores, id)?;
-    let refuse = |reason: String| {
+    let refuse = |reason: String, place: &Path| {
         let reason = format!("{reason}, so the old text does not fit");
-        let place = record.path.display();
+        let place = place.display();
         let output = format!("The old text stays here for 30 days after the discard:\n\n{place}");
         Err(Problem::GitFailed { reason, output, is_clear: false })
     };
@@ -59,11 +61,25 @@ pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>,
     let names_in_bin: Vec<_> = from_bin.iter().filter_map(|kept| relative(look, kept)).collect();
     let taken = from_bin.iter().zip(&names_in_bin).find(|(kept, _)| is_there(&kept.path));
     if let Some((_, name)) = taken {
-        return refuse(format!("{} exists again", name.trim_end_matches('/')));
+        return refuse(format!("{} exists again", name.trim_end_matches('/')), &record.path);
     }
-    let is_in_bin = |patch: &[u8]| names_in_bin.iter().any(|name| is_of(patch, name));
-    let on_disk: Vec<_> = record.patches.iter().filter(|patch| !is_in_bin(patch)).collect();
-    let on_disk: Vec<u8> = on_disk.into_iter().flatten().copied().collect();
+    // An exact copy brings the old file back. Only if the file has changed since the discard, the patch
+    // changes it, and only if no filter hides a part of it.
+    let (exact, others): (Vec<_>, Vec<_>) =
+        record.originals.iter().partition(|own| own.is_unchanged(look));
+    if let Some(own) = others.into_iter().find(|own| !own.is_plain) {
+        let place = own.held.as_deref().filter(|held| is_there(held)).unwrap_or(&record.path);
+        return refuse(format!("{} is different now", own.path), place);
+    }
+    let is_in_bin = |patch: &&Vec<u8>| names_in_bin.iter().any(|name| is_of(patch, name));
+    let is_exact = |patch: &&Vec<u8>| {
+        exact.iter().any(|own| is_from(patch, own.from.as_deref().unwrap_or(&own.path), &own.path))
+    };
+    let is_on_disk = |patch: &&Vec<u8>| !is_in_bin(patch) && !is_exact(patch);
+    let joined = |wanted: &dyn Fn(&&Vec<u8>) -> bool| -> Vec<u8> {
+        record.patches.iter().filter(wanted).flatten().copied().collect()
+    };
+    let on_disk = joined(&is_on_disk);
     let in_index = if record.is_staged { record.patches.concat() } else { Vec::new() };
     let fits = |patch: &[u8], is_on_disk: bool| {
         (!is_on_disk || apply(look, &["--check"], patch).is_ok())
@@ -72,20 +88,24 @@ pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>,
     let is_whole = apply(look, &["--check"], &on_disk).is_ok()
         && apply(look, &["--cached", "--check"], &in_index).is_ok();
     if !is_whole {
-        let other = record.patches.iter().find(|patch| !fits(patch, !is_in_bin(patch)));
+        let other = record.patches.iter().find(|patch| !fits(patch, is_on_disk(patch)));
         let name = other.map_or_default(|patch| names(look, patch).concat());
         let is_new = other.is_some_and(|patch| is_new(patch)) && is_there(&look.top.join(&name));
         let reason = if is_new { "exists again" } else { "is different now" };
-        return refuse(format!("{name} {reason}"));
+        return refuse(format!("{name} {reason}"), &record.path);
     }
     apply(look, &["--cached"], &in_index)?;
     if let Err(problem) = apply(look, &[], &on_disk) {
         apply(look, &["--cached", "--reverse"], &in_index)?;
         return Err(problem);
     }
+    let get_back = |own: &&Original| {
+        own.bring_back(look).map_err(|error| partly(&format!("{}: {error}", own.path)))
+    };
+    exact.iter().try_for_each(get_back)?;
     from_bin.into_iter().try_for_each(restore)?;
     stores.discarded.finish(id).map_err(system)?;
-    let mut paths = names(look, &on_disk);
+    let mut paths = names(look, &joined(&|patch| !is_in_bin(patch)));
     paths.extend(names_in_bin);
     Ok(paths)
 }
@@ -94,8 +114,11 @@ pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>,
 fn restore(kept: &Kept) -> Result<(), Problem> {
     let folder = kept.path.parent().map_or(Ok(()), fs::create_dir_all);
     let result = folder.map_err(|error| error.to_string()).and_then(|()| Bin::restore(kept));
-    let part = |error| format!("Only some of the changes are back. {error}");
-    result.map_err(|error| Problem::System(part(error)))
+    result.map_err(|error| partly(&error))
+}
+
+fn partly(error: &str) -> Problem {
+    Problem::System(format!("Only some of the changes are back. {error}"))
 }
 
 fn read(stores: &Stores, id: &str) -> Result<Record, Problem> {
@@ -113,7 +136,12 @@ fn relative(look: &Look, kept: &Kept) -> Option<String> {
 
 /// Whether a patch creates or changes the file with this name.
 fn is_of(patch: &[u8], name: &str) -> bool {
-    let line = format!("diff --git {} {}\n", quoted("a/", name), quoted("b/", name));
+    is_from(patch, name, name)
+}
+
+/// Whether a patch is for a file with this old and this new name.
+fn is_from(patch: &[u8], old: &str, name: &str) -> bool {
+    let line = format!("diff --git {} {}\n", quoted("a/", old), quoted("b/", name));
     patch.starts_with(line.as_bytes())
 }
 

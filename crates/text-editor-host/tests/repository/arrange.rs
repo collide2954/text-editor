@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-use text_editor_protocol::{Answer, Area, Call, ChangeState, ChosenPart, Problem, StageAct};
+use text_editor_protocol::{
+    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, Problem, StageAct,
+};
 
 use super::{Session, indexes, lines, run, shared, write_program};
 
@@ -431,6 +433,87 @@ fn a_discard_never_takes_an_unstaged_text_with_it() {
     assert_eq!((session.status(), session.bin().len()), (before, 0));
     let texts = ["a", "new", "gone", "old"].map(|name| session.read(name));
     assert_eq!(texts, ["3\n", "2\n", "mine\n", "mine\n"]);
+}
+
+/// Git would delete the new file to make place for the folder of the old one.
+#[test]
+fn a_new_file_with_the_name_of_an_old_folder_stays() {
+    let mut session = Session::new(&[("d/deep/x", "1\n"), ("e/y", "a\nb\nc\nd\n")]);
+    session.git(&["mv", "e/y", "moved"]);
+    fs::remove_dir_all(session.path("d")).unwrap();
+    session.write("d", "mine\n");
+    fs::remove_dir(session.path("e")).unwrap();
+    session.write("e", "mine too\n");
+    let before = session.status();
+    let text = said(session.whole(Discard, Unstaged, "d/deep/x"));
+    assert_eq!(text, "d is no longer a folder. Rename or delete it first");
+    assert!(said(session.whole(Discard, Staged, "moved")).starts_with("e is no longer a folder"));
+    session.git(&["rm", "--quiet", "--cached", "d/deep/x"]);
+    assert!(
+        said(session.whole(Discard, Staged, "d/deep/x")).starts_with("d is no longer a folder")
+    );
+    session.git(&["reset", "--quiet", "--", "d/deep/x"]);
+    // An ignored file is not in the view.
+    session.write(".git/info/exclude", "/d\n");
+    assert!(
+        said(session.whole(Discard, Unstaged, "d/deep/x")).starts_with("d is no longer a folder")
+    );
+    session.write(".git/info/exclude", "");
+    assert_eq!(session.status(), before);
+    assert_eq!((session.read("d").as_str(), session.read("e").as_str()), ("mine\n", "mine too\n"));
+    assert_eq!((session.discarded().len(), session.bin().len()), (0, 0));
+}
+
+/// Such as Git LFS without a network. Git deletes the file before the filter runs.
+#[test]
+fn a_discard_that_fails_changes_nothing() {
+    let mut session = Session::empty();
+    session.git(&["config", "filter.f.clean", "cat"]);
+    session.git(&["config", "filter.f.smudge", "cat"]);
+    session.git(&["config", "filter.f.required", "true"]);
+    session.commit(&[
+        (".gitattributes", "*.big filter=f\n"),
+        ("d/a.big", "1\n"),
+        ("old.big", "a\nb\nc\nd\n"),
+        ("a", "1\n"),
+    ]);
+    session.git(&["config", "filter.f.smudge", "exit 1"]);
+    session.write("d/a.big", "a day of work\n");
+    let before = (session.status(), session.git(&["diff", "--cached"]));
+    assert!(
+        said(session.whole(Discard, Unstaged, "d/a.big")).starts_with("d/a.big is not discarded: ")
+    );
+    assert_eq!(session.read("d/a.big"), "a day of work\n");
+    assert_eq!((session.status(), session.git(&["diff", "--cached"])), before);
+    session.git(&["add", "d/a.big"]);
+    session.git(&["mv", "old.big", "new.big"]);
+    let before = (session.status(), session.git(&["diff", "--cached"]));
+    for path in ["d/a.big", "new.big"] {
+        said(session.whole(Discard, Staged, path));
+        assert_eq!((session.status(), session.git(&["diff", "--cached"])), before, "{path}");
+    }
+    assert_eq!(session.read("d/a.big"), "a day of work\n");
+    assert_eq!((session.discarded().len(), session.bin().len()), (0, 0));
+    let copies = fs::read_dir(session.data.path().join("originals")).unwrap();
+    assert_eq!(copies.count(), 0);
+
+    // The files before the one that fails can come back.
+    session.git(&["reset", "--quiet"]);
+    session.write("a", "2\n");
+    let files = session.look(&[]).files.into_iter().filter(|file| file.area == Unstaged);
+    let part = |file: ChangedFile| {
+        let ChangedFile { area, path, id, .. } = file;
+        ChosenPart { area, path, id, lines: None }
+    };
+    let mut parts: Vec<_> = files.map(part).filter(|part| part.path != "old.big").collect();
+    parts.sort_by_key(|part| part.path.len());
+    assert!(said(session.arrange(Discard, parts)).starts_with("d/a.big is not discarded: "));
+    assert_eq!(
+        (session.read("a").as_str(), session.read("d/a.big").as_str()),
+        ("1\n", "a day of work\n")
+    );
+    assert_eq!(session.undo(), Ok(vec!["a".into()]));
+    assert_eq!(session.read("a"), "2\n");
 }
 
 /// The diff in the window has the text without the filter, so its lines are not those of the index.

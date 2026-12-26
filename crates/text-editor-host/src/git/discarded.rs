@@ -1,5 +1,5 @@
 //! The changes that the user has discarded in the Git view. Each of them stays here for 30 days as a
-//! patch, which `git apply` can apply again.
+//! patch, which `git apply` can apply again, and with exact copies of the old files.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use text_editor_protocol::Problem;
 
+use super::originals::Original;
 use crate::bin::Kept;
 use crate::files::system;
 
@@ -18,11 +19,15 @@ const STAGED: &str = "From the staged changes";
 /// The start of a line with the place of a new file or folder in the recycle bin. No line of a patch
 /// starts like this.
 const IN_BIN: &str = "In the recycle bin: ";
+/// The start of a line with the exact copy of an old file. A later line for the same file replaces it.
+const ORIGINAL: &str = "The exact file: ";
 
-/// The folder with the patches. The name of each file starts with its time in seconds.
+/// The folder with the patches, and the one with the copies of the old files. The name of each entry
+/// starts with its time in seconds.
 #[derive(Clone, Debug)]
 pub struct Discarded {
     folder: PathBuf,
+    originals: PathBuf,
 }
 
 /// The kept changes of one discard.
@@ -32,6 +37,7 @@ pub struct Record {
     pub is_staged: bool,
     /// The new files and folders in the recycle bin.
     pub in_bin: Vec<Kept>,
+    pub originals: Vec<Original>,
     /// The patch of each file.
     pub patches: Vec<Vec<u8>>,
     /// The time since the discard.
@@ -40,19 +46,20 @@ pub struct Record {
 
 impl Discarded {
     pub fn new(data: &Path) -> Self {
-        Self { folder: data.join("discarded") }
+        Self { folder: data.join("discarded"), originals: data.join("originals") }
     }
 
-    /// Writes the changes in a repository to a new file, and returns its ID. If this fails, no file stays.
+    /// Writes the changes in a repository to a new file, and returns its ID. `add` gets the ID and the
+    /// file. If this fails, no file stays.
     pub fn write(
         &self,
         repository: &str,
         is_staged: bool,
-        add: impl FnOnce(&mut File) -> Result<(), Problem>,
+        add: impl FnOnce(&str, &mut File) -> Result<(), Problem>,
     ) -> Result<(String, File), Problem> {
         self.forget_old();
         let (id, mut file) = self.create(repository, is_staged).map_err(system)?;
-        let result = add(&mut file).and_then(|()| file.sync_all().map_err(system));
+        let result = add(&id, &mut file).and_then(|()| file.sync_all().map_err(system));
         if let Err(problem) = result {
             // Windows deletes a file only after its end of use.
             drop(file);
@@ -64,18 +71,21 @@ impl Discarded {
 
     /// Creates a file for the changes in a repository, and returns its ID.
     fn create(&self, repository: &str, is_staged: bool) -> io::Result<(String, File)> {
-        self.make_folder()?;
+        make_folder(&self.folder)?;
         let now = seconds();
         for number in 1.. {
             let id = format!("{now}-{number}");
             match File::create_new(self.path(&id)) {
                 Ok(mut file) => {
                     // Git skips all lines before the first diff.
-                    writeln!(file, "{}", head(repository))?;
-                    if is_staged {
-                        writeln!(file, "{STAGED}")?;
+                    let staged = if is_staged { format!("{STAGED}\n") } else { String::new() };
+                    let written = writeln!(file, "{}\n{staged}", head(repository));
+                    if let Err(error) =
+                        written.and_then(|()| make_folder(&self.originals.join(&id)))
+                    {
+                        self.delete(&id);
+                        return Err(error);
                     }
-                    writeln!(file)?;
                     return Ok((id, file));
                 }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -83,6 +93,11 @@ impl Discarded {
             }
         }
         Err(ErrorKind::AlreadyExists.into())
+    }
+
+    /// Returns the place for the exact copy of the file with this number.
+    pub fn place(&self, id: &str, number: usize) -> PathBuf {
+        self.originals.join(id).join(number.to_string())
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -124,40 +139,54 @@ impl Discarded {
     /// Deletes a file whose changes were not discarded in the end.
     pub fn delete(&self, id: &str) {
         let _ = fs::remove_file(self.path(id));
+        let _ = fs::remove_dir_all(self.originals.join(id));
     }
 
-    /// Deletes the patches that are older than 30 days.
+    /// Deletes the patches and copies that are older than 30 days.
     fn forget_old(&self) {
-        let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
-        for file in files {
+        let entries = [&self.folder, &self.originals].map(fs::read_dir);
+        for file in entries.into_iter().flatten().flatten().flatten() {
             let name = file.file_name();
             let time = name.to_str().and_then(|name| name.split_once('-')?.0.parse().ok());
             let is_old = |time: u64| time.saturating_add(KEPT_FOR.as_secs()) < seconds();
             if time.is_some_and(is_old) {
-                let _ = fs::remove_file(file.path());
+                let path = file.path();
+                let _ =
+                    if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
             }
         }
     }
+}
 
-    /// Creates the folder. Only the user can read it, because a discarded file can be a private one.
-    fn make_folder(&self) -> io::Result<()> {
-        let mut folder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.recursive(true).create(&self.folder)
-    }
+/// Creates a folder. Only the user can read it, because a discarded file can be a private one.
+fn make_folder(path: &Path) -> io::Result<()> {
+    let mut folder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder.recursive(true).create(path)
 }
 
 impl Record {
     fn read(path: PathBuf, text: &[u8], age: Duration) -> Self {
-        let mut record =
-            Self { path, is_staged: false, in_bin: Vec::new(), patches: Vec::new(), age };
+        let mut record = Self {
+            path,
+            is_staged: false,
+            in_bin: Vec::new(),
+            originals: Vec::new(),
+            patches: Vec::new(),
+            age,
+        };
         for (index, line) in text.split_inclusive(|byte| *byte == b'\n').enumerate() {
             let start = |start: &str| line.strip_prefix(start.as_bytes());
             if index == 1 && start(STAGED).is_some() {
                 record.is_staged = true;
             } else if let Some(place) = start(IN_BIN) {
                 record.in_bin.extend(serde_json::from_slice::<Kept>(place));
+            } else if let Some(original) = start(ORIGINAL) {
+                if let Ok(original) = serde_json::from_slice::<Original>(original) {
+                    record.originals.retain(|other| other.path != original.path);
+                    record.originals.push(original);
+                }
             } else if start("diff --git ").is_some() {
                 record.patches.push(line.to_vec());
             } else if let Some(patch) = record.patches.last_mut() {
@@ -174,6 +203,11 @@ pub fn note_place(file: &mut File, kept: &Kept) {
     if let Ok(place) = serde_json::to_string(kept) {
         let _ = writeln!(file, "{IN_BIN}{place}");
     }
+}
+
+/// Adds the exact copy of an old file to its discard.
+pub fn note_original(file: &mut File, original: &Original) -> io::Result<()> {
+    writeln!(file, "{ORIGINAL}{}", serde_json::to_string(original)?)
 }
 
 fn head(repository: &str) -> String {
@@ -211,8 +245,12 @@ mod tests {
         fs::write(kept.folder.join("notes-1.txt"), "").unwrap();
         let count = || fs::read_dir(&kept.folder).unwrap().count();
         assert_eq!(count(), 5);
+        let old = kept.place(&format!("{}-1", seconds() - 31 * day), 0);
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        fs::write(&old, "old").unwrap();
         kept.forget_old();
         assert_eq!(count(), 4);
         assert!(!kept.folder.join(format!("{}-1.patch", seconds() - 31 * day)).exists());
+        assert_eq!(fs::read_dir(&kept.originals).unwrap().count(), 2);
     }
 }

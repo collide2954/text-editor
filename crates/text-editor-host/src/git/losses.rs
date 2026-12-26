@@ -116,7 +116,7 @@ pub fn keep(
         return refuse(text);
     }
     let mut is_empty = true;
-    let (id, _) = stores.discarded.write(&look.project.folder, false, |copy| {
+    let (id, _) = stores.discarded.write(&look.project.folder, false, |_, copy| {
         let start = copy.metadata().map_err(system)?.len();
         // The names in the question and in the copy are the same, also for a renamed file.
         let all = [NO_SUBMODULES, "--no-renames", "HEAD", "--"];
