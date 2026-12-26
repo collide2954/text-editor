@@ -337,6 +337,8 @@ pub struct Editor {
     refused: Vec<Question>,
     /// The question that blocks an action, and the action, which runs again after a yes.
     after_yes: Option<(Question, Blocked)>,
+    /// The file that is being saved, and the action that needs the saved file.
+    after_save: Option<(FileId, Blocked)>,
     /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
     /// The theme of the window, or `None` for the look without one.
@@ -423,6 +425,7 @@ impl Default for Editor {
             seen: None,
             refused: Vec::new(),
             after_yes: None,
+            after_save: None,
             plugins: None,
             theme: None,
             themes: Vec::new(),
@@ -913,6 +916,7 @@ impl Editor {
             (Some(Waiting::Save { file, step }), result) => {
                 let is_saved = result.is_ok();
                 let mut effects = self.receive_save(file, step, result);
+                effects.extend(self.run_after_save(file, is_saved));
                 effects.extend(self.quit_after(reply.id, is_saved));
                 return effects;
             }

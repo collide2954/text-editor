@@ -15,8 +15,7 @@ impl Editor {
             self.message = "No file is open".into();
             return Vec::new();
         };
-        if self.is_modified() {
-            self.message = format!("Save {} first", self.name());
+        if !self.is_saved_for(Blocked::Command(command)) {
             return Vec::new();
         }
         let position = (command == Command::RunTest).then_some(here.position);

@@ -5,15 +5,16 @@ use super::{Editor, Effect, Waiting};
 
 impl Editor {
     pub(super) fn stage(&mut self) -> Vec<Effect> {
-        match self.file().id() {
-            _ if self.is_modified() => self.message = format!("Save {} first", self.name()),
-            None => self.message = "No file is open".into(),
-            Some(file) => {
-                let waiting = Waiting::Stage { file, name: self.name().to_owned() };
-                return vec![self.send(Call::Stage { file }, waiting)];
-            }
-        }
-        Vec::new()
+        let Some(file) = self.file().id() else {
+            self.message = if self.is_modified() {
+                format!("Save {} first", self.name())
+            } else {
+                "No file is open".into()
+            };
+            return Vec::new();
+        };
+        let action = Blocked::Stage { file, name: self.name().to_owned() };
+        if self.is_saved_for(action.clone()) { self.perform(action) } else { Vec::new() }
     }
 
     pub(super) fn receive_stage(

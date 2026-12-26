@@ -5,7 +5,7 @@ use crate::command::Command;
 use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
 
-/// An action that the host refused until the user answers a question.
+/// An action that waits for the answer to a question, or for the end of a save.
 #[derive(Clone, Debug)]
 pub enum Blocked {
     Command(Command),
@@ -52,15 +52,19 @@ impl Editor {
     /// Runs the action that a question has blocked.
     pub(super) fn unblock(&mut self, question: &Question) -> Vec<Effect> {
         let blocked = self.after_yes.take_if(|(own, _)| own.is_same(question));
-        match blocked.map(|(_, action)| action) {
-            Some(Blocked::Command(command)) => self.run(command),
-            Some(Blocked::PluginCommand(name)) => self.run_plugin_command(&name),
-            Some(Blocked::Stage { file, name }) => {
+        blocked.map_or_default(|(_, action)| self.perform(action))
+    }
+
+    /// Runs an action that has waited.
+    pub(super) fn perform(&mut self, action: Blocked) -> Vec<Effect> {
+        match action {
+            Blocked::Command(command) => self.run(command),
+            Blocked::PluginCommand(name) => self.run_plugin_command(&name),
+            Blocked::Stage { file, name } => {
                 vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
             }
-            Some(Blocked::Commit { file, message }) => self.commit(Some(file), &message),
-            Some(Blocked::Environment { file, folder }) => self.use_environment(file, folder),
-            None => Vec::new(),
+            Blocked::Commit { file, message } => self.commit(Some(file), &message),
+            Blocked::Environment { file, folder } => self.use_environment(file, folder),
         }
     }
 

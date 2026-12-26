@@ -69,6 +69,67 @@ fn a_changed_file_has_to_be_saved_before_its_tests() {
     assert_eq!(session.editor.message(), "No file is open");
 }
 
+/// Saves an edited file without a formatter, up to the answer of the host.
+fn saving() -> (Session, u64) {
+    let mut session = Session::with("");
+    session.write("x");
+    session.press("C-x C-s");
+    session.answer(Err(Problem::NoServer));
+    let save = session.last(|call| matches!(call, Call::Save { .. }));
+    calls(&mut session);
+    (session, save)
+}
+
+#[test]
+fn a_command_during_a_save_runs_after_it() {
+    for (keys, call) in [
+        ("C-x v a", Call::Stage { file: FILE }),
+        ("C-c T", Call::Test { file: FILE, position: None }),
+    ] {
+        let (mut session, save) = saving();
+        session.press(keys);
+        assert_eq!(session.editor.message(), "Saving a.rs first");
+        assert_eq!(calls(&mut session), []);
+        session.reply(save, Ok(Answer::Done));
+        assert_eq!(calls(&mut session), [call]);
+        session.press("C-x C-s");
+        session.answer(Err(Problem::NoServer));
+        session.answer(Ok(Answer::Done));
+        let again = |call: &Call| matches!(call, Call::Stage { .. } | Call::Test { .. });
+        assert!(!calls(&mut session).iter().any(again), "it runs once");
+    }
+}
+
+#[test]
+fn a_command_during_a_save_needs_the_text_that_is_saved() {
+    let (mut session, save) = saving();
+    session.write("y");
+    session.press("C-x v a");
+    assert_eq!(session.editor.message(), "Save a.rs first");
+    session.reply(save, Ok(Answer::Done));
+    assert!(!calls(&mut session).iter().any(|call| matches!(call, Call::Stage { .. })));
+}
+
+#[test]
+fn a_failed_save_cancels_the_command_that_waits() {
+    let (mut session, save) = saving();
+    session.press("C-x v a");
+    session.reply(save, Err(Problem::System("The disk is full".into())));
+    assert_eq!(calls(&mut session), []);
+    assert_eq!(session.editor.message(), "The disk is full");
+}
+
+#[test]
+fn a_test_does_not_run_for_another_file() {
+    let (mut session, save) = saving();
+    session.press("C-c T");
+    session.open(FileId(1), "/b.rs", "");
+    session.reply(save, Ok(Answer::Done));
+    assert!(!calls(&mut session).iter().any(|call| matches!(call, Call::Test { .. })));
+    let message = "The command for a.rs did not run, because you left the file";
+    assert_eq!(session.editor.message(), message);
+}
+
 #[test]
 fn a_yes_to_the_program_runs_the_test_that_waited() {
     let mut session = Session::with("text");

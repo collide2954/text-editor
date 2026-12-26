@@ -239,6 +239,14 @@ impl File {
         matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true, .. }))
     }
 
+    /// Whether the save in progress writes the current text.
+    pub fn is_being_saved(&self) -> bool {
+        match self.saving {
+            Some(Saving::Writing { step, again: false }) => step == self.document.step(),
+            saving => saving.is_some(),
+        }
+    }
+
     pub fn cursor(&self) -> usize {
         self.document.selections().primary().head
     }

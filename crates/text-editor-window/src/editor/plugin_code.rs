@@ -234,8 +234,7 @@ impl Editor {
             self.message = "This command needs a file or folder".into();
             return Vec::new();
         }
-        if self.is_modified() {
-            self.message = format!("Save {} first", self.name());
+        if !self.is_saved_for(Blocked::PluginCommand(command.to_owned())) {
             return Vec::new();
         }
         let waiting = Waiting::ProjectFor { plugin: plugin.clone(), command: command.to_owned() };

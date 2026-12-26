@@ -2,6 +2,7 @@ use text_editor_protocol::{Answer, Call, FileId, Problem};
 use text_editor_text::Text;
 
 use super::prompts::{Prompt, Purpose};
+use super::questions::Blocked;
 use super::{Editor, Effect, Waiting, explain};
 use crate::diff::smallest;
 use crate::file::{File, Meeting, Saving};
@@ -212,6 +213,41 @@ impl Editor {
         }
         self.count(id, is_saved);
         Vec::new()
+    }
+
+    /// Whether the file on the disk has the current text, which an action needs. During a save, this
+    /// keeps the action until the save ends.
+    pub(super) fn is_saved_for(&mut self, action: Blocked) -> bool {
+        if !self.is_modified() {
+            return true;
+        }
+        let file = self.file();
+        if let Some(id) = file.id().filter(|_| file.is_being_saved()) {
+            self.after_save = Some((id, action));
+            self.message = format!("Saving {} first", self.name());
+        } else {
+            self.message = format!("Save {} first", self.name());
+        }
+        false
+    }
+
+    /// Runs the action that waited for the end of a save. After a failed save, the error stays
+    /// visible instead.
+    pub(super) fn run_after_save(&mut self, id: FileId, is_saved: bool) -> Vec<Effect> {
+        let index = self.index(id);
+        if index.is_some_and(|index| self.files[index].saving.is_some()) {
+            return Vec::new();
+        }
+        let action = self.after_save.take_if(|(file, _)| *file == id);
+        let (Some((_, action)), Some(index), true) = (action, index, is_saved) else {
+            return Vec::new();
+        };
+        if index != self.current && !matches!(action, Blocked::Stage { .. }) {
+            let name = self.files[index].name();
+            self.message = format!("The command for {name} did not run, because you left the file");
+            return Vec::new();
+        }
+        self.perform(action)
     }
 
     /// Quits, but first writes the files whose save still waits for the formatter or for another
