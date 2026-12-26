@@ -1044,7 +1044,7 @@ impl Editor {
         Effect::Remember(name.to_owned())
     }
 
-    /// Opens a file by a path that the user typed.
+    /// Opens the file at the path in the input of a prompt.
     pub(super) fn open_typed(&mut self, input: &str) -> Vec<Effect> {
         self.in_pane = false;
         self.open(&path::from_prompt(self.folder(), input))

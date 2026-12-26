@@ -1,9 +1,9 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language, each theme, each mode line, each chat client, the torrent
-client, the Studio for Python cells, the list of the next keys and the keys of Vim are separate plugins with
-their own versions and downloads. All code of plugins is WebAssembly.
+extension language. Each programming language, theme, mode line and chat client is a separate plugin with its
+own version and download. The torrent client, the Studio for Python cells, the list of the next keys and the
+keys of Vim are plugins too. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
