@@ -131,6 +131,8 @@ pub struct File {
     /// The texts of each plugin for the mode line. The first one follows the language.
     pub standings: BTreeMap<String, [String; 2]>,
     changes: VecDeque<Change>,
+    /// The positions with a name, which move with the text.
+    pub names: BTreeMap<char, usize>,
 }
 
 impl File {

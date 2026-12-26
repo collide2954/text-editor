@@ -10,11 +10,24 @@ use toml::Spanned;
 /// The name in a key sequence that stands for any typed character.
 pub const CHARACTER: &str = "CHAR";
 
+/// The name of the position after the last typed text.
+pub const TYPED_END: char = '^';
+
 /// The key table of a plugin.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeysFile {
     pub start: Start,
     pub modes: Vec<Mode>,
+    pub names: Vec<Name>,
+}
+
+/// A short name for a command in `M-x`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub name: String,
+    pub command: String,
+    /// The line in the file, counted from 1.
+    pub line: usize,
 }
 
 /// The modes, by their index, that each place starts with.
@@ -137,6 +150,18 @@ pub enum Step {
     Register,
     /// Repeats the last change.
     Repeat,
+    /// Scrolls so that the line of the cursor is at this part of the view.
+    Place(Edge),
+    /// Names the position of the cursor with the typed character.
+    Mark,
+    /// Selects the text of the last selection in a mode.
+    SelectAgain,
+    /// Records the next keys under the typed character. The first key of this sequence ends it.
+    Record,
+    /// Runs the recorded keys with the typed character, or the last ones again.
+    Play {
+        is_again: bool,
+    },
 }
 
 impl Step {
@@ -162,6 +187,58 @@ pub enum Goal {
     },
     /// The position after the text that a command changed last.
     ChangeEnd,
+    /// Scrolls, and moves the cursor as far. A scroll by lines moves it only if its line would not be
+    /// visible.
+    Scroll {
+        by: Scroll,
+        is_down: bool,
+    },
+    /// The first letter of a visible line.
+    Screen(Edge),
+    /// Asks for a text, and goes to its next match.
+    Search {
+        is_forward: bool,
+    },
+    /// The next match of the last search, in its direction or in the other one.
+    Match {
+        is_opposite: bool,
+    },
+    /// The next match of the word at the cursor.
+    WordMatch {
+        is_forward: bool,
+    },
+    /// The position with this name, or with the typed character as its name.
+    Mark {
+        name: Option<char>,
+        is_line: bool,
+    },
+}
+
+impl Goal {
+    /// Whether the movement can go far, so that the user can return to the position before it.
+    pub const fn is_jump(self) -> bool {
+        match self {
+            Self::Text(movement) => movement.is_jump(),
+            Self::Mark { name, .. } => name.is_none(),
+            Self::Match { .. } | Self::WordMatch { .. } | Self::Screen(_) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    Lines,
+    HalfPage,
+    Pages,
+}
+
+/// A part of the visible lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Middle,
+    Bottom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +297,24 @@ const GOALS: &[(&str, Goal)] = &[
     ("find-backward", Goal::Find { is_forward: false, is_before: false }),
     ("find-backward-before", Goal::Find { is_forward: false, is_before: true }),
     ("change-end", Goal::ChangeEnd),
+    ("mark", Goal::Mark { name: None, is_line: false }),
+    ("mark-line", Goal::Mark { name: None, is_line: true }),
+    ("typed-end", Goal::Mark { name: Some(TYPED_END), is_line: false }),
+    ("scroll-down", Goal::Scroll { by: Scroll::Lines, is_down: true }),
+    ("scroll-up", Goal::Scroll { by: Scroll::Lines, is_down: false }),
+    ("half-page-down", Goal::Scroll { by: Scroll::HalfPage, is_down: true }),
+    ("half-page-up", Goal::Scroll { by: Scroll::HalfPage, is_down: false }),
+    ("page-down", Goal::Scroll { by: Scroll::Pages, is_down: true }),
+    ("page-up", Goal::Scroll { by: Scroll::Pages, is_down: false }),
+    ("screen-top", Goal::Screen(Edge::Top)),
+    ("screen-middle", Goal::Screen(Edge::Middle)),
+    ("screen-bottom", Goal::Screen(Edge::Bottom)),
+    ("search", Goal::Search { is_forward: true }),
+    ("search-backward", Goal::Search { is_forward: false }),
+    ("match", Goal::Match { is_opposite: false }),
+    ("match-opposite", Goal::Match { is_opposite: true }),
+    ("word-match", Goal::WordMatch { is_forward: true }),
+    ("word-match-backward", Goal::WordMatch { is_forward: false }),
     ("find-again", Goal::FindAgain { is_opposite: false }),
     ("find-opposite", Goal::FindAgain { is_opposite: true }),
 ];
@@ -238,6 +333,14 @@ const STEPS: &[(&str, Step)] = &[
     ("literal", Step::Literal),
     ("register", Step::Register),
     ("repeat", Step::Repeat),
+    ("line-to-top", Step::Place(Edge::Top)),
+    ("line-to-middle", Step::Place(Edge::Middle)),
+    ("line-to-bottom", Step::Place(Edge::Bottom)),
+    ("mark", Step::Mark),
+    ("select-again", Step::SelectAgain),
+    ("record", Step::Record),
+    ("play", Step::Play { is_again: false }),
+    ("play-again", Step::Play { is_again: true }),
 ];
 
 fn find<T: Clone>(list: &[(&str, T)], name: &str) -> Option<T> {
@@ -267,6 +370,8 @@ struct Source {
     start: StartSource,
     mode: BTreeMap<Spanned<String>, ModeSource>,
     set: BTreeMap<Spanned<String>, BTreeMap<Spanned<String>, Words>>,
+    #[serde(default)]
+    names: BTreeMap<Spanned<String>, String>,
 }
 
 #[derive(Deserialize)]
@@ -449,7 +554,12 @@ impl KeysFile {
             selection: reader.named(&from.selection)?,
             target: reader.named(&from.target)?,
         };
-        let file = Self { start, modes };
+        let names = source.names.iter().map(|(name, command)| Name {
+            name: name.get_ref().clone(),
+            command: command.clone(),
+            line: reader.lines.of(name.span().start),
+        });
+        let file = Self { start, modes, names: names.collect() };
         for (mode, name) in source.mode.keys().enumerate() {
             if file.is_entered(mode) && !file.has_way_out(mode) {
                 let reason = format!("no key leaves the mode {:?}", name.get_ref());

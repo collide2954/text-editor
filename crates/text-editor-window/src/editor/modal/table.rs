@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use text_editor_plugin::keys::{Binding, Mode, Moves, Start, Step};
+use text_editor_plugin::keys::{Binding, Mode, Moves, Name, Start, Step};
 use text_editor_plugin::{KeysFile, Manifest, Package};
 
 use crate::command::Command;
@@ -20,6 +20,8 @@ const KEPT: [&str; 3] = ["C-c y", "C-c n", "M-x"];
 pub struct Table {
     pub start: Start,
     modes: Vec<ModeKeys>,
+    /// The short names of commands in `M-x`.
+    pub names: HashMap<String, Command>,
 }
 
 /// A mode with its keys.
@@ -61,10 +63,16 @@ impl KeyTable {
 impl Table {
     /// Checks the names of the keys and the commands, which belong to the window.
     fn new(file: &KeysFile, is_own: impl Fn(&str) -> bool) -> Result<Self, String> {
+        let wrong = |line: usize, reason: &str| format!("line {line} of its keys: {reason}");
+        let command = |name: &str| match Command::find(name) {
+            Some(own) if own.needs_user() => Err(format!("only the user can run {name:?}")),
+            Some(own) => Ok(own),
+            None => Err(format!("{name:?} is not a step or a command")),
+        };
         let read = |bindings: &[Binding]| {
             let mut read = Bindings::new();
             for Binding { keys, steps, words, line } in bindings {
-                let wrong = |reason: String| format!("line {line} of its keys: {reason}");
+                let wrong = |reason: String| wrong(*line, &reason);
                 let keys: Vec<Key> = keys
                     .split(' ')
                     .map(str::parse)
@@ -79,14 +87,8 @@ impl Table {
                     return Err(wrong(format!("{kept} has the same meaning with any table")));
                 }
                 let reason = steps.iter().find_map(|step| match step {
-                    Step::Command(name) => match Command::find(name) {
-                        Some(own) => {
-                            own.needs_user().then(|| format!("only the user can run {name:?}"))
-                        }
-                        None => {
-                            (!is_own(name)).then(|| format!("{name:?} is not a step or a command"))
-                        }
-                    },
+                    Step::Command(name) if is_own(name) => None,
+                    Step::Command(name) => command(name).err(),
                     Step::Press(_) if steps.len() > 1 => {
                         Some("press has to be the only step of a key".into())
                     }
@@ -108,7 +110,15 @@ impl Table {
             Ok(ModeKeys { keys: read(&mode.keys)?, after: read(&mode.after)?, mode: mode.clone() })
         });
         let modes = modes.collect::<Result<_, String>>()?;
-        Ok(Self { start: file.start, modes })
+        let name = |Name { name, command: own, line }: &Name| {
+            if Command::find(name).is_some() || is_own(name) {
+                return Err(wrong(*line, &format!("{name:?} is already the name of a command")));
+            }
+            let own = command(own).map_err(|reason| wrong(*line, &reason))?;
+            Ok((name.clone(), own))
+        };
+        let names = file.names.iter().map(name).collect::<Result<_, String>>()?;
+        Ok(Self { start: file.start, modes, names })
     }
 
     pub(crate) fn with_moves(&self, moves: Moves) -> Option<usize> {
@@ -146,6 +156,12 @@ impl ModeKeys {
         };
         let literal = || find(&Step::Literal).map(|keys| [keys, vec![key]].concat());
         find(&Step::Press(key.to_string())).or_else(literal)
+    }
+
+    /// Whether these keys and a typed character run only this step.
+    pub fn leads_to(&self, keys: &[Key], step: &Step) -> bool {
+        let entry = self.keys.get(&[keys, &[Key::ANY]].concat());
+        entry.is_some_and(|entry| *entry.steps == [step.clone()])
     }
 
     /// Finds a key sequence before the keys of a listing or a view, or after them.

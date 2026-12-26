@@ -3,6 +3,7 @@
 
 mod registers;
 mod repeat;
+mod seek;
 mod steps;
 mod table;
 
@@ -10,8 +11,8 @@ use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::sync::Arc;
 
-use text_editor_plugin::keys::{Cursor, Mode, Moves, Operator, Step};
-use text_editor_text::{Find, Selection, Selections, Text, Use};
+use text_editor_plugin::keys::{Cursor, Goal, Mode, Moves, Operator, Step};
+use text_editor_text::{Find, Movement, Selection, Selections, Text, Use};
 
 use table::{Match, ModeKeys, Table};
 
@@ -19,12 +20,14 @@ use super::prompts::Purpose;
 use super::reading::Cover;
 use super::themes::Looks;
 use super::{CANCEL, Editor, Effect, shown};
+use crate::command::Command;
 use crate::key::Key;
 use crate::plugins::PluginJob;
 
 pub(super) use registers::Registers;
 pub(super) use repeat::{Repeat, Typing};
-pub(super) use steps::Putting;
+use seek::Searching;
+pub(super) use steps::{Asked, Putting};
 pub use table::KeyTable;
 
 pub(super) type KeyTables = Looks<Arc<Table>>;
@@ -99,7 +102,10 @@ pub struct Modes {
     /// The typed character of the key sequence.
     pub(in crate::editor) given: Option<char>,
     pub(in crate::editor) pending: Option<Pending>,
+    searching: Option<Searching>,
     pub(in crate::editor) ends: Ends,
+    /// The mode of the last selection, and whether it went to the end of each line.
+    pub(in crate::editor) old: Option<(usize, bool)>,
     pub(in crate::editor) find: Option<Find>,
     /// The columns that movements up and down keep, with the cursors that they belong to.
     pub(in crate::editor) columns: Option<(Vec<usize>, Vec<usize>)>,
@@ -294,6 +300,26 @@ impl Editor {
         keys.map_or_else(|| key.to_owned(), |keys| shown(&keys))
     }
 
+    /// Returns the command with a short name in the key table.
+    pub(in crate::editor) fn short_name(&self, name: &str) -> Option<Command> {
+        self.table()?.names.get(name).copied()
+    }
+
+    /// Runs what `M-x` accepts only with a key table: a line number, or the short name of
+    /// `open-file` with a path.
+    pub(in crate::editor) fn run_short(&mut self, input: &str) -> Option<Vec<Effect>> {
+        self.table().filter(|table| !table.names.is_empty())?;
+        if let Some((name, path)) = input.trim().split_once(' ')
+            && self.short_name(name) == Some(Command::OpenFile)
+        {
+            return Some(self.open_typed(path.trim()));
+        }
+        self.modes.count = Some(input.trim().parse().ok()?);
+        self.go(Goal::Text(Movement::TextEnd));
+        self.modes.count = None;
+        Some(Vec::new())
+    }
+
     /// Returns the keys of the operator that waits for its target.
     pub(in crate::editor) fn operator_keys(&self) -> Option<&[Key]> {
         self.modes.pending.as_ref().map(|pending| pending.keys.as_slice())
@@ -307,7 +333,8 @@ impl Editor {
     /// Whether a command is incomplete or waits for the clipboard.
     pub(in crate::editor) fn is_in_command(&self) -> bool {
         let has_start = self.modes.count.is_some() || self.modes.register.is_some();
-        has_start || self.is_waiting() || self.putting.is_some()
+        let waits = self.putting.is_some() || self.modes.searching.is_some();
+        has_start || self.is_waiting() || waits
     }
 
     /// Runs the key sequence in the current mode. The keys of a listing or a view take precedence
@@ -338,6 +365,11 @@ impl Editor {
                 self.pending.clear();
                 return Some(self.finish_with_lines());
             }
+        }
+        if self.macros.is_recording() && mode.leads_to(&self.pending, &Step::Record) {
+            let keys = std::mem::take(&mut self.pending);
+            self.stop_recording(keys.len());
+            return Some(Vec::new());
         }
         match mode.find(&self.pending, is_first) {
             Match::Steps(steps, given) => {
@@ -386,6 +418,7 @@ impl Editor {
             self.modes.is_literal = false;
             self.modes.once = None;
             if self.prompt.is_none() {
+                self.keep_ends();
                 self.leave_ends();
                 self.modes.place = None;
             }
@@ -396,6 +429,7 @@ impl Editor {
     pub(in crate::editor) fn settle_mode(&mut self) {
         if self.prompt.is_none() {
             self.modes.prompt = None;
+            self.end_searching();
         }
         let Some((mode, (spot, _))) = self.mode().zip(self.spot()) else { return };
         let is_waiting = self.modes.pending.is_some();

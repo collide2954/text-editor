@@ -3,7 +3,7 @@
 use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 
-use text_editor_plugin::keys::{Goal, Moves, Operator, Step, Target};
+use text_editor_plugin::keys::{Edge, Goal, Moves, Operator, Scroll, Step, Target};
 use text_editor_protocol::LONGEST_FILE;
 use text_editor_text::{
     Area, Change, Document, Edit, Extent, Find, Movement, Object, Piece, Place, Reach, Selection,
@@ -14,12 +14,14 @@ use super::registers::{CLIPBOARD, Origin};
 use super::{AfterBlock, Ends};
 use crate::command::Command;
 use crate::documentation::Documentation;
+use crate::editor::marks::LAST_JUMP;
 use crate::editor::prompts::Purpose;
+use crate::editor::reading::Focused;
 use crate::editor::{Editor, Effect, Prompt};
 use crate::key::Key;
 
 /// The open prompt, the number of the questions, and whether the terminal has the keyboard focus.
-type Asked = (Option<Discriminant<Purpose>>, usize, bool);
+pub(in crate::editor) type Asked = (Option<Discriminant<Purpose>>, usize, bool);
 
 /// The place of a piece that waits for the text of the clipboard, and the steps after it.
 #[derive(Clone, Debug)]
@@ -44,6 +46,9 @@ impl Editor {
         self.modes.has_failed = false;
         if self.moves().extends() {
             self.note_selection();
+            if steps.iter().any(leaves) {
+                self.keep_ends();
+            }
         }
         self.hold_step();
         effects.extend(self.run_rest(steps, keys));
@@ -66,8 +71,12 @@ impl Editor {
             effects.extend(self.run_step(step, keys));
             let pending = self.modes.pending.as_mut().map(|pending| &mut pending.rest);
             let putting = self.putting.as_mut().map(|putting| &mut putting.rest);
-            if let Some(rest) = pending.or(putting) {
-                *rest = steps[place + 1..].to_vec();
+            let searching = self.modes.searching.as_mut().map(|searching| &mut searching.rest);
+            if let Some(rest) = pending.or(putting).or(searching) {
+                // A search that belongs to an operator has the later steps of that one.
+                if rest.is_empty() {
+                    *rest = steps[place + 1..].to_vec();
+                }
                 return effects;
             }
             if self.modes.has_failed && step.is_needed() || self.asked() != asked {
@@ -80,14 +89,24 @@ impl Editor {
         effects
     }
 
+    /// Runs the steps after one that had to wait, unless it failed.
+    pub(super) fn run_later(&mut self, mut effects: Vec<Effect>, rest: &[Step]) -> Vec<Effect> {
+        if self.modes.has_failed {
+            self.end_command();
+        } else {
+            effects.extend(self.run_rest(rest, &[]));
+        }
+        effects
+    }
+
     /// Makes all changes until the end of the command one undo step.
-    fn hold_step(&mut self) {
+    pub(super) fn hold_step(&mut self) {
         if self.prompt.is_none() && !self.in_pane {
             self.file_mut().document.hold_step(true);
         }
     }
 
-    fn end_command(&mut self) {
+    pub(super) fn end_command(&mut self) {
         self.drop_command();
         self.place_typing();
         self.end_once();
@@ -100,6 +119,9 @@ impl Editor {
                 Step::Select(target) => return self.finish_with(*target),
                 _ => self.modes.pending = None,
             }
+        }
+        if self.wait_for_search(step) {
+            return Vec::new();
         }
         let count = self.modes.count;
         match step {
@@ -163,6 +185,25 @@ impl Editor {
             Step::OpenLine { is_above } => return self.open_line(*is_above),
             Step::Register => self.modes.register = self.modes.given,
             Step::Repeat => return self.repeat_change(count),
+            Step::Mark => {
+                let cursor = self.heads().last().copied().filter(|_| self.prompt.is_none());
+                if let Some((name, cursor)) = self.modes.given.zip(cursor) {
+                    self.name_position(name, cursor);
+                }
+            }
+            Step::Place(edge) => self.place_line(*edge),
+            Step::SelectAgain => self.select_old(),
+            Step::Record => {
+                if let Some(name) = self.modes.given {
+                    self.record(name);
+                }
+            }
+            Step::Play { is_again } => {
+                let name = self.modes.given.filter(|_| !is_again);
+                if !self.play(name, count.unwrap_or(1)) {
+                    self.fail();
+                }
+            }
         }
         Vec::new()
     }
@@ -256,7 +297,8 @@ impl Editor {
     /// Whether a file can have the text with this many bytes more. A count can repeat a long text.
     pub(in crate::editor) fn has_room(&mut self, added: usize) -> bool {
         let size = self.with_document(|document| document.text().byte(document.text().len()));
-        let has_room = size.saturating_add(added) <= LONGEST_FILE as usize;
+        self.macros.added = self.macros.added.saturating_add(added);
+        let has_room = size.saturating_add(self.macros.added) <= LONGEST_FILE as usize;
         if !has_room {
             self.message = "The text would be too large for a file".into();
             self.fail();
@@ -265,7 +307,7 @@ impl Editor {
     }
 
     /// Returns the positions that movements start from.
-    fn heads(&mut self) -> Vec<usize> {
+    pub(super) fn heads(&mut self) -> Vec<usize> {
         if self.moves().extends() {
             return self.modes.ends.list.iter().map(|ends| ends.head).collect();
         }
@@ -288,12 +330,46 @@ impl Editor {
             }
             _ => None,
         };
+        let named = match goal {
+            Goal::Mark { name, is_line } => Some((self.named_place(name.or(given)?)?, is_line)),
+            _ => None,
+        };
+        let found = match goal {
+            Goal::Match { .. } | Goal::WordMatch { .. } => Some(self.found(goal)?),
+            Goal::Search { .. } | Goal::Scroll { .. } => return None,
+            _ => None,
+        };
+        let shown = match goal {
+            Goal::Screen(_) => self.shown_lines()?,
+            _ => 0..0,
+        };
+        let mut is_around = false;
         let columns = self.kept_columns(&heads);
         let (types, changed) = (self.types(), self.modes.changed.clone());
-        self.with_document(|document| {
+        let reaches = self.with_document(|document| {
             let text = document.text();
             let reach = |(place, &head): (usize, &usize)| {
                 let reach = match (goal, find) {
+                    _ if let Some(found) = &found => {
+                        let (start, is_later) = found.next(head, count.unwrap_or(1))?;
+                        is_around |= is_later;
+                        position(text, start)
+                    }
+                    _ if let Some((at, is_line)) = named => {
+                        let reach = position(text, at);
+                        let line = Movement::LineHere.go(text, reach.head, None, used);
+                        if is_line { line? } else { reach }
+                    }
+                    (Goal::Screen(edge), _) => {
+                        let Range { start, end } = shown;
+                        let more = count.unwrap_or(1) - 1;
+                        let line = match edge {
+                            Edge::Top => (start + more).min(end - 1),
+                            Edge::Middle => usize::midpoint(start, end - 1),
+                            Edge::Bottom => (end - 1).saturating_sub(more).max(start),
+                        };
+                        Reach { head: text.first_letter(line), extent: Extent::Lines }
+                    }
                     (_, Some(find)) => Movement::Find(find).go(text, head, count, used)?,
                     (Goal::Text(movement), _) => movement.go(text, head, count, used)?,
                     (Goal::ChangeEnd, _) => {
@@ -311,7 +387,11 @@ impl Editor {
                 Some((head, reach))
             };
             heads.iter().enumerate().map(reach).collect()
-        })
+        });
+        if let Some(found) = found.filter(|_| is_around) {
+            self.tell_way(found.is_forward);
+        }
+        reaches
     }
 
     /// Returns the column that each cursor keeps in movements up and down.
@@ -324,8 +404,84 @@ impl Editor {
         })
     }
 
+    /// Returns the position in the file with a name. Some names belong to the last change, to the last
+    /// selection and to the last jump.
+    fn named_place(&mut self, name: char) -> Option<usize> {
+        if self.prompt.is_some() || self.in_pane {
+            return None;
+        }
+        let text = self.document().text();
+        let changed = &self.modes.changed;
+        let of = |name| self.file().names.get(&name).copied();
+        match name {
+            '[' | '.' => Some(changed.start),
+            ']' => Some(text.previous_character(changed.end.min(text.len())).max(changed.start)),
+            '<' => Some(of('<')?.min(of('>')?)),
+            '>' => Some(of('<')?.max(of('>')?)),
+            '`' | LAST_JUMP => Some(of(LAST_JUMP).unwrap_or(0)),
+            _ => of(name),
+        }
+    }
+
+    /// Shows the file with a named position, if it is another one. Returns whether it has done so.
+    fn show_named(&mut self, goal: Goal) -> bool {
+        if let (Goal::Mark { name: None, .. }, Some(name)) = (goal, self.modes.given)
+            && let Some((index, position)) = self.named_position(name)
+            && index != self.current
+            && self.prompt.is_none()
+        {
+            self.note_jump(self.file().cursor());
+            self.go_to(index, position);
+            return true;
+        }
+        false
+    }
+
+    /// Scrolls so that the line of the cursor is at an edge or in the middle of the view.
+    fn place_line(&mut self, edge: Edge) {
+        let head = self.heads().last().copied().unwrap_or(0);
+        if self.prompt.is_none() {
+            let Focused { document, view, .. } = self.focused();
+            view.place(document.text().place(head).line, edge);
+            self.tracker.glide();
+        }
+    }
+
+    /// Returns the visible lines at the cursor.
+    fn shown_lines(&mut self) -> Option<Range<usize>> {
+        let has_view = self.prompt.is_none();
+        let Focused { document, view, .. } = self.focused();
+        view.follow(document);
+        has_view.then(|| view.shown_lines(document.text()))
+    }
+
+    /// Scrolls for a movement, and returns the movement and the number of its lines.
+    fn scroll_for(&mut self, by: Scroll, is_down: bool) -> Option<(Goal, usize)> {
+        let head = self.heads().last().copied()?;
+        if self.prompt.is_some() {
+            return None;
+        }
+        let count = self.modes.count;
+        if by != Scroll::Lines {
+            self.tracker.glide();
+        }
+        let Focused { document, view, .. } = self.focused();
+        // A key can arrive before the view has followed the last one.
+        view.follow(document);
+        let text = document.text();
+        let lines = view.scroll_with((by, is_down), count, text.place(head).line, text);
+        // The cursor of a scroll by lines moves with the text.
+        (lines > 0).then_some((if is_down { Goal::Down } else { Goal::Up }, lines))
+    }
+
     /// Moves the cursors, or the ends of the selections.
-    fn go(&mut self, goal: Goal) {
+    pub(super) fn go(&mut self, goal: Goal) {
+        if let Goal::Scroll { by, is_down } = goal {
+            let Some((goal, lines)) = self.scroll_for(by, is_down) else { return };
+            self.modes.count = Some(lines);
+            return self.go(goal);
+        }
+        let is_jump = goal.is_jump() && !self.show_named(goal) && self.prompt.is_none();
         let used = self.used();
         let heads = self.heads();
         let columns = match goal {
@@ -347,6 +503,9 @@ impl Editor {
         if columns.len() == heads.len() && !columns.is_empty() {
             self.modes.columns = Some((self.heads(), columns));
         }
+        if let Some(&old) = heads.last().filter(|_| is_jump) {
+            self.save_jump(old);
+        }
         self.follow_cursor();
     }
 
@@ -362,6 +521,10 @@ impl Editor {
         let mut starts = Vec::new();
         let areas: Option<Vec<Area>> = match target {
             Target::Go(goal) => self.reaches(goal, Use::Target).map(|reaches| {
+                let is_jump = goal.is_jump() && self.prompt.is_none() && !self.in_pane;
+                if let Some((from, _)) = reaches.last().filter(|_| is_jump) {
+                    self.note_jump(*from);
+                }
                 starts = reaches.iter().map(|(from, reach)| *from.min(&reach.head)).collect();
                 self.with_document(|document| {
                     let text = document.text();
@@ -438,13 +601,12 @@ impl Editor {
         };
         self.modes.count = count;
         let step = Step::Operate(pending.operator, Some(target), None);
-        let mut effects = self.run_step(&step, &[]);
-        if self.modes.has_failed {
-            self.end_command();
-        } else {
-            effects.extend(self.run_rest(&pending.rest, &[]));
+        let effects = self.run_step(&step, &[]);
+        if let Some(searching) = &mut self.modes.searching {
+            searching.rest = pending.rest;
+            return effects;
         }
-        effects
+        self.run_later(effects, &pending.rest)
     }
 
     pub(in crate::editor) fn finish_with_lines(&mut self) -> Vec<Effect> {
@@ -701,13 +863,8 @@ impl Editor {
         if let Some(text) = text {
             self.registers.note(text);
         }
-        let mut effects = self.put_now(CLIPBOARD, &putting);
-        if self.modes.has_failed {
-            self.end_command();
-        } else {
-            effects.extend(self.run_rest(&putting.rest, &[]));
-        }
-        Some(effects)
+        let effects = self.put_now(CLIPBOARD, &putting);
+        Some(self.run_later(effects, &putting.rest))
     }
 
     /// Adds a line below or above that of each cursor, with the cursor in its indentation.
@@ -944,6 +1101,31 @@ impl Editor {
                 document.select(&Selections::new(cursors.collect()));
             }
         });
+    }
+
+    /// Keeps the selection for a later one, as two named positions that move with the text.
+    pub(in crate::editor) fn keep_ends(&mut self) {
+        let (Some(mode), Some(ends)) = (self.mode(), self.modes.ends.list.last().copied()) else {
+            return;
+        };
+        if self.moves().extends() && self.prompt.is_none() && !self.in_pane {
+            self.modes.old = Some((mode, self.modes.ends.is_open));
+            self.name_position('<', ends.anchor);
+            self.name_position('>', ends.head);
+        }
+    }
+
+    /// Selects the text of the last selection of the file.
+    fn select_old(&mut self) {
+        let of = |name| self.file().names.get(&name).copied();
+        let ends = of('<').zip(of('>')).filter(|_| self.prompt.is_none() && !self.in_pane);
+        let Some(((mode, is_open), (anchor, head))) = self.modes.old.zip(ends) else {
+            return self.fail();
+        };
+        self.enter_mode(mode);
+        self.modes.ends.list = vec![Selection { anchor, head }];
+        self.modes.ends.is_open = is_open;
+        self.show_ends();
     }
 
     /// Selects as much text as an earlier selection had.

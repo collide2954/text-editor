@@ -8,7 +8,9 @@ use session::Session;
 use session::listing::{here, item, line, listing, show};
 use session::table::{TABLE, read};
 use text_editor_plugin::keys::Cursor;
-use text_editor_protocol::{Answer, Call, Event, Grid, ItemKind, Problem, Project, TerminalId};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, Grid, ItemKind, Problem, Project, TerminalId,
+};
 use text_editor_window::{Command, Contents, Effect, KeyTable, PluginJob, PluginNews, Screen};
 
 fn with_table(mut session: Session) -> Session {
@@ -206,6 +208,361 @@ fn keys_wait_for_the_clipboard() {
     assert_eq!(marked(&session), "on|Xe two");
 }
 
+/// The positions move with the text, and an uppercase letter leads to another file.
+#[test]
+fn a_position_keeps_its_name() {
+    let mut session = with("one two\n  six");
+    session.press("w m a h h x ' a");
+    assert_eq!(marked(&session), "on |two\n  six");
+    session.press("j l m B g g ; B");
+    assert_eq!(marked(&session), "on two\n  |six");
+    session.press("g g d ' a");
+    assert_eq!(marked(&session), "|two\n  six");
+    session.open(FileId(1), "/b.txt", "other");
+    session.press("l ' a");
+    assert_eq!(marked(&session), "o|ther");
+    session.press("' B");
+    assert_eq!(marked(&session), "two\n  si|x");
+    session.press("C-b");
+    assert_eq!(marked(&session), "o|ther");
+    // An operator does not leave its file.
+    session.press("d ' B");
+    assert_eq!(marked(&session), "o|ther");
+}
+
+#[test]
+fn a_far_movement_has_a_way_back() {
+    let mut session = with("one\ntwo\nsix");
+    session.press("l g e C-b");
+    assert_eq!(marked(&session), "o|ne\ntwo\nsix");
+    session.press("C-f");
+    assert_eq!(marked(&session), "one\ntwo\n|six");
+    session.press("' '");
+    assert_eq!(marked(&session), "o|ne\ntwo\nsix");
+    session.press("' '");
+    assert_eq!(marked(&session), "one\ntwo\n|six");
+}
+
+#[test]
+fn the_last_selection_and_the_last_text_return() {
+    let mut session = with("one two six");
+    session.press("w v e ESC g g V");
+    assert_eq!(mode(&mut session).0, "[G]");
+    session.press("d");
+    assert_eq!(marked(&session), "one | six");
+    session.press("i a ESC g g I b ESC");
+    assert_eq!(marked(&session), "one ab| six");
+}
+
+/// The search of the editor is the target of a movement and of an operator.
+#[test]
+fn a_search_is_a_movement() {
+    for (text, keys, expected) in [
+        ("one two one two", "/ t w o RET", "one |two one two"),
+        ("one two one two", "/ o n e RET", "one two |one two"),
+        ("one two one two", "2 / t w RET", "one two one |two"),
+        ("one two one two", "C-e ? t w RET", "one two one |two"),
+        ("one two one two", "C-e ? t w RET n", "one |two one two"),
+        ("one two one two", "C-e ? t w RET n N", "one two one |two"),
+        // Empty input stands for the last search, in the new direction.
+        ("one two one two", "/ t w RET ? RET", "one two one |two"),
+        ("a.b axb a.b", "/ a . b RET", "a.b axb |a.b"),
+        // M-r is the key of the search for a regular expression, and it stays for the next one.
+        ("a.b axb a.b", "/ M-r a . b RET n n", "|a.b axb a.b"),
+        ("one two one two", "d / t w RET", "|two one two"),
+        ("one two one two", "d / t w RET .", "|two"),
+        ("one two one two", "w c / o n RET x ESC", "one x|one two"),
+        ("one two one two", "d 2 / t w RET", "|two"),
+        ("one two one two", "C-e d ? t w RET", "one two one |o"),
+        ("one two one two", "v / t w RET d", "|wo one two"),
+        // Without a match, nothing changes.
+        ("one two", "w d / x RET", "one |two"),
+        ("one two", "w d / o n ESC l", "one t|wo"),
+        ("one two", "w d / o n C-g l", "one t|wo"),
+        ("one two", "w d / o n C-e", "one tw|o"),
+        ("one two", "i C-o / t RET x", "one x|two"),
+        ("one two", "i C-o / t ESC x", "x|one two"),
+        ("one two", "/ t C-e", "one tw|o"),
+        ("two one two", "/ T RET", "|two one two"),
+        ("one two", "n", "|one two"),
+        ("one two", "/ t RET ' '", "|one two"),
+        ("one one-two onetwo one", "*", "one |one-two onetwo one"),
+        ("one one-two onetwo one", "* n", "one one-two onetwo |one"),
+        ("one one-two onetwo one", "2 *", "one one-two onetwo |one"),
+        ("one One one", "l *", "one One |one"),
+        ("one One one", "C-e #", "|one One one"),
+        ("one two one", "* # #", "one two |one"),
+        ("  (a) a", "*", "  (a) |a"),
+        ("== a ==", "d *", "|a =="),
+        ("  ", "*", "|  "),
+        ("one two one", "d * n", "|one"),
+    ] {
+        let mut session = with(text);
+        session.press(keys);
+        assert_eq!(marked(&session), expected, "{keys}");
+    }
+}
+
+#[test]
+fn a_search_tells_its_result() {
+    let mut session = with("one two one");
+    session.press("*");
+    assert_eq!(session.editor.message(), "");
+    session.press("*");
+    assert_eq!(session.editor.message(), "The search continued at the start");
+    session.press("N");
+    assert_eq!(session.editor.message(), "The search continued at the end");
+    session.press("/ x RET");
+    assert_eq!(session.editor.message(), "No match for x");
+    let mut session = with("one two one");
+    session.press("n");
+    assert_eq!(session.editor.message(), "No earlier search");
+}
+
+/// Returns the line of the cursor and the first visible line, counted from 1.
+fn lines(session: &mut Session) -> (usize, usize) {
+    let line = session
+        .editor
+        .document()
+        .text()
+        .place(session.editor.document().selections().cursor())
+        .line;
+    (line + 1, screen(session).top + 1)
+}
+
+/// A scroll by a part of the view moves the cursor as far as the text.
+#[test]
+fn the_view_scrolls_with_the_cursor() {
+    let text: Vec<_> = (1..=100).map(|line| format!("  line {line}")).collect();
+    let mut session = with(&text.join("\n"));
+    let height = screen(&mut session).rows.len();
+    assert_eq!(height, 20);
+    for (keys, expected) in [
+        ("C-d", (11, 11)),
+        ("j C-d", (22, 21)),
+        ("C-u", (12, 11)),
+        ("C-u C-u", (1, 1)),
+        ("3 C-d", (4, 4)),
+        ("C-v", (22, 22)),
+        ("2 C-v", (58, 58)),
+        ("2 M-v", (22, 22)),
+        // The cursor only moves if its line would not be visible.
+        ("J", (23, 23)),
+        ("5 K", (23, 18)),
+        ("1 0 K", (23, 8)),
+        ("1 0 K", (20, 1)),
+        ("T", (20, 20)),
+        ("Z", (20, 11)),
+        ("B", (20, 1)),
+        ("T L", (39, 20)),
+        ("H", (20, 20)),
+        ("g e L g g L", (20, 1)),
+        ("T", (20, 20)),
+        ("M", (29, 20)),
+        ("3 H", (22, 20)),
+        ("3 L", (37, 20)),
+        // The last page stays full, but the cursor goes on.
+        ("g e C-d", (100, 81)),
+        ("9 k C-d", (100, 81)),
+        ("g g C-d v C-d d", (11, 11)),
+        ("g g C-d", (11, 11)),
+    ] {
+        session.press(keys);
+        assert_eq!(lines(&mut session), expected, "{keys}");
+    }
+    let count = session.editor.document().text().line_count();
+    session.press("d L");
+    assert_eq!(session.editor.document().text().line_count(), count - 20);
+
+    // A key can arrive before the first drawing.
+    let mut session = with("one\ntwo");
+    session.press("T Z B M C-d J");
+    assert_eq!(marked(&session), "one\n|two");
+}
+
+/// `M-x` accepts the short names of the table, a line number, and a path after a name.
+#[test]
+fn a_table_has_short_names_for_commands() {
+    let mut session = with("one\ntwo\nsix");
+    session.press(": 2 RET");
+    assert_eq!(marked(&session), "one\n|two\nsix");
+    session.press("' '");
+    assert_eq!(marked(&session), "|one\ntwo\nsix");
+    session.press(&format!(": {}RET", "9 ".repeat(19)));
+    assert_eq!(marked(&session), "one\ntwo\n|six");
+    session.press(": e SPC b / c . t x t RET");
+    session.last(|call| matches!(call, Call::Open { path, .. } if path.ends_with("b/c.txt")));
+    session.press(": q u i t RET");
+    assert_eq!(session.effects, [Effect::Quit]);
+    session.press(": w");
+    assert_eq!(session.editor.offers()[0].0, "save");
+    // Without a table, the short names have no meaning.
+    let mut session = Session::with("one\ntwo");
+    session.press("M-x 2 RET");
+    assert_eq!(session.editor.message(), "No command matches 2");
+}
+
+/// The editor closes only after the file is saved, and it asks about the other files.
+#[test]
+fn a_file_is_saved_before_the_editor_closes() {
+    let mut session = with("one");
+    session.editor.set_formats(false);
+    session.press("x : x RET");
+    assert!(matches!(session.calls.last().unwrap().call, Call::Save { .. }));
+    assert!(!session.effects.contains(&Effect::Quit));
+    session.effects.clear();
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.effects, [Effect::Quit]);
+
+    // A failed save keeps the editor open.
+    let mut session = with("one");
+    session.editor.set_formats(false);
+    session.press("x : x RET");
+    session.effects.clear();
+    session.answer(Err(Problem::System("The disk is full".into())));
+    assert_eq!(
+        (session.effects.as_slice(), session.editor.message()),
+        (&[][..], "The disk is full")
+    );
+
+    let mut session = with("one");
+    session.editor.set_formats(false);
+    session.press("x");
+    session.open(FileId(1), "/b.rs", "two");
+    session.press("x : x RET");
+    session.answer(Ok(Answer::Done));
+    assert_eq!(prompt(&mut session).as_deref(), Some("a.rs is not saved. Quit anyway? (y/n) "));
+    // Without a change, nothing is saved.
+    let mut session = with("one");
+    session.press(": x RET");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn recorded_keys_run_again() {
+    for (text, keys, expected) in [
+        ("a b c d e", "q a x w q Q a", "  |c d e"),
+        ("a b c d e", "q a x w q 2 Q a", "   |d e"),
+        ("a b c d e", "q a x w q Q a Q Q", "   |d e"),
+        // An uppercase letter continues a macro.
+        ("a b c d e", "q a x q l q A l q Q a", " bc| d e"),
+        // A search belongs to the macro, but a prompt ends it.
+        ("a b a c", "q a C-s b RET x q C-a Q a", "a b| c"),
+        ("a b c", "q a x M-x r i g h t RET x q u u Q a", "| b c"),
+        // The keys wait for the clipboard in their order.
+        ("a b c", "q a x l p q Q a", " b c|a"),
+        // A movement that is not possible ends all repetitions.
+        ("a b\nc d", "q a x l q 9 Q a", "| \nc d"),
+        ("a\nb\nc\nd\n", "q a x j q 9 Q a", "\n\n\n|\n"),
+        // A macro can run itself.
+        ("a\nb\nc\nd\n", "q a q q a x j Q a q Q a", "\n\n\n|\n"),
+        ("a b c", "Q z x", "| b c"),
+    ] {
+        let mut session = with(text);
+        session.press(keys);
+        assert_eq!(marked(&session), expected, "{keys}");
+    }
+}
+
+#[test]
+fn a_recording_is_visible_until_its_end() {
+    let mut session = with("a b c");
+    session.press("q a l");
+    assert_eq!(screen(&mut session).bottom, "Recording the macro a");
+    session.press("q");
+    assert_eq!(screen(&mut session).bottom, "Recorded the macro a");
+    session.press("Q z");
+    assert_eq!(screen(&mut session).bottom, "No macro has the name z");
+}
+
+/// The keys after a recorded one can fit only to what the user saw then.
+#[test]
+fn a_macro_answers_no_question() {
+    // The file is saved during the recording, and it has changes later.
+    let mut session = with("one two");
+    session.press("q a C-x k n q");
+    assert_eq!(prompt(&mut session), None);
+    let mut session = with("one two");
+    session.press("q a C-c y l q");
+    session.press("C-x v a");
+    session.answer(Err(not_trusted()));
+    screen(&mut session);
+    session.calls.clear();
+    session.press("Q a");
+    assert_eq!((marked(&session).as_str(), session.calls.len()), ("o|ne two", 0));
+    session.press("C-c y");
+    session.last(|call| matches!(call, Call::Trust { .. }));
+
+    let mut session = with("one two");
+    session.press("q a C-x C-c x q x Q a");
+    assert!(prompt(&mut session).unwrap().contains("Quit anyway?"));
+    session.press("n");
+    assert_eq!((prompt(&mut session), session.text().as_str()), (None, "e two"));
+
+    // The terminal was closed during the recording.
+    let mut session = with("one two");
+    session.press("q a C-x o x q");
+    open_terminal(&mut session);
+    session.press("Q a");
+    assert_eq!((session.calls.len(), session.text().as_str()), (0, "ne two"));
+
+    // The text of the clipboard would arrive later.
+    let mut session = with("one two");
+    session.press("q a C-y x q");
+    session.effects.clear();
+    session.press("Q a");
+    assert_eq!(session.editor.message(), "A macro cannot run paste");
+    assert_eq!((session.effects.as_slice(), session.text().as_str()), (&[][..], "ne two"));
+}
+
+/// The keys that the user types behind a macro are not a part of it.
+#[test]
+fn a_macro_that_waits_keeps_apart_from_typed_keys() {
+    let mut session = with("one two");
+    session.press("q a p h q");
+    paste(&mut session, "1");
+    leave(&mut session);
+    session.press("Q a C-y");
+    paste(&mut session, "2");
+    assert_eq!((marked(&session).as_str(), session.editor.message()), ("|o21ne two", ""));
+    paste(&mut session, "3");
+    assert_eq!(session.text(), "3o21ne two");
+
+    // A recording has no keys that were typed after its end.
+    leave(&mut session);
+    session.press("q b p h q l");
+    paste(&mut session, "4");
+    session.press("Q b x");
+    assert_eq!(marked(&session), "3o|421ne two");
+
+    // A question ends the macro before its next key.
+    let mut session = with("one two");
+    session.press("q a p C-c y q");
+    paste(&mut session, "1");
+    leave(&mut session);
+    session.press("u C-x v a Q a");
+    session.answer(Err(not_trusted()));
+    session.calls.clear();
+    paste(&mut session, "2");
+    screen(&mut session);
+    let is_answered = |session: &Session| {
+        session.calls.iter().any(|request| matches!(request.call, Call::Trust { .. }))
+    };
+    assert!(!is_answered(&session));
+    session.press("C-c y");
+    assert!(is_answered(&session));
+}
+
+/// The text of all keys of a macro counts, because the history keeps it.
+#[test]
+fn a_macro_inserts_no_more_than_a_file_can_have() {
+    let mut session = with("one two");
+    session.press("p");
+    paste(&mut session, &"x".repeat(100_000_000));
+    session.press("q a p u q 9 Q a");
+    assert_eq!(session.editor.message(), "The text would be too large for a file");
+}
+
 /// The user can copy a text in another program.
 #[test]
 fn the_clipboard_is_read_again_after_the_window_had_no_focus() {
@@ -216,6 +573,17 @@ fn the_clipboard_is_read_again_after_the_window_had_no_focus() {
     session.press("p");
     paste(&mut session, "new");
     assert_eq!(session.text(), "nonewe two");
+}
+
+/// A macro that runs itself and always works would never end.
+#[test]
+fn a_macro_has_a_limit() {
+    let mut session = with("ab");
+    session.press("q a l h Q a q Q a");
+    let message = session.editor.message().to_owned();
+    assert!(message.starts_with("The macro ended after "), "{message}");
+    session.press("C-g l");
+    assert_eq!(session.editor.message(), "");
 }
 
 #[test]
@@ -419,6 +787,8 @@ fn a_table_with_an_unknown_key_or_command_is_refused() {
         assert_refused(old, new, message);
     }
     assert!(read(TABLE).is_ok());
+    let message = "\"undo\" is already the name of a command";
+    assert_refused("w = \"save\"", "undo = \"save\"", message);
 }
 
 /// Returns a session where the key `u` has these steps, also in a prompt.
@@ -677,18 +1047,21 @@ fn a_count_does_not_make_a_text_that_is_too_large() {
     assert_eq!((session.editor.message(), session.text().len()), (told, 11 + 3 * 2000));
 }
 
+/// The keys of the table and some of the usual ones.
+const KEYS: &[&str] = &[
+    "h", "l", "j", "k", "w", "e", "g", "f", "i", "a", "o", "R", "v", "\\", "d", "c", "y", "x", "p",
+    "\"", ".", "u", "U", "ESC", "2", "DEL", "RET", "C-o", "C-n", "C-SPC", "C-k", "C-d", "/", "?",
+    "n", "N", "*", "#", "m", "'", ";", "V", "I", "H", "L", "J", "K", "Z", "B", "C-u", "C-v", "C-b",
+    "C-f", "q", "Q", "M-r", "9",
+];
+
 proptest! {
     /// Whatever the user types, `C-g` leads back to the first mode, and all changes can be undone.
     #[test]
     fn each_sequence_ends_with_a_cancel(
-        keys in proptest::collection::vec(0..32_usize, 0..12),
+        keys in proptest::collection::vec(0..KEYS.len(), 0..12),
         text in "[ab .(\n]{0,20}",
     ) {
-        const KEYS: [&str; 32] = [
-            "h", "l", "j", "k", "w", "e", "g", "f", "i", "a", "o", "R", "v", "\\", "d", "c", "y",
-            "x", "p", "\"", ".", "u", "U", "ESC", "2", "DEL", "RET", "C-o", "C-n", "C-SPC",
-            "C-k", "C-d",
-        ];
         let mut session = with(&text);
         for key in &keys {
             session.press(KEYS[*key]);

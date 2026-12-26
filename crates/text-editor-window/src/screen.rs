@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 pub use text_editor_interface::text::{cut, moves_text};
-use text_editor_plugin::keys::Cursor;
+use text_editor_plugin::keys::{Cursor, Edge, Scroll};
 use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
@@ -323,22 +323,69 @@ impl View {
     /// Scrolls down by a page, up to the last page, and returns the motion that keeps the cursor in
     /// its row. On the last page, the motion ends at the last line.
     pub fn page_down(&mut self, document: &Document) -> Motion {
-        let last = self.heights.row(document.text().line_count()).saturating_sub(self.rows);
-        let first = self.first();
-        self.show((first + self.page()).min(last.max(first)));
         let line = document.text().place(document.selections().primary().head).line;
-        let (other, below) = self.heights.line(self.heights.row(line) + self.page());
-        // The cursor cannot be in a block, so it moves to the line after the block.
-        Motion::LinesDown((other + usize::from(below > 0) - line).max(1))
+        Motion::LinesDown(self.turn(self.page(), true, line, document.text()))
     }
 
     /// Scrolls up by a page, as `page_down` scrolls down.
     pub fn page_up(&mut self, document: &Document) -> Motion {
-        self.show(self.first().saturating_sub(self.page()));
         let line = document.text().place(document.selections().primary().head).line;
-        let row = self.heights.row(line).checked_sub(self.page());
-        let other = row.map(|row| self.heights.line(row).0);
-        Motion::LinesUp(other.map_or(self.page(), |other| line - other).max(1))
+        Motion::LinesUp(self.turn(self.page(), false, line, document.text()))
+    }
+
+    /// Scrolls by rows, but not over the last page, and returns how far a line has to move to keep
+    /// its row.
+    fn turn(&mut self, rows: usize, is_down: bool, line: usize, text: &Text) -> usize {
+        let (first, row) = (self.first(), self.heights.row(line));
+        if !is_down {
+            self.show(first.saturating_sub(rows));
+            let other = row.checked_sub(rows).map(|row| self.heights.line(row).0);
+            return other.map_or(rows, |other| line - other).max(1);
+        }
+        let last = self.heights.row(text.line_count()).saturating_sub(self.rows);
+        self.show((first + rows).min(last.max(first)));
+        // The cursor cannot be in a block, so it moves to the line after the block.
+        let (other, below) = self.heights.line(row + rows);
+        (other + usize::from(below > 0) - line).max(1)
+    }
+
+    /// Scrolls by lines, by halves of a page or by pages, and returns how far the cursor has to move
+    /// from its line. After a scroll by lines, this is the distance to the nearest visible line.
+    pub fn scroll_with(
+        &mut self,
+        (by, is_down): (Scroll, bool),
+        count: Option<usize>,
+        line: usize,
+        text: &Text,
+    ) -> usize {
+        let rows = match by {
+            Scroll::HalfPage => count.unwrap_or(self.rows / 2).max(1),
+            Scroll::Pages => self.page().saturating_mul(count.unwrap_or(1)),
+            Scroll::Lines => {
+                let rows = count.unwrap_or(1).cast_signed();
+                self.scroll(if is_down { rows } else { -rows }, text);
+                let shown = self.shown_lines(text);
+                return line.abs_diff(line.clamp(shown.start, shown.end - 1));
+            }
+        };
+        self.turn(rows, is_down, line, text)
+    }
+
+    /// Returns the visible lines, which are at least one.
+    pub fn shown_lines(&self, text: &Text) -> Range<usize> {
+        let Range { start, end } = self.lines_in(&self.shown());
+        let start = start.min(text.last_line());
+        start..end.clamp(start + 1, text.last_line() + 1)
+    }
+
+    /// Scrolls so that a line is at an edge or in the middle of the view.
+    pub fn place(&mut self, line: usize, edge: Edge) {
+        let above = match edge {
+            Edge::Top => 0,
+            Edge::Middle => self.rows.saturating_sub(1) / 2,
+            Edge::Bottom => self.rows.saturating_sub(1),
+        };
+        self.show(self.heights.row(line).saturating_sub(above));
     }
 
     /// Scrolls to a cursor that is not visible, with a third of the rows above it.

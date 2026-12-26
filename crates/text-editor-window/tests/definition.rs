@@ -4,6 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, FileId, Problem, Spot};
+use text_editor_window::Command;
 
 fn spots(path: &str, position: usize) -> Answer {
     let spot = |position| Spot { path: path.into(), position };
@@ -38,6 +39,28 @@ fn a_definition_in_another_file_opens_it() {
     assert_eq!((session.editor.name(), head(&session)), ("b.rs", 3));
     session.press("M-,");
     assert_eq!((session.editor.name(), head(&session)), ("a.rs", 0));
+}
+
+/// `go-forward` undoes `go-back`, until another jump starts a new way.
+#[test]
+fn the_way_back_leads_forward_again() {
+    let mut session = Session::with("fn one() {}\none();");
+    let go = |session: &mut Session, command| {
+        let effects = session.editor.run(command);
+        session.take(effects);
+        head(session)
+    };
+    session.press("down M-.");
+    session.answer(Ok(spots("/a.rs", 3)));
+    session.press("right");
+    assert_eq!(go(&mut session, Command::GoBack), 12);
+    session.press("home x");
+    assert_eq!(go(&mut session, Command::GoForward), 4);
+    assert_eq!(go(&mut session, Command::GoBack), 13);
+    session.press("M-.");
+    session.answer(Ok(spots("/a.rs", 3)));
+    assert_eq!(go(&mut session, Command::GoForward), 3);
+    assert_eq!(session.editor.message(), "No later position to go to");
 }
 
 #[test]

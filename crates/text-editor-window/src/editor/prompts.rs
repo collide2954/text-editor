@@ -463,6 +463,10 @@ impl Editor {
             let is_part = !name.starts_with(input) && aliases.is_empty();
             (name != input, !is_exact, !name.starts_with(input), is_part, age.unwrap_or(usize::MAX))
         });
+        if let Some(command) = self.short_name(input) {
+            found.retain(|choice| choice.name != command.name());
+            found.insert(0, own(command));
+        }
         found
     }
 
@@ -1040,6 +1044,12 @@ impl Editor {
         Effect::Remember(name.to_owned())
     }
 
+    /// Opens a file by a path that the user typed.
+    pub(super) fn open_typed(&mut self, input: &str) -> Vec<Effect> {
+        self.in_pane = false;
+        self.open(&path::from_prompt(self.folder(), input))
+    }
+
     pub(super) fn finish_prompt(&mut self) -> Vec<Effect> {
         if self.waits_for_matches() {
             return Vec::new();
@@ -1050,6 +1060,11 @@ impl Editor {
         // The input of a path already has the selected name.
         let goal = goal.filter(|goal| !matches!(goal, Goal::Name));
         let Some(Prompt { input, purpose, .. }) = self.prompt.take() else { return Vec::new() };
+        if matches!(purpose, Purpose::RunCommand)
+            && let Some(effects) = self.run_short(&input)
+        {
+            return effects;
+        }
         match (purpose, goal) {
             (_, Some(Goal::Command(command))) => {
                 let mut effects = vec![self.remember(command.name())];
@@ -1085,10 +1100,7 @@ impl Editor {
             (Purpose::SelectEnvironment { file, .. }, None) => {
                 self.use_environment(file, Some(input))
             }
-            (Purpose::OpenFile, None) => {
-                self.in_pane = false;
-                self.open(&path::from_prompt(self.folder(), &input))
-            }
+            (Purpose::OpenFile, None) => self.open_typed(&input),
             (Purpose::SaveAs { file }, None) => self.save_as_typed(file, &input),
             (Purpose::Commit { file }, None) => self.commit(file, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),

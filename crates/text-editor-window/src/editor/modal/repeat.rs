@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use text_editor_plugin::keys::{Moves, Operator, Step};
+use text_editor_plugin::keys::{Moves, Operator, Step, TYPED_END};
 use text_editor_text::{Area, Change, Edit, Selection, Selections, Side};
 
 use super::AfterBlock;
@@ -109,7 +109,9 @@ impl Editor {
     /// Makes the current change the last one, unless the mode still inserts text or an operator
     /// waits. A movement or a copy is no change, and a command is one if it changed the text.
     pub(in crate::editor) fn finish_change(&mut self) {
-        let waits = self.modes.pending.is_some() || self.putting.is_some();
+        let waits = self.modes.pending.is_some()
+            || self.modes.searching.is_some()
+            || self.putting.is_some();
         if self.repeat.is_running || self.typing.is_some() || waits {
             return;
         }
@@ -245,6 +247,9 @@ impl Editor {
             self.repeat.parts.push(Part::Text { text: text.clone(), removed });
         }
         self.modes.changed = range.clone();
+        if !self.repeat.is_running {
+            self.name_position(TYPED_END, self.file().cursor());
+        }
         if times > 1 {
             let own = self.document().text();
             let line = own.place(range.start).line;

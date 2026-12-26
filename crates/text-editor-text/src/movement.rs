@@ -2,6 +2,7 @@
 //! line of a document that ends with a line break is the one before the break.
 
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -333,6 +334,25 @@ pub(crate) enum Class {
     Word,
 }
 
+/// Returns the word at a position or the next one in its line, or else the next other characters.
+pub fn word_at(text: &Text, position: usize) -> Option<Range<usize>> {
+    let place = text.place(position);
+    let line: Vec<char> = text.line(place.line)?.chars().collect();
+    let find = |is_part: fn(&char) -> bool| {
+        let first = place.column + line.get(place.column..)?.iter().position(is_part)?;
+        let before = line[..first].iter().rev().take_while(|own| is_part(own)).count();
+        let after = line[first..].iter().take_while(|own| is_part(own)).count();
+        let start = text.line_start(place.line) + first;
+        Some(start - before..start + after)
+    };
+    find(|own| is_in_word(*own)).or_else(|| find(|own| !own.is_whitespace() && !is_in_word(*own)))
+}
+
+/// Whether words contain a character.
+pub fn is_in_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
 /// The result of one step of a [`Walk`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -405,7 +425,7 @@ impl<'a> Walk<'a> {
         match self.character() {
             None | Some(' ' | '\t' | '\u{a0}') => Class::Space,
             Some(_) if size == Size::Long => Class::Other,
-            Some(own) if own.is_alphanumeric() || own == '_' => Class::Word,
+            Some(own) if is_in_word(own) => Class::Word,
             Some(_) => Class::Other,
         }
     }

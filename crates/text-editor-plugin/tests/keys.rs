@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_plugin::KeysFile;
-use text_editor_plugin::keys::{Cursor, Goal, Moves, Operator, Start, Step, Target};
+use text_editor_plugin::keys::{Cursor, Goal, Moves, Name, Operator, Start, Step, Target};
 use text_editor_text::{Movement, Object, Size};
 
 const TABLE: &str = r#"[start]
@@ -32,6 +32,9 @@ after = ["goals"]
 
 [mode.wait]
 tag = "[O]"
+
+[names]
+w = "save"
 
 [set.goals]
 "w" = "go word"
@@ -81,6 +84,8 @@ fn a_table_has_modes_with_keys() {
     assert_eq!((write.types, write.replaces, write.cursor), (true, false, Cursor::Bar));
     assert_eq!((select.moves, select.after.len()), (Moves::Characters, 2));
     assert_eq!((write.view, write.prompt), (Some(0), None));
+    let name = Name { name: "w".into(), command: "save".into(), line: line("w = \"save") };
+    assert_eq!(file.names, [name]);
     assert!(wait.keys.is_empty() && file.is_target(2) && !file.is_target(0));
 }
 

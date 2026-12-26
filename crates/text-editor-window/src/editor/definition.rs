@@ -74,21 +74,11 @@ impl Editor {
         }
         match self.files[index].moved(position, revision, Side::After) {
             Some(position) => {
-                self.back.push((here.file, here.position));
+                self.note_jump(here.position);
                 self.go_to(index, position);
             }
             None => self.message = explain(&Problem::Outdated),
         }
-    }
-
-    pub(super) fn go_back(&mut self) {
-        while let Some((file, position)) = self.back.pop() {
-            if let Some(index) = self.index(file) {
-                self.go_to(index, position);
-                return;
-            }
-        }
-        self.message = "No earlier position to go back to".into();
     }
 
     pub(super) fn go_to(&mut self, index: usize, position: usize) {

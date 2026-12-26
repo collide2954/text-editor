@@ -469,7 +469,8 @@ after = ["line-motions"]
 `[start]` has the first mode of a file, of a prompt and of other places. A mode has a text for the mode
 line, a shape of the cursor and lists of sets. A listing or a view of a plugin has its own keys, which take
 precedence over the sets in `after`. A set assigns each key sequence one step or a list of steps, where
-`CHAR` is any character.
+`CHAR` is any character. `[names]` can add short names for commands, which `M-x` accepts, but not a name that
+a command already has.
 
 A step moves the cursor, selects a part of the text, changes the mode or runs a command of the editor. An
 operator such as `delete` waits for a target in the mode of `target`. The editor interprets the table itself,
@@ -477,7 +478,8 @@ so a key never waits for a plugin. It refuses a table with a mistake, and names 
 the first mode with any table.
 
 No key of a table can answer a question, confirm a prompt or type into the terminal. A plugin with only a
-table needs no approval, so this is left to the user, and `C-c y`, `C-c n` and `M-x` keep their meaning.
+table needs no approval, so this is left to the user, and `C-c y`, `C-c n` and `M-x` keep their meaning. The
+same holds for the keys of a recorded macro. It ends at the first prompt, except for a search.
 
 ### Plugins with code
 

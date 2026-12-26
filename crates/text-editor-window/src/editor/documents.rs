@@ -263,9 +263,7 @@ impl Editor {
         let position = usize::try_from(position).unwrap_or(usize::MAX);
         let position = file.moved(position, revision, Side::After).unwrap_or(position);
         let position = position.min(file.document.text().len());
-        if let Some(here) = self.file().id() {
-            self.back.push((here, self.file().cursor()));
-        }
+        self.note_jump(self.file().cursor());
         self.go_to(index, position);
     }
 

@@ -53,6 +53,26 @@ pub struct Search {
     problem: Option<String>,
 }
 
+/// The input of the last search, for the next one with an empty input.
+#[derive(Clone, Debug)]
+pub(super) struct LastSearch {
+    pub input: String,
+    pub is_regex: bool,
+    pub is_forward: bool,
+}
+
+/// Returns the index of the first match at a position or after it, or of the last one before it. The
+/// search wraps around at the ends of the document.
+pub(super) fn next_match(
+    matches: &[Range<usize>],
+    position: usize,
+    is_forward: bool,
+) -> Option<usize> {
+    let before = matches.partition_point(|range| range.start < position);
+    let next = if is_forward { before } else { before + matches.len().saturating_sub(1) };
+    next.checked_rem(matches.len())
+}
+
 impl Search {
     fn new(is_forward: bool, document: &Document, view: &View) -> Self {
         let start = Position::of(document, view);
@@ -101,17 +121,15 @@ impl Search {
         Query::new(input, self.is_regex).map_err(|problem| self.problem = Some(problem)).ok()
     }
 
-    /// Selects the first match after `from`, or before it in a backward search. The search wraps
-    /// around at the ends of the document.
+    /// Selects the first match after `from`, or before it in a backward search.
     fn seek(&mut self) {
-        let count = self.matches.len();
-        let before = |end: usize| self.matches.partition_point(|range| range.start < end);
-        let next = if self.is_forward {
-            before(self.from.start)
-        } else {
-            before(self.from.end) + count.saturating_sub(1)
-        };
-        self.current = next.checked_rem(count);
+        let from = if self.is_forward { self.from.start } else { self.from.end };
+        self.current = next_match(&self.matches, from, self.is_forward);
+    }
+
+    /// Searches from the character at a position, but not for a match that starts there.
+    pub(super) const fn start_at(&mut self, position: usize) {
+        self.from = position + 1..position;
     }
 
     /// Selects the next or the previous match, and wraps around at the ends of the document.
@@ -172,7 +190,7 @@ impl Editor {
     }
 
     /// Returns the search in progress and its input.
-    fn search(&mut self) -> Option<(&mut Search, &mut String)> {
+    pub(super) fn search(&mut self) -> Option<(&mut Search, &mut String)> {
         match &mut self.prompt {
             Some(Prompt { purpose: Purpose::Search(search), input, .. }) => Some((search, input)),
             _ => None,
@@ -200,7 +218,7 @@ impl Editor {
         let command = self.keys.get([key].as_slice()).copied();
         match (key.name, key.typed(), command) {
             _ if key == CANCEL || key.name == Name::Escape => self.cancel_search(),
-            (Name::Enter, _, _) => self.end_search(),
+            (Name::Enter, _, _) => return self.finish_search(),
             (_, _, Some(Command::Search)) => self.step_search(true),
             (_, _, Some(Command::SearchBackward)) => self.step_search(false),
             (_, _, Some(Command::Paste)) => return vec![Effect::Paste],
@@ -212,8 +230,9 @@ impl Editor {
             (Name::Tab, _, _) if !key.shift => self.change_search(|input| input.push('\t')),
             (_, Some(character), _) => self.change_search(|input| input.push(character)),
             _ => {
-                self.end_search();
-                return self.press_one(key);
+                let mut effects = self.leave_search();
+                effects.extend(self.press_one(key));
+                return effects;
             }
         }
         Vec::new()
@@ -248,12 +267,12 @@ impl Editor {
         let Some((search, input)) = self.search() else { return };
         search.is_forward = is_forward;
         if input.is_empty() {
-            if let Some((last, is_regex)) = last {
-                (*input, search.is_regex) = (last, is_regex);
+            if let Some(last) = last {
+                (*input, search.is_regex) = (last.input, last.is_regex);
                 self.search_again();
                 return;
             }
-            search.problem = Some("No earlier search".into());
+            search.problem = Some(NO_SEARCH.into());
         }
         search.step();
         if let Some(found) = search.current_match() {
@@ -337,13 +356,17 @@ impl Editor {
         let text = document.text().clone();
         let Some((search, input)) = self.search() else { return };
         let query = search.query(&input.clone());
-        let covering = self.covering().filter(|_| self.in_documentation());
-        let matches = query.map_or_default(|query| match covering {
-            Some(covering) => covering.find(&query),
-            None => query.find(&text),
-        });
+        let matches = query.map_or_default(|query| self.matches(&query));
         if let Some((search, _)) = self.search() {
             (search.text, search.matches) = (text, matches);
+        }
+    }
+
+    /// Returns the matches in the document with the keyboard focus.
+    pub(super) fn matches(&self, query: &Query) -> Vec<Range<usize>> {
+        match self.covering().filter(|_| self.in_documentation()) {
+            Some(covering) => covering.find(query),
+            None => query.find(self.document().text()),
         }
     }
 
@@ -389,9 +412,10 @@ impl Editor {
     }
 
     /// Ends the search and returns to its start.
-    fn cancel_search(&mut self) {
+    pub(super) fn cancel_search(&mut self) {
         if let Some(search) = self.close_search() {
             self.reach(Some(&search.start), None);
+            self.end_searching();
         }
     }
 
@@ -402,16 +426,19 @@ impl Editor {
         else {
             return None;
         };
+        let (is_regex, is_forward) = (search.is_regex, search.is_forward);
         if !input.is_empty() {
-            self.last_search = Some((input, search.is_regex));
+            self.last_search = Some(LastSearch { input, is_regex, is_forward });
+        } else if let Some(last) = &mut self.last_search {
+            last.is_forward = is_forward;
         }
         Some(search)
     }
 
     /// Saves a position in the file for `go-back`, if the cursor has moved away from it.
-    fn save_jump(&mut self, position: usize) {
-        if let Some(file) = self.searched_file().filter(|_| self.file().cursor() != position) {
-            self.back.push((file, position));
+    pub(super) fn save_jump(&mut self, position: usize) {
+        if !self.in_pane && self.file().cursor() != position {
+            self.note_jump(position);
         }
     }
 
@@ -470,6 +497,9 @@ impl Editor {
         self.save_jump(old);
     }
 }
+
+/// The answer to the repetition of a search before the first one.
+pub(super) const NO_SEARCH: &str = "No earlier search";
 
 const SWITCH: &str = "Press C-x o to switch to the file first";
 

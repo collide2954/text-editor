@@ -363,7 +363,9 @@ impl Editor {
     ) -> Vec<Effect> {
         let old = self.files[index].id();
         let change = self.files[index].move_to(new, path, text);
-        for (file, _) in self.back.iter_mut().filter(|(file, _)| Some(*file) == old) {
+        for (file, _) in
+            self.back.iter_mut().chain(&mut self.forward).filter(|(file, _)| Some(*file) == old)
+        {
             *file = new;
         }
         let mut effects = Vec::new();

@@ -35,6 +35,7 @@ commands! {
     SaveAs "save-as" "Saves the text under another name, and continues in the new file."
     SaveAll "save-all" "Saves every changed file."
     Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
+    SaveAndQuit "save-and-quit" "Saves the file and closes the editor. It asks the same as `quit`."
     Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."
     Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
@@ -59,6 +60,7 @@ commands! {
     GoToSymbol "go-to-symbol" "Lists the functions, types and other symbols of the file, and jumps to one."
     SearchSymbols "search-symbols" "Searches the symbols of the project while you type, and jumps to one."
     GoBack "go-back" "Returns to the position before the last jump."
+    GoForward "go-forward" "Returns to the position before the last go-back."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
     Actions "code-actions" "Lists the fixes and refactorings for the cursor or the selection, and applies one."
@@ -260,8 +262,8 @@ impl Command {
         )
     }
 
-    /// Whether only the user can run the command, and no key table. It approves something, installs or
-    /// renames without a question, or can type into the terminal.
+    /// Whether only the user can run the command, and no key table and no macro. It approves something,
+    /// installs or renames without a question, or can type into the terminal.
     pub const fn needs_user(self) -> bool {
         matches!(
             self,
@@ -319,6 +321,7 @@ impl Command {
                 | Self::SaveAs
                 | Self::SaveAll
                 | Self::Revert
+                | Self::SaveAndQuit
                 | Self::Quit
                 | Self::RunCommand
                 | Self::Cancel

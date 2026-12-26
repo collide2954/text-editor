@@ -12,7 +12,7 @@ use crate::code::{self, CodeCommand, CodeFile};
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 15, 0);
+pub const INTERFACE: Version = Version::new(1, 16, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;

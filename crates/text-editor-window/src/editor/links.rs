@@ -123,7 +123,7 @@ impl Editor {
         if self.prompt.is_some() {
             return;
         }
-        self.back.extend(self.here().map(|here| (here.file, here.position)));
+        self.note_jump(self.file().cursor());
         let position = self.files[index].document.text().position(place);
         self.go_to(index, position);
     }

@@ -12,6 +12,8 @@ mod git;
 mod growth;
 mod guide;
 mod links;
+mod macros;
+mod marks;
 mod modal;
 mod names;
 mod outcomes;
@@ -71,6 +73,7 @@ use dired::Reading;
 use documents::Cursor;
 use growth::{Growing, Growth};
 use guide::Guides;
+use macros::Macros;
 pub use modal::KeyTable;
 use modal::{KeyTables, Modes, Putting, Registers, Repeat, Typing};
 use plugin_code::PluginCode;
@@ -81,6 +84,7 @@ use questions::Blocked;
 use reading::{Cover, Covers, Focused};
 use rename::{Rewrite, Rewriting};
 use save::Together;
+use search::LastSearch;
 use signature::Argument;
 use themes::{ModeLines, Themes};
 use work::{Past, Task};
@@ -341,6 +345,8 @@ pub struct Editor {
     rewriting: Rewriting,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
+    /// The positions that `go-back` has left.
+    forward: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
     /// The names of the commands that were run with `M-x`, with the latest first.
     recent: Vec<String>,
@@ -365,8 +371,7 @@ pub struct Editor {
     /// Path of the file or the folder that was opened during a prompt. It is shown after the prompt
     /// closes.
     late: Option<String>,
-    /// The input of the last search, and whether it is a regular expression.
-    last_search: Option<(String, bool)>,
+    last_search: Option<LastSearch>,
     list: Option<List>,
     asked: Option<Asked>,
     places: Option<Places>,
@@ -408,6 +413,7 @@ pub struct Editor {
     typing: Option<Typing>,
     /// The keys that wait for the text of the clipboard.
     queue: VecDeque<Key>,
+    macros: Macros,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -444,6 +450,7 @@ impl Default for Editor {
             kills: Kills::default(),
             rewriting: Rewriting::default(),
             back: Vec::new(),
+            forward: Vec::new(),
             questions: VecDeque::new(),
             recent: Vec::new(),
             asking: VecDeque::new(),
@@ -488,6 +495,7 @@ impl Default for Editor {
             repeat: Repeat::default(),
             typing: None,
             queue: VecDeque::new(),
+            macros: Macros::default(),
             size: (24, 80),
         }
     }
@@ -693,7 +701,10 @@ impl Editor {
             _ if self.is_waiting() => (format!("{}-", self.pending()), 0..0),
             _ if !self.message.is_empty() => (self.message.clone(), 0..0),
             (None, Some(question)) => (question, 0..0),
-            (None, None) => self.idle_line(),
+            (None, None) => match self.macros.text() {
+                Some(text) => (text, 0..0),
+                None => self.idle_line(),
+            },
         }
     }
 
@@ -801,7 +812,7 @@ impl Editor {
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         if key == CANCEL {
             self.late_texts += usize::from(self.putting.take().is_some());
-            self.queue.clear();
+            self.drop_keys();
         }
         self.queue.push_back(key);
         self.run_queue()
@@ -810,9 +821,12 @@ impl Editor {
     fn run_queue(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         while self.putting.is_none()
-            && let Some(key) = self.queue.pop_front()
+            && let Some(key) = self.next_key()
         {
             effects.extend(self.press_next(key));
+        }
+        if self.putting.is_none() {
+            self.macros.start_again();
         }
         effects
     }
@@ -841,7 +855,7 @@ impl Editor {
     /// Shows the file and the question that waited for a prompt to close. An incomplete key sequence
     /// belongs to the current file and is completed first.
     fn show_waiting(&mut self) {
-        if !self.is_in_command() {
+        if !self.is_in_command() && self.queue.is_empty() {
             self.show_late();
             self.show_late_view();
             self.ask_next();
@@ -1427,6 +1441,10 @@ impl Editor {
     }
 
     fn run_with(&mut self, command: Command, extend: bool) -> Vec<Effect> {
+        if command.needs_user() && self.macros.is_running() {
+            self.end_macro(&format!("A macro cannot run {}", command.name()));
+            return Vec::new();
+        }
         if let Some(effects) = self.run_in_documentation(command) {
             return effects;
         }
@@ -1517,6 +1535,7 @@ impl Editor {
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
             Command::Undo if self.in_listing() => return self.undo_in_listing(),
             Command::Quit => return self.ask_to_quit(),
+            Command::SaveAndQuit => return self.save_and_quit(),
             Command::Cancel => {
                 self.places = None;
                 let Focused { document, marking, .. } = self.focused();
@@ -1550,7 +1569,8 @@ impl Editor {
             Command::References => return self.ask_for_references(),
             Command::GoToSymbol => return self.ask_for_symbols(),
             Command::SearchSymbols => self.search_symbols(),
-            Command::GoBack => self.go_back(),
+            Command::GoBack => self.go_along(true),
+            Command::GoForward => self.go_along(false),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
@@ -1656,12 +1676,16 @@ impl Editor {
         let mut effects = Vec::new();
         for change in changes.into_iter().filter(|change| !change.is_empty()) {
             self.files[index].follow(&change);
+            for position in self.files[index].names.values_mut() {
+                *position = change.map(*position, Side::After);
+            }
             if index == self.current {
                 self.follow(&change);
                 self.follow_typing(&change);
             }
             if let Some(file) = self.files[index].id() {
-                for (_, position) in self.back.iter_mut().filter(|(place, _)| *place == file) {
+                let jumps = self.back.iter_mut().chain(&mut self.forward);
+                for (_, position) in jumps.filter(|(place, _)| *place == file) {
                     *position = change.map(*position, Side::After);
                 }
                 effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));

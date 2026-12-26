@@ -1,7 +1,9 @@
 use text_editor_protocol::{Answer, Call, Problem};
 
 use super::prompts::Purpose;
+use super::questions::Blocked;
 use super::{Editor, Effect, Waiting};
+use crate::command::Command;
 
 impl Editor {
     /// Quits, but first asks about unsaved files and running file operations, and then about the
@@ -13,6 +15,15 @@ impl Editor {
         };
         self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
         Vec::new()
+    }
+
+    /// Saves the file if it has changed, and quits after that.
+    pub(super) fn save_and_quit(&mut self) -> Vec<Effect> {
+        let mut effects = if self.is_modified() { self.run(Command::Save) } else { Vec::new() };
+        if self.prompt.is_none() && self.is_saved_for(Blocked::Command(Command::Quit)) {
+            effects.extend(self.ask_to_quit());
+        }
+        effects
     }
 
     /// Requests the name of the program that runs in the terminal. The prompt opens before the
