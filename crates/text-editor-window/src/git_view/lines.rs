@@ -105,18 +105,37 @@ pub fn of_diff(
     lines
 }
 
-/// Returns the line of a commit in a list. Its branches and tags are before its title.
-pub fn of_commit(commit: &Commit) -> Words {
-    let mut words = vec![(format!("{}  ", commit.short), Tone::Quiet)];
-    let names = commit.names.iter().map(|name| (format!("{} ", plain_name(name)), Tone::Head));
-    words.extend(names);
-    words.push((plain_name(&commit.title), Tone::Plain));
-    words
+/// Returns the lines of a list of commits. Branches and tags are before the title of their commit.
+pub fn of_commits(commits: &[Commit]) -> impl Iterator<Item = Words> {
+    // Git makes a short hash longer if another object starts with the same digits.
+    let width = commits.iter().map(|commit| commit.short.len()).max().unwrap_or_default();
+    commits.iter().map(move |commit| {
+        let mut words = vec![(format!("{:width$}  ", commit.short), Tone::Quiet)];
+        let names = commit.names.iter().map(|name| (format!("{} ", plain_name(name)), Tone::Head));
+        words.extend(names);
+        words.push((plain_name(&commit.title), Tone::Plain));
+        words
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_longer_hash_does_not_move_its_title() {
+        let commit = |short: &str, names: &[&str]| Commit {
+            id: short.repeat(5),
+            short: short.into(),
+            title: "Title".into(),
+            author: "Test".into(),
+            time: 0,
+            names: names.iter().map(|name| (*name).into()).collect(),
+        };
+        let list = [commit("5134b3d4", &["main"]), commit("3f6877b", &[])];
+        let lines: Vec<_> = of_commits(&list).map(|words| text(&words)).collect();
+        assert_eq!(lines, ["5134b3d4  main Title", "3f6877b   Title"]);
+    }
 
     #[test]
     fn a_scrolled_line_keeps_its_cells() {

@@ -314,7 +314,7 @@ step fails with a message.
 `b b RET` goes back to it. The list also has the branches on servers that you do not have yet. A switch to
 one of them creates a local branch that follows it.
 
-Your changes come along to the other branch. If some of them do not fit to it, the minibuffer offers to put
+Your changes come along to the other branch. If some of them cannot move to it, the minibuffer offers to put
 them into the stash. If a file has unsaved text, it asks whether to save the text first. A switch never
 replaces a file that Git does not track.
 

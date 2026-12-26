@@ -7,7 +7,7 @@ use text_editor_protocol::{
     Area, ChangeState, ChangedFile, ChosenPart, Commit, Hunk, HunkLineKind, Repository,
 };
 
-use super::lines::{Spot, Words, of_commit, of_diff, of_file, pieces, text};
+use super::lines::{Spot, Words, of_commits, of_diff, of_file, pieces, text};
 use crate::listing::Tone;
 use crate::screen::{Fringe, Row, View};
 
@@ -187,8 +187,8 @@ impl Status {
                     self.add_file(&mut lines, index, file);
                 }
             }
-            let own = commits.iter().enumerate();
-            lines.extend(own.map(|(index, own)| (Part::Commit(section, index), of_commit(own))));
+            let own = of_commits(commits).enumerate();
+            lines.extend(own.map(|(index, words)| (Part::Commit(section, index), words)));
             let left = count.saturating_sub(commits.len() as u64);
             if left > 0 && !commits.is_empty() {
                 let text = format!("{left} more are not listed here");

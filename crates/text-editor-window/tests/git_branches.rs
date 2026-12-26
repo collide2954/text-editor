@@ -194,7 +194,7 @@ fn changes_that_do_not_fit_go_into_the_stash_after_a_question() {
     session.press("RET");
     answer(&mut session, Ok(Branched::InWay { paths: vec!["src/a.rs".into(), "b".into()] }));
     let question =
-        "Your changes in src/a.rs and b do not fit to topic. Stash them and switch? (y/n) ";
+        "Your changes in src/a.rs and b cannot move to topic. Stash them and switch? (y/n) ";
     assert_eq!(label(&session), question);
     session.press("n");
     ask(&mut session, "b b", branches());

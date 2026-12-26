@@ -5,7 +5,7 @@ use jiff::tz::TimeZone;
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{Commit, Log};
 
-use super::lines::{Words, of_commit, pieces, text};
+use super::lines::{Words, of_commits, pieces, text};
 use crate::listing::{Piece, Tone, date};
 use crate::screen::{Fringe, Row, View, cut, length};
 
@@ -39,7 +39,7 @@ impl Commits {
     pub fn new(log: Log) -> Self {
         let branch = log.branch.as_deref().map_or_else(|| "HEAD".into(), plain_name);
         let mut lines = vec![vec![(format!("Commits of {branch}"), Tone::Head)]];
-        lines.extend(log.commits.iter().map(of_commit));
+        lines.extend(of_commits(&log.commits));
         if log.has_more {
             lines.push(vec![("+ shows more commits".into(), Tone::Quiet)]);
         }

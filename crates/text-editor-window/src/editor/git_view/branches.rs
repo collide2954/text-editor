@@ -350,7 +350,7 @@ impl Editor {
             (Branched::InWay { paths }, GitStep::Switch(own)) => {
                 let names = named(paths.iter().map(|path| plain_name(path)));
                 let label = format!(
-                    "Your changes in {names} do not fit to {}. Stash them and switch? (y/n) ",
+                    "Your changes in {names} cannot move to {}. Stash them and switch? (y/n) ",
                     own.to
                 );
                 (label, GitStep::Switch(Switch { stashes: true, ..own }))

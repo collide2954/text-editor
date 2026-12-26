@@ -52,7 +52,7 @@ pub struct Switch {
     pub to: String,
     /// The first commit of `to`, if the branch is new.
     pub start: Option<Start>,
-    /// Whether the changes go into the stash if they do not fit to the other branch.
+    /// Whether the changes go into the stash if they cannot move to the other branch.
     pub stashes: bool,
 }
 
@@ -74,7 +74,7 @@ pub enum Branched {
     Switched {
         is_stashed: bool,
     },
-    /// The changes in these files do not fit to the other branch. Nothing has changed.
+    /// The changes in these files cannot move to the other branch. Nothing has changed.
     InWay {
         paths: Vec<String>,
     },
