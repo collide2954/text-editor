@@ -492,6 +492,18 @@ fn an_undo_of_an_older_discard_asks_first() {
     assert_eq!(session.calls.last().unwrap().call, undo_of("5-1"));
     session.answer(Err(Problem::System("src/a.rs is different now".into())));
     assert_eq!(session.editor.message(), "src/a.rs is different now");
+    // The place of the old text is too long for a message, so it is in the pane below.
+    session.press("C-z y");
+    let discard = Discard { id: "5-1".into(), paths: vec!["src/a.rs".into()], age: 0 };
+    session.answer(Ok(Answer::LastDiscard(Some(discard))));
+    session.press("y");
+    let reason = "src/a.rs is different now, so the old text does not fit";
+    let output = "The old text stays here:\n\n/data/discarded/5-1.patch".into();
+    session.answer(Err(Problem::GitFailed { reason: reason.into(), output, is_clear: false }));
+    assert_eq!(session.editor.message(), reason);
+    let below = session.editor.screen(40, 80).documentation.unwrap();
+    assert_eq!((below.mode.name.as_str(), below.mode.is_active), ("*git output*", false));
+    assert_eq!(line(&below.rows[2]), "/data/discarded/5-1.patch");
     session.press("C-z");
     session.answer(Ok(Answer::LastDiscard(None)));
     assert_eq!(session.editor.message(), "There are no discarded changes");
@@ -868,8 +880,10 @@ fn the_output_of_a_hook_is_above_the_changes() {
     let mut session = writing();
     session.write("Count");
     session.press("C-c C-c");
-    session.answer(Err(Problem::System("a.rs is not formatted\nRun cargo fmt".into())));
-    assert_eq!(session.editor.message(), "a.rs is not formatted");
+    let reason = "Not committed. A hook or Git stopped it: a.rs is not formatted";
+    let output = "a.rs is not formatted\nRun cargo fmt".into();
+    session.answer(Err(Problem::GitFailed { reason: reason.into(), output, is_clear: false }));
+    assert_eq!(session.editor.message(), reason);
     assert_eq!((session.editor.name(), session.text().as_str()), ("*commit*", "Count"));
     let below = session.editor.screen(40, 80).documentation.unwrap();
     let below: Vec<_> = below.rows.iter().take(4).map(line).collect();

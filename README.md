@@ -263,7 +263,8 @@ Before `k` discards changes, the minibuffer names them and asks for confirmation
 recycle bin. The editor keeps all discarded text for 30 days as patches in
 `~/.local/share/text-editor/discarded`. `C-/` brings the last discarded changes back, and the next `C-/` the
 ones before them. It asks first, unless the discard was your last step. If the lines around the changes are
-different now, or a file exists again, it changes nothing and tells you which file is the reason.
+different now, or a file exists again, it changes nothing and tells you which file is the reason. The pane
+below then shows the path of the patch.
 
 `c c` opens `*commit*` for the message, with the staged changes in the pane below it. `C-c C-c` commits, and
 `C-c C-k` cancels. The text of a canceled message comes back with the next `c c`. The part of the first line

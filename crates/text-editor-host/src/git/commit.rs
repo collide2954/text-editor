@@ -5,7 +5,7 @@ use std::fs;
 use text_editor_protocol::{Area, ChangeState, ChangedFile, CommitContent, Draft, Problem};
 
 use super::look::{Diffs, Look, number};
-use super::{command, git, run_with_output, said};
+use super::{command, git, not_done, run_with_output};
 
 /// Returns what a commit would contain, with the start of its message.
 pub fn draft(look: &Look, content: CommitContent) -> Result<Draft, Problem> {
@@ -25,8 +25,6 @@ pub fn draft(look: &Look, content: CommitContent) -> Result<Draft, Problem> {
 }
 
 /// Makes a commit and returns its short hash with its title. The hooks of the repository run.
-///
-/// The error is the whole output of Git, because a hook explains in many lines what is wrong.
 pub fn commit(
     look: &Look,
     content: CommitContent,
@@ -46,7 +44,7 @@ pub fn commit(
     }
     let output = run_with_output(&mut git, message.into()).map_err(Problem::System)?;
     if !output.status.success() {
-        return Err(Problem::System(said(&output)));
+        return Err(not_done("Not committed", &output));
     }
     let last = look.git(&["log", "-1", "--no-show-signature", "--no-color", "--format=%h %s"]);
     last.map(|last| last.trim().to_owned()).map_err(Problem::System)

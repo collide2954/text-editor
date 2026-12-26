@@ -34,8 +34,10 @@ pub fn last(look: &Look, stores: &Stores) -> Result<Option<Discard>, Problem> {
 pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>, Problem> {
     let record = read(stores, id)?;
     let refuse = |reason: String| {
-        let path = record.path.display();
-        Err(Problem::System(format!("{reason}, so the old text does not fit. It stays in {path}")))
+        let reason = format!("{reason}, so the old text does not fit");
+        let place = record.path.display();
+        let output = format!("The old text stays here for 30 days after the discard:\n\n{place}");
+        Err(Problem::GitFailed { reason, output, is_clear: false })
     };
     // The file in the recycle bin is exactly the old one. The patch only replaces a missing one.
     let (from_bin, gone): (Vec<_>, Vec<_>) =

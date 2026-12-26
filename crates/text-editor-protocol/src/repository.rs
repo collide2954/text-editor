@@ -271,7 +271,8 @@ pub enum Combined {
         own: u64,
         commits: u64,
     },
-    /// Both branches have new commits, and the settings do not choose between a merge and a rebase. Nothing has changed.
+    /// Both branches have new commits, and the settings do not choose between a merge and a rebase.
+    /// Nothing has changed.
     Undecided {
         own: u64,
         commits: u64,

@@ -177,8 +177,8 @@ impl Editor {
                 let waiting = Waiting::Git(GitCall::Draft { content, is_again: true });
                 return vec![self.send(Call::Draft { folder, content }, waiting)];
             }
-            Err(Problem::System(output)) => {
-                output.lines().next().unwrap_or_default().clone_into(&mut self.message);
+            Err(Problem::GitFailed { reason, output, .. }) => {
+                self.message = reason;
                 if output.lines().count() > 1
                     && let Some(pane) = &mut self.covers.diff
                 {

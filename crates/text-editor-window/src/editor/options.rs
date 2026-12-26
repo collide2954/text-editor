@@ -54,7 +54,12 @@ impl Editor {
     /// Closes the question that waits for an answer, and returns the keys that the user has pressed
     /// since then. This is `None` if the user has canceled the question.
     pub(super) fn take_early_keys(&mut self, call: u64) -> Option<Vec<Key>> {
-        let is_own = |prompt: &mut Prompt| matches!(&prompt.purpose, Purpose::Options(Options::Waiting { call: own, .. }) if *own == call);
+        let is_own = |prompt: &mut Prompt| {
+            let Purpose::Options(Options::Waiting { call: own, .. }) = &prompt.purpose else {
+                return false;
+            };
+            *own == call
+        };
         match self.prompt.take_if(is_own)?.purpose {
             Purpose::Options(Options::Waiting { early, .. }) => Some(early),
             _ => None,

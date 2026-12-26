@@ -383,6 +383,56 @@ fn a_pull_refuses_if_local_changes_are_in_the_way() {
     assert_eq!((pair.session.status().as_str(), pair.session.read("b").as_str()), (" M b", "3\n"));
 }
 
+/// On Windows and macOS, `Readme` and `README` are the same file. Elsewhere, a hard link stands for that.
+#[test]
+fn a_pull_finds_a_file_whose_name_has_another_case() {
+    let mut pair = Pair::new(&[("Readme", "1\n"), ("a", "1\n")]);
+    pair.session.git(&["config", "core.ignorecase", "true"]);
+    let _ = fs::hard_link(pair.session.path("Readme"), pair.session.path("README"));
+    run(pair.other.path(), &["mv", "Readme", "README"]);
+    pair.other_pushes("README", "2\n", "main");
+    assert_eq!(pair.session.pull("main", None), Ok(Combined::Forward { commits: 1 }));
+    assert_eq!(pair.session.git(&["ls-files"]), "README\na\n");
+    assert_eq!(pair.session.read("README"), "2\n");
+
+    pair.session.write("Notes", "mine\n");
+    pair.session.git(&["add", "Notes"]);
+    pair.other_pushes("NOTES", "theirs\n", "main");
+    let problem = pair.session.pull("main", None).unwrap_err();
+    let Problem::System(reason) = &problem else { panic!("{problem:?}") };
+    assert!(reason.starts_with("Commit or discard your changes in Notes first"), "{reason}");
+    assert_eq!(pair.session.read("Notes"), "mine\n");
+}
+
+#[test]
+fn a_merge_and_a_rebase_say_what_a_hook_has_stopped() {
+    let mut pair = Pair::new(&[("a", "1\n")]);
+    pair.other_pushes("b", "1\n", "main");
+    pair.session.commit_file("c", "1\n");
+    let hook = |name: &str, text: &str| {
+        let hook = pair.session.path(&format!(".git/hooks/{name}"));
+        write_program(&hook, &format!("#!/bin/sh\n{text}exit 1\n"));
+    };
+    hook("pre-rebase", "echo 'Use a merge'\n");
+    hook("pre-merge-commit", "echo 'The tests fail:'\necho one\n");
+    let before = state(&pair.session, &["a", "c"]);
+    let problem = pair.session.pull("main", Some(Combine::Rebase)).unwrap_err();
+    let Problem::GitFailed { reason, output, is_clear: false } = problem else {
+        panic!("{problem:?}")
+    };
+    assert_eq!(reason, "Not rebased: The pre-rebase hook refused to rebase.");
+    assert!(output.contains("Use a merge"), "{output}");
+    assert_eq!(state(&pair.session, &["a", "c"]), before);
+    let problem = pair.session.pull("main", Some(Combine::Merge)).unwrap_err();
+    let Problem::GitFailed { reason, output, is_clear: false } = problem else {
+        panic!("{problem:?}")
+    };
+    assert_eq!(reason, "Not merged yet. A hook or Git stopped it: The tests fail");
+    assert!(output.starts_with("The tests fail:\none\n"), "{output}");
+    // The next commit can still finish the merge.
+    assert_eq!(pair.session.look(&[]).merges.as_deref(), Some("origin/main"));
+}
+
 #[test]
 fn a_conflict_stops_a_merge_and_takes_a_rebase_back() {
     let mut pair = Pair::new(&[("a", "1\n"), ("b", "1\n")]);
@@ -478,14 +528,14 @@ fn a_hook_and_the_server_explain_why_they_refuse_a_push() {
     let Err(Problem::GitFailed { reason, is_clear: false, .. }) = answer else {
         panic!("{answer:?}")
     };
-    assert_eq!(reason, "The tests fail");
+    assert_eq!(reason, "Not pushed. A hook or Git stopped it: The tests fail");
     // Most programs write their reports to the standard output, where the results of Git are too.
     write_program(&hook, "#!/bin/sh\necho 'To do:'\necho '!\t1\t2'\nexit 1\n");
     let answer = pair.session.step(push.clone());
     let Err(Problem::GitFailed { reason, output, is_clear: false }) = answer else {
         panic!("{answer:?}")
     };
-    assert_eq!(reason, "To do:");
+    assert_eq!(reason, "Not pushed. A hook or Git stopped it: To do");
     assert!(output.contains("\n!\t1\t2\n"), "{output}");
     write_program(&hook, "#!/bin/sh\necho 'All tests pass'\n");
     fs::remove_file(pair.server.path().join("hooks/pre-receive")).unwrap();

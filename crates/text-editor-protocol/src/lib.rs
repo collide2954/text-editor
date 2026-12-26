@@ -1019,9 +1019,9 @@ pub enum Problem {
     /// The user has stopped a step that talks to a server.
     Stopped,
     GitFailed {
-        /// One line that names the cause.
+        /// One line with the step that has failed, and the cause.
         reason: String,
-        /// The output of Git, its hooks and the server.
+        /// More lines about it, mostly the output of Git, its hooks and the server.
         output: String,
         /// Whether the reason is enough, so that the user does not need the output.
         is_clear: bool,

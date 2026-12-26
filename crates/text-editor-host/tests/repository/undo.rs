@@ -37,6 +37,12 @@ impl Session {
         match self.ask(Call::Git { folder: self.folder(), step: UndoDiscard { id } }) {
             Ok(Answer::Restored { paths }) => Ok(paths),
             Err(Problem::System(text)) => Err(text),
+            Err(Problem::GitFailed { reason, output, is_clear: false }) => {
+                // The place of the old text has a line of its own, because a message would cut it off.
+                let place = output.lines().last().unwrap();
+                assert!(Path::new(place).is_file() && !reason.contains(".patch"), "{output}");
+                Err(reason)
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -149,8 +155,7 @@ fn the_undo_never_overwrites_a_newer_text() {
     session.write("a", "1\nmine\n3\n");
     // The change of the other file would fit, but both come back or none.
     let reason = session.undo().unwrap_err();
-    assert!(reason.starts_with("a is different now"), "{reason}");
-    assert!(reason.contains(".patch"), "{reason}");
+    assert_eq!(reason, "a is different now, so the old text does not fit");
     assert_eq!((session.read("a").as_str(), session.read("b").as_str()), ("1\nmine\n3\n", "1\n"));
     session.write("a", "1\n2\n3\n");
     assert_eq!(session.undo(), Ok(vec!["a".into(), "b".into()]));

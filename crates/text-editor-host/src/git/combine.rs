@@ -1,14 +1,16 @@
 //! Adds the commits of another branch to the current one.
 //!
-//! Git overwrites ignored files without a message, and it lists the files in the way only in many lines. So the checks come first here, and nothing changes if one of them fails.
+//! Git overwrites ignored files without a message, and it lists the files in the way only in many lines.
+//! So the checks come first here, and nothing changes if one of them fails.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 
 use text_editor_protocol::{Area, ChangeState, Combination, Combine, Combined, Problem};
 
 use super::look::{Entry, Look};
-use super::{command, first_line, said};
+use super::{command, not_done};
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, Problem> {
     Err(Problem::System(reason.into()))
@@ -94,7 +96,8 @@ fn start(look: &Look, own: &Combination, entries: &[Entry]) -> Result<Combined, 
 }
 
 fn forward(look: &Look, other: &str) -> Result<(), Problem> {
-    run(look, &["merge", "--quiet", "--ff-only", "--no-autostash", "--no-overwrite-ignore", other])
+    let options = ["--quiet", "--ff-only", "--no-autostash", "--no-overwrite-ignore"];
+    run(look, "Not pulled", &[&["merge"], &options[..], &[other]].concat())
 }
 
 fn merge(
@@ -115,10 +118,12 @@ fn merge(
     };
     let message = format!("Merge remote-tracking branch '{}'{into}", own.from);
     let options = ["--quiet", "--no-edit", "--ff", "--commit", "--no-squash", "--no-autostash"];
-    let result = run(look, &[&["merge"], &options[..], &["-m", &message, &own.other]].concat());
-    let Err(problem) = result else { return Ok(Combined::Merged { commits }) };
+    let arguments = [&["merge"], &options[..], &["-m", &message, &own.other]].concat();
+    // After a hook has refused the commit, the merge stays open.
+    let Err(problem) = run(look, "Not merged yet", &arguments) else {
+        return Ok(Combined::Merged { commits });
+    };
     let paths = conflicts(look)?;
-    // Without a conflict, a hook has stopped the merge.
     if paths.is_empty() { Err(problem) } else { Ok(Combined::Conflicts { paths }) }
 }
 
@@ -132,10 +137,10 @@ fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<(), Probl
     let mut arguments = vec!["rebase", "--quiet", "--no-autostash", "--no-autosquash"];
     arguments.extend(keeps_merges.then_some("--rebase-merges"));
     arguments.push(&own.other);
-    let Err(problem) = run(look, &arguments) else { return Ok(()) };
+    let Err(problem) = run(look, "Not rebased", &arguments) else { return Ok(()) };
     let paths = conflicts(look)?;
     if look.stopped_step().is_some() {
-        run(look, &["rebase", "--abort"])?;
+        run(look, "The rebase is still open", &["rebase", "--abort"])?;
     }
     if paths.is_empty() {
         return Err(problem);
@@ -145,19 +150,15 @@ fn rebase(look: &Look, own: &Combination, entries: &[Entry]) -> Result<(), Probl
     refuse(format!("{reason}, so nothing has changed"))
 }
 
-/// Runs a command with the hooks and filters of the repository, but without an editor.
-fn run(look: &Look, arguments: &[&str]) -> Result<(), Problem> {
+/// Runs a command with the hooks and filters of the repository, but without an editor. An error message
+/// starts with `what`.
+fn run(look: &Look, what: &str, arguments: &[&str]) -> Result<(), Problem> {
     let mut git = command(&look.top);
     git.args(arguments).envs([("GIT_EDITOR", ":"), ("GIT_SEQUENCE_EDITOR", ":")]);
     let output = git.output();
     let output =
         output.map_err(|error| Problem::System(format!("Could not start Git: {error}")))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let reason = first_line(&output);
-    let reason = reason.strip_prefix("fatal: ").unwrap_or(&reason).to_owned();
-    Err(Problem::GitFailed { reason, output: said(&output), is_clear: false })
+    if output.status.success() { Ok(()) } else { Err(not_done(what, &output)) }
 }
 
 fn conflicts(look: &Look) -> Result<Vec<String>, Problem> {
@@ -165,6 +166,29 @@ fn conflicts(look: &Look) -> Result<Vec<String>, Problem> {
     let conflicts =
         entries.into_iter().filter(|entry| matches!(entry.state, ChangeState::Conflict { .. }));
     Ok(conflicts.map(|entry| entry.path).collect())
+}
+
+/// Paths in a repository. `Readme` and `README` are the same file on most disks of Windows and macOS, and
+/// `core.ignorecase` is true there.
+struct Paths {
+    ignores_case: bool,
+    paths: BTreeSet<String>,
+}
+
+impl Paths {
+    fn new<'a>(ignores_case: bool, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut own = Self { ignores_case, paths: BTreeSet::new() };
+        own.paths = paths.into_iter().map(|path| own.folded(path).into_owned()).collect();
+        own
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        self.paths.contains(&*self.folded(path))
+    }
+
+    fn folded<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        if self.ignores_case { path.to_lowercase().into() } else { path.into() }
+    }
 }
 
 /// Checks that no file which the other version changes has changes of the user, and that no file outside
@@ -177,7 +201,9 @@ fn check_place(look: &Look, base: &str, other: &str, entries: &[Entry]) -> Resul
     while let (Some(sign), Some(path)) = (parts.next(), parts.next()) {
         changes.push((sign, path));
     }
-    let coming: BTreeSet<_> = changes.iter().map(|(_, path)| *path).collect();
+    let ignores_case = look.git(&["config", "--type=bool", "--get", "core.ignorecase"]);
+    let ignores_case = ignores_case.is_ok_and(|value| value.trim_end() == "true");
+    let coming = Paths::new(ignores_case, changes.iter().map(|(_, path)| *path));
     let is_changed = |entry: &&Entry| {
         entry.area != Area::Untracked && entry.paths().any(|path| coming.contains(path))
     };
@@ -188,7 +214,7 @@ fn check_place(look: &Look, base: &str, other: &str, entries: &[Entry]) -> Resul
         return refuse(format!("{act}, because the new commits change the same files"));
     }
     let tracked = look.git(&["ls-files", "-z"]).map_err(Problem::System)?;
-    let tracked: BTreeSet<_> = tracked.split_terminator('\0').collect();
+    let tracked = Paths::new(ignores_case, tracked.split_terminator('\0'));
     let coming = changes.iter().filter(|(sign, _)| *sign != "D").map(|(_, path)| *path);
     let in_way: BTreeSet<_> = coming.filter_map(|path| in_way(look, path, &tracked)).collect();
     if in_way.is_empty() {
@@ -200,7 +226,7 @@ fn check_place(look: &Look, base: &str, other: &str, entries: &[Entry]) -> Resul
 }
 
 /// Returns what is in the place of a new file and not in Git.
-fn in_way(look: &Look, path: &str, tracked: &BTreeSet<&str>) -> Option<String> {
+fn in_way(look: &Look, path: &str, tracked: &Paths) -> Option<String> {
     let ends = path.match_indices('/').map(|(at, _)| at).chain([path.len()]);
     for end in ends {
         let part = &path[..end];
@@ -211,7 +237,9 @@ fn in_way(look: &Look, path: &str, tracked: &BTreeSet<&str>) -> Option<String> {
         }
     }
     // A folder has the name of the new file.
-    let files = look.git(&["--literal-pathspecs", "ls-files", "-z", "--others", "--", path]);
+    let case = if tracked.ignores_case { ",icase" } else { "" };
+    let path = format!(":(literal{case}){path}");
+    let files = look.git(&["ls-files", "-z", "--others", "--", &path]);
     files.unwrap_or_default().split_terminator('\0').next().map(str::to_owned)
 }
 

@@ -431,8 +431,9 @@ fn the_output_of_a_failure_opens_only_if_it_says_more() {
     assert_eq!(session.editor.message(), reason);
     assert_eq!(below(&mut session), Vec::<String>::new());
     let output = "The tests fail:\n  one\nerror: failed to push some refs\n";
-    push(&mut session, failed("The tests fail:", output, false));
-    assert_eq!(session.editor.message(), "The tests fail:");
+    let reason = "Not pushed. A hook or Git stopped it: The tests fail";
+    push(&mut session, failed(reason, output, false));
+    assert_eq!(session.editor.message(), reason);
     let pane = session.editor.screen(40, 80).documentation.unwrap();
     assert_eq!((pane.mode.name.as_str(), pane.mode.is_active), ("*git output*", false));
     assert_eq!(pane.lines()[..2], ["The tests fail:", "  one"]);

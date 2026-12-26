@@ -5,7 +5,6 @@ use text_editor_protocol::{Answer, Call, Discard, GitStep, Problem};
 
 use super::{GitAct, GitCall, GitQuestion, full, named};
 use crate::editor::prompts::Purpose;
-use crate::editor::questions::Blocked;
 use crate::editor::{Editor, Effect, Waiting, explain};
 
 /// The changes that an undo brings back.
@@ -80,9 +79,7 @@ impl Editor {
                 self.git_view.undo = None;
             }
             Ok(_) => {}
-            Err(problem) => {
-                self.receive_refusal(problem, Blocked::Git(Box::new(GitAct::Undo(own))));
-            }
+            Err(problem) => self.receive_failure(problem, GitAct::Undo(own)),
         }
         self.refresh_status()
     }

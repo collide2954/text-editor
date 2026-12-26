@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::process::{ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -187,7 +187,7 @@ pub fn push(line: &Line, look: &Look, own: &Push) -> Result<Answer, Problem> {
             _ => (format!("Git could not push: {summary}"), false),
         }
     });
-    Err(failure(text, output.status, reason))
+    Err(failure("Not pushed", text, reason))
 }
 
 /// Separates the results of a push from the lines that a hook has written before them. The result for a
@@ -237,7 +237,8 @@ pub fn fetch(
         let is_gone = shown(&output.stderr).contains("couldn't find remote ref");
         let gone = branch.filter(|_| is_gone);
         let reason = gone.map(|own| (format!("There is no {own}"), true));
-        return Err(failure(shown(&output.stderr), output.status, reason));
+        let what = if branch.is_some() { "Not pulled" } else { "Not fetched" };
+        return Err(failure(what, shown(&output.stderr), reason));
     }
     let commit = branch.and_then(|_| look.git(&["rev-parse", "--verify", "FETCH_HEAD"]).ok());
     let after = look.known().map_err(Problem::System)?;
@@ -263,10 +264,10 @@ fn check(look: &Look, branch: &RemoteBranch) -> Result<(), Problem> {
 }
 
 /// Returns the reason why a command has failed, unless the caller knows it.
-fn failure(output: String, status: ExitStatus, reason: Option<(String, bool)>) -> Problem {
+fn failure(what: &str, output: String, reason: Option<(String, bool)>) -> Problem {
     let (reason, is_clear) = reason
         .or_else(|| Some((missing_sign_in(&output)?, true)))
-        .unwrap_or_else(|| (first_reason(&output, status), false));
+        .unwrap_or_else(|| (super::reason(what, &output), false));
     Problem::GitFailed { reason, output, is_clear }
 }
 
@@ -291,14 +292,6 @@ fn missing_sign_in(text: &str) -> Option<String> {
     }
     let user = before(": Permission denied (")?;
     Some(format!("{user} does not accept your SSH key, or it needs a password"))
-}
-
-/// Returns the line that probably says why a command has failed.
-fn first_reason(text: &str, status: ExitStatus) -> String {
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    let own = lines.clone().find_map(|line| line.strip_prefix("fatal: "));
-    let first = own.or_else(|| lines.next());
-    first.map_or_else(|| format!("Git failed: {status}"), |line| line.trim().to_owned())
 }
 
 /// Returns an output without the parts that only a terminal uses. A server can send any characters.

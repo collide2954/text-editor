@@ -165,8 +165,18 @@ fn a_hook_can_stop_a_commit_and_says_why() {
     session.write("a", "2\n");
     session.git(&["add", "a"]);
     let draft = session.draft(Staged).unwrap();
-    assert_eq!(said(session.make(Staged, draft.id, "Two")), "first line\nsecond line");
+    let Err(Problem::GitFailed { reason, output, is_clear: false }) =
+        session.make(Staged, draft.id, "Two")
+    else {
+        panic!("the hook has not stopped the commit")
+    };
+    assert_eq!(reason, "Not committed. A hook or Git stopped it: first line");
+    assert_eq!(output, "first line\nsecond line");
     assert_eq!(session.status(), "M  a");
+    write_program(&hook, "#!/bin/sh\nexit 1\n");
+    let problem = session.make(Staged, draft.id, "Two").unwrap_err();
+    let Problem::GitFailed { reason, .. } = problem else { panic!("{problem:?}") };
+    assert_eq!(reason, "Not committed. A hook or Git stopped it without a message");
     write_program(&hook, "#!/bin/sh\nexit 0\n");
     session.make(Staged, draft.id, "Two").unwrap();
     assert_eq!(session.status(), "");

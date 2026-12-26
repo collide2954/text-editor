@@ -438,12 +438,27 @@ fn run_with_output(git: &mut Command, input: Vec<u8>) -> Result<Output, String> 
     Ok(output)
 }
 
-/// Returns all that a command has written, such as the explanation of a hook.
-fn said(output: &Output) -> String {
+/// Returns the error of a step that can run hooks, with all that the step has written. The message starts
+/// with `what`, such as `Not merged`.
+fn not_done(what: &str, output: &Output) -> Problem {
     let text = [&output.stdout[..], &output.stderr[..]].concat();
-    let text = String::from_utf8_lossy(&text);
-    let text = text.trim();
-    if text.is_empty() { first_line(output) } else { text.to_owned() }
+    let output = String::from_utf8_lossy(&text).trim().to_owned();
+    Problem::GitFailed { reason: reason(what, &output), output, is_clear: false }
+}
+
+/// Returns the line of an output that probably says why a step has failed. Only Git starts a line with
+/// `fatal: `. Any other line can be from a hook, and does not say by itself what has happened.
+fn reason(what: &str, output: &str) -> String {
+    let mut lines = output.lines().map(str::trim).filter(|line| !line.is_empty());
+    if let Some(reason) = lines.clone().find_map(|line| line.strip_prefix("fatal: ")) {
+        return format!("{what}: {reason}");
+    }
+    let first = lines.next().map(|line| line.strip_prefix("error: ").unwrap_or(line));
+    let cause = first.map_or_else(
+        || " without a message".into(),
+        |line| format!(": {}", line.trim_end_matches(':')),
+    );
+    format!("{what}. A hook or Git stopped it{cause}")
 }
 
 /// Creates a Git command in a folder. It runs without input and never waits for an answer.
