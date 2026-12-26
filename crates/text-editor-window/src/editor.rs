@@ -1439,6 +1439,7 @@ impl Editor {
         match self.file().next_fault() {
             Some(cursor) => {
                 self.tracker.glide();
+                self.tracker.pulse();
                 self.file_mut().document.select(&Selections::new(vec![cursor]));
             }
             None => self.message = "No errors or warnings".into(),

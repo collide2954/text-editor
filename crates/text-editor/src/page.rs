@@ -933,6 +933,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             advance: *advance,
             pictures,
             alpha: 1.0,
+            pulse: motion.pulse(),
         };
         let shift = self.on_pixel(motion.text() * space.line);
         self.draw_frame(&mut brush, areas.file, areas.mode);
@@ -951,6 +952,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         } else {
             self.draw_rows(&mut brush);
         }
+        brush.pulse = 0.0;
         self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
         if hidden == 0.0 || hidden < height {
             self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
@@ -978,6 +980,8 @@ struct Brush<'a, Renderer> {
     pictures: &'a [(Picture, Handle)],
     /// The opacity of everything that is drawn, from 0 to 1.
     alpha: f32,
+    /// The opacity of the light on the current line.
+    pulse: f32,
 }
 
 impl<Renderer: Draw> Brush<'_, Renderer> {
@@ -1247,6 +1251,10 @@ impl Page<'_> {
         if row.is_current {
             let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
             brush.fill_round(area, self.look.space.round, grays.line);
+            if brush.pulse > 0.0 {
+                let light = grays.selection.scale_alpha(brush.pulse);
+                brush.fill_round(area, self.look.space.round, light);
+            }
         }
         for range in &row.selected {
             let x = start + float(range.start) * advance;
@@ -2359,6 +2367,12 @@ pub mod tests {
         [old, Screen { leaving, moves, ..closed }]
     }
 
+    /// A file before and after a jump to its second line.
+    fn after_a_jump() -> [Screen; 2] {
+        let moves = Moves { pulse: Some(1), ..Moves::default() };
+        [screen(), Screen { moves, ..screen() }]
+    }
+
     fn fading(new: Screen) -> [Screen; 2] {
         let moves = Moves { list: Some(1), ..Moves::default() };
         let old = Screen { list: None, hint: None, ..new.clone() };
@@ -2733,6 +2747,7 @@ pub mod tests {
             ("closing", after_a_closing(), 25, 480.0, 220.0),
             ("fading-list", fading(with_list()), 17, 600.0, 200.0),
             ("fading-choices", fading(screen()), 17, 480.0, 200.0),
+            ("jump", after_a_jump(), 60, 480.0, 200.0),
         ] {
             assert_picture(name, &new, (width, height), Some(&between(&old, &new, time)));
         }

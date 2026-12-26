@@ -494,6 +494,9 @@ impl Editor {
         let covering = self.covering().filter(|_| self.in_documentation());
         let head = covering.map_or(head, |covering| covering.position_of(place));
         self.reach(None, Some(Selection::cursor(head)));
+        if !self.in_pane {
+            self.tracker.pulse();
+        }
         self.save_jump(old);
     }
 }

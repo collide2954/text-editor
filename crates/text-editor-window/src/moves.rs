@@ -12,6 +12,8 @@ pub struct Moves {
     pub list: Option<u64>,
     /// The light of the minibuffer appears, because a question waits.
     pub glow: Option<u64>,
+    /// The line of the cursor lights up after a jump to another place, and fades.
+    pub pulse: Option<u64>,
 }
 
 /// The state of a frame that is compared with the next frame.
@@ -30,6 +32,7 @@ pub struct Tracker {
     pub is_on: bool,
     moves: Moves,
     glides: bool,
+    pulses: bool,
     last: Option<Still>,
     count: u64,
 }
@@ -37,7 +40,7 @@ pub struct Tracker {
 impl Tracker {
     pub fn stop(&mut self) {
         self.moves = Moves::default();
-        self.glides = false;
+        (self.glides, self.pulses) = (false, false);
     }
 
     /// Animates the scroll position of the text in the next frame.
@@ -45,14 +48,23 @@ impl Tracker {
         self.glides = true;
     }
 
+    /// Lights up the line of the cursor in the next frame.
+    pub const fn pulse(&mut self) {
+        self.pulses = true;
+    }
+
     pub fn compare(&mut self, new: Still) -> Moves {
         let glides = std::mem::take(&mut self.glides);
+        let pulses = std::mem::take(&mut self.pulses);
         let Some(old) = self.last.replace(new).filter(|_| self.is_on) else {
             self.moves = Moves::default();
             return self.moves;
         };
         self.count += 1;
         let number = Some(self.count);
+        if pulses {
+            self.moves.pulse = number;
+        }
         let slides = old.has_pane != new.has_pane;
         if slides {
             self.moves.pane = number;

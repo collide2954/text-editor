@@ -35,6 +35,10 @@ fn lines(rows: &[Row]) -> Vec<usize> {
     rows.iter().map(|row| row.line).collect()
 }
 
+fn spot(path: &str) -> Answer {
+    Answer::Spots(vec![Spot { path: path.into(), position: 150 }])
+}
+
 fn description() -> Answer {
     let text = vec![Passage { text: "Gives one.".into(), ..Passage::default() }];
     Answer::Description { title: "fn one() -> u8".into(), text }
@@ -72,7 +76,6 @@ fn the_cursor_takes_the_text_along_without_a_glide() {
 #[test]
 fn a_jump_glides_in_its_file_but_not_to_another() {
     let mut session = session();
-    let spot = |path: &str| Answer::Spots(vec![Spot { path: path.into(), position: 150 }]);
     session.press("M-.");
     session.answer(Ok(spot("/a.rs")));
     let there = moves(&mut session).text;
@@ -88,8 +91,42 @@ fn a_jump_glides_in_its_file_but_not_to_another() {
     let text = "x\n".repeat(99);
     session.answer(Ok(Answer::Opened { file: FileId(1), path: "/b.rs".into(), text }));
     let screen = screen(&mut session);
-    assert_eq!((screen.mode.name.as_str(), screen.moves), ("b.rs", Moves::default()));
-    assert_eq!(press(&mut session, "M-,").moves, Moves::default());
+    let only_light = |moves: Moves| moves == Moves { pulse: moves.pulse, ..Moves::default() };
+    assert!(screen.mode.name == "b.rs" && only_light(screen.moves));
+    assert!(only_light(press(&mut session, "M-,").moves));
+}
+
+#[test]
+fn a_jump_lights_up_its_line_until_the_next_key() {
+    let mut session = session();
+    let pulse = |session: &mut Session, keys: &str| {
+        session.press(keys);
+        moves(session).pulse
+    };
+    assert_eq!(pulse(&mut session, "down"), None);
+    let first = pulse(&mut session, "M-g g 5 RET");
+    assert!(first.is_some());
+    assert_eq!(moves(&mut session).pulse, first);
+    assert_eq!(pulse(&mut session, "down"), None);
+    session.press("M-.");
+    session.answer(Ok(spot("/a.rs")));
+    assert!(moves(&mut session).pulse > first);
+    assert!(pulse(&mut session, "M-,") > first);
+    // A search marks its match, and the mouse points at its line.
+    assert_eq!(pulse(&mut session, "C-s x"), None);
+    session.press("C-g");
+    session.editor.click(2, 0, false);
+    assert_eq!(moves(&mut session).pulse, None);
+}
+
+#[test]
+fn a_question_has_a_light_that_appears_once() {
+    let mut session = session();
+    session.press("x");
+    assert_eq!(moves(&mut session).glow, None);
+    let asked = press(&mut session, "C-x k");
+    assert!(asked.has_question && asked.moves.glow.is_some());
+    assert!(!press(&mut session, "n").has_question);
 }
 
 #[test]

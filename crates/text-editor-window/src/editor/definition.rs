@@ -84,6 +84,7 @@ impl Editor {
     pub(super) fn go_to(&mut self, index: usize, position: usize) {
         self.show(index);
         self.tracker.glide();
+        self.tracker.pulse();
         self.in_pane = false;
         let file = self.file_mut();
         file.document.select(&Selections::new(vec![Selection::cursor(position)]));

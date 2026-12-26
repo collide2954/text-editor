@@ -9,6 +9,8 @@ pub const GLIDE: Duration = Duration::from_millis(120);
 const FADE: Duration = Duration::from_millis(80);
 /// The light of the minibuffer appears slowly, because it is only at the edge of the view.
 const GLOW: Duration = Duration::from_millis(240);
+/// The light on a line fades fast at first, so that it is visible for about half of this time.
+const PULSE: Duration = Duration::from_millis(500);
 /// Interval between two frames of an animation. Most of it is free for handling keys.
 ///
 /// An animation starts at the previous frame, but at most this long before its own first frame, so
@@ -72,6 +74,7 @@ pub struct Motion {
     pane: Moving,
     list: Moving,
     glow: Moving,
+    pulse: Moving,
 }
 
 impl Motion {
@@ -100,7 +103,8 @@ impl Motion {
 
         let list = self.list.follow(moves.list, glide(0.0, 1.0, FADE), now);
         let glow = self.glow.follow(moves.glow, glide(0.0, 1.0, GLOW), now);
-        text || pane || list || glow
+        let pulse = self.pulse.follow(moves.pulse, glide(1.0, 0.0, PULSE), now);
+        text || pane || list || glow || pulse
     }
 
     /// Returns the offset of the text from its final position, in rows. It is negative while the
@@ -122,6 +126,11 @@ impl Motion {
     /// Returns the strength of the light in the minibuffer, from 0 to 1.
     pub const fn glow(&self) -> f32 {
         self.glow.shown
+    }
+
+    /// Returns the strength of the light on the line of the cursor, from 0 to 1.
+    pub const fn pulse(&self) -> f32 {
+        self.pulse.shown
     }
 
     /// Returns whether the text or its lower edge is moving.
@@ -243,6 +252,24 @@ pub mod tests {
         assert!(!motion.follow(&with(None, Some(2)), ROWS, now + ms(120)));
         assert_near(motion.pane(), 0.0);
         assert_near(between(&at(1, None), &with(Some(pane()), None), 0).pane(), 1.0);
+    }
+
+    #[test]
+    fn the_light_on_a_line_fades_and_the_one_of_a_question_stays() {
+        let mut new = at(1, None);
+        (new.moves.pulse, new.moves.glow) = (Some(1), Some(1));
+        let old = at(1, None);
+        let lights = |time| {
+            let motion = between(&old, &new, time);
+            (motion.pulse(), motion.glow())
+        };
+        assert_eq!(lights(0), (1.0, 0.0));
+        let (pulse, glow) = lights(120);
+        assert!(0.3 < pulse && pulse < 0.6 && glow > 0.8, "{pulse} {glow}");
+        assert_eq!(lights(500), (0.0, 1.0));
+        // Without motion, there is no light on the line, and the question has all of its light.
+        let still = between(&old, &at(1, None), 0);
+        assert_eq!((still.pulse(), still.glow()), (0.0, 1.0));
     }
 
     #[test]
