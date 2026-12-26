@@ -12,6 +12,7 @@ use text_editor_protocol::{
     Answer, Area, Call, ChangeState, ChangedFile, Event, FileId, Grid, ItemKind, Problem, Project,
     Repository, TerminalId,
 };
+use text_editor_text::Text;
 use text_editor_window::{Command, Contents, Effect, KeyTable, PluginJob, PluginNews, Screen};
 
 fn with_table(mut session: Session) -> Session {
@@ -49,6 +50,17 @@ fn contents(keys: Vec<KeyTable>) -> Contents {
     Contents { keys, ..Contents::default() }
 }
 
+/// Returns the text that the host has after all edits of the window.
+fn on_host(session: &Session, start: &str) -> String {
+    let mut text = Text::from(start);
+    for request in &session.calls {
+        if let Call::Edit { change, .. } = &request.call {
+            change.apply(&mut text).unwrap();
+        }
+    }
+    text.to_string()
+}
+
 /// Moves the focus to another window and back.
 fn leave(session: &mut Session) {
     session.editor.set_focus(false);
@@ -58,6 +70,19 @@ fn leave(session: &mut Session) {
 fn paste(session: &mut Session, text: &str) {
     let effects = session.editor.paste(text);
     session.take(effects);
+}
+
+/// The end of a mode repeats the text for the count, and removes the indentation of an empty line.
+#[test]
+fn a_cancel_sends_the_changes_at_the_end_of_a_mode() {
+    let start = "  one\ntwo";
+    for (keys, expected) in [("3 i a b", "ababab  one\ntwo"), ("o", "  one\n\ntwo")] {
+        let mut session = with(start);
+        session.press(keys);
+        session.press("C-g");
+        assert_eq!(session.text(), expected);
+        assert_eq!(on_host(&session, start), expected, "{keys}");
+    }
 }
 
 #[test]
@@ -1102,6 +1127,7 @@ proptest! {
             }
             let document = session.editor.document();
             prop_assert!(document.selections().cursor() <= document.text().len());
+            prop_assert_eq!(on_host(&session, &text), session.text());
             screen(&mut session);
         }
         // The first one can end only a key sequence.
@@ -1110,6 +1136,7 @@ proptest! {
         for _ in 0..40 {
             session.press("u");
         }
+        prop_assert_eq!(on_host(&session, &text), session.text());
         prop_assert_eq!(session.text(), text);
     }
 }

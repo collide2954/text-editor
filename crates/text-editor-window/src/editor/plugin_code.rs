@@ -765,7 +765,8 @@ impl Editor {
         }
     }
 
-    /// Closes the views of a plugin that has ended, except those with something unfinished.
+    /// Closes the views of a plugin that has ended, except those with something unfinished. The plugin
+    /// gets no message about it.
     pub(super) fn lose_plugin(&mut self, plugin: &str, reason: &str) {
         if self.code.running.remove(plugin).is_none() {
             return;

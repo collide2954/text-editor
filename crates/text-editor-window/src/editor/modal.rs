@@ -437,22 +437,24 @@ impl Editor {
 
     /// Returns every place to its first mode, whatever the table says about the key. An incomplete
     /// key sequence ends first.
-    pub(in crate::editor) fn cancel_modes(&mut self, key: Key) {
-        if key == CANCEL && self.table().is_some() {
-            let was_waiting = self.is_waiting();
-            self.drop_command();
-            if was_waiting {
-                return;
-            }
-            self.end_typing();
-            self.modes.is_literal = false;
-            self.modes.once = None;
-            if self.prompt.is_none() {
-                self.keep_ends();
-                self.leave_ends();
-                self.modes.place = None;
-            }
+    pub(in crate::editor) fn cancel_modes(&mut self, key: Key) -> Vec<Effect> {
+        if key != CANCEL || self.table().is_none() {
+            return Vec::new();
         }
+        let was_waiting = self.is_waiting();
+        self.drop_command();
+        if was_waiting {
+            return Vec::new();
+        }
+        let effects = self.end_typing();
+        self.modes.is_literal = false;
+        self.modes.once = None;
+        if self.prompt.is_none() {
+            self.keep_ends();
+            self.leave_ends();
+            self.modes.place = None;
+        }
+        effects
     }
 
     /// Adjusts the cursors and the selections to the mode after a key, a click or an event.

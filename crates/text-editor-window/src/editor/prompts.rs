@@ -1121,7 +1121,11 @@ impl Editor {
                 self.stay(Some(&prompt.purpose));
                 return Vec::new();
             }
-            (_, Purpose::Work { .. }) => self.read_plan(key),
+            (_, Purpose::Work { .. }) => {
+                let effects = self.read_plan(key);
+                self.prompt = Some(prompt);
+                return effects;
+            }
             _ => {}
         }
         self.prompt = Some(prompt);

@@ -910,8 +910,8 @@ impl Editor {
     fn press_next(&mut self, key: Key) -> Vec<Effect> {
         self.kills.has_continued = false;
         let (was_literal, was_once) = (self.modes.is_literal, self.modes.is_once());
-        self.cancel_modes(key);
-        let mut effects = self.press_one(key);
+        let mut effects = self.cancel_modes(key);
+        effects.extend(self.press_one(key));
         if !self.is_waiting() {
             self.guides.close();
         }

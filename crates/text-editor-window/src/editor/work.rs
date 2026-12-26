@@ -248,13 +248,14 @@ impl Editor {
     }
 
     /// Moves the cursor in the listing while its plan waits for confirmation.
-    pub(super) fn read_plan(&mut self, key: Key) {
+    pub(super) fn read_plan(&mut self, key: Key) -> Vec<Effect> {
         let command = self.keys.get([key].as_slice()).copied();
         if let Some(command @ (Command::Up | Command::Down | Command::PageUp | Command::PageDown)) =
             command
         {
-            self.run(command);
+            return self.run(command);
         }
+        Vec::new()
     }
 
     /// Runs the confirmed plan.
