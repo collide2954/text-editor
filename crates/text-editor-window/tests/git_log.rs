@@ -9,8 +9,8 @@ use text_editor_protocol::{
     HunkLine, HunkLineKind, LastCommit, Log, Problem, Repository, Upstream, WholeCommit,
 };
 
-/// January 2, 2024, 03:04:05 UTC.
-const TIME: i64 = 1_704_164_645;
+/// January 2, 2024, 10:04:05 UTC. This is the same day in almost every time zone.
+const TIME: i64 = 1_704_189_845;
 
 fn commit(id: char, title: &str, names: &[&str]) -> Commit {
     let id = id.to_string();
