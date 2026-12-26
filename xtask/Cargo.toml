@@ -11,9 +11,11 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
 kurbo = "0.13.2"
 serde.workspace = true
 sha2.workspace = true
+tar.workspace = true
 text-editor-plugin.workspace = true
 toml.workspace = true
 write-fonts = "0.56.0"

@@ -390,7 +390,8 @@ stands for code inside another language. The query in `injections` finds such co
 and the styles in HTML. `tags = "html"` or `tags = "jsx"` adds the tags to the indentation.
 
 A lock file has the version, the URL and the SHA-256 of each file from another project. The tests verify the
-files against it, and `cargo xtask grammars fetch` downloads them again.
+files against it, and `cargo xtask grammars fetch` downloads them again. If the URL is the one of a `.tgz`
+archive, `member` is the path of the file in it. The size and the SHA-256 are always those of the file.
 
 A plugin has one language server in `[server]`, or up to 4 in a list. The Python plugin has two:
 
