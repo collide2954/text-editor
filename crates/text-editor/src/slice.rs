@@ -439,6 +439,70 @@ fn a_language_server_helps_with_edits() {
     draw(&screen, "slice-selection");
 }
 
+const SHAPES: &str = "//! Shapes with an area.
+
+pub struct Circle {
+    pub radius: f64,
+}
+
+pub enum Unit {
+    Meter,
+    Foot,
+}
+
+impl Circle {
+    pub const fn new(radius: f64) -> Self {
+        Self { radius }
+    }
+
+    pub fn area(&self) -> f64 {
+        self.radius * self.radius * 3.14
+    }
+}
+
+pub fn total_area(circles: &[Circle]) -> f64 {
+    circles.iter().map(Circle::area).sum()
+}
+";
+
+#[test]
+#[ignore = "it needs a built host and rust-analyzer"]
+fn a_language_server_finds_symbols() {
+    let project = Project::new();
+    fs::write(project.0.path().join("src/main.rs"), "mod shapes;\n\nfn main() {}\n").unwrap();
+    fs::write(project.0.path().join("src/shapes.rs"), SHAPES).unwrap();
+    let mut session = project.open("src/main.rs");
+
+    let ask = |session: &mut Session| session.press("ESC M-g i");
+    let has_two =
+        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.rows.len() == 2);
+    session.ask("symbols", ask, has_two);
+    session.press("ESC");
+
+    let search = |session: &mut Session| {
+        session.press("ESC C-x p s");
+        session.write("area");
+    };
+    let screen = session
+        .ask("search", search, |screen| screen.hint.as_ref().is_some_and(|hint| hint.count == 2));
+    assert_eq!(screen.hint.unwrap().about, "function in Circle   src/shapes.rs:17");
+    session.press("TAB");
+    draw(&session.screen(), "slice-project-symbols");
+    session.press("C-n RET");
+    let screen = session.wait("jump", |screen| screen.mode.name == "shapes.rs");
+    assert_eq!(screen.mode.place, Some((22, 8)));
+
+    let has_all =
+        |screen: &Screen| screen.documentation.as_ref().is_some_and(|pane| pane.rows.len() == 9);
+    let screen = session.ask("symbols of the other file", ask, has_all);
+    draw(&screen, "slice-symbols");
+    session.write("new");
+    session.press("RET");
+    assert_eq!(session.screen().mode.place, Some((13, 18)));
+    session.press("M-, M-,");
+    assert_eq!(session.screen().mode.name, "main.rs");
+}
+
 #[test]
 #[ignore = "it needs a built host"]
 fn a_search_marks_its_matches_in_a_file() {
