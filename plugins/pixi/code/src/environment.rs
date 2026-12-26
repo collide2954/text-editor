@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
+use text_editor_interface::path;
 
-use crate::{Dependency, Group, Project, Source, System, path};
+use crate::{Dependency, Group, Project, Source, System};
 
 /// An environment that the manifest defines. It can be missing on the disk.
 #[derive(Clone, Debug, PartialEq, Eq)]

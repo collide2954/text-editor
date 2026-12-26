@@ -1,4 +1,4 @@
-//! The paths of the computer that runs `pixi`. `std::path` of a WebAssembly component does not know
+//! The paths of the computer that runs the editor. `std::path` of a WebAssembly component does not know
 //! the separators of Windows.
 
 /// Whether a path has the form of Windows, such as `C:\a` or `\\server\share`.

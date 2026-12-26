@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use text_editor_interface::path;
 
 use crate::manifest::{Candidates, key};
-use crate::{Call, Completion, Item, Manifest, Output, System, check, path};
+use crate::{Call, Completion, Item, Manifest, Output, System, check};
 
 /// The names of a manifest in the order in which Pixi looks for them.
 const MANIFESTS: [&str; 2] = ["pixi.toml", "pyproject.toml"];

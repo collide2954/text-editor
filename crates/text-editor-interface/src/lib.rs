@@ -24,6 +24,7 @@ mod guest;
 mod guide;
 pub mod keys;
 mod mirror;
+pub mod path;
 pub mod picture;
 #[cfg(feature = "tokio")]
 mod questions;

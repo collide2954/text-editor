@@ -14,7 +14,6 @@ mod environment;
 mod manifest;
 mod outline;
 mod package;
-mod path;
 mod plan;
 mod plugin;
 mod project;

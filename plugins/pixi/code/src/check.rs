@@ -1,8 +1,9 @@
 use std::ops::Range;
 
+use text_editor_interface::path;
 use unicode_width::UnicodeWidthChar;
 
-use crate::{Manifest, Project, System, path, project};
+use crate::{Manifest, Project, System, project};
 
 /// An error or a warning of Pixi about a manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]

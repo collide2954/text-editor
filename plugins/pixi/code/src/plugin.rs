@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use text_editor_interface::{
     Answer, Call as EditorCall, Calls, Choice, Form, FromPlugin, Outcome, Program, Project as At,
-    Questions, ToPlugin,
+    Questions, ToPlugin, path,
 };
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -18,7 +18,7 @@ use tokio::time::sleep;
 
 use crate::{
     Argument, Call, Change, Dependency, Environment, Group, Manifest, Output, Package, Plan,
-    Project, Source, State, System, install, path, update,
+    Project, Source, State, System, install, update,
 };
 use packages::Packages;
 
