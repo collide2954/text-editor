@@ -28,7 +28,12 @@ pub fn run(words: &[OsString]) -> io::Result<i32> {
     command.args(arguments).stdin(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    let before = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
     let child = quiet(&mut command).spawn()?;
+    #[cfg(windows)]
+    let group = Group::of(&child, before);
+    #[cfg(unix)]
     let group = Group::of(&child);
     let (sender, events) = channel();
     let closed = sender.clone();
@@ -113,13 +118,13 @@ struct Group {
 
 #[cfg(windows)]
 impl Group {
-    fn of(child: &Child) -> Self {
+    /// `before` is a time before the start of the program, in seconds. It replaces the start of a
+    /// program that has already ended, because the processes that it has left are not older.
+    fn of(child: &Child, before: u64) -> Self {
         let program = child.id();
         let pid = sysinfo::Pid::from_u32(program);
         let system = processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
-        // If the program has already ended, the processes that it has left are at most this old.
-        let now = || std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-        let start = system.process(pid).map_or_else(now, sysinfo::Process::start_time);
+        let start = system.process(pid).map_or(before, sysinfo::Process::start_time);
         Self { program, start }
     }
 
