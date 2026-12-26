@@ -18,7 +18,9 @@ references, symbols, documentation, rename and formatting. Split panes, settings
 | `text-editor-plugin` | The plugin manifest and the package format |
 | `text-editor-host` | The host process, which reads, writes, copies and moves files, and runs Git, language servers and shells |
 | `text-editor-interface` | The messages between the editor and the code of a plugin |
-| `text-editor-telegram` | The code of the Telegram plugin |
+
+Each plugin has a folder in `plugins`. A plugin with code has its crate in `code`, such as
+`plugins/telegram/code`. The editor and the host do not depend on these crates.
 
 ## Build
 
@@ -379,8 +381,9 @@ plugin. It keeps the result, so each later start takes less than a second.
 
 The crate `text-editor-interface` has the messages of the interface. The editor draws the buffers and
 handles their keys, the cursor and the undo steps, so a plugin sends only text and pictures. `cargo xtask
-plugin pack telegram out` builds the crate `text-editor-telegram` for the plugin with this ID, and adds the
-licenses of its dependencies. This requires `cargo install cargo-about --features cli`.
+plugin pack telegram out` builds the crate in `plugins/telegram/code`, and adds the licenses of its
+dependencies. The package does not contain the source. This requires `cargo install cargo-about --features
+cli`.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file

@@ -63,7 +63,8 @@ fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
         let folder = folder.unwrap().path();
         let mut files = files_in(&folder).unwrap();
         let manifest = Manifest::read(str::from_utf8(&files["plugin.toml"]).unwrap()).unwrap();
-        // The folder does not contain the code, which comes from a crate.
+        assert!(!files.keys().any(|name| name.starts_with("code/")), "{:?}", files.keys());
+        // The folder has only the source of the code.
         if let Some(code) = manifest.code {
             assert_eq!(pack(&files).unwrap_err(), format!("the package lacks {}", code.wasm));
             files.insert(code.wasm, b"\0asm\x0d\0\x01\0".to_vec());

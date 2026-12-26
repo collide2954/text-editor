@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
-use text_editor_plugin::{Head, Manifest, file_name, files_in, hex, pack, sha256};
+use text_editor_plugin::{Head, Manifest, SOURCE, file_name, files_in, hex, pack, sha256};
 
 use crate::grammar::{self, Result};
 
@@ -12,7 +12,7 @@ const TARGET: &str = "wasm32-wasip2";
 const LICENSES: &str = "LICENSES";
 
 /// Writes the release files of a plugin and returns the file name of its package. The code of a plugin
-/// is the crate `text-editor-ID` of this repository.
+/// is the crate `text-editor-ID` in its folder.
 pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     grammar::check_all(plugins)?;
     let folder = plugins.join(id);
@@ -53,7 +53,7 @@ fn build(root: &Path, id: &str) -> Result<Vec<u8>> {
 
 /// Returns the licenses of all crates in the code of a plugin.
 fn licenses(root: &Path, id: &str) -> Result<Vec<u8>> {
-    let manifest = format!("crates/text-editor-{id}/Cargo.toml");
+    let manifest = format!("plugins/{id}/{SOURCE}/Cargo.toml");
     let mut about = Command::new("cargo-about");
     about.args(["generate", "--locked", "--fail", "--target", TARGET, "--manifest-path"]);
     let output = about.args([&manifest, "about.hbs"]).current_dir(root).output();

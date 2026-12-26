@@ -1,7 +1,7 @@
 //! Tests of the chats in a real window, with a list of requests instead of the client.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
-#[path = "../../text-editor-window/tests/session/mod.rs"]
+#[path = "../../../../crates/text-editor-window/tests/session/mod.rs"]
 mod session;
 
 use std::rc::Rc;
@@ -79,7 +79,7 @@ struct Telegram {
 impl Telegram {
     /// An editor with the plugin, which has not started yet.
     fn installed() -> Self {
-        let manifest = include_str!("../../../plugins/telegram/plugin.toml");
+        let manifest = include_str!("../../plugin.toml");
         let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
         let version = PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32] };
         let code = Code { id, name, rights: code.unwrap().rights, commands };

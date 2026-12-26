@@ -34,7 +34,7 @@ jobs:
       - run: cargo test --locked --package text-editor-plugin --package text-editor-host --package xtask
       # A plugin with code has the licenses of its dependencies in its package.
       - run: |
-          if [ -d "crates/text-editor-$ID" ]; then
+          if [ -d "plugins/$ID/code" ]; then
             cargo install cargo-about --locked --version "$CARGO_ABOUT" --features cli
           fi
           cargo xtask plugin pack "$ID" out

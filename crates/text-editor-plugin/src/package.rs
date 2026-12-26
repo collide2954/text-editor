@@ -18,6 +18,8 @@ const LONGEST_CONTENT: usize = 64 * 1024 * 1024;
 const MOST_FILES: usize = 200;
 const LONGEST_PATH: usize = 100;
 const MANIFEST: &str = "plugin.toml";
+/// The folder in a plugin with the crate of its code.
+pub const SOURCE: &str = "code";
 /// The first bytes of a WebAssembly file.
 const WEBASSEMBLY: &[u8] = b"\0asm";
 /// The code for an unknown operating system in a gzip header.
@@ -113,12 +115,13 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<(Package, Vec<u8>)> {
     Ok((Package::read(&packed)?, packed))
 }
 
-/// Packs all files in a folder and its subfolders.
+/// Packs the files in a folder and its subfolders, without the source of the code.
 pub fn pack_folder(folder: &Path) -> Result<(Package, Vec<u8>)> {
     pack(&files_in(folder)?)
 }
 
-/// Returns all files in a folder and its subfolders, by their names in a package.
+/// Returns all files in a folder and its subfolders, by their names in a package. The source of the
+/// code stays out, because a package has only the compiled code.
 pub fn files_in(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     collect(folder, "", &mut files).map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -133,6 +136,9 @@ fn collect(
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = format!("{before}{}", entry.file_name().to_string_lossy());
+        if name == SOURCE {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             collect(&entry.path(), &format!("{name}/"), files)?;
         } else {

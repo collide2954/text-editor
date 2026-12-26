@@ -18,7 +18,8 @@ pub fn check(root: &Path, rules: &Path) -> Result<String> {
         command.args(["run", "--manifest-path"]).arg(&manifest);
         command
     };
-    let code = pixi().arg("source").arg(root.join("crates")).arg(root.join("xtask")).status()?;
+    let folders = ["crates", "plugins", "xtask"].map(|folder| root.join(folder));
+    let code = pixi().arg("source").args(folders).status()?;
     let config = rules.join(".vale.ini");
     let mut vale = pixi();
     vale.args(["vale", "--no-global", "--config"]).arg(config).arg(root.join("README.md"));

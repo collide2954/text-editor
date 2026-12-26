@@ -14,7 +14,7 @@ pub use manifest::{
     is_id,
 };
 pub use package::{
-    LONGEST_PACKAGE, Package, file_name, files_in, hex, pack, pack_folder, sha256, unhex,
+    LONGEST_PACKAGE, Package, SOURCE, file_name, files_in, hex, pack, pack_folder, sha256, unhex,
 };
 pub use semver::Version;
 pub use theme::{Rgb, ThemeColors, ThemeFile, ThemeSpace};
