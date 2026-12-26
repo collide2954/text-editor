@@ -33,11 +33,11 @@ fn a_selection_grows_by_one_node_and_shrinks_back_to_the_cursor() {
     assert_eq!(selected(&session), [TEXT]);
     session.press("C-=");
     assert_eq!(session.editor.message(), "Nothing larger to select");
-    session.press("C-- C-- C-- C--");
+    session.press("M-= M-= M-= M-=");
     assert_eq!(selected(&session), ["ab"]);
-    session.press("C--");
+    session.press("M-=");
     assert_eq!(session.editor.document().selections().primary().range(), 3..3);
-    session.press("C--");
+    session.press("M-=");
     assert_eq!(session.editor.message(), "The selection has not grown");
     // No step needed another request.
     assert_eq!(session.calls.len(), 1);
@@ -65,7 +65,7 @@ fn another_selection_starts_again() {
     assert_eq!(selected(&session), ["(ab, c)"]);
     session.press("x");
     assert_eq!(session.text(), "fx;\ng(de);\n");
-    session.press("C--");
+    session.press("M-=");
     assert_eq!(session.editor.message(), "The selection has not grown");
 }
 
@@ -80,7 +80,7 @@ fn each_cursor_grows_by_its_own_nodes() {
     assert_eq!(selected(&session), ["ab", "de"]);
     session.press("C-=");
     assert_eq!(selected(&session), ["f(ab, c);", "g(de);\n"]);
-    session.press("C-- C--");
+    session.press("M-= M-=");
     assert_eq!(selected(&session), ["", ""]);
 }
 

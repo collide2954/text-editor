@@ -411,7 +411,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-=", Command::GrowSelection),
-    ("C--", Command::ShrinkSelection),
+    ("M-=", Command::ShrinkSelection),
     ("C-S-up", Command::CursorAbove),
     ("C-S-down", Command::CursorBelow),
     ("C-w", Command::Cut),

@@ -43,7 +43,7 @@ const KEYS: [&str; 48] = [
     "S-right",
     "C-x h",
     "C-=",
-    "C--",
+    "M-=",
     "C-x b RET",
     "C-x C-s",
     "M-.",

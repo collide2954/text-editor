@@ -97,7 +97,7 @@ editing, these are the main ones:
 | `M-g i` | List the symbols of the file, such as functions and types, with the current one selected. Type to filter the list |
 | `C-x p s` | Search the symbols of the project while you type. `TAB` lists all matches, and `RET` jumps to the selected one |
 | `M-?` | List every use of the name at the cursor. Type to filter the list, and `RET` jumps to the selected one |
-| `C-=`, `C--` | Grow the selection to the next larger part of the syntax, such as an expression or a function, or shrink it back |
+| `C-=`, `M-=` | Grow the selection to the next larger part of the syntax, such as an expression or a function, or shrink it back |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
 | `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. The pane shows the changes of the selected one, and `RET` applies it |
