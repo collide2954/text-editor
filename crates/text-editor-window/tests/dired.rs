@@ -270,7 +270,7 @@ fn a_narrow_window_has_the_names_first() {
 fn a_folder_is_asked_for() {
     let mut session = Session::with("");
     session.press("C-x d");
-    assert_eq!(session.editor.screen(20, 60).bottom, "Dired (default /): ");
+    assert_eq!(session.editor.screen(20, 60).bottom, "Dired: /");
     session.press("RET");
     assert_eq!(session.calls.last().unwrap().call, Call::List { path: "/".into() });
     session.answer(Ok(listed("/", vec![folder("src")])));
@@ -280,6 +280,22 @@ fn a_folder_is_asked_for() {
     assert_eq!(session.editor.message(), "No such folder");
     session.press("C-x d / x RET");
     assert_eq!(session.calls.last().unwrap().call, Call::List { path: "/x".into() });
+}
+
+#[test]
+fn a_prompt_for_a_folder_starts_with_the_current_one_in_scratch() {
+    let mut session = Session::new();
+    session.press("C-x d");
+    session.answer(Ok(listed("/home/work", items())));
+    assert_eq!(session.editor.screen(20, 60).bottom, "Dired: /home/work/");
+    session.press("RET");
+    assert_eq!(session.calls.last().unwrap().call, Call::List { path: "/home/work/".into() });
+
+    // Before the response, an empty input is the current folder.
+    let mut session = Session::new();
+    session.press("C-x d RET");
+    assert_eq!(session.calls.last().unwrap().call, Call::List { path: ".".into() });
+    assert_eq!(session.calls.len(), 2);
 }
 
 #[test]

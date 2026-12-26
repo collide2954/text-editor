@@ -149,8 +149,8 @@ that a pane splits at its edge.
 
 ## Folders
 
-Without a path, the editor starts with a listing of the current folder. A listing opens in the current
-pane and has the keys of `dired`:
+Without a path, the editor starts in `*scratch*`. With the path of a folder, such as `text-editor .`, it
+starts with a listing. A listing opens in the current pane and has the keys of `dired`:
 
 | Key | Action |
 |:--|:--|

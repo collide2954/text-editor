@@ -192,7 +192,10 @@ impl App {
         // The host receives the plugins before it opens a file, so that highlighting starts at
         // once.
         let mut effects = app.editor.set_plugins(active);
-        effects.extend(app.editor.open(options.first()));
+        // Without a path, the window shows `*scratch*`.
+        if let Some(path) = &options.path {
+            effects.extend(app.editor.open(path));
+        }
         let tasks = [
             app.perform(effects),
             Task::run(news, Message::News),

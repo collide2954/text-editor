@@ -15,6 +15,7 @@ pub struct Options {
     pub plugin: Option<PathBuf>,
     /// Whether to save files without formatting them.
     pub no_format: bool,
+    /// The file or the folder to open at the start.
     pub path: Option<String>,
 }
 
@@ -38,11 +39,6 @@ impl Options {
             }
         }
         Ok(options)
-    }
-
-    /// Returns the path to open at the start. The default is the current folder.
-    pub fn first(&self) -> &str {
-        self.path.as_deref().unwrap_or(".")
     }
 
     /// Returns the command that starts the host process.
@@ -75,9 +71,9 @@ mod tests {
     }
 
     #[test]
-    fn the_first_screen_is_the_path_or_the_folder_of_the_start() {
-        assert_eq!(read("--no-format a.rs").unwrap().first(), "a.rs");
-        assert_eq!(read("--no-format").unwrap().first(), ".");
+    fn a_path_is_optional() {
+        assert_eq!(read("--no-format .").unwrap().path.as_deref(), Some("."));
+        assert_eq!(read("--no-format").unwrap().path, None);
     }
 
     #[test]

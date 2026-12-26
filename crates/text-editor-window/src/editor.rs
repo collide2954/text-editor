@@ -205,7 +205,7 @@ enum Waiting {
         /// The undo step that contains the saved text.
         step: usize,
     },
-    /// The current folder of the host, for the prompt of `save-as`.
+    /// The current folder of the host, for a prompt in `*scratch*`.
     CurrentFolder,
     /// The content of a file on the disk.
     Reload {
@@ -1283,7 +1283,7 @@ impl Editor {
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::OpenFile => return self.ask_in_folder("Open file: ", Purpose::OpenFile),
-            Command::Dired => self.ask_for_folder(),
+            Command::Dired => return self.ask_in_folder("Dired: ", Purpose::ListFolder),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),
             Command::QuitView => self.quit_view(),

@@ -36,7 +36,10 @@ impl Editor {
         if let Some(prompt) = &mut self.prompt
             && matches!(
                 prompt.purpose,
-                Purpose::SaveAs { file: None } | Purpose::OpenFile | Purpose::TrustFolder
+                Purpose::SaveAs { file: None }
+                    | Purpose::OpenFile
+                    | Purpose::ListFolder
+                    | Purpose::TrustFolder
             )
             && prompt.input.is_empty()
         {

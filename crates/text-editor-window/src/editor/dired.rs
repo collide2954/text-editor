@@ -48,21 +48,13 @@ impl Editor {
         }
     }
 
-    pub(super) fn ask_for_folder(&mut self) {
-        let label = match self.folder() {
-            Some(folder) => format!("Dired (default {folder}): "),
-            None => "Dired: ".into(),
-        };
-        self.ask(label, Purpose::ListFolder);
-    }
-
-    /// Lists the folder from the prompt, or the current folder if the input is empty.
+    /// Lists the folder from the prompt. Without an input, this is the folder of the current file,
+    /// or for `*scratch*` the current folder of the host.
     pub(super) fn list_typed(&mut self, typed: &str) -> Vec<Effect> {
         let folder = self.folder();
         let wanted = match (typed, folder) {
-            ("", Some(folder)) => folder.to_owned(),
-            ("", None) => return Vec::new(),
-            _ => path::meant(folder, typed),
+            ("", None) => ".".into(),
+            _ => path::from_prompt(folder, typed),
         };
         self.list(wanted, None)
     }

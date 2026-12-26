@@ -145,7 +145,7 @@ fn a_key_of_another_command_ends_the_search_and_runs() {
     session.press("C-s t w o C-x");
     assert_eq!((session.editor.prompt(), session.editor.pending().as_str()), (None, "C-x"));
     session.press("d");
-    assert_eq!(session.editor.prompt().unwrap().label, "Dired (default /): ");
+    assert_eq!(session.editor.prompt().unwrap().label, "Dired: ");
     session.press("C-g M-,");
     assert_eq!(head(&session), 0);
 }
