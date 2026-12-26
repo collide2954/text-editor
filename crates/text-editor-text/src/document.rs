@@ -2,8 +2,18 @@ use std::collections::BTreeSet;
 
 use crate::history::History;
 use crate::{
-    Blocks, Change, Edit, Place, Selection, Selections, Side, Signs, Syntax, Text, comment, indent,
+    Blocks, Change, ChangeError, Edit, Entry, Place, Selection, Selections, Side, Signs, Syntax,
+    Text, comment, indent,
 };
+
+/// The entries of a document for its journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entries {
+    /// The text of the first undo step and all entries after it, for the start of a journal.
+    Whole(Text, Vec<Entry>),
+    /// The entries since the last ones.
+    More(Vec<Entry>),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -167,8 +177,13 @@ impl Document {
 
     /// Sets the undo step whose text was saved, or `None` if no step has the saved text. The step
     /// must be sealed. A new document counts as saved.
-    pub const fn set_saved(&mut self, step: Option<usize>) {
+    pub fn set_saved(&mut self, step: Option<usize>) {
         self.history.set_saved(step);
+    }
+
+    /// Returns the undo step whose text was saved.
+    pub const fn saved(&self) -> Option<usize> {
+        self.history.saved()
     }
 
     /// Whether the text is that of the saved undo step.
@@ -373,6 +388,65 @@ impl Document {
 
     pub fn branches(&self) -> usize {
         self.history.branches()
+    }
+
+    /// Moves to any undo step, with undo and redo.
+    pub fn go_to(&mut self, step: usize) -> Vec<Change> {
+        let steps = self.history.go(step);
+        self.replay(steps)
+    }
+
+    /// Returns the text of an undo step.
+    pub fn text_of(&self, step: usize) -> Text {
+        let mut other = self.clone();
+        other.go_to(step);
+        other.text
+    }
+
+    /// Returns the entries for the journal since the last call. The first call after a change returns
+    /// the whole undo tree.
+    pub fn take_entries(&mut self) -> Option<Entries> {
+        if let Some(entries) = self.history.take_entries() {
+            return (!entries.is_empty()).then_some(Entries::More(entries));
+        }
+        if !self.history.has_steps() {
+            return None;
+        }
+        let (text, entries) = self.history.whole(&self.text);
+        self.history.keep_entries();
+        Some(Entries::Whole(text, entries))
+    }
+
+    /// Records the entries from now on, because a journal already has the undo tree.
+    pub fn keep_entries(&mut self) {
+        self.history.keep_entries();
+    }
+
+    /// Returns the whole undo tree with the next [`Document::take_entries`] again.
+    pub fn stop_entries(&mut self) {
+        self.history.stop_entries();
+    }
+
+    /// Repeats an entry of a journal. After an error, the document is unchanged.
+    pub fn repeat(&mut self, entry: Entry) -> Result<(), ChangeError> {
+        match entry {
+            Entry::Change { change, before, after } => {
+                let inverse = change.apply(&mut self.text)?;
+                self.selections = after.within(self.text.len());
+                self.history.repeat(change, inverse, before, after);
+            }
+            Entry::Go { step } => {
+                self.go_to(step);
+            }
+            Entry::Saved { step } => self.history.set_saved(step),
+        }
+        Ok(())
+    }
+
+    /// Removes the oldest undo steps, so that a journal has the first text and at most about `most`
+    /// bytes for the other steps.
+    pub fn forget_old_steps(&mut self, most: usize) {
+        self.history.forget_old(most);
     }
 
     pub fn move_to(&mut self, motion: Motion, extend: bool) {

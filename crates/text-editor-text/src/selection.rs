@@ -1,8 +1,10 @@
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Change, Side};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub anchor: usize,
     pub head: usize,
@@ -68,13 +70,27 @@ impl Selection {
 
 /// One or more selections in document order, without overlaps. The primary selection is the last
 /// one that was added.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(Vec<Selection>, usize)", into = "(Vec<Selection>, usize)")]
 pub struct Selections {
     list: Vec<Selection>,
     primary: usize,
     /// The positions of the visible cursors, if they are not at the heads. A cursor on the last
     /// character of a selection is before its head.
     cursors: Option<Vec<usize>>,
+}
+
+impl From<(Vec<Selection>, usize)> for Selections {
+    fn from((list, primary): (Vec<Selection>, usize)) -> Self {
+        Self::with_primary(list, primary)
+    }
+}
+
+/// The positions of the visible cursors are not part of it.
+impl From<Selections> for (Vec<Selection>, usize) {
+    fn from(selections: Selections) -> Self {
+        (selections.list, selections.primary)
+    }
 }
 
 impl Default for Selections {
