@@ -30,9 +30,6 @@ const PROMPT: &str = "> ";
 /// The maximum number of new messages that are loaded when a chat opens.
 const MOST_NEW: usize = 500;
 
-/// The number of pixels for each pixel of a screen without scaling, so that a picture is also sharp
-/// on a finer screen.
-const SHARPNESS: f32 = 2.0;
 /// The view with the list. The numbers after it are for the chats.
 const LIST: ViewId = ViewId(1);
 
@@ -492,7 +489,7 @@ impl Chats {
             room.request_picture(*message, *area);
         }
         for (message, area) in missing {
-            let size = picture::pixels(area.map(cell), SHARPNESS);
+            let size = picture::pixels(area.map(cell), picture::SHARPNESS);
             let asked = Asked::Picture { chat, message };
             self.call(Call::Picture { chat, message, size }, Some(asked));
         }

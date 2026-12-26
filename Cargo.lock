@@ -5396,12 +5396,14 @@ name = "text-editor-interface"
 version = "2026.12.2"
 dependencies = [
  "jiff 1.1.1",
+ "png",
  "postcard",
  "proptest",
  "serde",
  "tokio",
  "unicode-width",
  "wasip2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -6058,7 +6060,6 @@ dependencies = [
  "text-editor-protocol",
  "text-editor-window",
  "tokio",
- "zune-jpeg",
 ]
 
 [[package]]

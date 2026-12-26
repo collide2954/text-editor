@@ -1,8 +1,22 @@
-//! The size of a picture in the cells of a view.
+//! The pictures of a plugin, and their size in the cells of a view.
+
+#[cfg(any(feature = "jpeg", feature = "png"))]
+mod decode;
+
+#[cfg(feature = "jpeg")]
+pub use decode::jpeg;
+#[cfg(feature = "png")]
+pub use decode::png;
+#[cfg(any(feature = "jpeg", feature = "png"))]
+pub use decode::{Decoded, fitted};
 
 /// The width and the height of a cell in pixels. A window has almost the same cells, unless a
 /// theme sets another height of the lines.
 const CELL: [f64; 2] = [8.4, 20.0];
+
+/// The number of pixels for each pixel of a screen without scaling, so that a picture is also sharp
+/// on a finer screen.
+pub const SHARPNESS: f32 = 2.0;
 
 /// Returns the cells and the rows that a picture with this size in pixels covers. The area is at
 /// most as large as `most`, and the picture is not enlarged.

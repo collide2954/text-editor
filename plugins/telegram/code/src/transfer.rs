@@ -10,6 +10,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use text_editor_interface::clock::Clock;
+use text_editor_interface::picture::{Decoded, jpeg};
 use text_editor_interface::{self as interface, Calls, NewFile, Outcome, RATE, SelectedFile};
 use tokio::io::{AsyncWriteExt as _, DuplexStream, duplex};
 use tokio::select;
@@ -18,7 +19,6 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::messages::{Answer, Call, ChatId, Event, Form, FromTelegram, MessageId, Problem};
-use crate::picture;
 use crate::serve::{Client, LIMIT, SEND_LIMIT, problem, within};
 use crate::telegram::{Attachment, Download as _, Failure, Media, Part, Telegram};
 use crate::voice::{self, Decoder, Encoder, Voice};
@@ -254,7 +254,8 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         self.check(chat)?;
         let _permit = self.jobs.pictures.acquire().await;
         let bytes = self.fetch(chat, message, Part::Picture(size), LARGEST_PICTURE).await?;
-        let (size, pixels) = picture::decode(&bytes, size).map_err(Problem::Refused)?;
+        let picture = jpeg(&bytes).map_err(Problem::Refused)?;
+        let Decoded { size, pixels } = picture.fitted(size);
         Ok(Answer::Picture { size, pixels })
     }
 

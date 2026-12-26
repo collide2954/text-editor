@@ -21,9 +21,8 @@ grammers-mtproto.workspace = true
 opus-pure.workspace = true
 postcard.workspace = true
 serde.workspace = true
-text-editor-interface = { workspace = true, features = ["clock", "tokio"] }
+text-editor-interface = { workspace = true, features = ["clock", "jpeg", "tokio"] }
 tokio.workspace = true
-zune-jpeg.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
