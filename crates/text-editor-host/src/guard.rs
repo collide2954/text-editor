@@ -1,5 +1,5 @@
-//! A process between the background host and a program of a plugin. The system closes its standard
-//! input when the background host ends, also after a crash. It then ends the program with all
+//! A process between a host and a program that the host starts, such as one of a plugin. The system
+//! closes its standard input when the host ends, also after a crash. It then ends the program with all
 //! processes that the program has started, so that none of them stays behind.
 
 use std::ffi::OsString;
@@ -19,10 +19,23 @@ enum Event {
     Ended(io::Result<ExitStatus>),
 }
 
+/// What happens to the processes that a program leaves when it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    Ends,
+    /// For example, a program that keeps the passwords of Git for some minutes.
+    Stays,
+}
+
 /// Runs a program with its arguments until it ends or until the standard input closes. Returns the
 /// exit code of the program. After a signal, the code is 128 and the number of the signal, as in a
 /// shell.
-pub fn run(words: &[OsString]) -> io::Result<i32> {
+///
+/// The program has no terminal, so that it cannot wait for an input that the user does not see.
+pub fn run(words: &[OsString], rest: Rest) -> io::Result<i32> {
+    // This fails only if the process has no terminal already.
+    #[cfg(unix)]
+    let _ = rustix::process::setsid();
     let (program, arguments) = words.split_first().ok_or(io::ErrorKind::InvalidInput)?;
     let mut command = Command::new(program);
     command.args(arguments).stdin(Stdio::null());
@@ -42,7 +55,7 @@ pub fn run(words: &[OsString]) -> io::Result<i32> {
         let _ = closed.send(Event::Closed);
     });
     thread::spawn(move || {
-        let _ = sender.send(Event::Ended(wait(child, group)));
+        let _ = sender.send(Event::Ended(wait(child, group, rest)));
     });
     let mut event = events.recv().map_err(io::Error::other)?;
     if matches!(event, Event::Closed) {
@@ -61,22 +74,26 @@ pub fn run(words: &[OsString]) -> io::Result<i32> {
     }
 }
 
-/// Waits for the end of a program, and then ends the processes that it has left.
+/// Waits for the end of a program, and then ends the processes that it has left, unless they stay.
 #[cfg(unix)]
-fn wait(mut child: Child, group: Group) -> io::Result<ExitStatus> {
+fn wait(mut child: Child, group: Group, rest: Rest) -> io::Result<ExitStatus> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
 
     // This leaves the process in the process table, so that no other group can get its ID yet.
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
     while matches!(waitid(WaitId::Pid(group.0), options), Err(rustix::io::Errno::INTR)) {}
-    group.end(true);
+    if rest == Rest::Ends {
+        group.end(true);
+    }
     child.wait()
 }
 
 #[cfg(windows)]
-fn wait(mut child: Child, group: Group) -> io::Result<ExitStatus> {
+fn wait(mut child: Child, group: Group, rest: Rest) -> io::Result<ExitStatus> {
     let status = child.wait();
-    group.end(true);
+    if rest == Rest::Ends {
+        group.end(true);
+    }
     status
 }
 

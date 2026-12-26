@@ -7,6 +7,8 @@ mod arrange;
 mod commit;
 #[path = "repository/look.rs"]
 mod look;
+#[path = "repository/remote.rs"]
+mod remote;
 mod shared;
 #[path = "repository/undo.rs"]
 mod undo;
@@ -119,11 +121,17 @@ impl Session {
     }
 
     fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
-        self.connection.send(Request { id: self.next, call });
+        let id = self.next;
+        self.connection.send(Request { id, call });
         self.next += 1;
+        self.wait_for(id)
+    }
+
+    /// The answer to a request.
+    fn wait_for(&mut self, wanted: u64) -> Result<Answer, Problem> {
         loop {
             if let News::Reply(Reply { id, result }) = self.news.recv_timeout(LONG).unwrap()
-                && id == self.next - 1
+                && id == wanted
             {
                 return result;
             }

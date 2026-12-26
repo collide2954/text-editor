@@ -149,7 +149,137 @@ pub enum GitStep {
     /// Finds the last discarded changes that are not back yet.
     LastDiscard,
     /// Brings discarded changes back. If one of them does not fit any more, the host changes nothing.
-    UndoDiscard { id: String },
+    UndoDiscard {
+        id: String,
+    },
+    /// Finds the branches that a push, a fetch and a pull can use, without a connection to a server.
+    Remotes,
+    Push(Push),
+    /// Gets the new commits of one remote, or of all with `None`.
+    Fetch {
+        remote: Option<String>,
+    },
+    /// Gets the new commits of one branch on a server. `Combine` then adds them to the current branch.
+    FetchBranch(RemoteBranch),
+    Combine(Combination),
+}
+
+impl GitStep {
+    /// Whether the step talks to a server. `Call::StopGit` can stop it.
+    pub const fn needs_server(&self) -> bool {
+        matches!(self, Self::Push(_) | Self::Fetch { .. } | Self::FetchBranch(_))
+    }
+}
+
+/// A branch on a server.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RemoteBranch {
+    /// The name of the remote, such as `origin`.
+    pub remote: String,
+    pub branch: String,
+}
+
+impl std::fmt::Display for RemoteBranch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}/{}", self.remote, self.branch)
+    }
+}
+
+/// A branch on a server as the last fetch or push has seen it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub name: RemoteBranch,
+    /// Its last commit, or `None` if the branch is not known here.
+    pub commit: Option<String>,
+    /// The number of commits that only the current branch has, and that only this branch has.
+    pub distance: Option<(u64, u64)>,
+}
+
+/// The current branch and the branches on servers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remotes {
+    /// The current branch, or `None` if `HEAD` is detached.
+    pub branch: Option<String>,
+    /// The last commit of the current branch, or `None` before the first one.
+    pub commit: Option<String>,
+    /// The names of the remotes. The first one is the one for a new branch.
+    pub names: Vec<String>,
+    /// The branch that the current branch follows, if it is on a server.
+    pub upstream: Option<Target>,
+    /// The branch with the same name on the remote for a push, if it is not the upstream. It may not
+    /// exist yet.
+    pub push: Option<Target>,
+    /// All known branches on servers.
+    pub branches: Vec<RemoteBranch>,
+}
+
+/// Whether a push with force can change a branch with this name. The history of a main branch never
+/// changes.
+pub const fn can_force(branch: &str) -> bool {
+    !branch.eq_ignore_ascii_case("main") && !branch.eq_ignore_ascii_case("master")
+}
+
+/// Sends the commits of the current branch to a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Push {
+    /// The current branch and its last commit in the answer that the window shows.
+    pub branch: String,
+    pub commit: String,
+    pub to: RemoteBranch,
+    /// Whether the current branch follows the other one from now on.
+    pub sets_upstream: bool,
+    /// The last commit of the branch on the server that a push with force may replace. If the server
+    /// has another one, the push fails.
+    pub replaces: Option<String>,
+}
+
+/// Adds the commits of another branch to the current one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Combination {
+    /// The current branch and its last commit in the answer that the window shows.
+    pub branch: String,
+    pub commit: Option<String>,
+    /// The name of the other branch, for the message of a merge.
+    pub from: String,
+    /// The last commit of the other branch.
+    pub other: String,
+    /// What to do if both branches have new commits. `None` is the setting of the repository.
+    pub how: Option<Combine>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Combine {
+    /// Makes a commit with both sides.
+    Merge,
+    /// Moves the own commits after the other ones.
+    Rebase,
+}
+
+/// The result of a combination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Combined {
+    /// The branch has all commits of the other one already.
+    Nothing,
+    /// The branch had no commits of its own.
+    Forward {
+        commits: u64,
+    },
+    Merged {
+        commits: u64,
+    },
+    Rebased {
+        own: u64,
+        commits: u64,
+    },
+    /// Both branches have new commits, and no setting says what to do. Nothing has changed.
+    Undecided {
+        own: u64,
+        commits: u64,
+    },
+    /// The merge waits until the user solves the conflicts in these files.
+    Conflicts {
+        paths: Vec<String>,
+    },
 }
 
 /// Changes that the user has discarded.

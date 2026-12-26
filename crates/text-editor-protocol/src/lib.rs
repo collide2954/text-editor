@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
 pub use repository::{
-    Area, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Discard, Draft, GitStep, Hunk,
-    HunkLine, HunkLineKind, LastCommit, Repository, StageAct, Upstream,
+    Area, ChangeState, ChangedFile, ChosenPart, Combination, Combine, Combined, CommitContent,
+    Diff, Discard, Draft, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Push, RemoteBranch,
+    Remotes, Repository, StageAct, Target, Upstream, can_force,
 };
 
 pub const VERSION: u32 = 24;
@@ -361,6 +362,11 @@ pub enum Call {
     Git {
         folder: String,
         step: GitStep,
+    },
+    /// Stops a step that talks to a server. `call` is the ID of its request, whose answer is then
+    /// `Problem::Stopped`. This call has no answer of its own.
+    StopGit {
+        call: u64,
     },
 }
 
@@ -940,6 +946,21 @@ pub enum Answer {
     Restored {
         paths: Vec<String>,
     },
+    Remotes(Box<Remotes>),
+    Pushed {
+        /// Whether the server had all commits already.
+        is_same: bool,
+        /// What Git and the server have written.
+        output: String,
+    },
+    Fetched {
+        /// The branches with new commits, and the new ones, such as `origin/main`.
+        changed: Vec<String>,
+        /// The last commit of the branch in `FetchBranch`.
+        commit: Option<String>,
+        output: String,
+    },
+    Combined(Combined),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -995,6 +1016,16 @@ pub enum Problem {
     ChangedOnDisk,
     /// The path of a `SaveAs` without `overwrite` already exists.
     Exists,
+    /// The user has stopped a step that talks to a server.
+    Stopped,
+    GitFailed {
+        /// One line that names the cause.
+        reason: String,
+        /// What Git, its hooks and the server have written.
+        output: String,
+        /// Whether the reason is enough, so that the user does not need the output.
+        is_clear: bool,
+    },
     System(String),
 }
 

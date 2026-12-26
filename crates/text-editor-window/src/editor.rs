@@ -1846,6 +1846,8 @@ fn explain(problem: &Problem) -> String {
         Problem::OutOfSync { .. } => "The host has an older version of this file".into(),
         Problem::ChangedOnDisk => "The file changed on disk".into(),
         Problem::Exists => "The file already exists".into(),
+        Problem::Stopped => "Stopped".into(),
+        Problem::GitFailed { reason, .. } => reason.clone(),
         Problem::System(text) => text.clone(),
     }
 }

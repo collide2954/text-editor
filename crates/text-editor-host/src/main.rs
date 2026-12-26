@@ -2,10 +2,11 @@ use std::env::{args_os, current_exe};
 use std::io::{self, BufReader, stdin, stdout};
 use std::process::{ExitCode, exit};
 
-use text_editor_host::{guard, run_in_background, serve};
+use text_editor_host::{Rest, guard, run_in_background, serve};
 use text_editor_plugin::data_folder;
 
-const USAGE: &str = "Usage: text-editor-host [background | guard PROGRAM [ARGUMENT...]]";
+const USAGE: &str =
+    "Usage: text-editor-host [background | (guard | session) PROGRAM [ARGUMENT...]]";
 
 fn main() -> ExitCode {
     match run() {
@@ -25,7 +26,8 @@ fn run() -> io::Result<ExitCode> {
             return run_in_background(&data_folder()?).map(|()| ExitCode::SUCCESS);
         }
         // `ExitCode` has only 8 bits, and a program on Windows can return more.
-        [word, words @ ..] if word == "guard" => exit(guard(words)?),
+        [word, words @ ..] if word == "guard" => exit(guard(words, Rest::Ends)?),
+        [word, words @ ..] if word == "session" => exit(guard(words, Rest::Stays)?),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     }
     #[cfg(windows)]

@@ -1,8 +1,11 @@
 mod arrange;
+mod combine;
 mod commit;
 mod discarded;
 mod look;
+mod network;
 mod patch;
+mod remotes;
 mod undo;
 
 use std::collections::BTreeMap;
@@ -22,6 +25,7 @@ use crate::trusted::{Trusted, repository};
 pub use arrange::Stores;
 pub use discarded::Discarded;
 use look::Look;
+use network::Network;
 
 /// The maximum size in bytes of a staged version that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
@@ -51,6 +55,8 @@ enum Job {
 #[derive(Debug)]
 pub struct Git {
     jobs: Sender<Job>,
+    network: Network,
+    trusted: Trusted,
 }
 
 impl Git {
@@ -60,8 +66,10 @@ impl Git {
         comparer: Comparer,
         trusted: Trusted,
         stores: Stores,
+        host: &Path,
     ) -> Self {
         let (jobs, waiting) = channel();
+        let (network, own_trusted) = (Network::new(host), trusted.clone());
         let watch = Watch {
             tell,
             comparer,
@@ -72,7 +80,7 @@ impl Git {
             staged: BTreeMap::new(),
         };
         thread::spawn(move || watch.work(&waiting, &reply));
-        Self { jobs }
+        Self { jobs, network, trusted: own_trusted }
     }
 
     /// Queues an action. The reply to the request `id` follows when the action ends.
@@ -94,9 +102,31 @@ impl Git {
         let _ = self.jobs.send(Job::Standings(folder, later));
     }
 
-    /// Queues a call of the Git view.
+    /// Stops a step that talks to a server.
+    pub fn stop(&self, call: u64) {
+        self.network.stop(call);
+    }
+
+    /// Queues a call of the Git view. A step that talks to a server runs beside the other jobs, because
+    /// it can take a long time.
     pub fn view(&self, call: Call, later: Later) {
-        let _ = self.jobs.send(Job::View(call, later));
+        match call {
+            Call::Git { folder, step } if step.needs_server() => {
+                let trusted = self.trusted.clone();
+                self.network.start(later, move |line| {
+                    let look = trusted_look(&trusted, &folder)?;
+                    match &step {
+                        GitStep::Push(push) => network::push(line, &look, push),
+                        GitStep::Fetch { remote } => {
+                            network::fetch(line, &look, remote.as_deref(), None)
+                        }
+                        GitStep::FetchBranch(own) => network::fetch(line, &look, None, Some(own)),
+                        _ => Err(Problem::BadChange),
+                    }
+                });
+            }
+            call => _ = self.jobs.send(Job::View(call, later)),
+        }
     }
 }
 
@@ -144,11 +174,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 Ok(Job::View(call, later)) => {
                     later.answer(self.view(&call));
-                    let changes = matches!(
-                        call,
-                        Call::Arrange { .. } | Call::CommitDraft { .. } | Call::Git { .. }
-                    );
-                    if changes {
+                    if !matches!(call, Call::Repository { .. } | Call::Draft { .. }) {
                         self.looks.clone_from(&self.open);
                     }
                 }
@@ -161,13 +187,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
     /// Runs a call of the Git view. All of them except a look need the trust of the user, because the
     /// repository can define hooks and filters.
     fn view(&self, call: &Call) -> Result<Answer, Problem> {
-        let look = |folder: &str| {
-            let look = Look::new(Path::new(folder))?;
-            if self.trusted.covers(&look.project) {
-                return Ok(look);
-            }
-            Err(Problem::NotTrusted { project: look.project, program: "Git".into() })
-        };
+        let look = |folder: &str| trusted_look(&self.trusted, folder);
         match call {
             Call::Repository { folder, open } => {
                 let repository = Look::new(Path::new(folder))?.repository(open);
@@ -185,6 +205,18 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 GitStep::UndoDiscard { id } => {
                     let paths = undo::bring_back(&look(folder)?, id, &self.stores)?;
                     Ok(Answer::Restored { paths })
+                }
+                GitStep::Remotes => {
+                    let look = Look::new(Path::new(folder))?;
+                    remotes::remotes(&look)
+                        .map(|own| Answer::Remotes(Box::new(own)))
+                        .map_err(Problem::System)
+                }
+                GitStep::Combine(own) => {
+                    combine::combine(&look(folder)?, own).map(Answer::Combined)
+                }
+                GitStep::Push(_) | GitStep::Fetch { .. } | GitStep::FetchBranch(_) => {
+                    Err(Problem::BadChange)
                 }
             },
             Call::Draft { folder, content } => {
@@ -225,6 +257,15 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             };
         }
     }
+}
+
+/// Prepares a step that can run the hooks and filters of a repository.
+fn trusted_look(trusted: &Trusted, folder: &str) -> Result<Look, Problem> {
+    let look = Look::new(Path::new(folder))?;
+    if trusted.covers(&look.project) {
+        return Ok(look);
+    }
+    Err(Problem::NotTrusted { project: look.project, program: "Git".into() })
 }
 
 fn folder(path: &Path) -> &Path {
@@ -408,6 +449,12 @@ fn said(output: &Output) -> String {
 /// Creates a Git command in a folder. It runs without input and never waits for an answer.
 fn command(folder: &Path) -> Command {
     let mut command = Command::new("git");
+    prepared(&mut command, folder);
+    command
+}
+
+/// Adds what each Git command needs.
+fn prepared<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Command {
     command.arg("-C").arg(folder).stdin(Stdio::null());
     // The editor cannot show a password prompt of Git, so the command fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
@@ -421,8 +468,7 @@ fn command(folder: &Path) -> Command {
             command.env_remove(name);
         }
     }
-    crate::server::quiet(&mut command);
-    command
+    crate::server::quiet(command)
 }
 
 /// Returns the first line of the error message of Git.

@@ -46,7 +46,7 @@ use disk::Watcher;
 pub use files::Files;
 use files::from_home;
 use git::{Action, Git};
-pub use guard::run as guard;
+pub use guard::{Rest, run as guard};
 use later::Later;
 use link::ToBackground;
 use linked::Linked;
@@ -91,6 +91,7 @@ pub fn serve(
                 comparer.clone(),
                 Trusted::new(data),
                 git::Stores { discarded: git::Discarded::new(data), bin: Bin::of_system() },
+                host,
             ),
             comparer,
             works: Works::new(Bin::of_system()),
@@ -202,6 +203,7 @@ impl Host {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
             }
             Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => self.work(id, call),
+            Call::StopGit { call } => self.git.stop(call),
             _ => self.git.view(call, Later::new(id, self.sender.clone())),
         }
     }
@@ -247,7 +249,8 @@ impl Host {
             | Call::Arrange { .. }
             | Call::Draft { .. }
             | Call::CommitDraft { .. }
-            | Call::Git { .. } => {
+            | Call::Git { .. }
+            | Call::StopGit { .. } => {
                 self.queue(id, call.clone());
                 return Ok(None);
             }

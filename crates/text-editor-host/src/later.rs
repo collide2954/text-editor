@@ -19,6 +19,11 @@ impl Later {
         Self { id, asked, sender, otherwise: Problem::NoServer }
     }
 
+    /// Returns the ID of the call.
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Sets the problem to send if this value is dropped without an answer. The default is
     /// `Problem::NoServer`.
     pub fn or(self, otherwise: Problem) -> Self {
