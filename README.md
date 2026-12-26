@@ -1,8 +1,8 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language and each theme is a separate plugin with its own version and
-download. All code of plugins is WebAssembly.
+extension language. Each programming language, each theme and the Telegram client is a separate plugin with
+its own version and download. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -18,6 +18,7 @@ references, symbols, documentation, rename and formatting. Split panes, settings
 | `text-editor-plugin` | The plugin manifest and the package format |
 | `text-editor-host` | The host process, which reads, writes, copies and moves files, and runs Git, language servers and shells |
 | `text-editor-interface` | The messages between the editor and the code of a plugin |
+| `text-editor-telegram` | The code of the Telegram plugin |
 
 ## Build
 
@@ -427,6 +428,44 @@ include every download.
 `M-x trust-folder` trusts a folder with all of its subfolders, such as the one with all of your projects.
 The host stores the folders in `~/.local/share/text-editor/trusted`. To remove the trust in a folder,
 delete its line and restart the editor.
+
+## Telegram
+
+`M-x install-plugin` installs the plugin `telegram`. `M-x telegram` then lists the private chats and groups
+of a Telegram account in `*telegram*`. It does not show channels, secret chats and calls.
+
+Telegram requires an `api_id` and an `api_hash` for each program. Create your own on
+<https://my.telegram.org/apps>. The first `M-x telegram` then signs you in. The minibuffer has prompts for
+both, for the phone number, for the code from Telegram, and for the password if the account has one. The
+`api_hash` and the password appear as asterisks. `C-g` cancels the sign-in.
+
+The keyring of the desktop on Linux, or the Credential Manager on Windows, stores the `api_id`, the
+`api_hash` and the session key, and only on this computer. `M-x telegram-sign-out` ends the session and
+deletes the key.
+
+The connection stays when you close the editor, and the next window has the chats at once.
+`M-x telegram-disconnect` ends it.
+
+| Key | Action |
+|:--|:--|
+| `RET`, `n`, `p`, `q` in `*telegram*` | Open the chat, go to the next or the previous one, or close the list |
+| `RET` in the input | Send the message with its attachment or recording |
+| `S-RET`, `C-j` | Insert a line break |
+| `RET` on a picture or file | Save it in the downloads folder |
+| `RET` on a voice message | Play or stop it |
+| `C-c C-a`, `C-c C-f` | Attach a file. `C-c C-f` also sends a picture as an unchanged file |
+| `C-c C-v` | Record a voice message |
+| `C-c C-k` | Remove the attachment or the recording, or cancel a transfer |
+
+A typed letter always goes to the input at the end of the chat. `C-c C-a` sends JPEG, PNG and WebP files up
+to 10 MB as pictures, which Telegram compresses. The text in the input is the caption of a file. A voice
+message goes out without the text, which stays in the input.
+
+The editor never opens a downloaded file. A saved file gets a new name if one with the same name exists. On
+Linux, sound requires PipeWire with its PulseAudio server, or PulseAudio.
+
+A message counts as read when the window has the focus and the pane with the cursor shows the message. The
+mode line shows the number of chats with new messages, without the muted ones.
 
 ## Use
 

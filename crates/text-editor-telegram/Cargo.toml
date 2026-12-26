@@ -1,0 +1,35 @@
+[package]
+name = "text-editor-telegram"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The plugin is a component for `wasm32-wasip2`. The tests use the library on this computer.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-util.workspace = true
+grammers-client.workspace = true
+grammers-mtproto.workspace = true
+# A plugin cannot read the time zones of the computer.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+opus-pure.workspace = true
+postcard.workspace = true
+serde.workspace = true
+text-editor-interface = { workspace = true, features = ["tokio"] }
+tokio.workspace = true
+zune-jpeg.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+text-editor-plugin.workspace = true
+text-editor-protocol.workspace = true
+text-editor-window.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -176,7 +176,13 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "M-x");
     session.write("install-pl");
     press(&mut session, "RET");
-    let all = [("adwaita", "theme"), ("go", ".go"), ("python", ".py .pyi"), ("rust", ".rs")];
+    let all = [
+        ("adwaita", "theme"),
+        ("go", ".go"),
+        ("python", ".py .pyi"),
+        ("rust", ".rs"),
+        ("telegram", "chat client"),
+    ];
     assert_eq!(session.editor.offers(), all.map(|(id, files)| (id.into(), files.into())));
     session.write("Rust");
     assert_eq!(session.editor.offers(), [("rust".into(), ".rs".into())]);

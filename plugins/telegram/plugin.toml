@@ -1,0 +1,57 @@
+id = "telegram"
+name = "Telegram"
+version = "1.0.0"
+interface = "^1.5"
+
+[code]
+wasm = "telegram.wasm"
+stays = true
+rights = ["network", "keyring", "downloads", "sound"]
+
+[[command]]
+name = "telegram"
+help = "Lists the Telegram chats."
+
+[[command]]
+name = "telegram-open"
+help = "Opens the chat, saves the file or plays the voice message at the cursor, or sends the message."
+views = ["telegram", "telegram-chat"]
+keys = ["RET"]
+
+[[command]]
+name = "telegram-send"
+help = "Sends the message at the end of the chat."
+views = ["telegram-chat"]
+keys = ["C-c C-c"]
+
+[[command]]
+name = "telegram-attach"
+help = "Attaches a file to the message. A JPEG, PNG or WebP file is sent as a picture."
+views = ["telegram-chat"]
+keys = ["C-c C-a"]
+
+[[command]]
+name = "telegram-attach-file"
+help = "Attaches a file to the message, and sends a picture as an unchanged file."
+views = ["telegram-chat"]
+keys = ["C-c C-f"]
+
+[[command]]
+name = "telegram-record"
+help = "Records a voice message."
+views = ["telegram-chat"]
+keys = ["C-c C-v"]
+
+[[command]]
+name = "telegram-cancel"
+help = "Cancels the transfer at the cursor, or discards the attachment or the recording."
+views = ["telegram-chat"]
+keys = ["C-c C-k"]
+
+[[command]]
+name = "telegram-disconnect"
+help = "Ends the connection to Telegram, which otherwise stays when the editor closes."
+
+[[command]]
+name = "telegram-sign-out"
+help = "Ends the Telegram session and deletes its key from this computer."
