@@ -446,11 +446,16 @@ fn not_done(what: &str, output: &Output) -> Problem {
     Problem::GitFailed { reason: reason(what, &output), output, is_clear: false }
 }
 
+/// The message of Git about a hook that refuses a rebase. It starts with `fatal: ` before Git 2.47.
+const HOOK_REFUSED: &str = "error: The pre-rebase hook refused to rebase.";
+
 /// Returns the line of an output that probably says why a step has failed. Only Git starts a line with
 /// `fatal: `. Any other line can be from a hook, and does not say by itself what has happened.
 fn reason(what: &str, output: &str) -> String {
     let mut lines = output.lines().map(str::trim).filter(|line| !line.is_empty());
-    if let Some(reason) = lines.clone().find_map(|line| line.strip_prefix("fatal: ")) {
+    let from_git = |line: &str| line.starts_with("fatal: ") || line == HOOK_REFUSED;
+    let own = lines.clone().find(|line| from_git(line));
+    if let Some((_, reason)) = own.and_then(|line| line.split_once(": ")) {
         return format!("{what}: {reason}");
     }
     let first = lines.next().map(|line| line.strip_prefix("error: ").unwrap_or(line));
