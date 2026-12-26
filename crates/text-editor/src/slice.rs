@@ -367,6 +367,78 @@ fn a_language_server_helps_with_names() {
     draw(&screen, "slice-form");
 }
 
+const LOG: &str = "fn count(word: &str, most: usize) -> usize {
+    word.len().min(most)
+}
+
+fn main() {
+    let mut seen = HashMap::new();
+    seen.insert(\"one\", count(\"one\", 9));
+    
+}
+";
+
+#[test]
+#[ignore = "it needs a built host and rust-analyzer"]
+fn a_language_server_helps_with_edits() {
+    let project = Project::new();
+    fs::write(project.0.path().join("src/main.rs"), LOG).unwrap();
+    let mut session = project.open("src/main.rs");
+    let choices = |screen: &Screen| -> Vec<String> {
+        let rows = screen.documentation.iter().flat_map(|pane| &pane.rows);
+        rows.map(Row::text).collect()
+    };
+
+    session.press("M-g g 6 : 2 1 RET");
+    let ask = |session: &mut Session| session.press("ESC C-c a");
+    let screen = session.ask("fixes", ask, |screen| {
+        choices(screen).iter().any(|title| title == "Import `std::collections::HashMap`")
+    });
+    draw(&screen, "slice-fixes");
+    session.write("collections::hashmap");
+    session.press("RET");
+    session.wait("fix", |screen| has_line(screen, "use std::collections::HashMap;"));
+
+    // The errors of cargo stay until the file is saved.
+    session.press("C-x C-s");
+    session.wait("no error", |screen| screen.mode.errors == 0 && screen.mode.signs == "U:---");
+
+    session.press("M-> up up end RET");
+    session.write("let all = count(\"two\",");
+    let screen = session.wait("signature", |screen| {
+        screen.bottom.get(screen.bottom_strong.clone()) == Some("most: usize")
+    });
+    assert_eq!(screen.bottom, "fn count(word: &str, most: usize) -> usize");
+    draw(&screen, "slice-signature");
+    session.write(" 2);");
+
+    session.press("C-a M-f M-f M-f");
+    let ask = |session: &mut Session| session.press("ESC M-?");
+    let screen = session.ask("references", ask, |screen| choices(screen).len() == 3);
+    draw(&screen, "slice-references");
+    session.press("RET");
+    // After the last reference comes the first one, which is the definition.
+    assert_eq!(session.screen().mode.place.map(|(_, column)| column), Some(4));
+    session.press("M-,");
+
+    session.press("M-f C-=");
+    let selected = |session: &Session| {
+        let document = session.editor.document();
+        document.text().slice(document.selections().primary().range())
+    };
+    session.wait("selection", |screen| screen.rows.iter().any(|row| !row.selected.is_empty()));
+    assert_eq!(selected(&session), "two");
+    for _ in 0..9 {
+        if selected(&session).starts_with("count(") {
+            break;
+        }
+        session.press("C-=");
+    }
+    assert_eq!(selected(&session), "count(\"two\", 2)");
+    let screen = session.screen();
+    draw(&screen, "slice-selection");
+}
+
 #[test]
 #[ignore = "it needs a built host"]
 fn a_search_marks_its_matches_in_a_file() {
