@@ -11,7 +11,7 @@ use text_editor_interface::{
 };
 use text_editor_plugin::CodeCommand;
 use text_editor_protocol::{
-    Answer, Call, Event, Grid, Hue, PluginVersion, Problem, Run, TerminalId,
+    Answer, Call, Event, Grid, Hue, PluginVersion, Problem, Request, Run, TerminalId,
 };
 use text_editor_window::{Code, Command, Contents, DEFAULT_KEYS, PluginNews, Row, Screen};
 
@@ -676,6 +676,26 @@ fn a_pane_below_the_file_makes_room_for_the_list() {
     window.press("C-g");
     let pane = window.draw().terminal.unwrap();
     assert_eq!((pane.height, pane.grid.cursor), (9, Some((8, 2))));
+}
+
+#[test]
+fn a_low_pane_keeps_a_row_above_the_list() {
+    let mut window = Window::new();
+    window.press("C-h .");
+    let describe = |asked: &&Request| matches!(asked.call, Call::Describe { .. });
+    let id = window.session.calls.iter().find(describe).unwrap().id;
+    window.session.reply(id, Ok(Answer::Description { title: "a".into(), text: Vec::new() }));
+    let height = |window: &mut Window| {
+        let screen = window.draw();
+        (screen.rows.len() + screen.guide.len(), screen.documentation.unwrap().height)
+    };
+    let (rows, pane) = height(&mut window);
+    assert_eq!(pane, 1);
+    window.told();
+    window.open("C-x", &["1", "2", "3"]);
+    assert_eq!(height(&mut window), (rows, 1), "the file makes room for the list");
+    window.press("C-g");
+    assert_eq!(height(&mut window), (rows, 1));
 }
 
 #[test]

@@ -26,7 +26,7 @@ use crate::picture::{Picture, Shades};
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::plugins::Code;
 use crate::question::list;
-use crate::terminal::{Input, rest};
+use crate::terminal::Input;
 
 /// The keys of the plugin commands in one kind of view.
 pub(super) type Keys = HashMap<Vec<Key>, String>;
@@ -609,7 +609,7 @@ impl Editor {
 
     /// Moves the cursor of a view to a cell of a line.
     fn go_in_view(&mut self, plugin: &str, id: ViewId, line: u32, cell: u16) {
-        let rows = if self.has_pane() { rest(self.size.0) } else { self.size.0 };
+        let rows = self.file_rows();
         let line = usize::try_from(line).unwrap_or(usize::MAX);
         match self.view(plugin, id) {
             Some(index) => self.files[index].go_to_cell(line, cell.into(), rows),

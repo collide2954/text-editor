@@ -102,14 +102,16 @@ pub fn first_row(grid: &Grid, height: usize, count: usize) -> usize {
     cursor.map_or(0, |(row, _)| (usize::from(row) + 1).saturating_sub(rows))
 }
 
-/// Returns the height of the pane below the file in a window with `rows` rows.
+/// Returns the height of the pane below the file in a window with `rows` rows. A pane with a short
+/// document is not as high.
 pub fn height(rows: usize) -> usize {
     (rows * 2 / 5).max(1)
 }
 
-/// Returns the height of the file above an open pane. The mode line of the pane takes two rows.
-pub fn rest(rows: usize) -> usize {
-    rows.saturating_sub(height(rows) + 2).max(1)
+/// Returns the height of the file above an open pane with `pane` rows. The mode line of the pane takes
+/// two rows.
+pub fn rest(rows: usize, pane: usize) -> usize {
+    rows.saturating_sub(pane + 2).max(1)
 }
 
 /// Converts pasted text to the input of a program. Escape characters are removed, so that the text

@@ -164,6 +164,13 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Returns the height of the pane below the file in rows, with the list of keys in it.
+    pub fn pane_rows(&self) -> Option<usize> {
+        let height = self.documentation.as_ref().map(|pane| pane.height);
+        let height = height.or(self.terminal.as_ref().map(|pane| pane.height));
+        height.map(|rows| rows + self.guide.len())
+    }
+
     /// Returns the pictures in all rows. A picture appears once for each of its rows.
     pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
         let covering = self.documentation.iter().flat_map(|pane| &pane.rows);

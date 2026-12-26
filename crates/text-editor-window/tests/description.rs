@@ -2,6 +2,8 @@
 
 mod session;
 
+use std::ops::Range;
+
 use session::Session;
 use text_editor_protocol::{
     Answer, Call, Event, Fault, FileId, Form, Kind, Passage, Problem, Span, TerminalId,
@@ -50,13 +52,40 @@ fn cursors(session: &mut Session) -> Vec<(usize, usize)> {
 }
 
 #[test]
+fn a_short_text_has_a_pane_of_its_own_height() {
+    let heights = |session: &mut Session| {
+        let screen = session.editor.screen(20, 40);
+        (screen.rows.len(), screen.documentation.map(|pane| (pane.height, pane.lines().len())))
+    };
+    let mut session = Session::with(&"one();\n".repeat(40));
+    session.editor.set_size(20, 40);
+    session.press("C-h .");
+    session.answer(Ok(description("It returns a number.")));
+    // The mode line and the space around it take two rows.
+    assert_eq!(heights(&mut session), (15, Some((3, 3))));
+    // The text has another line in a narrow window, and a long text has the usual height.
+    session.editor.set_size(20, 12);
+    let screen = session.editor.screen(20, 12);
+    assert_eq!((screen.rows.len(), screen.documentation.unwrap().height), (13, 5));
+    session.press("q");
+    assert_eq!(heights(&mut session), (20, None));
+    session.press("C-h .");
+    session.answer(Ok(description(&"It returns a number.\n".repeat(30))));
+    assert_eq!(heights(&mut session), (10, Some((8, 8))));
+}
+
+#[test]
 fn the_documentation_has_colors_that_wrap_with_it() {
-    let passage = |text: &str, form, names| Passage { text: text.into(), form, names };
+    let passage = |text: &str, form, name: Option<Range<usize>>| Passage {
+        text: text.into(),
+        form,
+        names: name.into_iter().collect(),
+    };
     let text = vec![
-        passage("Examples", Form::Heading, Vec::new()),
-        passage("It returns a number that `one` has.", Form::Text, vec![13..33]),
-        passage("let a = one();", Form::Code, Vec::new()),
-        passage("let b = 2;", Form::Code, Vec::new()),
+        passage("Examples", Form::Heading, None),
+        passage("It returns a number that `one` has.", Form::Text, Some(13..33)),
+        passage("let a = one();", Form::Code, None),
+        passage("let b = 2;", Form::Code, None),
     ];
     let mut session = Session::with("one();");
     session.editor.set_size(20, 24);
@@ -158,7 +187,7 @@ fn the_documentation_opens_below_the_file_and_q_closes_it() {
     let screen = session.editor.screen(20, 40);
     let pane = screen.documentation.unwrap();
     assert_eq!(pane.lines(), ["fn one() -> u8", "", "Gives one.", "", "    let a = one();"]);
-    assert!(pane.mode.is_active && pane.height == 8);
+    assert!(pane.mode.is_active && pane.height == 5);
     session.press("x");
     assert_eq!(session.text(), "one();");
     assert!(session.editor.message().starts_with("Press q to close"));

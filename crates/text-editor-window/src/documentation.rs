@@ -41,6 +41,8 @@ pub struct Documentation {
     links: Vec<Link>,
     /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
     width: usize,
+    /// Whether the pane is only as high as the text.
+    is_fitted: bool,
     /// The line breaks of the wrapping, which `document` has and `text` does not have.
     breaks: Breaks,
     /// The text with the line breaks of the wrapping, and the selections in it.
@@ -106,6 +108,7 @@ impl Documentation {
         let text: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
         Self {
             highlights: Some(Box::new(Highlights::new(&lines))),
+            is_fitted: true,
             ..Self::new("*help*", "Help", Wrap::Words, &text.join("\n"))
         }
     }
@@ -136,7 +139,7 @@ impl Documentation {
              still read and edit the files.",
             shown(folder)
         );
-        Self::new("*trust*", "Trust", Wrap::Words, &text)
+        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Wrap::Words, &text) }
     }
 
     /// Creates the `*trust*` buffer for a question about the code of a plugin.
@@ -144,7 +147,7 @@ impl Documentation {
         let line = |right: &String| format!("{right:<12}{}\n", help(right));
         let lines: String = rights.iter().map(line).collect();
         let text = format!("The {plugin} plugin needs:\n\n{lines}\nAfter a no, it does not start.");
-        Self::new("*trust*", "Trust", Wrap::Words, &text)
+        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Wrap::Words, &text) }
     }
 
     /// Creates the `*Completions*` buffer with the completions of a prompt.
@@ -219,15 +222,18 @@ impl Documentation {
         }
     }
 
-    /// Sets the size of the pane. Another width wraps the lines again, and the selections stay on
-    /// their text.
+    /// Sets the size of the pane, which has at most `height` rows. Another width wraps the lines
+    /// again, and the selections stay on their text.
     pub fn fit(&mut self, width: usize, height: usize) {
         self.view.uncover(&mut self.covered);
-        self.follows |= (self.width, self.view.rows) != (width, height);
+        let old = (self.width, self.view.rows);
         if self.width != width {
             self.width = width;
             self.lay_out();
         }
+        let count = self.document.text().line_count();
+        let height = if self.is_fitted { count.min(height) } else { height };
+        self.follows |= old != (width, height);
         let cells = if self.wrap == Wrap::Never { width.max(1) } else { UNLIMITED };
         (self.view.rows, self.view.cells) = (height, cells);
         if std::mem::take(&mut self.follows) {
@@ -236,8 +242,10 @@ impl Documentation {
         self.scroll(0);
     }
 
-    /// Leaves out the last rows of the pane after [`Documentation::fit`].
+    /// Leaves out the last rows of the pane after [`Documentation::fit`]. A low pane becomes higher,
+    /// so that one row stays visible.
     pub fn cover(&mut self, count: usize) {
+        self.view.rows = self.view.rows.max(count + 1);
         let line = self.document.text().place(self.document.selections().primary().head).line;
         self.view.cover(count, line, &mut self.covered);
     }
@@ -303,6 +311,25 @@ impl Documentation {
     /// have the line breaks of the wrapping.
     pub fn copy(&self) -> String {
         self.source_document().copy()
+    }
+
+    /// Returns the height of the pane.
+    pub const fn rows(&self) -> usize {
+        self.view.rows
+    }
+
+    pub fn pane(&self, is_active: bool) -> DocumentationPane {
+        let (height, text) = (self.view.rows, self.document.text());
+        let place = self.text.place(self.source(self.document.selections().cursor()));
+        let mode = ModeLine {
+            part: self.view.part(text),
+            place: Some((place.line + 1, place.column + 1)),
+            is_active,
+            ..self.mode()
+        };
+        let rows = self.shown_rows();
+        let key_help = "q closes it";
+        DocumentationPane { rows, height, mode, key_help, ..DocumentationPane::default() }
     }
 
     fn shown_rows(&self) -> Vec<Row> {

@@ -80,13 +80,14 @@ impl Motion {
         let glide = |from, to, time| Glide { from, to, start, time };
         let moves = screen.moves;
 
-        let has_pane = screen.terminal.is_some() || screen.documentation.is_some();
-        let pane = glide(self.pane.shown, if has_pane { 1.0 } else { 0.0 }, GLIDE);
+        let is_open = screen.pane_rows().is_some();
+        let pane = glide(self.pane.shown, if is_open { 1.0 } else { 0.0 }, GLIDE);
         let pane = self.pane.follow(moves.pane, pane, now);
 
         // The text moves by at most the visible rows of the file, or by all rows of the window
         // while a pane opens or closes.
-        let longest = float(if has_pane && !pane { rest(rows) } else { rows });
+        let height = screen.pane_rows().filter(|_| !pane);
+        let longest = float(height.map_or(rows, |height| rest(rows, height)));
         let top = screen.top;
         let old = mem::replace(&mut self.top, top);
         let distance = float(old.abs_diff(top).min(2 * rows));
@@ -185,15 +186,18 @@ pub mod tests {
     fn a_long_jump_above_a_pane_glides_over_the_rows_of_the_file() {
         let with_pane = |screen| Screen { terminal: Some(pane()), ..screen };
         let (old, new) = (with_pane(at(1, None)), with_pane(at(90_000, Some(1))));
-        assert_near(between(&old, &new, 0).text(), -float(rest(ROWS)));
-        assert_near(between(&new, &with_pane(at(1, Some(2))), 0).text(), float(rest(ROWS)));
+        assert_near(between(&old, &new, 0).text(), -float(rest(ROWS, pane().height)));
+        assert_near(
+            between(&new, &with_pane(at(1, Some(2))), 0).text(),
+            float(rest(ROWS, pane().height)),
+        );
     }
 
     #[test]
     fn a_pane_that_opens_pushes_the_text_from_its_place() {
         let mut open = Screen { terminal: Some(pane()), ..at(31, Some(1)) };
         open.moves.pane = Some(1);
-        assert!(rest(ROWS) < 30);
+        assert!(rest(ROWS, pane().height) < 30);
         assert_near(between(&at(1, None), &open, 0).text(), -30.0);
     }
 

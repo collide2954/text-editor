@@ -442,11 +442,15 @@ impl<'a> Page<'a> {
         self.screen.terminal.as_ref().or(leaving)
     }
 
+    /// Returns the rows of the open pane, also while it closes.
+    fn open_rows(&self) -> Option<usize> {
+        let height = self.documentation().map(|pane| pane.height);
+        height.or(self.terminal().map(|pane| pane.height))
+    }
+
     /// Returns the height of the open pane with its mode line, also while the pane closes.
     fn open_height(&self) -> f32 {
-        let height = self.documentation().map(|pane| pane.height);
-        let height = height.or(self.terminal().map(|pane| pane.height));
-        height.map_or(0.0, |rows| self.look.space.pane(rows))
+        self.open_rows().map_or(0.0, |rows| self.look.space.pane(rows))
     }
 
     /// Returns the height of the pane below the file with its mode line, and whether the pane is
@@ -913,7 +917,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         if motion.moves_text() {
             // The lower edge of the text moves with the pane, between its positions without and
             // with a pane.
-            let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
+            let open = self.open_rows().map(|open| rest(*rows, open + self.screen.guide.len()));
+            let taken = open.map_or(0, |open| rows - open.min(*rows));
+            let taken = float(taken) * motion.pane();
             // The list above the minibuffer takes its rows from the pane, if there is one.
             let covered = if height == 0.0 { self.screen.guide.len() } else { 0 };
             let end = self.on_pixel((float(*rows) - float(covered) - taken) * space.line);

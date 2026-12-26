@@ -634,10 +634,13 @@ impl Editor {
             is_active,
         });
         let terminal = terminal.map(|pane| pane.cover(guide.len()));
-        let has_pane = terminal.is_some() || documentation.is_some();
         let all = rows;
-        let rows = if has_pane { rest(rows) } else { rows };
+        // The list of keys takes its rows from the pane.
+        let pane = documentation.as_ref().map(|pane| pane.height);
+        let pane = pane.or(terminal.as_ref().map(|pane| pane.height));
+        let rows = pane.map_or(rows, |height| rest(rows, height + guide.len()));
         let has_icons = self.theme().is_some_and(|theme| theme.file.icons);
+        let has_pane = pane.is_some();
         self.file_mut().fit(rows, cells, width, has_icons);
         self.file_mut().cover(if has_pane { 0 } else { guide.len() });
         let list = self.list_pane();
@@ -807,6 +810,16 @@ impl Editor {
         self.close_list();
         self.in_pane = self.has_pane();
         self.note_terminal();
+    }
+
+    /// Returns the height of the file above the pane that is open.
+    fn file_rows(&self) -> usize {
+        let rows = self.size.0;
+        match self.covering() {
+            Some(covering) => rest(rows, covering.rows()),
+            None if self.has_pane() => rest(rows, height(rows)),
+            None => rows,
+        }
     }
 
     const fn has_pane(&self) -> bool {
