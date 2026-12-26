@@ -1,0 +1,190 @@
+id = "github"
+name = "GitHub"
+version = "1.0.0"
+interface = "^1.7"
+
+[code]
+wasm = "github.wasm"
+rights = ["network", "keyring"]
+
+[[command]]
+name = "github-pull-requests"
+help = "Lists the pull requests of the project on GitHub."
+project = true
+
+[[command]]
+name = "github-issues"
+help = "Lists the issues of the project on GitHub."
+project = true
+
+[[command]]
+name = "github-runs"
+help = "Lists the CI runs of the project on GitHub."
+project = true
+
+[[command]]
+name = "github-watch"
+help = "Reports the end of the CI runs of the current branch."
+project = true
+
+[[command]]
+name = "github-repository"
+help = "Lists the pull requests of any repository on GitHub."
+
+[[command]]
+name = "github-sign-in"
+help = "Adds a token of GitHub, which comments, private repositories and logs need."
+
+[[command]]
+name = "github-sign-out"
+help = "Deletes the token of GitHub from this computer."
+
+[[command]]
+name = "github-open"
+help = "Opens the issue, pull request or CI run at the cursor."
+views = ["github"]
+keys = ["RET"]
+
+[[command]]
+name = "github-show-pull-requests"
+help = "Changes the list to the pull requests of the repository."
+views = ["github"]
+keys = ["p"]
+
+[[command]]
+name = "github-show-issues"
+help = "Changes the list to the issues of the repository."
+views = ["github"]
+keys = ["i"]
+
+[[command]]
+name = "github-show-runs"
+help = "Changes the list to the CI runs of the repository."
+views = ["github"]
+keys = ["r"]
+
+[[command]]
+name = "github-state"
+help = "Changes the list to the closed or all entries, or to the failed CI runs."
+views = ["github"]
+keys = ["s"]
+
+[[command]]
+name = "github-search"
+help = "Searches in the issues or pull requests of the repository."
+views = ["github"]
+keys = ["/"]
+
+[[command]]
+name = "github-number"
+help = "Opens an issue or a pull request by its number."
+views = ["github"]
+keys = ["#"]
+
+[[command]]
+name = "github-new-issue"
+help = "Writes a new issue."
+views = ["github"]
+keys = ["+"]
+
+[[command]]
+name = "github-more"
+help = "Adds the next entries to the list."
+views = ["github"]
+keys = ["m"]
+
+[[command]]
+name = "github-refresh"
+help = "Reads the view again."
+views = ["github", "github-run"]
+keys = ["g"]
+
+[[command]]
+name = "github-browse"
+help = "Opens the page of the entry at the cursor in the browser."
+views = ["github", "github-run", "github-text"]
+keys = ["b"]
+
+[[command]]
+name = "github-watch-run"
+help = "Reports the end of the CI run at the cursor."
+views = ["github", "github-run"]
+keys = ["w"]
+
+[[command]]
+name = "github-comment"
+help = "Sends the comment at the end of the view."
+views = ["github-thread"]
+keys = ["C-c C-c"]
+
+[[command]]
+name = "github-close"
+help = "Closes the issue or pull request, or opens it again, after a question."
+views = ["github-thread"]
+keys = ["C-c C-k"]
+
+[[command]]
+name = "github-diff"
+help = "Shows the changes of the pull request."
+views = ["github-thread"]
+keys = ["C-c C-d"]
+
+[[command]]
+name = "github-checks"
+help = "Shows the CI runs of the pull request."
+views = ["github-thread"]
+keys = ["C-c C-r"]
+
+[[command]]
+name = "github-reload"
+help = "Reads the comments again."
+views = ["github-thread"]
+keys = ["C-c C-l"]
+
+[[command]]
+name = "github-browse-thread"
+help = "Opens the page of the issue or pull request in the browser."
+views = ["github-thread"]
+keys = ["C-c C-b"]
+
+[[command]]
+name = "github-create"
+help = "Creates the issue with the text of the view."
+views = ["github-draft"]
+keys = ["C-c C-c"]
+
+[[command]]
+name = "github-discard"
+help = "Discards the text of the new issue."
+views = ["github-draft"]
+keys = ["C-c C-k"]
+
+[[command]]
+name = "github-log"
+help = "Shows the log of the job at the cursor, at its first error."
+views = ["github-run"]
+keys = ["RET"]
+
+[[command]]
+name = "github-rerun"
+help = "Runs the failed jobs again, after a question."
+views = ["github-run"]
+keys = ["R"]
+
+[[command]]
+name = "github-cancel"
+help = "Cancels the CI run, after a question."
+views = ["github-run"]
+keys = ["k"]
+
+[[command]]
+name = "github-next"
+help = "Moves to the next error of a log, or to the next file of a diff."
+views = ["github-text"]
+keys = ["n"]
+
+[[command]]
+name = "github-previous"
+help = "Moves to the error or file before the cursor."
+views = ["github-text"]
+keys = ["p"]

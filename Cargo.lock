@@ -6445,6 +6445,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-plugin-github"
+version = "2026.12.3"
+dependencies = [
+ "jiff 1.1.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "text-editor-interface",
+ "tokio",
+]
+
+[[package]]
 name = "wasm-plugin-irc"
 version = "2026.12.3"
 dependencies = [

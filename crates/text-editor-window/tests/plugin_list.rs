@@ -64,8 +64,11 @@ fn listed() -> Session {
     session
 }
 
+/// The rows of a window that shows the whole list.
+const ROWS: usize = 45;
+
 fn rows(session: &mut Session) -> Vec<String> {
-    let rows = session.editor.screen(25, 90).rows.into_iter();
+    let rows = session.editor.screen(ROWS, 90).rows.into_iter();
     let text = |row: text_editor_window::Row| {
         let mut line = String::new();
         for piece in row.pieces {
@@ -83,6 +86,13 @@ fn list(session: &mut Session) -> Vec<String> {
     let mut rows = rows(session);
     let head = rows.iter().position(|row| row.starts_with("  Plugin")).unwrap();
     rows.split_off(head)
+}
+
+/// The rows from the line of a plugin.
+fn from(session: &mut Session, name: &str) -> Vec<String> {
+    let mut rows = list(session);
+    let line = rows.iter().position(|row| row.trim_start().starts_with(name)).unwrap();
+    rows.split_off(line)
 }
 
 /// Moves the cursor to the line of a plugin.
@@ -116,6 +126,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Bevel                           theme             not installed",
             "  BitTorrent                      torrent client    not installed",
             "  Chat                  0.2.0                       installed from chat.wasm",
+            "  GitHub                          code hosting      not installed",
             "  Go                              language          not installed",
             "  HTML                            language          not installed",
             "  IRC                             chat client       not installed",
@@ -132,16 +143,16 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  which-key                       key hints         not installed",
         ]
     );
-    let screen = session.editor.screen(25, 90);
+    let screen = session.editor.screen(ROWS, 90);
     assert_eq!((screen.mode.name.as_str(), screen.mode.is_active), ("*plugins*", true));
     assert!(screen.mode.details().contains("2 active"), "{}", screen.mode.details());
     assert_eq!(screen.bottom, "", "the page has the keys");
     session.press("q");
-    assert_eq!(session.editor.screen(25, 90).mode.name, "a.txt");
+    assert_eq!(session.editor.screen(ROWS, 90).mode.name, "a.txt");
     // The second list is the same buffer, so the file is the other one.
     run(&mut session, "list-plugins");
     session.press("C-x k");
-    assert_eq!(session.editor.screen(25, 90).mode.name, "a.txt");
+    assert_eq!(session.editor.screen(ROWS, 90).mode.name, "a.txt");
 }
 
 #[test]
@@ -151,7 +162,7 @@ fn a_key_installs_updates_restores_and_removes_the_plugin_at_the_cursor() {
     session.press("i");
     let install = PluginJob::Download(Download::Install { id: "go".into() });
     assert_eq!(jobs(&mut session), [install]);
-    assert!(list(&mut session)[6].ends_with("downloading"));
+    assert!(from(&mut session, "Go")[0].ends_with("downloading"));
     session.press("d");
     assert_eq!(session.editor.message(), "The Go plugin is not installed");
     go_to(&mut session, "Rust");
@@ -175,9 +186,9 @@ fn the_details_name_the_rights_and_the_commands() {
     let mut session = listed();
     go_to(&mut session, "Chat");
     session.press("RET");
-    let shown = list(&mut session);
+    let count = list(&mut session).len();
     assert_eq!(
-        shown[6..11],
+        from(&mut session, "Chat")[1..6],
         [
             "    From      /work/chat.wasm",
             "    Programs  say",
@@ -194,19 +205,20 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 20);
+    assert_eq!(list(&mut session).len(), count - 5);
     go_to(&mut session, "Python");
     session.press("RET");
     let rust = "  Rust                  1.0.0     language          installed";
-    assert_eq!(list(&mut session)[13..15], ["    Files     .py .pyi", rust]);
+    assert_eq!(from(&mut session, "Python")[1..3], ["    Files     .py .pyi", rust]);
     go_to(&mut session, "Telegram");
     session.press("RET");
-    assert_eq!(list(&mut session)[17], "              The details are in its package");
+    let details = "              The details are in its package";
+    assert_eq!(from(&mut session, "Telegram")[1], details);
     go_to(&mut session, "TOML");
     session.press("RET");
     let files =
         "    Files     .toml .json .geojson .webmanifest .jsonc .yaml .yml .cff Cargo.lock Pipfile";
-    assert_eq!(list(&mut session)[19], files);
+    assert_eq!(from(&mut session, "TOML")[1], files);
 }
 
 #[test]
@@ -304,7 +316,7 @@ fn a_question_names_the_file_of_a_plugin_that_is_not_from_a_release() {
         session.editor.hear(event);
         session.press("C-g");
         session.press("C-n");
-        assert_eq!(session.editor.screen(25, 90).bottom, question);
+        assert_eq!(session.editor.screen(ROWS, 90).bottom, question);
         session.press("C-c y");
     }
 }

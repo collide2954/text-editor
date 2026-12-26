@@ -543,57 +543,34 @@ mod tests {
             (id.to_owned(), Ok(Newest { release: Some(release(id, version)), misfit: None }))
         };
         let misfit = Some("Go 2.0.0 requires plugin interface ^2".into());
-        let found = vec![
-            newest("adwaita", "1.0.0"),
-            ("adwaita-mode-line".into(), Ok(Newest::default())),
-            newest("bevel", "1.0.0"),
-            newest("bittorrent", "1.0.0"),
-            ("go".into(), Ok(Newest { release: None, misfit })),
-            ("html".into(), Ok(Newest::default())),
-            newest("irc", "1.0.0"),
-            newest("javascript", "1.0.0"),
-            newest("modus", "1.0.0"),
-            ("pixi".into(), Ok(Newest::default())),
-            newest("python", "1.0.0"),
-            newest("rust", "1.1.0"),
-            ("studio".into(), Ok(Newest::default())),
-            ("telegram".into(), Ok(Newest::default())),
-            newest("toml-json-yaml", "1.0.0"),
-            newest("typescript", "1.0.0"),
-            ("vim".into(), Ok(Newest::default())),
-            ("which-key".into(), Ok(Newest::default())),
-        ];
+        let found = catalog::ALL.iter().map(|known| match known.id {
+            "adwaita" | "python" => newest(known.id, "1.0.0"),
+            "rust" => newest("rust", "1.1.0"),
+            "go" => ("go".into(), Ok(Newest { release: None, misfit: misfit.clone() })),
+            id => (id.into(), Ok(Newest::default())),
+        });
+        let found = found.collect();
         editor.hear_plugins(PluginNews::Newest(found));
         assert_eq!(editor.message(), "1 plugin has a newer version");
-        let expected = [
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-            ("installed", Tone::Plain),
-            ("installed, 1.1.0 is available", Tone::New),
-            ("not installed, no release yet", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, 1.0.0 is available", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-            ("not installed, no release yet", Tone::Quiet),
-        ];
-        assert_eq!(states(&editor), expected.map(|(text, tone)| (text.to_owned(), tone)));
+        let expected = catalog::ALL.iter().map(|known| match known.id {
+            "adwaita" => ("not installed, 1.0.0 is available", Tone::Quiet),
+            "python" => ("installed", Tone::Plain),
+            "rust" => ("installed, 1.1.0 is available", Tone::New),
+            "go" => ("not installed, Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
+            _ => ("not installed, no release yet", Tone::Quiet),
+        });
+        let expected: Vec<_> = expected.map(|(text, tone)| (text.to_owned(), tone)).collect();
+        assert_eq!(states(&editor), expected);
 
+        let rust = catalog::ALL.iter().position(|known| known.id == "rust").unwrap();
         let plugins = vec![plugin("rust", "1.1.0")];
         let (contents, message) = (Contents::default(), "Updated".into());
         editor.hear_plugins(PluginNews::Active { plugins, contents, message });
-        assert_eq!(states(&editor)[11].0, "installed");
+        assert_eq!(states(&editor)[rust].0, "installed");
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
-        assert_eq!(states(&editor)[11].0, "installed, GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 18 plugins");
+        assert_eq!(states(&editor)[rust].0, "installed, GitHub returned HTTP error 500");
+        let count = catalog::ALL.len();
+        assert_eq!(editor.message(), format!("Could not check 1 of {count} plugins"));
     }
 }

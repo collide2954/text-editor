@@ -857,6 +857,51 @@ time, the editor asks once for each project.
 The list of packages starts with those that the manifest names. The environments are the same as in
 `M-x select-environment`, and the one in use is the first in each prompt.
 
+## GitHub
+
+`M-x install-plugin` installs the plugin `github`. It shows the pull requests, the issues and the CI runs of
+a repository on GitHub. For a project, it reads the repository from the remote `upstream` or `origin` in
+`.git/config`. `github-repository` opens any other one.
+
+| Command | Action |
+|:--|:--|
+| `github-pull-requests`, `github-issues`, `github-runs` | List the pull requests, the issues or the CI runs of the project |
+| `github-watch` | Report the end of the CI runs of the current branch |
+| `github-repository` | List the pull requests of another repository |
+| `github-sign-in`, `github-sign-out` | Add a token, or delete it from this computer |
+
+Each view names its keys at the top. The list `*github*` has these:
+
+| Key | Action |
+|:--|:--|
+| `RET` | Open the entry at the cursor |
+| `p`, `i`, `r` | Change to the pull requests, the issues or the CI runs |
+| `s` | Change between open, closed and all entries, or between all and failed CI runs |
+| `/` | Search, with the [syntax of GitHub](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests) |
+| `#` | Open an issue or a pull request by its number |
+| `+` | Write a new issue |
+| `m` | Add the next entries |
+| `g` | Read the list again |
+| `b` | Open the page in the browser |
+| `w` | Report the end of the CI run |
+
+An issue or a pull request opens in its own buffer, with all comments, reviews and remarks on lines by time.
+`C-c C-c` sends the text after `>` as a comment, and `S-RET` starts a new line in it. `C-c C-k` closes the
+issue or opens it again, after a question. For a pull request, `C-c C-d` shows its changes, and `C-c C-r` its
+CI runs.
+
+A CI run lists its jobs, and the steps that run or have failed. `RET` on a job opens its log at the first
+error, and `n` and `p` move to the next and the previous one. `R` runs the failed jobs again, and `k` cancels
+the run, both after a question. A visible run stays current until its end.
+
+Without a token, GitHub allows 60 requests in an hour, and only for public repositories. Comments and other
+changes, the logs of CI jobs and private repositories need a token. `github-sign-in` can open the page that
+creates one, with only the rights that the plugin uses. GitHub limits such a token to your own repositories
+for changes, so comments in the repositories of other people need the other kind. The token is in the keyring
+of the system, and the plugin sends it only to `api.github.com`.
+
+The plugin does not create or merge pull requests, and it does not support GitHub Enterprise Server.
+
 ## Studio
 
 `M-x install-plugin` installs the plugin `studio`. It runs the Python cells of a Quarto document, and of a

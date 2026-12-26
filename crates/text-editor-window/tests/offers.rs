@@ -181,6 +181,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("adwaita-mode-line", "mode line"),
         ("bevel", "theme"),
         ("bittorrent", "torrent client"),
+        ("github", "code hosting"),
         ("go", ".go"),
         ("html", ".html .htm"),
         ("irc", "chat client"),

@@ -19,6 +19,7 @@ pub const ALL: &[Known] = &[
     },
     Known { id: "bevel", name: "Bevel", kind: "theme", extensions: &[] },
     Known { id: "bittorrent", name: "BitTorrent", kind: "torrent client", extensions: &[] },
+    Known { id: "github", name: "GitHub", kind: "code hosting", extensions: &[] },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
     Known { id: "html", name: "HTML", kind: "language", extensions: &["html", "htm"] },
     Known { id: "irc", name: "IRC", kind: "chat client", extensions: &[] },
