@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::{Edit, Place, Text};
+use crate::tags::{Break, Level, Markup};
+use crate::{Edit, Place, Tags, Text};
 
 /// Number of lines at the start of a document that determine its indentation unit.
 const SAMPLE: usize = 10_000;
@@ -18,6 +19,8 @@ pub enum Syntax {
     Comment,
     /// A string or a character literal.
     Literal,
+    /// The name in a tag.
+    Tag,
 }
 
 /// The syntax of the blocks in a language.
@@ -29,6 +32,20 @@ pub enum Blocks {
     /// Indentation, which starts after a line with this last character, such as `:` in Python. Only
     /// the user can end such a block.
     After(char),
+    /// Tags, and brackets in code.
+    Tags(Tags),
+}
+
+impl Blocks {
+    /// Returns the tags of a document, if its language has some.
+    pub(crate) fn markup<'a>(
+        self,
+        text: &'a Text,
+        syntax: &impl Fn(Place) -> Syntax,
+    ) -> Option<Markup<'a>> {
+        let Self::Tags(tags) = self else { return None };
+        Some(Markup::read(text, tags, syntax))
+    }
 }
 
 /// Returns the indentation unit that a document uses, or `None` if its lines do not show one. It is
@@ -63,13 +80,14 @@ pub fn indent_unit(text: &Text) -> Option<String> {
 /// indentation of the line, and with one more unit after an opening bracket or another start of a
 /// block. The matching closing bracket directly after the range moves to a line of its own. The edit
 /// also removes the whitespace around the range. In code with brackets, an empty line counts with
-/// the indentation from `indent`.
+/// the indentation from `indent`. The tags in `markup` count like brackets.
 pub fn new_line(
     text: &Text,
     syntax: &impl Fn(Place) -> Syntax,
     range: &Range<usize>,
     unit: &str,
     blocks: Blocks,
+    markup: Option<&Markup<'_>>,
 ) -> Edit {
     let line = text.place(range.start).line;
     let before = text.slice(text.line_start(line)..range.start);
@@ -78,15 +96,28 @@ pub fn new_line(
     let end = range.end + (length(&after) - length(after.trim_start()));
 
     let is_empty = before.is_empty() && after.is_empty();
-    let has_brackets = blocks == Blocks::Brackets;
+    let has_brackets = matches!(blocks, Blocks::Brackets | Blocks::Tags(_));
     let own = if has_brackets && is_empty && !starts_in_prose(text, syntax, line) {
-        wanted(text, syntax, line, unit, &BTreeMap::new())
+        wanted(text, syntax, line, unit, &BTreeMap::new(), markup)
     } else {
         indentation(text, line)
     };
-    let opening = last_opening(text, syntax, range.start, blocks);
-    let closing =
-        after.trim_start().chars().next().filter(|character| opening_of(*character).is_some());
+    let is_code = markup.is_none_or(|markup| markup.has_brackets(range.start));
+    let opening = last_opening(text, syntax, range.start, blocks).filter(|_| is_code);
+    let own_or = |other| if other == line { own.clone() } else { indentation(text, other) };
+    match markup.and_then(|markup| markup.line_break(line, start, end)) {
+        Some(Break::Pair(line)) => {
+            let own = own_or(line);
+            return Edit::new(start..end, format!("\n{own}{unit}\n{own}"));
+        }
+        Some(Break::Level(Level { line, is_deeper })) if opening.is_none() => {
+            let unit = if is_deeper { unit } else { "" };
+            return Edit::new(start..end, format!("\n{}{unit}", own_or(line)));
+        }
+        _ => {}
+    }
+    let closing = after.trim_start().chars().next();
+    let closing = closing.filter(|character| is_code && opening_of(*character).is_some());
     let inserted = match (opening, closing) {
         (Some(opening), Some(closing)) if opening_of(closing) == Some(opening) => {
             format!("\n{own}{unit}\n{own}")
@@ -114,6 +145,7 @@ pub fn before_closing(
     syntax: &impl Fn(Place) -> Syntax,
     position: usize,
     closing: char,
+    blocks: Blocks,
 ) -> Option<Edit> {
     let line = text.place(position).line;
     let start = text.line_start(line);
@@ -121,29 +153,63 @@ pub fn before_closing(
     if !before.trim_start().is_empty() || starts_in_prose(text, syntax, line) {
         return None;
     }
+    if blocks.markup(text, syntax).is_some_and(|markup| !markup.has_brackets(position)) {
+        return None;
+    }
     let opening = opening_line(text, syntax, closing, start)?;
     replace(start, &before, &indentation(text, opening))
 }
 
+/// Returns the edit that indents a line for the `>` of a tag, which the user types at `position`.
+/// Returns `None` if the line has something before the tag, or if the tag belongs in no other line.
+pub fn before_tag_end(
+    text: &Text,
+    syntax: &impl Fn(Place) -> Syntax,
+    position: usize,
+    tags: Tags,
+) -> Option<Edit> {
+    let line = text.place(position).line;
+    let start = text.line_start(line);
+    let before = text.slice(start..position);
+    let before = before.trim_start();
+    // The tag can start in this line, or above it.
+    let is_end = matches!(before, "" | "/") || before.starts_with('<') && !before.contains('>');
+    if !is_end {
+        return None;
+    }
+    // The document as it will be, because the tag has its end only then.
+    let mut whole = text.clone();
+    whole.replace(position..position, ">");
+    let markup = Markup::read(&whole, tags, syntax);
+    let opening = markup.start_of(whole.first_letter(line)).filter(|opening| *opening < line)?;
+    replace(start, &indentation(text, line), &indentation(text, opening))
+}
+
 /// Returns the edits that indent the lines by the lines above them. The indentation of a changed
-/// line counts for the lines below it. A line that starts inside a comment or a string is skipped.
+/// line counts for the lines below it. A line that starts inside a comment or a string is skipped, and
+/// so is one in an element that keeps its spaces.
 pub fn indent(
     text: &Text,
     syntax: &impl Fn(Place) -> Syntax,
     lines: impl Iterator<Item = usize>,
     unit: &str,
+    markup: Option<&Markup<'_>>,
 ) -> Vec<Edit> {
     let mut done = BTreeMap::new();
     let mut edits = Vec::new();
-    for line in lines.filter(|line| !starts_in_prose(text, syntax, *line)) {
-        let new = wanted(text, syntax, line, unit, &done);
+    let is_fixed = |line: usize| {
+        starts_in_prose(text, syntax, line)
+            || markup.is_some_and(|markup| markup.keeps_spaces(text.line_start(line)))
+    };
+    for line in lines.filter(|line| !is_fixed(*line)) {
+        let new = wanted(text, syntax, line, unit, &done, markup);
         edits.extend(replace(text.line_start(line), &indentation(text, line), &new));
         done.insert(line, new);
     }
     edits
 }
 
-/// Returns the indentation of a line by the brackets above it. `done` has the new indentation of
+/// Returns the indentation of a line by the brackets and the tags above it. `done` has the new indentation of
 /// lines that change at the same time.
 fn wanted(
     text: &Text,
@@ -151,22 +217,35 @@ fn wanted(
     line: usize,
     unit: &str,
     done: &BTreeMap<usize, String>,
+    markup: Option<&Markup<'_>>,
 ) -> String {
     let own = |line| done.get(&line).cloned().unwrap_or_else(|| indentation(text, line));
     let first = text.first_letter(line);
     let closing = text.slice(first..text.line_end(line)).chars().next();
+    let is_code = markup.is_none_or(|markup| markup.has_brackets(first));
     let closing = closing.filter(|closing| {
-        opening_of(*closing).is_some() && syntax(text.place(first)) == Syntax::Code
+        is_code && opening_of(*closing).is_some() && syntax(text.place(first)) == Syntax::Code
     });
     if let Some(closing) = closing
         && let Some(opening) = opening_line(text, syntax, closing, first)
     {
         return own(opening);
     }
+    if let Some(line) = markup.and_then(|markup| markup.start_of(first)) {
+        return own(line);
+    }
     let mut above = (0..line).rev().filter(|line| !text.is_blank(*line)).peekable();
-    let opens = above.peek().is_some_and(|line| {
-        last_opening(text, syntax, text.line_end(*line), Blocks::Brackets).is_some()
-    });
+    let opens = is_code
+        && above.peek().is_some_and(|line| {
+            last_opening(text, syntax, text.line_end(*line), Blocks::Brackets).is_some()
+        });
+    if !opens
+        && let Some((markup, above)) = markup.zip(above.peek())
+        && let Some(level) = markup.below(*above, text.line_end(*above))
+    {
+        let unit = if level.is_deeper { unit } else { "" };
+        return own(level.line) + unit;
+    }
     let base = above.find(|line| !starts_in_prose(text, syntax, *line)).map_or_default(own);
     let base = if opens { base + unit } else { base };
     if closing.is_some() { base[outdent(&base, unit)..].to_owned() } else { base }

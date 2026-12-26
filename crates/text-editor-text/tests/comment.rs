@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use text_editor_text::{Document, Selection, Selections, Text};
+use text_editor_text::{Blocks, Document, Selection, Selections, Signs, Syntax, Text};
 
 fn document(text: &str, selections: &[(usize, usize)]) -> Document {
     let mut document = Document::new(Text::from(text));
@@ -8,10 +8,14 @@ fn document(text: &str, selections: &[(usize, usize)]) -> Document {
     document
 }
 
+fn toggle(document: &mut Document, sign: &str) {
+    document.toggle_comment(Signs::line(sign), Blocks::Brackets, |_| Syntax::Code);
+}
+
 /// The text after a change to comments or back, with the first selection.
 fn toggled(text: &str, selection: (usize, usize)) -> (String, (usize, usize)) {
     let mut document = document(text, &[selection]);
-    document.toggle_comment("//");
+    toggle(&mut document, "//");
     let Selection { anchor, head } = document.selections().primary();
     (document.text().to_string(), (anchor, head))
 }
@@ -83,7 +87,7 @@ fn each_line_with_a_cursor_changes_once_and_with_one_undo() {
     let mut document = document("ab\nc\nd", &[(0, 0), (1, 1), (5, 5)]);
     document.insert("x");
     let before = document.clone();
-    document.toggle_comment("#");
+    toggle(&mut document, "#");
     assert_eq!(document.text().to_string(), "# xaxb\nc\n# xd");
     document.insert("y");
     document.undo();
@@ -100,11 +104,11 @@ proptest! {
         head in 0..40_usize,
     ) {
         let mut document = document(&text, &[(anchor, head)]);
-        document.toggle_comment("//");
+        toggle(&mut document, "//");
         let once = document.text().to_string();
         prop_assert_ne!(&once, &text);
         if once.len() > text.len() {
-            document.toggle_comment("//");
+            toggle(&mut document, "//");
             prop_assert_eq!(document.text().to_string(), text);
         }
     }

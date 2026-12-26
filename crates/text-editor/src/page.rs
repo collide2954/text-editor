@@ -234,7 +234,7 @@ impl Grays {
     const fn code(&self, kind: Option<Kind>) -> Color {
         match kind {
             None => self.text,
-            Some(Kind::Keyword) => self.keyword,
+            Some(Kind::Keyword | Kind::Tag) => self.keyword,
             Some(Kind::Type) => self.kind,
             Some(Kind::Function) => self.function,
             Some(Kind::Text) => self.string,

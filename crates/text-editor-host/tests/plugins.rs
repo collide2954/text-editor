@@ -149,7 +149,7 @@ fn a_go_file_has_its_language_and_asks_for_gopls() {
     calls.push(Call::Open { path: path.to_str().unwrap().into() });
     let said = talk(data.path(), calls);
     let (name, comment, indent) = ("Go".into(), Some("//".into()), Some("\t".into()));
-    let language = Language { name, comment, indent, block: None };
+    let language = Language { name, comment, indent, ..Language::default() };
     assert_eq!(languages(&said), [Some(language)]);
     assert_eq!(questions(&said), ["gopls"]);
 }
@@ -218,7 +218,7 @@ fn a_python_file_has_its_language_and_one_question_for_both_servers() {
     assert_eq!(said.iter().filter(is_question).count(), 1);
     assert_eq!(questions(&said), ["ty server", "ruff server"]);
     let (name, comment, indent) = ("Python".into(), Some("#".into()), Some("    ".into()));
-    let language = Language { name, comment, indent, block: Some(':') };
+    let language = Language { name, comment, indent, block: Some(':'), ..Language::default() };
     assert_eq!(languages(&said), [Some(language)]);
 }
 

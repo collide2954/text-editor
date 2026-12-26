@@ -105,7 +105,8 @@ pub struct Plugins {
     allowed: Allowed,
     trusted: Trusted,
     environments: Environments,
-    painters: BTreeMap<String, Painter>,
+    /// The painters by the ID of the plugin and the index of the grammar.
+    painters: BTreeMap<(String, usize), Painter>,
     servers: BTreeMap<ServerKey, Server>,
     /// The ID of the last server.
     last: ServerId,
@@ -201,7 +202,7 @@ impl Plugins {
             (self.tell)(Event::Notice(notice));
         }
         let count = old.map_or(0, |old| old.servers.len());
-        if let Some(painter) = self.painters.remove(id) {
+        for (_, painter) in self.painters.extract_if(.., |(plugin, _), _| plugin == id) {
             for (file, removed) in painter.end() {
                 let Some(edits) = self.files.get(&file).map(|file| file.edits) else { continue };
                 (self.tell)(Event::Colors { file, edits, first: 0, removed, lines: Vec::new() });
@@ -627,11 +628,14 @@ impl Plugins {
     fn tell_language(&self, id: FileId) {
         let key = self.files.get(&id).and_then(|file| file.key.as_ref());
         let plugin = key.map(|(plugin, _)| &self.all[plugin]);
+        let grammar = self.brush(id).map(|(plugin, index)| &self.all[&plugin].grammars[index]);
         let language = plugin.map(|plugin| Language {
             name: plugin.name.clone(),
             comment: plugin.comment.clone(),
+            comment_end: plugin.comment_end.clone(),
             indent: plugin.indent.clone(),
             block: plugin.block,
+            tags: grammar.and_then(|grammar| grammar.tags),
         });
         (self.tell)(Event::Language { file: id, language });
     }
@@ -691,14 +695,20 @@ impl Plugins {
         }
     }
 
-    /// Starts the highlighting of a file, if its plugin has a grammar.
+    /// Returns the plugin and the index of the grammar for a file, if there is one.
+    fn brush(&self, id: FileId) -> Option<(String, usize)> {
+        let file = self.files.get(&id)?;
+        let (plugin, _) = file.key.as_ref()?;
+        Some((plugin.clone(), self.all.get(plugin)?.grammar(&file.path)?))
+    }
+
+    /// Starts the highlighting of a file, if its plugin has a grammar for it.
     fn color(&mut self, id: FileId) {
+        let Some(key) = self.brush(id) else { return };
         let Some(file) = self.files.get(&id) else { return };
-        let Some((plugin, _)) = &file.key else { return };
-        let Some(grammar) = &self.all[plugin].grammar else { return };
-        if !self.painters.contains_key(plugin) {
-            let new = Painter::start(Arc::clone(grammar), Arc::clone(&self.tell));
-            self.painters.insert(plugin.clone(), new);
+        if !self.painters.contains_key(&key) {
+            let grammar = Arc::clone(&self.all[&key.0].grammars[key.1]);
+            self.painters.insert(key, Painter::start(grammar, Arc::clone(&self.tell)));
         }
         self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
     }
@@ -862,8 +872,7 @@ impl Plugins {
     }
 
     fn paint(&self, id: FileId, job: painter::Job) {
-        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
-        if let Some(painter) = key.and_then(|(plugin, _)| self.painters.get(plugin)) {
+        if let Some(painter) = self.brush(id).and_then(|key| self.painters.get(&key)) {
             painter.send(job);
         }
     }
@@ -1001,7 +1010,7 @@ done
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
             let mut plugins = Plugins::new(&folder.path().join("data"), tell);
             let mut rust = rust();
-            rust.grammar = None;
+            rust.grammars.clear();
             let program = program.to_str().unwrap().to_owned();
             rust.servers[0].program.clone_from(&program);
             plugins.replace("rust", Some(rust));
@@ -1107,7 +1116,7 @@ done
             let _ = sender.send(event);
         });
         let mut old = rust();
-        old.grammar = None;
+        old.grammars.clear();
         let mut new = old.clone();
         old.servers[0].program = program.to_str().unwrap().into();
         new.servers[0].program = "other".into();
@@ -1305,14 +1314,14 @@ done
         projects.trust("", true).unwrap();
         assert_eq!(services(), [(1, Service::Server(ServerId(2)))]);
         let mut other = rust();
-        other.grammar = None;
+        other.grammars.clear();
         other.servers[0].program.clone_from(&program);
         other.servers[0].language = "other".into();
         projects.plugins.replace("rust", Some(other));
         let new = [(0, Service::Server(ServerId(3))), (1, Service::Server(ServerId(4)))];
         assert_eq!(services(), new);
         let mut other = rust();
-        other.grammar = None;
+        other.grammars.clear();
         projects.plugins.replace("rust", Some(other));
         assert!(told.try_iter().any(|event| {
             matches!(event, Event::Service { program, service: Service::NotAllowed, .. }
@@ -1423,7 +1432,7 @@ done
                 let _ = sender.send(event);
             });
             let mut rust = rust();
-            rust.grammar = None;
+            rust.grammars.clear();
             let mut types = rust.servers.remove(0);
             types.program = program.to_str().unwrap().into();
             types.arguments = vec!["types".into()];

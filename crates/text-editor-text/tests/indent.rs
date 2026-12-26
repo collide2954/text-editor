@@ -94,11 +94,11 @@ fn enter_after_colon(text: &str) -> String {
 }
 
 fn close(text: &str, bracket: char) -> String {
-    after(text, |document, syntax| document.insert_closing(bracket, syntax))
+    after(text, |document, syntax| document.insert_closing(bracket, Blocks::Brackets, syntax))
 }
 
 fn tab(text: &str) -> String {
-    after(text, |document, syntax| document.indent(UNIT, syntax))
+    after(text, |document, syntax| document.indent(UNIT, Blocks::Brackets, syntax))
 }
 
 fn unit(text: &str) -> Option<String> {
@@ -293,11 +293,11 @@ proptest! {
         let before = document.clone();
         let syntax = syntax(document.text());
         let change = match which {
-            0 => document.indent(UNIT, &syntax),
+            0 => document.indent(UNIT, Blocks::Brackets, &syntax),
             1 => document.add_indent(UNIT),
             2 => document.remove_indent(UNIT),
             3 => document.new_line(UNIT, blocks, &syntax),
-            _ => document.insert_closing('}', &syntax),
+            _ => document.insert_closing('}', Blocks::Brackets, &syntax),
         };
         let mut copy = before.text().clone();
         change.apply(&mut copy).unwrap();

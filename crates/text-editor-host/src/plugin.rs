@@ -1,8 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{CodeFile, Interpreter, Package, ServerProgram, TestCommands, sha256};
+use text_editor_plugin::{
+    CodeFile, GrammarFiles, Interpreter, Package, ServerProgram, TagSyntax, TestCommands, sha256,
+};
 use text_editor_protocol::PluginVersion;
+use text_editor_text::Tags;
 
 use crate::allowed::holder;
 
@@ -14,6 +17,41 @@ pub struct Grammar {
     pub highlights: String,
     /// The query that finds the tests in a file.
     pub tests: Option<String>,
+    /// The query that finds code in the languages of the `inner` grammars.
+    pub injections: Option<String>,
+    pub inner: Vec<Arc<Self>>,
+    pub tags: Option<Tags>,
+    /// The extensions of the files that the grammar is for, or `None` for all files of its plugin.
+    extensions: Option<Vec<String>>,
+}
+
+impl Grammar {
+    fn read(
+        package: &Package,
+        files: &GrammarFiles,
+        tests: Option<&str>,
+        inner: Vec<Arc<Self>>,
+    ) -> Result<Self, String> {
+        let highlights = files.highlights.iter().map(|name| package.text(name));
+        let injections = files.injections.as_ref().map(|name| package.text(name)).transpose()?;
+        Ok(Self {
+            name: files.name.clone(),
+            wasm: package.file(&files.wasm)?.to_vec(),
+            highlights: highlights.collect::<Result<Vec<_>, _>>()?.join("\n"),
+            tests: tests.map(ToOwned::to_owned),
+            injections: injections.map(ToOwned::to_owned),
+            inner,
+            tags: files.tags.map(|tags| match tags {
+                TagSyntax::Html => Tags::Html,
+                TagSyntax::Jsx => Tags::Jsx,
+            }),
+            extensions: files.extensions.clone(),
+        })
+    }
+
+    fn takes(&self, extension: &str) -> bool {
+        self.extensions.as_ref().is_none_or(|own| own.iter().any(|own| own == extension))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -26,9 +64,10 @@ pub struct Plugin {
     pub holder: String,
     extensions: Vec<String>,
     pub comment: Option<String>,
+    pub comment_end: Option<String>,
     pub indent: Option<String>,
     pub block: Option<char>,
-    pub grammar: Option<Arc<Grammar>>,
+    pub grammars: Vec<Arc<Grammar>>,
     pub servers: Vec<ServerProgram>,
     pub interpreter: Option<Interpreter>,
     pub tests: Option<TestCommands>,
@@ -43,15 +82,19 @@ impl Plugin {
         }
         let tests = package.manifest.tests.as_ref();
         let tests = tests.map(|tests| package.text(&tests.query)).transpose()?;
-        let grammar = package.manifest.grammar.as_ref().map(|files| {
-            Ok::<_, String>(Arc::new(Grammar {
-                name: files.name.clone(),
-                wasm: package.file(&files.wasm)?.to_vec(),
-                highlights: package.text(&files.highlights)?.to_owned(),
-                tests: tests.map(ToOwned::to_owned),
-            }))
+        let read = |files: &GrammarFiles, inner| {
+            // The query for tests is not for code inside another language.
+            let is_inner = files.extensions.as_ref().is_some_and(Vec::is_empty);
+            Grammar::read(&package, files, tests.filter(|_| !is_inner), inner).map(Arc::new)
+        };
+        let files = &package.manifest.grammars;
+        let plain = files.iter().filter(|files| files.injections.is_none());
+        let inner = plain.map(|files| read(files, Vec::new())).collect::<Result<Vec<_>, _>>()?;
+        let grammars = files.iter().map(|files| {
+            let own = inner.iter().find(|own| files.injections.is_none() && own.name == files.name);
+            own.map_or_else(|| read(files, inner.clone()), |own| Ok(Arc::clone(own)))
         });
-        let grammar = grammar.transpose()?;
+        let grammars = grammars.collect::<Result<_, _>>()?;
         let manifest = package.manifest;
         Ok(Self {
             id: manifest.id,
@@ -60,9 +103,10 @@ impl Plugin {
             holder: holder(version),
             extensions: manifest.extensions,
             comment: manifest.comment,
+            comment_end: manifest.comment_end,
             indent: manifest.indent,
             block: manifest.block,
-            grammar,
+            grammars,
             servers: manifest.servers,
             interpreter: manifest.interpreter,
             tests: manifest.tests,
@@ -73,6 +117,12 @@ impl Plugin {
     pub fn takes(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(|extension| extension.to_str());
         extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
+    }
+
+    /// Returns the index of the grammar for a file.
+    pub fn grammar(&self, path: &Path) -> Option<usize> {
+        let extension = path.extension().and_then(|extension| extension.to_str())?;
+        self.grammars.iter().position(|grammar| grammar.takes(extension))
     }
 
     /// Returns the names of the files that mark the root folder of a project.
@@ -93,7 +143,11 @@ pub mod tests {
 
     /// The Rust plugin of this repository.
     pub fn rust() -> Plugin {
-        let (package, packed) = pack_folder(Path::new("../../plugins/rust")).unwrap();
+        read("rust")
+    }
+
+    fn read(id: &str) -> Plugin {
+        let (package, packed) = pack_folder(&Path::new("../../plugins").join(id)).unwrap();
         let id = package.manifest.id;
         Plugin::read(&packed, &PluginVersion { id, ..PluginVersion::default() }).unwrap()
     }
@@ -112,7 +166,7 @@ pub mod tests {
 
     fn with_scanner(code: &[u8]) -> Plugin {
         let mut plugin = rust();
-        let grammar = Arc::get_mut(plugin.grammar.as_mut().unwrap()).unwrap();
+        let grammar = Arc::get_mut(&mut plugin.grammars[0]).unwrap();
         let body = scanner(&grammar.wasm);
         grammar.wasm[body.clone()].fill(1);
         grammar.wasm[body.start..body.start + code.len()].copy_from_slice(code);

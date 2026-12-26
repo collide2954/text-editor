@@ -40,11 +40,23 @@ fn marked_lines_become_comments_and_the_next_move_ends_the_mark() {
 
 #[test]
 fn a_file_without_a_sign_says_why_nothing_happens() {
-    let message = "No plugin defines a line comment prefix for this file";
+    let message = "No plugin defines a comment prefix for this file";
     let mut session = with_sign("a", None);
     session.press("M-;");
     assert_eq!((session.text().as_str(), session.editor.message()), ("a", message));
     let mut session = Session::with("a");
     session.press("M-;");
     assert_eq!((session.text().as_str(), session.editor.message()), ("a", message));
+}
+
+#[test]
+fn a_language_without_line_comments_has_two_delimiters() {
+    let mut session = Session::with("a\n\n  b\n");
+    let (comment, comment_end) = (Some("<!--".into()), Some("-->".into()));
+    let language = Language { comment, comment_end, ..Language::default() };
+    session.editor.hear(Event::Language { file: FILE, language: Some(language) });
+    session.press("C-x h M-;");
+    assert_eq!(session.text(), "<!-- a -->\n\n<!--   b -->\n");
+    session.press("M-;");
+    assert_eq!(session.text(), "a\n\n  b\n");
 }

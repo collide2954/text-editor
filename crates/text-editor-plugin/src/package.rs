@@ -66,9 +66,11 @@ impl Package {
         let text = files.get(MANIFEST).ok_or("the package lacks plugin.toml")?;
         let text = std::str::from_utf8(text).map_err(|_| "its plugin.toml is not UTF-8 text")?;
         let package = Self { manifest: Manifest::read(text)?, files };
-        if let Some(grammar) = &package.manifest.grammar {
+        for grammar in &package.manifest.grammars {
             package.file(&grammar.wasm)?;
-            package.text(&grammar.highlights)?;
+            for queries in grammar.highlights.iter().chain(&grammar.injections) {
+                package.text(queries)?;
+            }
         }
         if let Some(tests) = &package.manifest.tests {
             package.text(&tests.query)?;

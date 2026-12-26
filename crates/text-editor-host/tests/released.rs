@@ -31,7 +31,7 @@ fn each_released_plugin_works_with_this_host() {
         let manifest = &package.manifest;
         println!("{} {}", manifest.id, manifest.version);
         for extension in &manifest.extensions {
-            check(&bytes, extension, manifest.grammar.is_some());
+            check(&bytes, extension, !manifest.grammars.is_empty());
         }
         if let Some(code) = &manifest.code {
             assert_eq!(check_code(package.file(&code.wasm).unwrap()), Ok(()));

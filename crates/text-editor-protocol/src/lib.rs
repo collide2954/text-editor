@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use text_editor_text::Change;
+use text_editor_text::{Change, Tags};
 
 pub const VERSION: u32 = 17;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
@@ -507,13 +507,17 @@ pub enum ServerState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Language {
     pub name: String,
-    /// The line comment prefix, such as `//`.
+    /// The line comment prefix, such as `//`, or the start of a block comment.
     pub comment: Option<String>,
+    /// The end of a block comment, for a language without line comments.
+    pub comment_end: Option<String>,
     /// The indentation unit, which is a tab or some spaces.
     pub indent: Option<String>,
     /// The last character of a line before an indented block, if the language does not have brackets
     /// around its blocks.
     pub block: Option<char>,
+    /// The syntax of the tags, if the language has some.
+    pub tags: Option<Tags>,
 }
 
 /// Code from a file, with the data that the host needs to run it in a terminal.
@@ -754,6 +758,8 @@ pub enum Kind {
     Constant,
     Comment,
     Attribute,
+    /// The name in a tag of HTML or JSX.
+    Tag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

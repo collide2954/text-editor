@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::history::History;
 use crate::{
-    Blocks, Change, Edit, Place, Selection, Selections, Side, Syntax, Text, comment, indent,
+    Blocks, Change, Edit, Place, Selection, Selections, Side, Signs, Syntax, Text, comment, indent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,11 +184,21 @@ impl Document {
         self.take(without_overlap(edits.collect()))
     }
 
-    /// Comments out the lines of the selections with the line comment prefix `sign`, or uncomments
-    /// them. The selections then cover the same text and the added prefixes.
-    pub fn toggle_comment(&mut self, sign: &str) -> Change {
+    /// Comments out the lines of the selections, or uncomments them. The selections then cover the
+    /// same text and the added delimiters. `signs` has the delimiters of the language. A script or a
+    /// style sheet in HTML has its own, and so do the children of a JSX element. The first line of the
+    /// selections determines them. `blocks` and `syntax` are the same as in `new_line`.
+    pub fn toggle_comment(
+        &mut self,
+        signs: Signs<'_>,
+        blocks: Blocks,
+        syntax: impl Fn(Place) -> Syntax,
+    ) -> Change {
         let lines = comment::lines(&self.text, self.selections.iter());
-        let edits = comment::toggle(&self.text, &lines, sign);
+        let first = lines.iter().find(|line| !self.text.is_blank(**line)).or(lines.first());
+        let own = blocks.markup(&self.text, &syntax);
+        let own = own.zip(first).and_then(|(markup, line)| markup.signs(*line, &syntax));
+        let edits = comment::toggle(&self.text, &lines, own.unwrap_or(signs));
         let Ok(change) = Change::new(edits) else { return Change::default() };
         let after = self.selections.map(|selection| selection.around(&change));
         self.apply_alone(change, after)
@@ -205,7 +215,9 @@ impl Document {
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let ranges = self.selections.iter().map(Selection::range);
-        let new_line = |range| indent::new_line(&self.text, &syntax, &range, unit, blocks);
+        let markup = blocks.markup(&self.text, &syntax);
+        let new_line =
+            |range| indent::new_line(&self.text, &syntax, &range, unit, blocks, markup.as_ref());
         let edits = ranges.map(new_line);
         let edits = without_overlap(edits.collect());
         let Ok(change) = Change::new(edits) else { return Change::default() };
@@ -221,16 +233,28 @@ impl Document {
         self.apply_alone(change, after)
     }
 
-    /// Types a closing bracket. At the start of a line, the line moves to the indentation of the
-    /// line with the matching opening bracket. `syntax` is the same as in `new_line`.
-    pub fn insert_closing(&mut self, bracket: char, syntax: impl Fn(Place) -> Syntax) -> Change {
+    /// Types a closing bracket, or the `>` of a tag. At the start of a line, the line moves to the
+    /// indentation of the line with the matching opening bracket or tag. `blocks` and `syntax` are the
+    /// same as in `new_line`.
+    pub fn insert_closing(
+        &mut self,
+        bracket: char,
+        blocks: Blocks,
+        syntax: impl Fn(Place) -> Syntax,
+    ) -> Change {
+        let own = |text: &Text, position| match blocks {
+            Blocks::Tags(tags) if bracket == '>' => {
+                indent::before_tag_end(text, &syntax, position, tags)
+            }
+            _ => indent::before_closing(text, &syntax, position, bracket, blocks),
+        };
         self.continue_run(false, Some(bracket), Some(bracket));
         self.columns.clear();
         let mut edits: Vec<Edit> = Vec::new();
         for range in self.selections.iter().map(Selection::range) {
             let line = self.text.line_start(self.text.place(range.start).line);
             if edits.last().is_none_or(|last| last.range.end < line) {
-                edits.extend(indent::before_closing(&self.text, &syntax, range.start, bracket));
+                edits.extend(own(&self.text, range.start));
             }
             edits.push(Edit::new(range, bracket));
         }
@@ -239,15 +263,21 @@ impl Document {
 
     /// Indents each line of the selections by the lines above it, and moves a cursor in the
     /// indentation to its end. In a line that starts inside a comment or a string, this inserts one
-    /// unit at the cursor. `unit` and `syntax` are the same as in `new_line`.
-    pub fn indent(&mut self, unit: &str, syntax: impl Fn(Place) -> Syntax) -> Change {
+    /// unit at the cursor. The parameters are the same as in `new_line`.
+    pub fn indent(
+        &mut self,
+        unit: &str,
+        blocks: Blocks,
+        syntax: impl Fn(Place) -> Syntax,
+    ) -> Change {
         let text = &self.text;
         let line = |selection: Selection| text.place(selection.head).line;
         let is_in_prose = |selection: Selection| {
             selection.is_empty() && indent::starts_in_prose(text, &syntax, line(selection))
         };
         let lines = self.lines_to_indent();
-        let mut edits = indent::indent(text, &syntax, lines.into_iter(), unit);
+        let markup = blocks.markup(text, &syntax);
+        let mut edits = indent::indent(text, &syntax, lines.into_iter(), unit, markup.as_ref());
         let in_prose = self.selections.iter().filter(|selection| is_in_prose(*selection));
         edits.extend(in_prose.map(|selection| Edit::new(selection.range(), unit)));
         let Ok(change) = Change::new(edits) else { return Change::default() };

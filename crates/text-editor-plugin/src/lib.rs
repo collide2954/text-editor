@@ -10,8 +10,8 @@ use std::{env, io};
 
 pub use code::{CodeCommand, CodeFile, Right};
 pub use manifest::{
-    Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TestCommands,
-    is_id,
+    Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TagSyntax,
+    TestCommands, is_id,
 };
 pub use package::{
     LONGEST_PACKAGE, Package, SOURCE, file_name, files_in, hex, pack, pack_code, pack_folder,

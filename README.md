@@ -132,7 +132,8 @@ but new output does not change the text. A click or `RET` on a file and line, su
 the file.
 
 Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
-bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In
+bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In HTML
+and JSX, the tags count too, and `M-;` uses the comment syntax of the place, such as `//` in a script. In
 Python, a line that ends with `:` counts as an opening bracket, and only `S-TAB` ends the block. In Python
 and in a file without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or
 else the unit of its plugin, or four spaces.
@@ -297,12 +298,17 @@ The code of a plugin is WebAssembly, so the same package works on Linux and on W
 a package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
 only programs of the editor, and `xtask/tests/programs.rs` fails if the workspace gets another one.
 
-The Go, Python and Rust plugins contain a tree-sitter grammar in WebAssembly and the names of their
-language servers, which you install yourself: `gopls`, `ty` and `ruff`, or `rust-analyzer`. If a server ends
+A language plugin contains a tree-sitter grammar in WebAssembly. The Go, Python and Rust plugins also have
+the names of their language servers, which you install yourself: `gopls`, `ty` and `ruff`, or
+`rust-analyzer`. The HTML, JavaScript and TypeScript plugins have no language server. If a server ends
 unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes. `comment` is the line
-comment prefix, and `indent` the indentation unit for files without indented lines, either one tab or 1 to
-8 spaces. `block` is the last character of a line before an indented block, for a language without brackets
-around its blocks.
+comment prefix, or the start of a block comment that ends with `comment_end`. `indent` is the indentation
+unit for files without indented lines, either one tab or 1 to 8 spaces. `block` is the last character of a
+line before an indented block, for a language without brackets around its blocks.
+
+`[grammar]` can be a list. Then `extensions` has the files that each grammar is for, and an empty list
+stands for code inside another language. The query in `injections` finds such code, for example the scripts
+and the styles in HTML. `tags = "html"` or `tags = "jsx"` adds the tags to the indentation.
 
 A lock file has the version, the URL and the SHA-256 of each file from another project. The tests verify the
 files against it, and `cargo xtask grammars fetch` downloads them again.

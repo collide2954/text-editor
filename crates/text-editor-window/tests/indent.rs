@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Kind, Language, Span};
-use text_editor_text::Text;
+use text_editor_text::{Tags, Text};
 
 const FILE: FileId = FileId(0);
 
@@ -180,4 +180,19 @@ fn a_bracket_in_a_prompt_is_only_a_letter() {
     assert_eq!(session.calls.last().unwrap().call, Call::Open { path: "/}".into() });
     session.answer(Ok(Answer::Done));
     assert_eq!(session.text(), "a");
+}
+
+#[test]
+fn a_tag_is_indented_only_in_a_language_with_tags() {
+    for (tags, expected) in [
+        (Some(Tags::Html), "<a>\n    b\n</a>\n"),
+        (Some(Tags::Jsx), "<a>\n    b\n</a>\n"),
+        (None, "<a>\nb\n</a>\n"),
+    ] {
+        let mut session = Session::with("");
+        let language = Language { tags, ..Language::default() };
+        session.editor.hear(Event::Language { file: FILE, language: Some(language) });
+        session.press("< a > RET b RET < / a > RET");
+        assert_eq!(session.text(), expected, "{tags:?}");
+    }
 }

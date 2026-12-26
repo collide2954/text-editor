@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 
 use semver::{Version, VersionReq};
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
@@ -18,6 +19,7 @@ const WIDEST_INDENT: usize = 8;
 /// Maximum number of language servers. The user reads all of them in one question.
 const MOST_SERVERS: usize = 4;
 const MOST_ARGUMENTS: usize = 4;
+const MOST_GRAMMARS: usize = 8;
 
 /// The fields of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -62,14 +64,18 @@ pub struct Manifest {
     /// The extensions of the files that the plugin is for. A theme does not have any.
     #[serde(default)]
     pub extensions: Vec<String>,
-    /// The line comment prefix, such as `//`.
+    /// The line comment prefix, such as `//`, or the start of a block comment.
     pub comment: Option<String>,
+    /// The end of a block comment, such as `-->`, for a language without line comments.
+    pub comment_end: Option<String>,
     /// The indentation unit, which is a tab or 1 to 8 spaces.
     pub indent: Option<String>,
     /// The last character of a line before an indented block, such as `:`. A language with brackets
     /// around its blocks does not have it.
     pub block: Option<char>,
-    pub grammar: Option<GrammarFiles>,
+    /// The grammars. A manifest has one `[grammar]` or a list of `[[grammar]]`.
+    #[serde(default, rename = "grammar", deserialize_with = "one_or_more")]
+    pub grammars: Vec<GrammarFiles>,
     /// The language servers, in order of priority. A manifest has one `[server]` or a list of
     /// `[[server]]`.
     #[serde(default, rename = "server", deserialize_with = "one_or_more")]
@@ -89,7 +95,26 @@ pub struct Manifest {
 pub struct GrammarFiles {
     pub name: String,
     pub wasm: String,
-    pub highlights: String,
+    /// The files with the highlight query, which the editor joins. Two grammars can share a file.
+    #[serde(deserialize_with = "word_or_more")]
+    pub highlights: Vec<String>,
+    /// The extensions of the files that the grammar is for. Without them, it is for all files of the
+    /// plugin. A grammar with an empty list is only for code inside another language.
+    pub extensions: Option<Vec<String>>,
+    /// The file with the query for code in the languages of the other grammars, such as a script in
+    /// HTML. It captures the code as `@injection.content`, and sets `injection.language` to the name
+    /// of a grammar.
+    pub injections: Option<String>,
+    /// The tags that indentation and comments follow.
+    pub tags: Option<TagSyntax>,
+}
+
+/// The syntax of the tags in a language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagSyntax {
+    Html,
+    Jsx,
 }
 
 /// An interpreter that runs the code of a language. A project can have its own version of it in an
@@ -188,14 +213,27 @@ impl Manifest {
         if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
             return Err("its comment prefix must be short ASCII without spaces".into());
         }
+        if manifest.comment_end.as_ref().is_some_and(|sign| !is_sign(sign))
+            || manifest.comment_end.is_some() && manifest.comment.is_none()
+        {
+            return Err("the end of a comment must be short ASCII and needs a start".into());
+        }
         if manifest.indent.as_ref().is_some_and(|unit| !is_indent(unit)) {
             return Err("its indentation must be one tab or 1 to 8 spaces".into());
         }
         if manifest.block.is_some_and(|sign| !sign.is_ascii_punctuation()) {
             return Err("the start of its blocks must be an ASCII punctuation character".into());
         }
-        if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
+        let grammars = &manifest.grammars;
+        if grammars.len() > MOST_GRAMMARS {
+            return Err(format!("it has more than {MOST_GRAMMARS} grammars"));
+        }
+        if grammars.iter().any(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar name is not a valid identifier".into());
+        }
+        let own = grammars.iter().filter_map(|grammar| grammar.extensions.as_ref()).flatten();
+        if let Some(extension) = own.into_iter().find(|own| !manifest.extensions.contains(own)) {
+            return Err(format!("it has a grammar for .{extension}, but not for these files"));
         }
         let servers = &manifest.servers;
         if servers.len() > MOST_SERVERS {
@@ -216,7 +254,7 @@ impl Manifest {
                 "the arguments of a language server must be at most {MOST_ARGUMENTS} short words"
             ));
         }
-        if tests.is_some() && manifest.grammar.is_none() {
+        if tests.is_some() && grammars.is_empty() {
             return Err("its test commands need a grammar".into());
         }
         let is_wrong = |tests: &TestCommands| {
@@ -231,8 +269,10 @@ impl Manifest {
 
     /// Returns the names of the files that the plugin needs, without the one of its code.
     pub fn files(&self) -> Vec<&str> {
-        let grammar = self.grammar.iter().flat_map(|own| [&own.wasm, &own.highlights]);
-        let files = grammar.chain(self.tests.iter().map(|tests| &tests.query)).chain(&self.theme);
+        let grammars = self.grammars.iter().flat_map(|own| {
+            std::iter::once(&own.wasm).chain(&own.highlights).chain(&own.injections)
+        });
+        let files = grammars.chain(self.tests.iter().map(|tests| &tests.query)).chain(&self.theme);
         files.map(String::as_str).collect()
     }
 }
@@ -271,18 +311,20 @@ fn is_argument(text: &str) -> bool {
 }
 
 /// Deserializes one table or a list of tables.
-fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerProgram>, D::Error> {
-    struct Servers;
+fn one_or_more<'a, D: Deserializer<'a>, T: Deserialize<'a>>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Tables<T>(PhantomData<T>);
 
-    impl<'a> Visitor<'a> for Servers {
-        type Value = Vec<ServerProgram>;
+    impl<'a, T: Deserialize<'a>> Visitor<'a> for Tables<T> {
+        type Value = Vec<T>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a table or a list of tables")
         }
 
         fn visit_map<A: MapAccess<'a>>(self, map: A) -> Result<Self::Value, A::Error> {
-            ServerProgram::deserialize(MapAccessDeserializer::new(map)).map(|server| vec![server])
+            T::deserialize(MapAccessDeserializer::new(map)).map(|table| vec![table])
         }
 
         fn visit_seq<A: SeqAccess<'a>>(self, list: A) -> Result<Self::Value, A::Error> {
@@ -290,7 +332,30 @@ fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerPro
         }
     }
 
-    deserializer.deserialize_any(Servers)
+    deserializer.deserialize_any(Tables(PhantomData))
+}
+
+/// Deserializes one string or a list of strings.
+fn word_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    struct Words;
+
+    impl<'a> Visitor<'a> for Words {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string or a list of strings")
+        }
+
+        fn visit_str<E>(self, word: &str) -> Result<Self::Value, E> {
+            Ok(vec![word.to_owned()])
+        }
+
+        fn visit_seq<A: SeqAccess<'a>>(self, list: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(list))
+        }
+    }
+
+    deserializer.deserialize_any(Words)
 }
 
 fn is_sign(text: &str) -> bool {

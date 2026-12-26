@@ -142,7 +142,7 @@ fn piece(cell: usize, text: impl Into<String>, tone: Tone) -> Piece {
 fn kind(manifest: &Manifest) -> &'static str {
     match manifest {
         Manifest { theme: Some(_), .. } => "theme",
-        Manifest { grammar: Some(_), .. } => "language",
+        Manifest { grammars, .. } if !grammars.is_empty() => "language",
         _ => "",
     }
 }

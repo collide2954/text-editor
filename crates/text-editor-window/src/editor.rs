@@ -1460,13 +1460,10 @@ impl Editor {
     /// Comments out the selected lines, or uncomments them.
     fn toggle_comment(&mut self) -> Vec<Effect> {
         self.marking = false;
-        let file = self.file_mut();
-        let Some(sign) = file.language.as_ref().and_then(|language| language.comment.as_ref())
-        else {
-            self.message = "No plugin defines a line comment prefix for this file".into();
+        let Some(change) = self.file_mut().toggle_comment() else {
+            self.message = "No plugin defines a comment prefix for this file".into();
             return Vec::new();
         };
-        let change = file.document.toggle_comment(sign);
         self.changed([change])
     }
 

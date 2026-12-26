@@ -41,7 +41,7 @@ impl Colors {
         let before = self.text.slice(start..position);
         let goes_on = place.column < span.end as usize;
         let is_inside = match span.kind {
-            Kind::Comment => goes_on || !before.ends_with("*/"),
+            Kind::Comment => goes_on || !(before.ends_with("*/") || before.ends_with("-->")),
             Kind::Text => {
                 // A raw string in Rust starts with `r#"`.
                 let quoted = before.trim_start_matches(|c: char| c.is_alphabetic() || c == '#');
@@ -77,6 +77,7 @@ impl Colors {
             Some(Kind::Comment) => Syntax::Comment,
             // The brackets of a character literal can have the color of a constant.
             Some(Kind::Text | Kind::Constant) => Syntax::Literal,
+            Some(Kind::Tag) => Syntax::Tag,
             _ => Syntax::Code,
         }
     }

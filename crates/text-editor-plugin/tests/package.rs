@@ -8,7 +8,9 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use proptest::prelude::*;
 use tar::{Builder, EntryType, Header};
-use text_editor_plugin::{Manifest, Package, files_in, hex, pack, pack_code, sha256, unhex};
+use text_editor_plugin::{
+    Manifest, Package, TagSyntax, files_in, hex, pack, pack_code, sha256, unhex,
+};
 
 const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
     [grammar]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = 'g/a.scm'\n";
@@ -160,6 +162,39 @@ fn a_package_has_limits() {
     assert_eq!(refusal(&packed), "the unpacked package is too large");
     let many = (0..200).map(|n| (format!("f{n}"), Vec::new())).chain(files()).collect();
     assert_eq!(pack(&many).unwrap_err(), "the package has too many files");
+}
+
+#[test]
+fn a_plugin_can_have_several_grammars() {
+    let head = MANIFEST.split("[grammar]").next().unwrap();
+    let one = "[[grammar]]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = ['g/a.scm', 'g/a.scm']\n";
+    let with = |more: &str| {
+        let mut files = files();
+        let text = format!("{head}{one}{one}{more}");
+        files.insert("plugin.toml".into(), text.into_bytes());
+        pack(&files).map(|(package, _)| package.manifest)
+    };
+    let more = "extensions = []\ninjections = 'g/a.scm'\ntags = 'jsx'\n";
+    let grammars = with(more).unwrap().grammars;
+    assert_eq!(grammars[0].highlights, ["g/a.scm", "g/a.scm"]);
+    assert_eq!((&grammars[0].extensions, grammars[0].tags), (&None, None));
+    assert_eq!((&grammars[1].extensions, grammars[1].tags), (&Some(vec![]), Some(TagSyntax::Jsx)));
+    assert_eq!(with("injections = 'b'").unwrap_err(), "the package lacks b");
+    let error = "it has a grammar for .b, but not for these files";
+    assert_eq!(with("extensions = ['b']").unwrap_err(), error);
+    assert_eq!(with(&one.repeat(7)).unwrap_err(), "it has more than 8 grammars");
+}
+
+#[test]
+fn the_end_of_a_comment_needs_a_start() {
+    let read = |lines: &str| {
+        Manifest::read(&MANIFEST.replace("[grammar]", &format!("{lines}\n[grammar]")))
+    };
+    let manifest = read("comment = '<!--'\ncomment_end = '-->'").unwrap();
+    assert_eq!(manifest.comment_end.as_deref(), Some("-->"));
+    let error = "the end of a comment must be short ASCII and needs a start";
+    assert_eq!(read("comment_end = '-->'").unwrap_err(), error);
+    assert_eq!(read("comment = '/*'\ncomment_end = '* /'").unwrap_err(), error);
 }
 
 #[test]

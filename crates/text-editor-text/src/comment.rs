@@ -14,22 +14,43 @@ pub fn lines(text: &Text, selections: impl Iterator<Item = Selection>) -> BTreeS
     lines.collect()
 }
 
-/// Returns the edits that comment out the lines, or uncomment them if all of them are comments.
-/// Blank lines are skipped, unless all lines are blank. `sign` is the line comment prefix.
-pub fn toggle(text: &Text, lines: &BTreeSet<usize>, sign: &str) -> Vec<Edit> {
+/// The delimiters of a comment. For a line comment, `end` is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signs<'a> {
+    pub start: &'a str,
+    pub end: &'a str,
+}
+
+impl<'a> Signs<'a> {
+    pub const fn line(start: &'a str) -> Self {
+        Self { start, end: "" }
+    }
+}
+
+/// Returns the edits that comment out the lines, or uncomment them if all of them are comments. Each
+/// line becomes a comment of its own. Blank lines are skipped, unless all lines are blank.
+pub fn toggle(text: &Text, lines: &BTreeSet<usize>, signs: Signs<'_>) -> Vec<Edit> {
+    let Signs { start: sign, end } = signs;
     let lines = lines.iter().map(|&line| {
         let content = text.line(line).unwrap_or_default();
         let letters = content.trim_start();
-        let space = content[..content.len() - letters.len()].to_owned();
+        let letters = if end.is_empty() { letters } else { letters.trim_end() };
+        let space = content[..content.len() - content.trim_start().len()].to_owned();
         (text.line_start(line), space, letters.to_owned())
     });
     let (empty, filled): (Vec<_>, Vec<_>) = lines.partition(|(_, _, letters)| letters.is_empty());
     let lines = if filled.is_empty() { empty } else { filled };
-    if lines.iter().all(|(_, _, letters)| is_comment(letters, sign)) {
-        let edits = lines.iter().map(|(start, space, letters)| {
+    if lines.iter().all(|(_, _, letters)| is_comment(letters, signs)) {
+        let edits = lines.iter().flat_map(|(start, space, letters)| {
             let start = start + space.chars().count();
-            let has_space = letters[sign.len()..].starts_with(' ');
-            Edit::new(start..start + sign.chars().count() + usize::from(has_space), "")
+            let content = &letters[sign.len()..letters.len() - end.len()];
+            let has_space = content.starts_with(' ');
+            let before = start..start + sign.chars().count() + usize::from(has_space);
+            let last = start + letters.chars().count();
+            let has_space = content.len() > 1 && content.ends_with(' ');
+            let after = last - end.chars().count() - usize::from(has_space)..last;
+            let edits = [Edit::new(before, ""), Edit::new(after, "")];
+            edits.into_iter().take(if end.is_empty() { 1 } else { 2 })
         });
         return edits.collect();
     }
@@ -38,14 +59,30 @@ pub fn toggle(text: &Text, lines: &BTreeSet<usize>, sign: &str) -> Vec<Edit> {
     };
     let first = lines.first().map_or("", |(_, space, _)| space);
     let column = lines.iter().map(|(_, space, _)| shared(first, space)).min().unwrap_or(0);
-    let edit = |start: &usize| Edit::new(start + column..start + column, format!("{sign} "));
-    lines.iter().map(|(start, _, _)| edit(start)).collect()
+    let edits = lines.iter().flat_map(|(start, space, letters)| {
+        let first = start + column;
+        let last = start + space.chars().count() + letters.chars().count();
+        if end.is_empty() {
+            vec![Edit::new(first..first, format!("{sign} "))]
+        } else if letters.is_empty() {
+            vec![Edit::new(first..first, format!("{sign}  {end}"))]
+        } else {
+            vec![
+                Edit::new(first..first, format!("{sign} ")),
+                Edit::new(last..last, format!(" {end}")),
+            ]
+        }
+    });
+    edits.collect()
 }
 
-/// Whether a line starts with a removable line comment prefix. Doc comments such as `///` and `//!`
-/// count as code, because they would be invalid without the prefix. So do compiler directives.
-fn is_comment(letters: &str, sign: &str) -> bool {
+/// Whether a line is a removable comment. Doc comments such as `///` and `//!` count as code, because
+/// they would be invalid without the prefix. So do compiler directives.
+fn is_comment(letters: &str, Signs { start: sign, end }: Signs<'_>) -> bool {
     let Some(after) = letters.strip_prefix(sign) else { return false };
+    if !end.is_empty() {
+        return after.ends_with(end);
+    }
     let next = after.chars().next();
     let is_documentation = next.is_some() && (next == Some('!') || next == sign.chars().last());
     !is_documentation && !is_directive(after)

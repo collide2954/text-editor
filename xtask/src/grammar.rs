@@ -63,16 +63,18 @@ fn fetch(plugins: &Path, download: impl Fn(&str) -> Result<Vec<u8>>) -> Result<u
     check_locks(&locks)
 }
 
-/// Returns each lock file, with the folder that its files belong in.
+/// Returns each lock file, with the folder that its files belong in. `grammar.lock.toml` is for the
+/// folder `grammar`. A plugin with grammars from several repositories has one of each per repository.
 fn locks(plugins: &Path) -> Result<Vec<(PathBuf, Lock)>> {
     let mut locks = Vec::new();
-    for folder in fs::read_dir(plugins)? {
-        let folder = folder?.path();
-        let path = folder.join("grammar.lock.toml");
-        if path.is_file() {
-            let lock: Lock = toml::from_str(&fs::read_to_string(path)?)?;
+    for plugin in fs::read_dir(plugins)? {
+        for file in fs::read_dir(plugin?.path())? {
+            let path = file?.path();
+            let folder = path.to_str().and_then(|path| path.strip_suffix(".lock.toml"));
+            let Some(folder) = folder else { continue };
+            let lock: Lock = toml::from_str(&fs::read_to_string(&path)?)?;
             println!("{} {} ({}, {})", lock.name, lock.version, lock.license, lock.commit);
-            locks.push((folder.join("grammar"), lock));
+            locks.push((folder.into(), lock));
         }
     }
     Ok(locks)

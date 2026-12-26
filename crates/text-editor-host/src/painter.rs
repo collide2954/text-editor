@@ -50,7 +50,7 @@ impl Painter {
         let own = outlet.clone();
         thread::spawn(move || {
             if let Err(error) = paint(&grammar, &waiting, &|event| own.tell(event)) {
-                let reason = format!("Could not load the {} grammar: {error}", grammar.name);
+                let reason = not_loaded(&grammar, &error);
                 own.tell(Event::Notice(reason.clone()));
                 for job in waiting {
                     if let Job::Test(_, _, found) = job {
@@ -86,6 +86,11 @@ struct Painted {
     tree: Option<Tree>,
     edits: u64,
     lines: Lines,
+    /// The highlights without the ones of code in other languages, if the grammar looks for such
+    /// code.
+    base: Option<Lines>,
+    /// The code in other languages from the last highlighting.
+    inner: Vec<Inner>,
     is_new: bool,
     /// The number of lines at the start (`above`) and at the end (`below`) that are unchanged since
     /// the last highlighting.
@@ -93,12 +98,132 @@ struct Painted {
     below: usize,
 }
 
+impl Painted {
+    const fn new(text: Text, edits: u64) -> Self {
+        Self {
+            text,
+            tree: None,
+            edits,
+            lines: Lines::new(),
+            base: None,
+            inner: Vec::new(),
+            is_new: true,
+            above: 0,
+            below: 0,
+        }
+    }
+}
+
+/// Code inside another language, with the index of its grammar in `Injections`.
+struct Inner {
+    language: usize,
+    text: String,
+    lines: Lines,
+}
+
 struct Brush {
     parser: Parser,
     query: Query,
     kinds: Vec<Option<Kind>>,
     tests: Option<Tests>,
+    injections: Option<Injections>,
     limit: Duration,
+}
+
+/// The query for code in other languages, with their grammars.
+struct Injections {
+    query: Query,
+    content: u32,
+    /// The index of the grammar for each pattern of the query.
+    languages: Vec<Option<usize>>,
+    grammars: Vec<Arc<Grammar>>,
+    /// The brush of each grammar that a file has needed, or `None` after the grammar failed.
+    brushes: BTreeMap<usize, Option<Brush>>,
+    /// The reasons why grammars failed, which the user has not seen yet.
+    failures: Vec<String>,
+}
+
+impl Injections {
+    fn new(language: &Language, rules: &str, grammars: &[Arc<Grammar>]) -> Result<Self, String> {
+        let query = Query::new(language, rules).map_err(|error| error.to_string())?;
+        let content = query.capture_index_for_name("injection.content");
+        let content = content.ok_or("the injection query lacks the capture @injection.content")?;
+        let index = |pattern| {
+            let mut settings = query.property_settings(pattern).iter();
+            let name = settings.find(|setting| &*setting.key == "injection.language")?;
+            grammars.iter().position(|grammar| Some(&*grammar.name) == name.value.as_deref())
+        };
+        let languages = (0..query.pattern_count()).map(index).collect();
+        let (grammars, brushes) = (grammars.to_vec(), BTreeMap::new());
+        Ok(Self { query, content, languages, grammars, brushes, failures: Vec::new() })
+    }
+
+    /// Finds the code in other languages, and adds its highlights to those of the whole document.
+    /// Unchanged code keeps the ones from `old`.
+    fn paint(&mut self, tree: &Tree, text: &str, old: &[Inner], lines: &mut Lines) -> Vec<Inner> {
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&self.query, tree.root_node(), text.as_bytes());
+        let mut found = Vec::new();
+        while let Some(matched) = matches.next() {
+            let language = self.languages.get(matched.pattern_index).copied().flatten();
+            let Some(language) = language else { continue };
+            for node in matched.nodes_for_capture_index(self.content) {
+                found.push((language, node.byte_range(), node.start_position()));
+            }
+        }
+        let mut inner = Vec::new();
+        for (language, range, start) in found {
+            let part = &text[range.clone()];
+            let known = old.iter().find(|old| old.language == language && old.text == part);
+            let own = known.map(|known| known.lines.clone());
+            let Some(own) = own.or_else(|| self.lines(language, part)) else { continue };
+            let before = text[range.start - start.column..range.start].chars().count();
+            insert(lines, start.row, u32::try_from(before).unwrap_or(u32::MAX), &own, part);
+            inner.push(Inner { language, text: part.to_owned(), lines: own });
+        }
+        inner
+    }
+
+    /// Returns the highlights of code in the language with this index.
+    fn lines(&mut self, language: usize, text: &str) -> Option<Lines> {
+        let grammar = &self.grammars[language];
+        let failures = &mut self.failures;
+        let brush = self.brushes.entry(language).or_insert_with(|| {
+            let failed = |error: String| failures.push(not_loaded(grammar, &error));
+            Brush::new(grammar).map_err(failed).ok()
+        });
+        let own = brush.as_mut()?;
+        let tree = own.read(text, None);
+        if tree.is_none() {
+            self.failures.push(format!("{}, so its code is not highlighted", failure(grammar)));
+            *brush = None;
+            return None;
+        }
+        own.part(&tree?, text, 0..text.len()).into()
+    }
+}
+
+/// Adds the highlights of a part of the document that starts in the line `row` after `before`
+/// characters. They replace the highlights there.
+fn insert(lines: &mut Lines, row: usize, before: u32, inner: &Lines, text: &str) {
+    for (index, (own, content)) in inner.iter().zip(text.split('\n')).enumerate() {
+        let Some(line) = lines.get_mut(row + index) else { return };
+        let start = if index == 0 { before } else { 0 };
+        let end = start.saturating_add(u32::try_from(content.chars().count()).unwrap_or(u32::MAX));
+        line.retain(|span| span.end <= start || span.start >= end);
+        let at = line.partition_point(|span| span.end <= start);
+        let moved =
+            |span: &Span| Span { start: span.start + start, end: span.end + start, ..*span };
+        line.splice(at..at, own.iter().map(moved));
+    }
+}
+
+fn not_loaded(grammar: &Grammar, error: &str) -> String {
+    format!("Could not load the {} grammar: {error}", grammar.name)
+}
+
+fn failure(grammar: &Grammar) -> String {
+    format!("The {} grammar failed or timed out", grammar.name)
 }
 
 /// The query for tests, with the indexes of its captures `@test` and `@name`.
@@ -133,7 +258,10 @@ impl Brush {
             Query::new(&language, &grammar.highlights).map_err(|error| error.to_string())?;
         let kinds = query.capture_names().iter().map(|name| kind(name)).collect();
         let tests = grammar.tests.as_ref().map(|rules| Tests::new(&language, rules)).transpose()?;
-        Ok(Self { parser, query, kinds, tests, limit: LONGEST_READ })
+        let injections = grammar.injections.as_ref();
+        let injections = injections.map(|rules| Injections::new(&language, rules, &grammar.inner));
+        let injections = injections.transpose()?;
+        Ok(Self { parser, query, kinds, tests, injections, limit: LONGEST_READ })
     }
 
     /// Returns the names of the tests that contain a position, from the outermost to the innermost one.
@@ -190,7 +318,8 @@ impl Brush {
             }
         }
         (file.above, file.below) = (usize::MAX, usize::MAX);
-        if above.saturating_add(below) >= count.min(file.lines.len()) {
+        let old = file.base.as_ref().unwrap_or(&file.lines);
+        if above.saturating_add(below) >= count.min(old.len()) {
             (above, below) = (0, 0);
         }
         let start = file.text.byte(file.text.line_start(above));
@@ -199,9 +328,13 @@ impl Brush {
             _ => file.text.byte(file.text.line_start(count - below)) - 1,
         };
         let middle = self.part(&tree, &text, start..end);
+        let mut lines = [&old[..above], &middle, &old[old.len() - below..]].concat();
+        if let Some(injections) = &mut self.injections {
+            file.base = Some(lines.clone());
+            file.inner = injections.paint(&tree, &text, &file.inner, &mut lines);
+        }
         file.tree = Some(tree);
-        let old = &file.lines;
-        Some([&old[..above], &middle, &old[old.len() - below..]].concat())
+        Some(lines)
     }
 
     /// Returns the highlights of a range of whole lines.
@@ -260,6 +393,7 @@ fn kind(name: &str) -> Option<Kind> {
         "string" => Kind::Text,
         "constant" | "escape" | "number" | "boolean" => Kind::Constant,
         "comment" => Kind::Comment,
+        "tag" => Kind::Tag,
         "attribute" | "label" => Kind::Attribute,
         _ => return None,
     })
@@ -267,7 +401,7 @@ fn kind(name: &str) -> Option<Kind> {
 
 fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Result<(), String> {
     let mut brush = Brush::new(grammar)?;
-    let failure = format!("The {} grammar failed or timed out", grammar.name);
+    let failure = failure(grammar);
     // A file is `None` after the grammar failed for it.
     let mut files: BTreeMap<FileId, Option<Painted>> = BTreeMap::new();
     while let Ok(first) = jobs.recv() {
@@ -277,10 +411,7 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             let id = match job {
                 Job::Open(id, text, edits) => {
-                    let (tree, lines) = (None, Lines::new());
-                    let is_new = true;
-                    let new = Painted { text, tree, edits, lines, is_new, above: 0, below: 0 };
-                    files.insert(id, Some(new));
+                    files.insert(id, Some(Painted::new(text, edits)));
                     id
                 }
                 Job::Edit(id, change) => {
@@ -316,6 +447,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             file.lines = lines;
             file.is_new = false;
             tell(event);
+            let failures = brush.injections.as_mut().map(|injections| &mut injections.failures);
+            failures
+                .into_iter()
+                .flat_map(std::mem::take)
+                .for_each(|text| tell(Event::Notice(text)));
         }
         if let Some((id, position, found)) = wanted {
             let names = match files.get(&id) {
@@ -415,19 +551,14 @@ mod tests {
     const START: &str =
         "/// é\nfn a(b: u8) -> u8 {\n    let c = \"d\n e\"; // f\n    b + 1\n}\n\nstruct G;\n";
 
-    fn painted(text: Text) -> Painted {
-        let lines = Lines::new();
-        Painted { text, tree: None, edits: 0, lines, is_new: true, above: 0, below: 0 }
-    }
-
     #[test]
     fn a_grammar_that_takes_too_long_is_stopped() {
-        let mut brush = Brush::new(&rust().grammar.unwrap()).unwrap();
+        let mut brush = Brush::new(&rust().grammars.remove(0)).unwrap();
         let text = Text::from(START.repeat(300).as_str());
         brush.limit = Duration::ZERO;
-        assert!(brush.lines(&mut painted(text.clone())).is_none());
+        assert!(brush.lines(&mut Painted::new(text.clone(), 0)).is_none());
         brush.limit = LONGEST_READ;
-        assert!(brush.lines(&mut painted(text)).is_some());
+        assert!(brush.lines(&mut Painted::new(text, 0)).is_some());
     }
 
     /// Returns the notices for a file with an edit, and the answer for its tests.
@@ -449,14 +580,14 @@ mod tests {
 
     #[test]
     fn a_failed_grammar_is_the_reason_for_no_test() {
-        let (notices, answer) = test_in(rust().grammar.unwrap());
+        let (notices, answer) = test_in(rust().grammars.remove(0));
         assert_eq!((notices, answer), (Vec::new(), Err("No test at the cursor".into())));
         let failure = "The rust grammar failed or timed out, so ";
-        let (notices, answer) = test_in(failing().grammar.unwrap());
+        let (notices, answer) = test_in(failing().grammars.remove(0));
         let off = format!("{failure}highlighting is off in this file");
         assert_eq!(notices, [Event::Notice(off)]);
         assert_eq!(answer, Err(format!("{failure}the tests of this file are unknown")));
-        let mut grammar = rust().grammar.unwrap();
+        let mut grammar = rust().grammars.remove(0);
         Arc::get_mut(&mut grammar).unwrap().wasm.clear();
         let (notices, answer) = test_in(grammar);
         let reason = answer.unwrap_err();
@@ -468,7 +599,7 @@ mod tests {
     fn a_grammar_that_hangs_holds_nobody_up() {
         let (sender, told) = channel();
         let tell: Tell = Arc::new(move |event| sender.send(event).unwrap());
-        let painter = Painter::start(hanging().grammar.unwrap(), tell);
+        let painter = Painter::start(hanging().grammars.remove(0), tell);
         painter.send(Job::Open(FileId(0), Text::from(START), 0));
         painter.outlet.close_after(Duration::from_secs(1));
         assert!(told.recv().is_err());
@@ -476,13 +607,16 @@ mod tests {
 
     #[test]
     fn colors_of_the_changed_lines_fit_those_of_the_rest() {
-        let grammar = rust().grammar.unwrap();
-        let brush = RefCell::new(Brush::new(&grammar).unwrap());
-        let edit = (any::<prop::sample::Index>(), 0..12_usize, prop::sample::select(&PARTS[..]));
+        check_changes(&rust().grammars.remove(0), START, &PARTS);
+    }
+
+    fn check_changes(grammar: &Grammar, start: &str, parts: &'static [&'static str]) {
+        let brush = RefCell::new(Brush::new(grammar).unwrap());
+        let edit = (any::<prop::sample::Index>(), 0..12_usize, prop::sample::select(parts));
         let edits = prop::collection::vec((edit, any::<bool>()), 1..12);
         proptest!(ProptestConfig::with_cases(150), |(edits in edits)| {
             let brush = &mut *brush.borrow_mut();
-            let mut file = painted(Text::from(START.repeat(3).as_str()));
+            let mut file = Painted::new(Text::from(start.repeat(3).as_str()), 0);
             file.lines = brush.lines(&mut file).unwrap();
             file.is_new = false;
             for ((at, length, part), paints) in edits {
@@ -491,7 +625,7 @@ mod tests {
                 follow(&mut file, &Change::new(vec![Edit::new(from..to, part)]).unwrap());
                 if paints {
                     file.lines = brush.lines(&mut file).unwrap();
-                    let whole = brush.lines(&mut painted(file.text.clone())).unwrap();
+                    let whole = brush.lines(&mut Painted::new(file.text.clone(), 0)).unwrap();
                     prop_assert_eq!(&file.lines, &whole);
                 }
             }
