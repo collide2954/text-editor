@@ -189,7 +189,9 @@ fn a_slow_plugin_stops_the_server() {
     window.run("sleep 4");
     let sent = sent.recv().unwrap();
     assert!(sent < ALL / 4, "{sent} bytes wait for the plugin");
-    assert_eq!(window.say(), "1 ended None");
+    // The plugin repeats a part of up to 100 bytes, and the network can make such a part.
+    let end = std::iter::repeat_with(|| window.say()).find(|said| !said.contains("received"));
+    assert_eq!(end.as_deref(), Some("1 ended None"));
     assert_eq!(window.ask("total"), format!("{sent} bytes"), "nothing is lost");
     window.stop();
 }
