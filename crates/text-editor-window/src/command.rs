@@ -114,6 +114,19 @@ commands! {
     PluginsRemove "plugins-remove" "Removes the plugin at the cursor. It asks first."
     PluginsCheck "plugins-check" "Checks GitHub for the newest version of each plugin."
     PluginsDetails "plugins-details" "Shows or hides what the plugin at the cursor needs, and its commands."
+    GitStatus "git-status" "Shows the branch and the changed files of the repository."
+    GitNext "changes-next" "Moves to the next file or block in *git*."
+    GitPrevious "changes-previous" "Moves to the file or block above in *git*."
+    GitUnfold "changes-unfold" "Shows the changes of the file at the cursor, or folds them, a block or a section."
+    GitVisit "changes-open" "Opens the file at the line of the change under the cursor."
+    GitStage "changes-stage" "Stages the file or the block at the cursor, or the selected lines."
+    GitUnstage "changes-unstage" "Takes the file, the block or the selected lines out of the staged changes."
+    GitDiscard "changes-discard" "Discards the file or the block at the cursor, or the selected lines, after a question."
+    GitRefresh "changes-refresh" "Reads the state of the repository again."
+    GitCommit "changes-commit" "Opens the message for a commit of the staged changes."
+    GitAmend "changes-amend" "Opens the message of the last commit, to change it and to add the staged changes."
+    GitFinish "commit-finish" "Commits with the message in *commit*."
+    GitCancel "commit-cancel" "Closes *commit* without a commit. Its text comes back the next time."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
     DiredUp "dired-up" "Lists the parent folder, with the cursor on this one."
     DiredUnfold "dired-unfold" "Expands the folder at the cursor in place, or collapses it."
@@ -173,6 +186,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("list-packages", Command::ListPlugins),
     ("load-library", Command::LoadPlugin),
     ("load-theme", Command::SelectTheme),
+    ("magit-status", Command::GitStatus),
     ("mark-whole-buffer", Command::SelectAll),
     ("next-line", Command::Down),
     ("other-window", Command::OtherPane),
@@ -257,6 +271,11 @@ impl Command {
         )
     }
 
+    /// Whether the command belongs to the Git view. These commands come before those of a listing.
+    pub const fn is_for_git_view(self) -> bool {
+        self as usize >= Self::GitStatus as usize && !self.needs_listing()
+    }
+
     pub const fn is_deletion(self) -> bool {
         matches!(
             self,
@@ -265,7 +284,7 @@ impl Command {
     }
 
     /// Whether only the user can run the command, and no key table and no macro. It approves something,
-    /// installs or renames without a question, or can type into the terminal.
+    /// installs, renames or commits without a question, or can type into the terminal.
     pub const fn needs_user(self) -> bool {
         matches!(
             self,
@@ -275,6 +294,7 @@ impl Command {
                 | Self::PluginsInstall
                 | Self::PluginsRestore
                 | Self::DiredFinishNames
+                | Self::GitFinish
                 | Self::Paste
                 | Self::RunCode
                 | Self::RunTest
@@ -313,48 +333,49 @@ impl Command {
 
     /// Whether the command moves the cursor in a file or edits it.
     pub const fn works_on_text(self) -> bool {
-        !matches!(
-            self,
-            Self::OpenFile
-                | Self::Dired
-                | Self::DiredJump
-                | Self::SwitchFile
-                | Self::CloseFile
-                | Self::Save
-                | Self::SaveAs
-                | Self::SaveAll
-                | Self::Revert
-                | Self::SaveAndQuit
-                | Self::Quit
-                | Self::RunCommand
-                | Self::Cancel
-                | Self::StageFile
-                | Self::Commit
-                | Self::SelectEnvironment
-                | Self::OpenTerminal
-                | Self::ReadTerminal
-                | Self::OtherPane
-                | Self::OpenLink
-                | Self::RunTest
-                | Self::RunTests
-                | Self::Accept
-                | Self::Refuse
-                | Self::InstallPlugin
-                | Self::UpdatePlugins
-                | Self::RestorePlugin
-                | Self::RemovePlugin
-                | Self::LoadPlugin
-                | Self::ListPlugins
-                | Self::PluginsInstall
-                | Self::PluginsRestore
-                | Self::PluginsRemove
-                | Self::PluginsCheck
-                | Self::PluginsDetails
-                | Self::SelectTheme
-                | Self::SelectModeLine
-                | Self::TrustFolder
-                | Self::QuitView
-        )
+        !self.is_for_git_view()
+            && !matches!(
+                self,
+                Self::OpenFile
+                    | Self::Dired
+                    | Self::DiredJump
+                    | Self::SwitchFile
+                    | Self::CloseFile
+                    | Self::Save
+                    | Self::SaveAs
+                    | Self::SaveAll
+                    | Self::Revert
+                    | Self::SaveAndQuit
+                    | Self::Quit
+                    | Self::RunCommand
+                    | Self::Cancel
+                    | Self::StageFile
+                    | Self::Commit
+                    | Self::SelectEnvironment
+                    | Self::OpenTerminal
+                    | Self::ReadTerminal
+                    | Self::OtherPane
+                    | Self::OpenLink
+                    | Self::RunTest
+                    | Self::RunTests
+                    | Self::Accept
+                    | Self::Refuse
+                    | Self::InstallPlugin
+                    | Self::UpdatePlugins
+                    | Self::RestorePlugin
+                    | Self::RemovePlugin
+                    | Self::LoadPlugin
+                    | Self::ListPlugins
+                    | Self::PluginsInstall
+                    | Self::PluginsRestore
+                    | Self::PluginsRemove
+                    | Self::PluginsCheck
+                    | Self::PluginsDetails
+                    | Self::SelectTheme
+                    | Self::SelectModeLine
+                    | Self::TrustFolder
+                    | Self::QuitView
+            )
     }
 }
 
@@ -429,6 +450,25 @@ pub const PLUGIN_LIST_KEYS: &[(&str, Command)] = &[
 pub const INPUT_KEYS: &[(&str, Command)] =
     &[("S-RET", Command::NewLine), ("C-j", Command::NewLine)];
 
+/// The keys in the `*git*` buffer.
+pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
+    ("n", Command::GitNext),
+    ("p", Command::GitPrevious),
+    ("TAB", Command::GitUnfold),
+    ("RET", Command::GitVisit),
+    ("s", Command::GitStage),
+    ("u", Command::GitUnstage),
+    ("k", Command::GitDiscard),
+    ("g", Command::GitRefresh),
+    ("c c", Command::GitCommit),
+    ("c a", Command::GitAmend),
+    ("q", Command::QuitView),
+];
+
+/// The keys in the `*commit*` buffer and in the pane with the changes below it.
+pub const GIT_MESSAGE_KEYS: &[(&str, Command)] =
+    &[("C-c C-c", Command::GitFinish), ("C-c C-k", Command::GitCancel)];
+
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),
     ("C-x d", Command::Dired),
@@ -485,6 +525,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
     ("M-g l", Command::OpenLink),
+    ("C-x g", Command::GitStatus),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
     ("C-RET", Command::RunCode),

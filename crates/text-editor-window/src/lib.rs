@@ -12,6 +12,7 @@ mod differences;
 mod documentation;
 mod editor;
 mod file;
+mod git_view;
 mod indent;
 mod key;
 mod link;

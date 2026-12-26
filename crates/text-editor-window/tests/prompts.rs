@@ -65,7 +65,7 @@ fn the_choices_stand_behind_the_text_with_their_keys() {
     session.press("M-x g i t");
     let screen = screen(&mut session);
     assert_eq!(screen.bottom, "M-x git");
-    let expected = [("git-commit", "C-x v c"), ("git-stage", "C-x v a")];
+    let expected = [("git-commit", "C-x v c"), ("git-stage", "C-x v a"), ("git-status", "C-x g")];
     assert_eq!(session.editor.offers(), expected.map(|(name, keys)| (name.into(), keys.into())));
     assert_eq!(screen.documentation, None);
 }
@@ -75,7 +75,7 @@ fn the_line_has_the_rest_of_the_choice_and_its_description() {
     let mut session = session();
     session.press("M-x g i t");
     let hint = screen(&mut session).hint.unwrap();
-    assert_eq!((hint.rest.as_str(), hint.place, hint.count), ("-commit", 1, 2));
+    assert_eq!((hint.rest.as_str(), hint.place, hint.count), ("-commit", 1, 3));
     assert!(hint.about.starts_with("C-x v c   "), "{}", hint.about);
     session.press("C-n");
     let hint = screen(&mut session).hint.unwrap();
@@ -149,8 +149,9 @@ fn the_first_choice_is_the_one_that_enter_takes() {
         ("C-n", "git-stage"),
         ("down", "git-stage"),
         ("right", "git-stage"),
-        ("C-p", "git-stage"),
-        ("C-n C-n", "git-commit"),
+        ("C-p", "git-status"),
+        ("C-n C-n", "git-status"),
+        ("C-n C-n C-n", "git-commit"),
         ("C-n up", "git-commit"),
         ("C-n left", "git-commit"),
         ("C-n DEL t", "git-commit"),
@@ -264,7 +265,7 @@ fn a_paste_goes_into_the_prompt() {
     session.press("M-x C-n C-y");
     let effects = session.editor.paste("git\nx");
     session.take(effects);
-    assert_eq!(names(&mut session), ["git-commit", "git-stage"]);
+    assert_eq!(names(&mut session), ["git-commit", "git-stage", "git-status"]);
 }
 
 #[test]

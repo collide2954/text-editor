@@ -14,6 +14,7 @@ use crate::buttons::Buttons;
 use crate::colors::Colors;
 use crate::diff::smallest;
 use crate::differences::Differences;
+use crate::git_view::GitBuffer;
 use crate::listing::Listing;
 use crate::mode::{self, FileState, ModeLine};
 use crate::path;
@@ -95,6 +96,8 @@ pub struct File {
     pub listing: Option<Box<Listing>>,
     /// The view of a plugin, if this is one.
     pub plugin_view: Option<Box<PluginView>>,
+    /// The buffer of the Git view, if this is one.
+    pub git: Option<Box<GitBuffer>>,
     pub document: Document,
     pub view: View,
     covered: Option<Covered>,
@@ -200,23 +203,34 @@ impl File {
         }
     }
 
-    /// Returns the path of the file, or the name of the plugin that has the view.
+    /// Returns the path of the file, the name of the plugin that has the view, or the folder of the
+    /// repository.
     pub fn about(&self) -> &str {
+        if let Some(git) = &self.git {
+            return git.folder();
+        }
         self.plugin_view.as_ref().map_or_else(|| self.path(), |view| &view.plugin_name)
     }
 
     /// Whether this is the `*scratch*` buffer.
     pub const fn is_scratch(&self) -> bool {
-        self.host.is_none() && self.listing.is_none() && self.plugin_view.is_none()
+        self.host.is_none()
+            && self.listing.is_none()
+            && self.plugin_view.is_none()
+            && self.git.is_none()
     }
 
     /// Whether the rows are drawn without line numbers and fringes.
-    pub const fn is_listing(&self) -> bool {
-        self.listing.is_some() || self.plugin_view.is_some()
+    pub fn is_listing(&self) -> bool {
+        let is_status = self.git.as_ref().is_some_and(|git| git.status().is_some());
+        self.listing.is_some() || self.plugin_view.is_some() || is_status
     }
 
     /// Returns the name of the file or of the listed folder, without its path.
     pub fn name(&self) -> &str {
+        if let Some(git) = &self.git {
+            return git.name();
+        }
         match (&self.listing, &self.plugin_view) {
             (Some(listing), _) => listing.name(),
             (None, Some(view)) => &view.name,
@@ -232,6 +246,7 @@ impl File {
     pub fn not_saved(&self) -> String {
         match self.host {
             Some(_) => format!("{} is not saved", self.name()),
+            None if self.git.is_some() => format!("{} is without a commit", self.name()),
             None if self.is_scratch() => "*scratch* is not saved".into(),
             None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
             None => format!("{} has unfinished work", self.name()),
@@ -278,6 +293,9 @@ impl File {
         if let Some(own) = &self.plugin_view {
             let pictures = pictures.get(&own.plugin);
             return own.rows(view, lines, &self.laid().document, pictures, self.width);
+        }
+        if let Some(git) = &self.git {
+            return git.rows(view, lines, document);
         }
         let mut lines = view.rows(lines, document, colors, faults, differences);
         for bracket in self.brackets().into_iter().flatten() {
@@ -348,6 +366,7 @@ impl File {
             listing.has_icons = has_icons;
         }
         self.set_width(width);
+        let cells = if self.git.is_some() && self.is_listing() { width } else { cells };
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
@@ -490,6 +509,10 @@ impl File {
                 is_active,
                 ..ModeLine::default()
             };
+        }
+        if let Some(git) = &self.git {
+            let mode = git.mode(&self.view, &self.document, self.is_modified());
+            return ModeLine { is_active, ..mode };
         }
         let text = self.document.text();
         let place = text.place(self.cursor());

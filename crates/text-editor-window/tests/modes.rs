@@ -9,7 +9,8 @@ use session::listing::{here, item, line, listing, show};
 use session::table::{TABLE, read};
 use text_editor_plugin::keys::Cursor;
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Grid, ItemKind, Problem, Project, TerminalId,
+    Answer, Area, Call, ChangeState, ChangedFile, Event, FileId, Grid, ItemKind, Problem, Project,
+    Repository, TerminalId,
 };
 use text_editor_window::{Command, Contents, Effect, KeyTable, PluginJob, PluginNews, Screen};
 
@@ -667,6 +668,35 @@ fn a_listing_keeps_its_keys() {
     assert_eq!(mode(&mut session).0, "[V]");
 }
 
+/// The mode moves the cursor and selects lines, and all other keys are those of the view.
+#[test]
+fn the_git_view_keeps_its_keys() {
+    let mut session = with("text");
+    let new = |path: &str| ChangedFile {
+        area: Area::Untracked,
+        path: path.into(),
+        state: ChangeState::New,
+        id: 1,
+        diff: None,
+    };
+    session.press("C-x g");
+    let files = vec![new("a"), new("b")];
+    session.answer(Ok(Answer::Repository(Repository { files, ..Repository::default() })));
+    assert_eq!(mode(&mut session).0, "[V]");
+    assert_eq!(session.editor.name(), "*git*");
+    session.press("j j j s");
+    let staged = |session: &Session| match &session.calls.last().unwrap().call {
+        Call::Arrange { parts, .. } => parts.iter().map(|part| part.path.clone()).collect(),
+        other => vec![format!("{other:?}")],
+    };
+    assert_eq!(staged(&session), ["a"]);
+    session.press("\\ k");
+    assert_eq!(prompt(&mut session).as_deref(), Some("Move a to the recycle bin? (y/n) "));
+    session.press("n g r");
+    let last = &session.calls.last().unwrap().call;
+    assert!(matches!(last, Call::Repository { .. }), "{last:?}");
+}
+
 /// The text of the page names the keys that work.
 #[test]
 fn the_list_of_the_plugins_shows_the_keys_of_the_mode() {
@@ -823,6 +853,7 @@ fn a_table_cannot_run_a_command_that_only_the_user_can_run() {
         "plugins-install",
         "plugins-restore",
         "dired-finish-names",
+        "commit-finish",
         "paste",
         "run-code",
         "run-test",

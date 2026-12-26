@@ -183,6 +183,7 @@ impl Editor {
             (Some(listing), _) if !listing.is_typed() => (Spot::View(file.shown), start.view),
             (_, Some(view)) if view.has_input() => (Spot::Input(file.shown), start.input),
             (_, Some(_)) => (Spot::View(file.shown), start.view),
+            _ if file.git_status().is_some() => (Spot::View(file.shown), start.view),
             _ => (Spot::File(file.shown), start.file),
         })
     }

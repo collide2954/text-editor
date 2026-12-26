@@ -15,6 +15,10 @@ impl Editor {
             self.message = "No file is open".into();
             return Vec::new();
         }
+        if file.commit_message().is_some() {
+            self.message = "C-c C-c commits with this message".into();
+            return Vec::new();
+        }
         let purpose = Purpose::SaveAs { file: file.id() };
         self.ask_in_folder("Save as: ", purpose)
     }

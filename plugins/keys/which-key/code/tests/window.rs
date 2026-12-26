@@ -126,10 +126,10 @@ async fn the_list_opens_after_a_pause() {
     assert_eq!(
         list,
         [
-            "b  switch-file    o  other-pane       v    2 keys        C-s  save",
-            "d  dired          p  1 key            C-c  quit          C-w  save-as",
-            "h  select-all     s  save-all         C-f  open-file",
-            "k  close-file     t  open-terminal    C-j  dired-jump",
+            "b  switch-file    k  close-file    t    open-terminal    C-j  dired-jump",
+            "d  dired          o  other-pane    v    2 keys           C-s  save",
+            "g  git-status     p  1 key         C-c  quit             C-w  save-as",
+            "h  select-all     s  save-all      C-f  open-file",
         ]
     );
     assert_eq!(window.note(), "");

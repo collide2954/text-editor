@@ -9,6 +9,7 @@ mod documents;
 mod environments;
 mod files;
 mod git;
+mod git_view;
 mod growth;
 mod guide;
 mod letters;
@@ -73,6 +74,7 @@ pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
 use documents::Cursor;
+use git_view::{GitCall, GitView};
 use growth::{Growing, Growth};
 use guide::Guides;
 use macros::Macros;
@@ -270,6 +272,8 @@ enum Waiting {
         file: FileId,
         folder: Option<String>,
     },
+    /// A call of the Git view.
+    Git(GitCall),
     Terminal,
     Program,
     /// The program in the terminal, before the editor quits.
@@ -409,6 +413,7 @@ pub struct Editor {
     code: PluginCode,
     guides: Guides,
     plugin_list: PluginList,
+    git_view: Box<GitView>,
     /// The formats of positions in the errors of the languages with an active plugin.
     positions: Vec<PositionFormat>,
     modes: Modes,
@@ -427,15 +432,17 @@ pub struct Editor {
     size: (usize, usize),
 }
 
+/// Reads a table of keys.
+fn bindings(list: &[(&str, Command)]) -> HashMap<Vec<Key>, Command> {
+    let list = list.iter().filter_map(|(keys, command)| {
+        let keys = keys.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
+        Some((keys, *command))
+    });
+    list.collect()
+}
+
 impl Default for Editor {
     fn default() -> Self {
-        let read = |list: &[(&str, Command)]| {
-            let list = list.iter().filter_map(|(keys, command)| {
-                let keys = keys.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
-                Some((keys, *command))
-            });
-            list.collect()
-        };
         Self {
             files: vec![File::default()],
             current: 0,
@@ -443,13 +450,13 @@ impl Default for Editor {
             marking: false,
             prompt: None,
             message: String::new(),
-            keys: read(DEFAULT_KEYS),
-            listing_keys: read(LISTING_KEYS),
-            name_keys: read(NAME_KEYS),
-            terminal_keys: read(TERMINAL_KEYS),
-            view_keys: read(VIEW_KEYS),
-            plugin_list_keys: read(&[VIEW_KEYS, PLUGIN_LIST_KEYS].concat()),
-            input_keys: read(INPUT_KEYS),
+            keys: bindings(DEFAULT_KEYS),
+            listing_keys: bindings(LISTING_KEYS),
+            name_keys: bindings(NAME_KEYS),
+            terminal_keys: bindings(TERMINAL_KEYS),
+            view_keys: bindings(VIEW_KEYS),
+            plugin_list_keys: bindings(&[VIEW_KEYS, PLUGIN_LIST_KEYS].concat()),
+            input_keys: bindings(INPUT_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -497,6 +504,7 @@ impl Default for Editor {
             code: PluginCode::default(),
             guides: Guides::default(),
             plugin_list: PluginList::default(),
+            git_view: Box::default(),
             positions: Vec::new(),
             modes: Modes::default(),
             registers: Registers::default(),
@@ -792,10 +800,11 @@ impl Editor {
     fn look_after_panes(&mut self) -> Vec<Effect> {
         self.follow_trust();
         self.show_waiting();
+        let mut effects = self.show_late_status();
+        self.follow_message();
         self.note_terminal();
-        let mut effects = Vec::new();
         if !self.in_pane && std::mem::take(&mut self.look) == Look::Due {
-            effects = self.look();
+            effects.extend(self.look());
         }
         effects.extend(self.follow_preview());
         self.settle_mode();
@@ -994,7 +1003,10 @@ impl Editor {
                 Vec::new()
             }
             ([_], Some(_))
-                if self.in_listing() || self.in_plugin_list() || self.is_command_mode() =>
+                if self.in_listing()
+                    || self.in_plugin_list()
+                    || self.in_git_status()
+                    || self.is_command_mode() =>
             {
                 self.message = format!("{key} is undefined here");
                 Vec::new()
@@ -1172,6 +1184,7 @@ impl Editor {
             (Some(Waiting::Commit { file, message }), result) => {
                 self.receive_commit(file, message, result);
             }
+            (Some(Waiting::Git(call)), result) => return self.receive_git(reply.id, call, result),
             (Some(Waiting::Terminal), result) => return self.receive_terminal(&result),
             (Some(Waiting::Program), result) => return self.receive_program(result),
             (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
@@ -1569,6 +1582,7 @@ impl Editor {
             Command::RunTest | Command::RunTests => return self.test(command),
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
+            command if command.is_for_git_view() => return self.run_in_git(command),
             command if command.is_for_plugins() => return self.run_for_plugins(command),
             Command::SelectTheme => return self.ask_for_look("Theme: ", Purpose::SelectTheme),
             Command::SelectModeLine => {
@@ -1617,8 +1631,7 @@ impl Editor {
             Command::References => return self.ask_for_references(),
             Command::GoToSymbol => return self.ask_for_symbols(),
             Command::SearchSymbols => self.search_symbols(),
-            Command::GoBack => self.go_along(true),
-            Command::GoForward => self.go_along(false),
+            Command::GoBack | Command::GoForward => self.go_along(command == Command::GoBack),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),

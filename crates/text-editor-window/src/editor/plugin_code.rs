@@ -733,7 +733,7 @@ impl Editor {
     pub(super) fn quit_view(&mut self) {
         if self.in_documentation() {
             self.close_documentation();
-        } else if self.file().plugin_view.is_none() || self.in_pane {
+        } else if self.in_pane || self.file().plugin_view.is_none() && !self.in_git_status() {
             self.message = "This command works only in a view of a plugin".into();
         } else if let Some(&index) = self.others("").first() {
             self.show(index);

@@ -4,6 +4,7 @@ use text_editor_protocol::{Answer, Call, Folder, ItemKind, Problem};
 use text_editor_text::{Change, Lock, Place, Selection, Selections, Text};
 
 use super::prompts::{Prompt, Purpose};
+use super::reading::Cover;
 use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::file::File;
@@ -32,6 +33,14 @@ impl Editor {
         if self.in_pane && self.covering_view().is_some() {
             return Some(&self.view_keys);
         }
+        if self.file().commit_message().is_some()
+            && (!self.in_pane || self.cover == Some(Cover::Diff))
+        {
+            return Some(&self.git_view.message_keys);
+        }
+        if self.in_git_status() {
+            return Some(&self.git_view.status_keys);
+        }
         if self.in_pane {
             return self.in_terminal().then_some(&self.terminal_keys);
         }
@@ -45,9 +54,13 @@ impl Editor {
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
 
-    /// Returns the listed folder, or else the folder of the current file.
+    /// Returns the listed folder, the top folder of the repository in the Git view, or else the folder
+    /// of the current file.
     pub(super) fn folder(&self) -> Option<&str> {
         let file = self.file();
+        if let Some(git) = &file.git {
+            return Some(git.folder());
+        }
         match &file.listing {
             Some(listing) => Some(listing.path()),
             None => path::folder(file.path()),
@@ -161,6 +174,9 @@ impl Editor {
     /// Refreshes a listing, unless its names are editable.
     pub(super) fn refresh_at(&mut self, index: usize) -> Vec<Effect> {
         let file = &self.files[index];
+        if file.git_status().is_some() {
+            return self.refresh_status();
+        }
         if file.listing.is_none() || file.is_typed() {
             return Vec::new();
         }

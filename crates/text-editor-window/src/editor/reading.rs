@@ -12,6 +12,7 @@ use super::{Editor, Effect};
 use crate::command::Command;
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
+use crate::git_view::DiffPane;
 use crate::screen::{Pane, View};
 
 /// The read-only document that covers the terminal pane.
@@ -22,6 +23,8 @@ pub enum Cover {
     /// The description of a question about a project or a plugin. It opens without the keyboard focus.
     Trust,
     Preview,
+    /// The changes below the message of a commit.
+    Diff,
     /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.
     Output,
     /// The view of a plugin with this number.
@@ -37,6 +40,8 @@ pub struct Covers {
     /// The `*trust*` buffer, until the question is answered.
     pub trust: Option<Documentation>,
     pub preview: Option<Preview>,
+    /// The changes below the message of a commit, while its buffer is open.
+    pub diff: Option<Box<DiffPane>>,
     pub output: Output,
     /// The views of the plugins for this pane, by a number that no other open view has.
     pub views: BTreeMap<u64, PaneView>,
@@ -49,6 +54,7 @@ impl Covers {
             Cover::Completions => self.completions.as_ref(),
             Cover::Trust => self.trust.as_ref(),
             Cover::Preview => self.preview.as_ref().map(|preview| &preview.text),
+            Cover::Diff => self.diff.as_ref().map(|diff| &diff.text),
             Cover::Output => self.output.text.as_ref(),
             Cover::View(number) => self.views.get(&number).map(|own| &own.text),
         }
@@ -60,6 +66,7 @@ impl Covers {
             Cover::Completions => self.completions.as_mut(),
             Cover::Trust => self.trust.as_mut(),
             Cover::Preview => self.preview.as_mut().map(|preview| &mut preview.text),
+            Cover::Diff => self.diff.as_mut().map(|diff| &mut diff.text),
             Cover::Output => self.output.text.as_mut(),
             Cover::View(number) => self.views.get_mut(&number).map(|own| &mut own.text),
         }
@@ -135,6 +142,9 @@ impl Editor {
         if self.in_documentation() {
             self.end_search();
         }
+        if self.cover == Some(Cover::Diff) {
+            self.hide_diff();
+        }
         let is_output = self.cover == Some(Cover::Output);
         let pane = self.cover_pane(true);
         self.leaving = pane
@@ -156,7 +166,7 @@ impl Editor {
             Some(Cover::Help) => self.covers.help = None,
             Some(Cover::Completions) => self.covers.completions = None,
             Some(Cover::View(number)) => return self.close_pane_view(number).into_iter().collect(),
-            Some(Cover::Trust | Cover::Preview | Cover::Output) | None => {}
+            Some(Cover::Trust | Cover::Preview | Cover::Diff | Cover::Output) | None => {}
         }
         Vec::new()
     }
@@ -165,6 +175,9 @@ impl Editor {
     pub(super) fn cover_pane(&self, is_active: bool) -> Option<DocumentationPane> {
         match self.covering_view() {
             Some(own) => Some(own.pane(is_active, &self.code.pictures)),
+            None if self.cover == Some(Cover::Diff) => {
+                Some(self.covers.diff.as_ref()?.pane(is_active))
+            }
             None => Some(self.covering()?.pane(is_active)),
         }
     }

@@ -7,6 +7,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
+use super::git_view::GitQuestion;
 use super::letters::Targets;
 use super::names::Names;
 use super::outcomes::Outcome;
@@ -16,7 +17,10 @@ use super::symbols::Query;
 use super::themes::PLAIN;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, PLUGIN_LIST_KEYS, TERMINAL_KEYS};
+use crate::command::{
+    Command, DEFAULT_KEYS, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS, LISTING_KEYS, PLUGIN_LIST_KEYS,
+    TERMINAL_KEYS,
+};
 use crate::diff::{DiffKind, DiffLine};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
@@ -117,6 +121,7 @@ pub enum Purpose {
     /// A question of a plugin with choices.
     Choose(Choices),
     SelectModeLine,
+    Git(GitQuestion),
 }
 
 impl Purpose {
@@ -142,6 +147,7 @@ impl Purpose {
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
                 | Self::ConfirmRemoval { .. }
+                | Self::Git(_)
                 | Self::Plugin { form: Form::Confirmation, .. }
         )
     }
@@ -432,6 +438,7 @@ impl Editor {
     fn commands_for(&self, input: &str) -> Vec<Choice> {
         let own = |command: Command| {
             let lists = LISTING_KEYS.iter().chain(PLUGIN_LIST_KEYS);
+            let lists = lists.chain(GIT_STATUS_KEYS).chain(GIT_MESSAGE_KEYS);
             let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(lists);
             let keys = keys.find(|(_, bound)| *bound == command);
             Choice {
@@ -1026,6 +1033,7 @@ impl Editor {
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
             (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
             (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
+            (Some('y'), Purpose::Git(question)) => return self.agree_in_git(question.clone()),
             (Some('y'), Purpose::ConfirmRemoval { id }) => return self.remove_plugin(id),
             (
                 Some('n'),
