@@ -17,6 +17,7 @@ mod exchange;
 mod frame;
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 mod guest;
+pub mod keys;
 mod mirror;
 pub mod picture;
 #[cfg(feature = "tokio")]

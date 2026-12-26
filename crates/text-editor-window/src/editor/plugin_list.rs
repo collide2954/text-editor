@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use text_editor_interface::text::{length, wrap};
-use text_editor_interface::{Line, Piece, Tone, View, ViewId};
+use text_editor_interface::{Line, Piece, Tone, View, ViewId, keys};
 use text_editor_plugin::{CodeCommand, Manifest, ServerProgram, Version};
 use text_editor_protocol::PluginVersion;
 
@@ -222,7 +222,7 @@ impl Editor {
         let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
         let heads = heads.into_iter().take(if is_wide { 4 } else { 3 });
         let head = heads.map(|(cell, text)| piece(cell, text, Tone::Quiet)).collect();
-        let mut lines = self.key_lines();
+        let mut lines = keys::lines(&KEYS, self.size.1);
         lines.push(Line::default());
         lines.push(Line { pieces: head, item: None, strip: None });
         for entry in &entries {
@@ -251,24 +251,6 @@ impl Editor {
             }
         }
         lines
-    }
-
-    /// Returns the keys and their actions, in as many columns as the window has room for.
-    fn key_lines(&self) -> Vec<Line> {
-        let widest = |part: fn(&(&str, &str)) -> usize| KEYS.iter().map(part).max().unwrap_or(0);
-        let action = widest(|(key, _)| length(key)) + 2;
-        let column = action + widest(|(_, action)| length(action)) + GAP;
-        let room = (self.size.1.saturating_sub(INDENT) + GAP) / column;
-        let rows = KEYS.len().div_ceil(room.clamp(1, 4));
-        let line = |row| {
-            let columns = KEYS.iter().skip(row).step_by(rows).enumerate();
-            let pieces = columns.flat_map(|(index, (key, help))| {
-                let cell = INDENT + index * column;
-                [piece(cell, *key, Tone::Plain), piece(cell + action, *help, Tone::Quiet)]
-            });
-            Line { pieces: pieces.collect(), item: None, strip: None }
-        };
-        (0..rows).map(line).collect()
     }
 
     /// Returns a detail as lines that fit into the window, with the label before the first one.
@@ -338,7 +320,7 @@ impl Editor {
     /// Shows the list, and reads the manifests of the plugins for it.
     pub(super) fn list_plugins(&mut self) -> Vec<Effect> {
         let view = self.plugin_list_view();
-        let first = self.key_lines().len() + 2;
+        let first = keys::lines(&KEYS, self.size.1).len() + 2;
         if let Some(folder) = self.folder().map(str::to_owned) {
             self.plugin_list.folder = Some(folder);
         }
