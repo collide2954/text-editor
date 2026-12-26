@@ -90,7 +90,8 @@ fn project_of(window: &Window, path: &Path) -> Result<Answer, Problem> {
 fn a_plugin_gets_a_project_only_after_the_user_trusts_it() {
     let top = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(top.path()).unwrap();
-    let (folder, inner) = (root.join("project"), root.join("project/src"));
+    let folder = root.join("project");
+    let inner = folder.join("src");
     fs::create_dir_all(&inner).unwrap();
     fs::write(folder.join("pyproject.toml"), "").unwrap();
     fs::write(inner.join("a.txt"), "").unwrap();
