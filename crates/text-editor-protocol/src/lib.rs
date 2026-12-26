@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -530,6 +530,8 @@ pub struct Code {
     pub line: usize,
     /// The path of the file, for the error messages.
     pub path: String,
+    /// The ID of the plugin that has the interpreter.
+    pub plugin: String,
     /// The path or the name of the interpreter.
     pub interpreter: String,
 }

@@ -41,6 +41,7 @@ use text_editor_text::{Change, Text};
 pub use background::{check_code, run as run_in_background};
 use bin::Bin;
 use compare::Comparer;
+use console::Piece;
 use disk::Watcher;
 pub use files::Files;
 use files::from_home;
@@ -341,7 +342,10 @@ impl Host {
             Call::Run { folder, words, .. } => {
                 terminal.run(folder.into(), words.clone(), later());
             }
-            Call::RunCode { code, .. } => terminal.run_code(code.clone()),
+            Call::RunCode { code, .. } => {
+                let runner = self.plugins.runner(&code.plugin)?;
+                terminal.run_code(Piece { code: code.clone(), runner });
+            }
             Call::Locate { path, .. } => {
                 let missing = || format!("No file {path} in the folder of the shell");
                 let found = terminal.locate(path).ok_or_else(|| Problem::System(missing()))?;

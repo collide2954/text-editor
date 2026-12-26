@@ -93,6 +93,10 @@ impl Editor {
         self.receive_looks(themes, mode_lines);
         self.receive_key_tables(keys);
         self.receive_commands(code);
+        self.positions = manifests.iter().filter_map(|own| own.position.clone()).collect();
+        if let Some(terminal) = &mut self.terminal {
+            terminal.find_links(&self.positions);
+        }
         self.receive_manifests(manifests);
     }
 

@@ -287,7 +287,8 @@ impl Plugins {
             // The first frame needs only the theme, the mode line and the keys, and a package with
             // code is large.
             let contents = keeper.contents(&first);
-            if !contents.code.is_empty() {
+            let has_position = contents.manifests.iter().any(|own| own.position.is_some());
+            if has_position || !contents.code.is_empty() {
                 tell(PluginNews::Contents(contents));
             }
             for task in waiting {
@@ -1053,6 +1054,21 @@ mod tests {
         assert_eq!((session.theme.is_some(), &session.mode_line), (true, &None));
         // The next start has no message about a missing plugin.
         assert!(matches!(session.ask(PluginJob::Contents), PluginNews::Contents(_)));
+    }
+
+    #[test]
+    fn the_window_knows_the_errors_of_a_language_from_the_start() {
+        let read = |manifest: &str| {
+            let files = [("plugin.toml".to_owned(), manifest.as_bytes().to_vec())];
+            text_editor_plugin::pack(&files.into()).unwrap()
+        };
+        let head = "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n";
+        let (package, bytes) = read(&format!("{head}position = 'in {{file}} line {{line}}'\n"));
+        let data = tempfile::tempdir().unwrap();
+        Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        let session = Session::with_data(Server::start(), data, None);
+        let PluginNews::Contents(contents) = session.next() else { panic!() };
+        assert!(contents.manifests[0].position.is_some());
     }
 
     #[test]

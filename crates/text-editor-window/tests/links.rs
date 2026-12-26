@@ -3,7 +3,9 @@
 mod session;
 
 use session::Session;
+use text_editor_plugin::Manifest;
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Hue, Problem, Run, TerminalId};
+use text_editor_window::{Contents, PluginNews};
 
 const TERMINAL: TerminalId = TerminalId(0);
 const LINES: [&str; 4] = ["$ go test", "    a_test.go:2: wrong", "    b_test.go:3:2: also", "FAIL"];
@@ -130,6 +132,25 @@ fn a_missing_link_or_file_is_told() {
     show(&mut session, &["$"]);
     session.press("C-x o M-g l");
     assert_eq!(session.editor.message(), "No file and line in the terminal output");
+}
+
+#[test]
+fn a_plugin_has_the_positions_in_the_errors_of_its_language() {
+    const ERROR: &str = "  File \"/a b/c.py\", line 3, in d";
+    let mut session = with_results();
+    show(&mut session, &[ERROR]);
+    session.press("M-g l");
+    assert_eq!(session.editor.message(), "No file and line in the terminal output");
+    let python = Manifest::read(include_str!("../../../plugins/python/plugin.toml")).unwrap();
+    let contents = Contents { manifests: vec![python], ..Contents::default() };
+    let _ = session.editor.hear_plugins(PluginNews::Contents(contents));
+    session.press("M-g l");
+    assert_eq!(last(&session), Some(&locate("/a b/c.py")));
+    session.press("C-x o C-x C-j");
+    session.answer(Ok(Answer::Text(ERROR.into())));
+    session.calls.clear();
+    session.press("RET");
+    assert_eq!(last(&session), Some(&locate("/a b/c.py")));
 }
 
 #[test]

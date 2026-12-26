@@ -61,7 +61,7 @@ impl Editor {
         }
         match result {
             Ok(Answer::Text(text)) => {
-                let mut text = Documentation::output(&text);
+                let mut text = Documentation::output(&text, &self.positions);
                 text.fit(self.size.1, self.pane_height());
                 text.scroll(self.covers.output.scrolled);
                 self.covers.output.text = Some(text);

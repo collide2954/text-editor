@@ -13,9 +13,44 @@ pub struct Excerpt {
     pub line: usize,
 }
 
+/// The syntax of a language that decides which code can run.
+#[derive(Clone, Copy, Debug)]
+pub struct Syntax<'a> {
+    /// The start of a line comment.
+    pub comment: Option<&'a str>,
+    /// The last character of a line before an indented block.
+    pub block: Option<char>,
+    /// The starts of a line that is incomplete without the next one.
+    pub unfinished: &'a [String],
+}
+
+impl Syntax<'_> {
+    /// Whether a line separates two cells, such as `# %%`.
+    fn is_marker(self, line: &str) -> bool {
+        let comment = self.comment.and_then(|comment| line.strip_prefix(comment));
+        comment.is_some_and(|text| text.trim_start().starts_with("%%"))
+    }
+
+    fn is_code(self, line: &str) -> bool {
+        let line = line.trim_start();
+        !line.is_empty() && !self.comment.is_some_and(|comment| line.starts_with(comment))
+    }
+
+    /// Whether the code is only the first line of a block.
+    fn is_part(self, code: &str) -> bool {
+        let is_start = self.block.is_some_and(|block| code.ends_with(block))
+            || self.unfinished.iter().any(|start| code.starts_with(start));
+        is_start && !code.contains('\n')
+    }
+}
+
 /// Returns the selected code. Without a selection, this is the cell at the cursor in a file with
-/// `# %%` lines, or else the line at the cursor.
-pub fn excerpt(text: &Text, selection: Range<usize>) -> Result<Excerpt, Problem> {
+/// lines such as `# %%`, or else the line at the cursor.
+pub fn excerpt(
+    text: &Text,
+    selection: Range<usize>,
+    syntax: Syntax<'_>,
+) -> Result<Excerpt, Problem> {
     let (start, end) = (selection.start.min(text.len()), selection.end.min(text.len()));
     let line = text.place(start).line;
     let code = if start < end {
@@ -26,22 +61,18 @@ pub fn excerpt(text: &Text, selection: Range<usize>) -> Result<Excerpt, Problem>
     } else {
         let all = text.to_string();
         let lines: Vec<_> = all.lines().collect();
-        let cell = cell(&lines, line);
+        let cell = cell(&lines, line, syntax);
         dedent(&lines[cell.clone()].join("\n"), cell.start)
     };
-    if !code.text.lines().any(is_code) {
+    if !code.text.lines().any(|line| syntax.is_code(line)) {
         return Err(Problem::NoCode);
     }
-    let is_part =
-        |line: &str| !line.contains('\n') && (line.ends_with(':') || line.starts_with('@'));
-    if is_part(&code.text) { Err(Problem::PartOfCode) } else { Ok(code) }
+    if syntax.is_part(&code.text) { Err(Problem::PartOfCode) } else { Ok(code) }
 }
 
 /// Returns the lines of the cell that contains a line, or only this line in a file without cells.
-fn cell(lines: &[&str], line: usize) -> Range<usize> {
-    let is_marker = |line: &&str| {
-        line.strip_prefix('#').is_some_and(|rest| rest.trim_start().starts_with("%%"))
-    };
+fn cell(lines: &[&str], line: usize, syntax: Syntax<'_>) -> Range<usize> {
+    let is_marker = |line: &&str| syntax.is_marker(line);
     if !lines.iter().any(is_marker) {
         return line.min(lines.len())..(line + 1).min(lines.len());
     }
@@ -49,11 +80,6 @@ fn cell(lines: &[&str], line: usize) -> Range<usize> {
     let start = lines[..next].iter().rposition(is_marker).map_or(0, |marker| marker + 1);
     let end = lines[next..].iter().position(is_marker).map_or(lines.len(), |count| next + count);
     start..end
-}
-
-fn is_code(line: &str) -> bool {
-    let line = line.trim_start();
-    !line.is_empty() && !line.starts_with('#')
 }
 
 /// Removes the blank lines around the code, and the indentation of its first line from every line.
@@ -68,6 +94,8 @@ fn dedent(code: &str, line: usize) -> Excerpt {
 
 #[cfg(test)]
 mod tests {
+    use text_editor_plugin::Manifest;
+
     use super::*;
 
     /// Returns the code of a text with the selection between two bars, or with the cursor at one bar.
@@ -80,7 +108,21 @@ mod tests {
         let end = text.rfind('|').unwrap().saturating_sub(1).max(start);
         let text = text.replace('|', "");
         let count = |end: usize| text[..end].chars().count();
-        excerpt(&Text::from(text.as_str()), count(start)..count(end))
+        let plugin = Manifest::read(include_str!("../../../plugins/python/plugin.toml")).unwrap();
+        let syntax = Syntax {
+            comment: plugin.comment.as_deref(),
+            block: plugin.block,
+            unfinished: &plugin.interpreter.unwrap().unfinished,
+        };
+        excerpt(&Text::from(text.as_str()), count(start)..count(end), syntax)
+    }
+
+    #[test]
+    fn a_language_without_line_comments_has_no_cells() {
+        let syntax = Syntax { comment: None, block: None, unfinished: &[] };
+        let text = Text::from("# %%\na:\nb");
+        assert_eq!(excerpt(&text, 5..5, syntax), Ok(Excerpt { text: "a:".into(), line: 1 }));
+        assert_eq!(excerpt(&text, 0..0, syntax), Ok(Excerpt { text: "# %%".into(), line: 0 }));
     }
 
     #[test]

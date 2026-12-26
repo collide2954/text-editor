@@ -1,6 +1,7 @@
 //! The plugin manifest and the package format.
 
 mod code;
+mod interpreter;
 pub mod keys;
 mod manifest;
 mod mode_line;
@@ -11,10 +12,10 @@ use std::path::PathBuf;
 use std::{env, io};
 
 pub use code::{CodeCommand, CodeFile, GUIDE, Right, help};
+pub use interpreter::{Interpreter, PositionFormat};
 pub use keys::KeysFile;
 pub use manifest::{
-    Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TagSyntax,
-    TestCommands, is_id,
+    Feature, GrammarFiles, Head, INTERFACE, Manifest, ServerProgram, TagSyntax, TestCommands, is_id,
 };
 pub use mode_line::{ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace, ModeTone};
 pub use package::{

@@ -13,10 +13,10 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use text_editor_protocol::{
-    Answer, Code, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
+    Answer, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
 };
 
-use crate::console::{self, Console, Sight, Step};
+use crate::console::{self, Console, Piece, Sight, Step};
 use crate::environment::Environment;
 use crate::later::Later;
 use crate::shell::line as command_line;
@@ -57,7 +57,7 @@ enum Job {
     Text(Later),
     Run(Command, Later),
     /// Whether the code is the first input of the terminal, as in [`Command`].
-    Code(Code, bool),
+    Code(Piece, bool),
     End,
 }
 
@@ -193,9 +193,9 @@ impl Terminal {
 
     /// Runs code with the interpreter in the terminal. If only the shell runs, it starts the
     /// interpreter first.
-    pub fn run_code(&self, code: Code) {
+    pub fn run_code(&self, piece: Piece) {
         let is_first = self.is_new.replace(false);
-        let _ = self.jobs.send(Job::Code(code, is_first));
+        let _ = self.jobs.send(Job::Code(piece, is_first));
     }
 
     /// Returns the full path of a file in the output of a program. Most programs print paths
@@ -404,9 +404,9 @@ fn show(
                 }
                 Job::Run(command, later) if command.is_first => early = Some((command, later)),
                 Job::Run(command, later) => run(&command, later),
-                Job::Code(code, is_first) => {
+                Job::Code(piece, is_first) => {
                     has_early_code |= is_first;
-                    console.add(code, Instant::now());
+                    console.add(piece, Instant::now());
                 }
                 Job::End => has_ended = true,
             }

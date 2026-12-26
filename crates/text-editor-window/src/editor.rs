@@ -45,6 +45,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use text_editor_interface::PageFormat;
+use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{
     ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
     ServerState, Service, Signature, Step, TerminalId,
@@ -402,6 +403,8 @@ pub struct Editor {
     code: PluginCode,
     guides: Guides,
     plugin_list: PluginList,
+    /// The formats of positions in the errors of the languages with an active plugin.
+    positions: Vec<PositionFormat>,
     modes: Modes,
     registers: Registers,
     /// The place of the text that the clipboard has to send first.
@@ -488,6 +491,7 @@ impl Default for Editor {
             code: PluginCode::default(),
             guides: Guides::default(),
             plugin_list: PluginList::default(),
+            positions: Vec::new(),
             modes: Modes::default(),
             registers: Registers::default(),
             putting: None,
@@ -1276,7 +1280,7 @@ impl Editor {
                 if let Some(terminal) = &mut self.terminal
                     && terminal.id.is_none_or(|own| own == id)
                 {
-                    terminal.show(grid);
+                    terminal.show(grid, &self.positions);
                 }
             }
             Event::Ended { terminal: id } => {

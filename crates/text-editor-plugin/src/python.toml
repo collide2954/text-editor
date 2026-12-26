@@ -1,0 +1,20 @@
+# Version 1.0.0 of the Python plugin has only `interpreter = "python"`. This is the rest of it. The file
+# can go when nobody uses this version any more.
+position = 'File "{file}", line {line}'
+
+[interpreter]
+program = "python"
+linux = "python3"
+names = ["python", "ipython", "bpython", "ptpython", "ptipython", "pypy"]
+prompts = [">>> ", "In [{number}]: "]
+continuations = ["... ", "...: "]
+blocks = ["async", "class", "def", "for", "if", "try", "while", "with"]
+unfinished = ["@"]
+load = "exec(open({file}).read())"
+script = '''
+(lambda ast, names, path, code: (
+    ast.increment_lineno(code, {line}),
+    exec(compile(ast.Module(code.body[:-1], []), path, "exec"), names),
+    exec(compile(ast.Interactive(code.body[-1:]), path, "single"), names),
+))(__import__("ast"), globals(), {path}, __import__("ast").parse({text}))
+'''

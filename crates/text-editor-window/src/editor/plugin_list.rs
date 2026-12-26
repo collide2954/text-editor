@@ -142,7 +142,7 @@ impl Entry<'_> {
         };
         let servers = manifest.servers.iter().map(ServerProgram::line);
         let tests = manifest.tests.iter().map(|tests| tests.program.clone());
-        let interpreter = manifest.interpreter.iter().map(|own| own.name().to_owned());
+        let interpreter = manifest.interpreter.iter().map(|own| own.program.clone());
         let of_code = manifest.code.iter().flat_map(|code| code.programs.iter().cloned());
         let programs: Vec<_> = servers.chain(tests).chain(interpreter).chain(of_code).collect();
         if !programs.is_empty() {

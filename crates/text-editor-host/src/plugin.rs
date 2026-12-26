@@ -2,12 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use text_editor_plugin::{
-    CodeFile, GrammarFiles, Interpreter, Package, ServerProgram, TagSyntax, TestCommands, sha256,
+    CodeFile, GrammarFiles, Package, ServerProgram, TagSyntax, TestCommands, sha256,
 };
 use text_editor_protocol::PluginVersion;
 use text_editor_text::Tags;
 
 use crate::allowed::holder;
+use crate::console::Runner;
 
 /// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
@@ -69,7 +70,7 @@ pub struct Plugin {
     pub block: Option<char>,
     pub grammars: Vec<Arc<Grammar>>,
     pub servers: Vec<ServerProgram>,
-    pub interpreter: Option<Interpreter>,
+    pub runner: Option<Arc<Runner>>,
     pub tests: Option<TestCommands>,
     pub code: Option<CodeFile>,
 }
@@ -96,6 +97,9 @@ impl Plugin {
         });
         let grammars = grammars.collect::<Result<_, _>>()?;
         let manifest = package.manifest;
+        let runner = manifest
+            .interpreter
+            .map(|interpreter| Arc::new(Runner { name: manifest.name.clone(), interpreter }));
         Ok(Self {
             id: manifest.id,
             name: manifest.name,
@@ -108,7 +112,7 @@ impl Plugin {
             block: manifest.block,
             grammars,
             servers: manifest.servers,
-            interpreter: manifest.interpreter,
+            runner,
             tests: manifest.tests,
             code: manifest.code,
         })

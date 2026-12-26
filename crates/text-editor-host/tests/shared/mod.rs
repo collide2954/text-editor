@@ -26,6 +26,13 @@ pub fn python() -> Vec<u8> {
     pack_folder(Path::new("../../plugins/python")).unwrap().1
 }
 
+/// A Python plugin whose manifest only names its interpreter, as in version 1.0.0.
+pub fn old_python() -> Vec<u8> {
+    let manifest = "id = 'python'\nname = 'Python'\nversion = '1.0.0'\ninterface = '^1.4'\n\
+         extensions = ['py']\ncomment = '#'\nblock = ':'\ninterpreter = 'python'\n";
+    pack(&[("plugin.toml".to_owned(), manifest.into())].into()).unwrap().1
+}
+
 /// The package of a plugin of this repository.
 pub fn plugin(id: &str) -> Vec<u8> {
     pack_folder(&Path::new("../../plugins").join(id)).unwrap().1

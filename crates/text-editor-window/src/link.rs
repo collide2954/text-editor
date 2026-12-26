@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{Grid, Run};
 
 use crate::screen::length;
@@ -22,29 +23,30 @@ const DOMAINS: [&str; 16] = [
     "local", "net", "uk",
 ];
 
-/// The text before a path in a traceback of Python, such as `File "a.py", line 3, in b`.
-const PYTHON: &str = "File \"";
-
-/// Returns the links in a terminal, from top to bottom.
-pub fn links(grid: &Grid) -> Vec<Link> {
+/// Returns the links in a terminal, from top to bottom. `formats` has the positions in the errors of
+/// languages that do not use `file:line`.
+pub fn links(grid: &Grid, formats: &[PositionFormat]) -> Vec<Link> {
     let rows = grid.rows.iter().enumerate();
-    rows.flat_map(|(row, runs)| find(row, &letters(runs))).collect()
+    rows.flat_map(|(row, runs)| find(row, &letters(runs), formats)).collect()
 }
 
 /// Returns the links in a string. Their `cells` are positions in the string, and their `row` is 0.
-pub fn links_in(text: &str) -> Vec<Link> {
+pub fn links_in(text: &str, formats: &[PositionFormat]) -> Vec<Link> {
     let mut end = 0;
     let lines = text.split('\n').flat_map(|line| {
         let start = end;
         end += line.chars().count() + 1;
-        let is_plain = !line.contains(':') && !line.contains(PYTHON);
-        if is_plain { Vec::new() } else { find(0, &line.chars().zip(start..).collect::<Vec<_>>()) }
+        let has_format = formats.iter().any(|format| line.contains(&format.before));
+        if !line.contains(':') && !has_format {
+            return Vec::new();
+        }
+        find(0, &line.chars().zip(start..).collect::<Vec<_>>(), formats)
     });
     lines.collect()
 }
 
-fn find(row: usize, letters: &[(char, usize)]) -> Vec<Link> {
-    if let Some(link) = read_python(row, letters) {
+fn find(row: usize, letters: &[(char, usize)], formats: &[PositionFormat]) -> Vec<Link> {
+    if let Some(link) = formats.iter().find_map(|format| read_format(row, letters, format)) {
         return vec![link];
     }
     let words = letters.split(|(letter, _)| ends_word(*letter));
@@ -92,16 +94,16 @@ fn read(row: usize, word: &[(char, usize)]) -> Option<Link> {
     Some(Link { row, cells, path: path.to_owned(), line, column })
 }
 
-/// Parses the path and the line in a traceback of Python.
-fn read_python(row: usize, letters: &[(char, usize)]) -> Option<Link> {
+/// Parses the path and the line in an error of a language, such as a traceback of Python.
+fn read_format(row: usize, letters: &[(char, usize)], format: &PositionFormat) -> Option<Link> {
     let text: String = letters.iter().map(|(letter, _)| letter).collect();
-    let (before, rest) = text.split_once(PYTHON)?;
-    let (path, line) = rest.split_once("\", line ")?;
+    let (before, rest) = text.split_once(&format.before)?;
+    let (path, line) = rest.split_once(&format.between)?;
     let (line, rest) = number(line)?;
-    if !names_file(path) {
+    if !rest.starts_with(&format.after) || !names_file(path) {
         return None;
     }
-    let start = before.chars().count() + PYTHON.len();
+    let start = before.chars().count() + format.before.len();
     let end = letters.len() - rest.chars().count();
     let cells = letters.get(start)?.1..letters.get(end - 1)?.1 + 1;
     Some(Link { row, cells, path: path.to_owned(), line, column: 1 })
@@ -145,6 +147,12 @@ mod tests {
 
     use super::*;
 
+    /// The positions in the errors of Python and R.
+    fn formats() -> [PositionFormat; 2] {
+        ["File \"{file}\", line {line}", "(from {file}#{line})"]
+            .map(|format| format.to_owned().try_into().unwrap())
+    }
+
     fn run(cell: u16, text: &str) -> Run {
         let width = u16::try_from(length(text)).unwrap();
         let (fore, back) = (Hue::Text, Hue::Page);
@@ -153,7 +161,7 @@ mod tests {
 
     fn found(line: &str) -> Vec<(Range<usize>, String, usize, usize)> {
         let grid = Grid { rows: vec![Vec::new(), vec![run(0, line)]], ..Grid::default() };
-        let links = links(&grid).into_iter();
+        let links = links(&grid, &formats()).into_iter();
         links
             .map(|link| {
                 assert_eq!(link.row, 1);
@@ -184,10 +192,13 @@ mod tests {
             ("github.com/a/b.go:9", 0..19, "github.com/a/b.go", 9, 1),
             ("  File \"/w/a b/é.py\", line 12, in c:1", 8..29, "/w/a b/é.py", 12, 1),
             ("  File \"a.py\", line 3", 8..21, "a.py", 3, 1),
+            ("Error in f() (from a b.R#12) : c", 19..27, "a b.R", 12, 1),
         ] {
             assert_eq!(found(line), [(cells, path.to_owned(), number, column)], "{line}");
         }
         assert_eq!(found("a.go:1 b.go:2").len(), 2);
+        let grid = Grid { rows: vec![vec![run(0, "File \"a.py\", line 3")]], ..Grid::default() };
+        assert_eq!(links(&grid, &[]), [], "no plugin has the format");
     }
 
     #[test]
@@ -212,6 +223,7 @@ mod tests {
             "www.example.de:8080",
             "  File \"<python-input-0>\", line 1, in <module>",
             "  File \"a.py\", line",
+            "(from a.R#12",
         ] {
             assert_eq!(found(line), [], "{line}");
         }
@@ -220,14 +232,15 @@ mod tests {
     #[test]
     fn the_links_of_a_text_have_their_positions() {
         let text = "a b.rs:1\né\n  File \"c.py\", line 2\nd.go:3";
-        let links = links_in(text).into_iter().map(|link| (link.row, link.cells, link.path));
+        let links =
+            links_in(text, &formats()).into_iter().map(|link| (link.row, link.cells, link.path));
         let expected = [(2..8, "b.rs"), (19..32, "c.py"), (33..39, "d.go")];
         assert!(links.eq(expected.map(|(cells, path)| (0, cells, path.to_owned()))));
     }
 
     #[test]
     fn a_link_can_have_several_colors_but_no_gap() {
-        let links = |runs: Vec<Run>| links(&Grid { rows: vec![runs], ..Grid::default() });
+        let links = |runs: Vec<Run>| links(&Grid { rows: vec![runs], ..Grid::default() }, &[]);
         let link = links(vec![run(2, "a.go"), run(6, ":7")]).pop().unwrap();
         assert_eq!((link.path.as_str(), link.cells), ("a.go", 2..8));
         assert_eq!(links(vec![run(2, "a.go"), run(7, ":7")]), []);

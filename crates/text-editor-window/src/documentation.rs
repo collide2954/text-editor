@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use text_editor_plugin::help;
+use text_editor_plugin::{PositionFormat, help};
 use text_editor_protocol::Project;
 use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
@@ -131,10 +131,10 @@ impl Documentation {
 
     /// Creates the text of the scrollback and the screen of the terminal, with the cursor at its
     /// end.
-    pub fn output(text: &str) -> Self {
+    pub fn output(text: &str, formats: &[PositionFormat]) -> Self {
         let mut output = Self::new("*terminal*", "Terminal text", Wrap::Characters, text);
         output.document.move_to(Motion::End, false);
-        Self { links: links_in(text), ..output }
+        Self { links: links_in(text, formats), ..output }
     }
 
     /// Creates a document with the lines of a plugin.

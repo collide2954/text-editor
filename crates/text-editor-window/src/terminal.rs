@@ -1,3 +1,4 @@
+use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{Call, Code, Grid, TerminalId};
 
 use crate::link::{Link, links};
@@ -41,12 +42,17 @@ impl Input {
 }
 
 impl Terminal {
-    pub fn show(&mut self, grid: Grid) {
-        let links = links(&grid);
+    pub fn show(&mut self, grid: Grid, formats: &[PositionFormat]) {
+        self.grid = grid;
+        self.find_links(formats);
+    }
+
+    pub fn find_links(&mut self, formats: &[PositionFormat]) {
+        let links = links(&self.grid, formats);
         if links != self.links {
             self.followed = None;
+            self.links = links;
         }
-        (self.grid, self.links) = (grid, links);
     }
 }
 

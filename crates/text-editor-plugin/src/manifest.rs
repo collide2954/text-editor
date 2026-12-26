@@ -8,11 +8,15 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::code::{self, CodeCommand, CodeFile};
+use crate::interpreter::{Interpreter, PositionFormat};
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 16, 0);
+pub const INTERFACE: Version = Version::new(1, 17, 0);
+
+/// The parts of version 1.0.0 of the Python plugin that its manifest does not have.
+const PYTHON: &str = include_str!("python.toml");
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
@@ -82,6 +86,8 @@ pub struct Manifest {
     #[serde(default, rename = "server", deserialize_with = "one_or_more")]
     pub servers: Vec<ServerProgram>,
     pub interpreter: Option<Interpreter>,
+    /// The format of a position in the errors of the language.
+    pub position: Option<PositionFormat>,
     pub tests: Option<TestCommands>,
     /// The name of the theme file.
     pub theme: Option<String>,
@@ -121,23 +127,6 @@ pub struct GrammarFiles {
 pub enum TagSyntax {
     Html,
     Jsx,
-}
-
-/// An interpreter that runs the code of a language. A project can have its own version of it in an
-/// environment, together with its packages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Interpreter {
-    Python,
-}
-
-impl Interpreter {
-    /// Returns the name that the user allows.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Python => "python",
-        }
-    }
 }
 
 /// A language server of a plugin. The user must allow its program first.
@@ -207,12 +196,20 @@ pub struct TestCommands {
 }
 
 impl Manifest {
+    fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        if table.get("interpreter").and_then(toml::Value::as_str) == Some("python") {
+            table.extend(toml::from_str::<toml::Table>(PYTHON)?);
+        }
+        table.try_into()
+    }
+
     /// Parses and validates a manifest for this version of the plugin interface.
     pub fn read(text: &str) -> Result<Self, String> {
         if let Some(misfit) = Head::read(text)?.misfit() {
             return Err(misfit);
         }
-        let manifest: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        let manifest = Self::parse(text).map_err(|error| error.message().to_owned())?;
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
         }
@@ -269,6 +266,7 @@ impl Manifest {
         if tests.is_some_and(is_wrong) {
             return Err("a test argument is empty or has special characters".into());
         }
+        manifest.interpreter.as_ref().map_or(Ok(()), Interpreter::check)?;
         code::check(&manifest.id, manifest.code.as_ref(), &manifest.commands)?;
         Ok(manifest)
     }
@@ -305,7 +303,7 @@ fn is_word(text: &str) -> bool {
 /// Whether a string is the name of a program that the system finds in `PATH`. A path could point to
 /// a file in the opened project, which the user has not allowed. Special characters are refused,
 /// because a prompt shows the name and a file stores each allowed program on its own line.
-fn is_program(text: &str) -> bool {
+pub fn is_program(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
@@ -419,11 +417,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_interpreter_is_accepted() {
+    fn the_first_python_plugin_still_has_its_interpreter() {
         let with = |name| Manifest::read(&format!("interpreter = '{name}'\n{RUST}"));
-        assert_eq!(with("python").unwrap().interpreter, Some(Interpreter::Python));
-        assert!(with("sh").unwrap_err().contains("sh"));
-        assert_eq!(Manifest::read(RUST).unwrap().interpreter, None);
+        let old = with("python").unwrap();
+        assert_eq!(old.interpreter.unwrap().program, "python");
+        assert_eq!(old.position.unwrap().before, "File \"");
+        assert!(with("sh").is_err());
+        let rust = Manifest::read(RUST).unwrap();
+        assert_eq!((rust.interpreter, rust.position), (None, None));
     }
 
     #[test]

@@ -10,7 +10,13 @@ const FILE: FileId = FileId(0);
 const TERMINAL: TerminalId = TerminalId(0);
 
 fn code() -> Code {
-    Code { text: "a".into(), line: 0, path: "/a.py".into(), interpreter: "python3".into() }
+    Code {
+        text: "a".into(),
+        line: 0,
+        path: "/a.py".into(),
+        plugin: "python".into(),
+        interpreter: "python3".into(),
+    }
 }
 
 fn last(session: &Session) -> &Call {

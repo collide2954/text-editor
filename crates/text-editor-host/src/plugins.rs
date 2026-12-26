@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use text_editor_plugin::{Interpreter, ServerProgram, sha256};
+use text_editor_plugin::{ServerProgram, sha256};
 use text_editor_protocol::{
     Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
 use text_editor_text::{Change, Text};
 
 use crate::allowed::{Allowed, holder};
-use crate::code::{Excerpt, excerpt};
+use crate::code::{Excerpt, Syntax, excerpt};
+use crate::console::Runner;
 use crate::environment::{self, Environment, Environments};
 use crate::files::{from_home, system};
 use crate::gathering::ask_for_actions;
@@ -33,14 +34,14 @@ struct Scope {
     /// The root folder of its language servers.
     root: PathBuf,
     project: Project,
-    /// The interpreter that the plugin needs.
-    interpreter: Option<Interpreter>,
+    /// The program name of the interpreter that the plugin needs.
+    interpreter: Option<String>,
 }
 
 impl Scope {
     /// Whether an environment has the interpreter, or none is needed.
     fn has_interpreter(&self, environment: &Environment) -> bool {
-        self.interpreter.is_none_or(|own| environment.program(own.name()).is_some())
+        self.interpreter.as_ref().is_none_or(|own| environment.program(own).is_some())
     }
 }
 
@@ -185,7 +186,7 @@ impl Plugins {
     /// again needs each approval again.
     fn replace(&mut self, id: &str, new: Option<Plugin>) {
         let configuration =
-            |own: &Plugin| (own.servers.clone(), own.interpreter, own.holder.clone());
+            |own: &Plugin| (own.servers.clone(), own.runner.clone(), own.holder.clone());
         let next = new.as_ref().map(configuration);
         let old = match new {
             Some(plugin) => self.all.insert(id.to_owned(), plugin),
@@ -233,7 +234,7 @@ impl Plugins {
         let mut known: Vec<_> = plugin.servers.iter().map(ServerProgram::line).collect();
         let has_server = programs.iter().any(|program| known.contains(program));
         known.extend(plugin.tests.iter().map(|tests| tests.program.clone()));
-        known.extend(plugin.interpreter.map(|interpreter| interpreter.name().to_owned()));
+        known.extend(plugin.runner.iter().map(|own| own.interpreter.program.clone()));
         known.extend(plugin.code.iter().flat_map(|code| code.programs.iter().cloned()));
         // A new version of the plugin can need other programs than those that the user has approved.
         if !programs.iter().all(|program| known.contains(program)) {
@@ -400,7 +401,8 @@ impl Plugins {
     }
 
     fn scope_of(&self, key: &Key) -> Scope {
-        let interpreter = self.all[&key.0].interpreter;
+        let runner = self.all[&key.0].runner.as_ref();
+        let interpreter = runner.map(|own| own.interpreter.program.clone());
         Scope { root: key.1.clone(), project: self.project(key), interpreter }
     }
 
@@ -419,7 +421,7 @@ impl Plugins {
             return own;
         }
         // The files of all languages in a project have the same environments.
-        let other = self.all.values().find(|plugin| plugin.interpreter.is_some());
+        let other = self.all.values().find(|plugin| plugin.runner.is_some());
         let plugins = other.into_iter().chain(key.map(|(plugin, _)| &self.all[plugin]));
         let names: Vec<String> = plugins
             .flat_map(|plugin| plugin.roots().iter().cloned())
@@ -457,15 +459,30 @@ impl Plugins {
     pub fn code(&self, id: FileId, selection: Range<usize>) -> Result<Answer, Problem> {
         let file = self.files.get(&id).ok_or(Problem::UnknownFile)?;
         let (plugin, key) = self.plugin(file).ok_or(Problem::NoInterpreter)?;
-        let interpreter = plugin.interpreter.ok_or(Problem::NoInterpreter)?.name();
-        let Excerpt { text, line } = excerpt(&file.text, selection)?;
-        self.check(file, interpreter)?;
-        let own = self.environment(key).and_then(|own| own.program(interpreter));
-        // Many systems do not have a program with the name `python`.
-        let other =
-            if cfg!(windows) { interpreter.into() } else { format!("{interpreter}3").into() };
-        let interpreter = own.unwrap_or(other).display().to_string();
-        Ok(Answer::Code(Code { text, line, path: file.path.display().to_string(), interpreter }))
+        let interpreter = &plugin.runner.as_ref().ok_or(Problem::NoInterpreter)?.interpreter;
+        let syntax = Syntax {
+            comment: plugin.comment.as_deref(),
+            block: plugin.block,
+            unfinished: &interpreter.unfinished,
+        };
+        let Excerpt { text, line } = excerpt(&file.text, selection, syntax)?;
+        self.check(file, &interpreter.program)?;
+        let own = self.environment(key).and_then(|own| own.program(&interpreter.program));
+        let other = interpreter.linux.as_ref().filter(|_| !cfg!(windows));
+        let other = || other.unwrap_or(&interpreter.program).into();
+        Ok(Answer::Code(Code {
+            text,
+            line,
+            path: file.path.display().to_string(),
+            plugin: plugin.id.clone(),
+            interpreter: own.unwrap_or_else(other).display().to_string(),
+        }))
+    }
+
+    /// Returns the interpreter of a plugin.
+    pub fn runner(&self, plugin: &str) -> Result<Arc<Runner>, Problem> {
+        let runner = self.all.get(plugin).and_then(|plugin| plugin.runner.clone());
+        runner.ok_or(Problem::NoInterpreter)
     }
 
     /// Returns the environment for a terminal in the project of a file, if the user trusts the
@@ -911,6 +928,8 @@ mod tests {
     use text_editor_protocol::{FromHost, ServerState, Spot};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::console::tests::python;
     use crate::environment::tests::make;
     use crate::plugin::tests::{hanging, rust};
 
@@ -1440,7 +1459,7 @@ done
             types.features.retain(|feature| *feature != Feature::Format);
             rules.features.retain(|feature| *feature != Feature::Hover);
             rust.servers = vec![types, rules];
-            rust.interpreter = Some(Interpreter::Python);
+            rust.runner = Some(python());
             let programs = [&rust.servers[0], &rust.servers[1]].map(ServerProgram::line);
             plugins.replace("rust", Some(rust));
             let here = path(&folder, ".").to_str().unwrap().to_owned();
@@ -1619,7 +1638,7 @@ done
     fn a_plugin_without_an_interpreter_has_the_environment_too() {
         let mut pair = Pair::new();
         let mut rust = pair.plugins.all["rust"].clone();
-        rust.interpreter = None;
+        rust.runner = None;
         pair.plugins.replace("rust", Some(rust));
         let folder = path(&pair.folder, ".").join(".pixi/envs/default");
         make(&folder, false);
@@ -1640,7 +1659,7 @@ done
         assert_eq!(started(&pair), [own.clone(), own]);
         // Without its interpreter, a plugin does not use the environment before the user selects it.
         let mut rust = pair.plugins.all["rust"].clone();
-        rust.interpreter = Some(Interpreter::Python);
+        rust.runner = Some(python());
         pair.plugins.replace("rust", Some(rust));
         pair.plugins.look();
         assert_eq!(started(&pair), [None, None]);

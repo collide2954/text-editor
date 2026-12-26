@@ -1,12 +1,32 @@
 id = "python"
 name = "Python"
-version = "1.0.0"
-interface = "^1.4"
+version = "1.1.0"
+interface = "^1.17"
 extensions = ["py", "pyi"]
 comment = "#"
 indent = "    "
 block = ":"
-interpreter = "python"
+position = 'File "{file}", line {line}'
+
+[interpreter]
+program = "python"
+# Many Linux systems do not have a program with the name `python`.
+linux = "python3"
+names = ["python", "ipython", "bpython", "ptpython", "ptipython", "pypy"]
+prompts = [">>> ", "In [{number}]: "]
+continuations = ["... ", "...: "]
+blocks = ["async", "class", "def", "for", "if", "try", "while", "with"]
+unfinished = ["@"]
+load = "exec(open({file}).read())"
+# It runs the code with the names of the prompt, and defines no names itself. It prints the value of the
+# last expression as the prompt does, and an error has the line numbers of the file.
+script = '''
+(lambda ast, names, path, code: (
+    ast.increment_lineno(code, {line}),
+    exec(compile(ast.Module(code.body[:-1], []), path, "exec"), names),
+    exec(compile(ast.Interactive(code.body[-1:]), path, "single"), names),
+))(__import__("ast"), globals(), {path}, __import__("ast").parse({text}))
+'''
 
 [grammar]
 name = "python"

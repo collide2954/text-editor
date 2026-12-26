@@ -285,7 +285,7 @@ fn the_list_of_plugins_looks_as_it_did() {
     let manifests = ["adwaita", "python", "telegram"].map(manifest);
     let plugins = manifests.each_ref().map(|manifest| PluginVersion {
         id: manifest.id.clone(),
-        version: manifest.version.to_string(),
+        version: "1.0.0".into(),
         sha256: [0; 32],
         file: manifest.code.as_ref().map(|code| format!("/home/a/telegram/target/{}", code.wasm)),
     });

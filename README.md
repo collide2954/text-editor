@@ -282,8 +282,8 @@ The SHA-256 of each download is verified. The window stores plugins and their ol
 
 The host asks before it runs a program for a plugin, and asks again when a new version needs another
 program or other arguments. If you refuse, that lasts until you close the editor. Since the manifest names
-the program without a path, it is never a program from the opened project, except the Python interpreter
-of a project that you trust.
+the program without a path, it is never a program from the opened project, except the interpreter of a
+project that you trust.
 
 `load-plugin` takes a package or a WebAssembly file. The nearest `plugin.toml` in the folder of a WebAssembly
 file or above it is its manifest. After a new build, `load-plugin` replaces the running code. With the
@@ -368,8 +368,36 @@ run the test at the cursor, where `{name}` is the test name and `{file}` the fil
 arguments that run every test in the folder of the file. With a `separator`, `{name}` also has the names of
 the tests around it. The Python plugin has `::`, for a name such as `TestA::test_b`.
 
-`interpreter = "python"` lets a plugin run code with `C-RET`. Such a plugin does not use an environment
-without Python, unless you select it.
+A plugin can also describe the interpreter of its language, so that `C-RET` runs code in the terminal. This
+is a part of the Python plugin:
+
+```toml
+[interpreter]
+program = "python"
+linux = "python3"
+names = ["python", "ipython", "bpython", "ptpython", "ptipython", "pypy"]
+prompts = [">>> ", "In [{number}]: "]
+continuations = ["... ", "...: "]
+blocks = ["async", "class", "def", "for", "if", "try", "while", "with"]
+unfinished = ["@"]
+load = "exec(open({file}).read())"
+```
+
+| Field | Meaning |
+|:--|:--|
+| `program` | The program that starts if only the shell runs in the terminal. You allow it like a language server. The plugin does not use an environment without it, unless you select one |
+| `linux` | The name of the program on Linux, if it has a number there |
+| `names` | The programs that count as this interpreter while they run, such as `python` or `python3.14` |
+| `prompts` | The prompts that accept new code, where `{number}` stands for a number |
+| `continuations` | The prompts for the next line of incomplete code |
+| `blocks` | The words that start a block, which an empty line ends |
+| `unfinished` | The starts of a line that cannot run alone |
+| `script` | The code that runs several lines at once. It contains `{text}`, `{path}` and `{line}` for the code, the path of its file and the number of lines before it |
+| `load` | The input that runs the script from a temporary file, `{file}` |
+
+`position` is the format of a file and a line in the errors of the language, such as
+`'File "{file}", line {line}'`. The editor makes a link from each one in the terminal. It finds `file:line`
+without this field.
 
 A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
 the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected

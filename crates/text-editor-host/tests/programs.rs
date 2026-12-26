@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use shared::{bring, environment, go, python as python_plugin, trust};
+use shared::{bring, environment, go, old_python, python as python_plugin, trust};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
@@ -349,7 +349,7 @@ fn a_python_file_has_both_servers_after_the_yes_of_the_user() {
 
 /// Runs a cell and a line of a file in a new environment. Without Python on the computer, this does
 /// nothing.
-fn run_code(variables: &[(&str, &str)]) {
+fn run_code(plugin: &[u8], variables: &[(&str, &str)]) {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let folder = tempfile::tempdir().unwrap();
     let own = folder.path().join(".venv");
@@ -363,7 +363,7 @@ fn run_code(variables: &[(&str, &str)]) {
                 print(f'é={f(a) * 0 + a * 2}')\n\nsys.prefix == sys.base_prefix\n";
     fs::write(&path, format!("{cell}# %%\nf(1)\n")).unwrap();
     let mut session = Session::with(&path, variables);
-    for call in bring(&python_plugin()) {
+    for call in bring(plugin) {
         session.ask(call).unwrap();
     }
     let end = cell.chars().count();
@@ -388,12 +388,17 @@ fn run_code(variables: &[(&str, &str)]) {
 
 #[test]
 fn code_runs_in_the_environment_of_the_project() {
-    run_code(&[]);
+    run_code(&python_plugin(), &[]);
+}
+
+#[test]
+fn code_runs_with_the_first_python_plugin() {
+    run_code(&old_python(), &[]);
 }
 
 #[test]
 fn code_runs_in_the_basic_prompt_of_python() {
-    run_code(&[("PYTHON_BASIC_REPL", "1")]);
+    run_code(&python_plugin(), &[("PYTHON_BASIC_REPL", "1")]);
 }
 
 #[test]
