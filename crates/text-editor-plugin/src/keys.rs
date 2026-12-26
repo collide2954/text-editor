@@ -169,6 +169,15 @@ impl Step {
     pub const fn is_needed(&self) -> bool {
         matches!(self, Self::Operate(..) | Self::Put { .. } | Self::Cursors { .. })
     }
+
+    /// Whether the step edits the text, so that it does nothing in a read-only document.
+    pub const fn edits(&self) -> bool {
+        match self {
+            Self::Operate(operator, ..) => !matches!(operator, Operator::Copy),
+            Self::Put { .. } | Self::OpenLine { .. } | Self::Cursors { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 /// The goal of a movement.

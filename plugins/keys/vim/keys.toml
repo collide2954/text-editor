@@ -286,6 +286,7 @@ keys = ["prompt-insert", "typing"]
 
 [set.visual]
 "ESC" = "mode normal"
+"\\" = "literal"
 ":" = "run-command"
 "m CHAR" = "mark"
 "o" = "swap-ends"

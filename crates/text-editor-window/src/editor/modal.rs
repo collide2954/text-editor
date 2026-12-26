@@ -17,7 +17,7 @@ use text_editor_text::{Find, Movement, Selection, Selections, Text, Use};
 use table::{Match, ModeKeys, Table};
 
 use super::prompts::Purpose;
-use super::reading::Cover;
+use super::reading::{Cover, Focused};
 use super::themes::Looks;
 use super::{CANCEL, Editor, Effect, shown};
 use crate::command::Command;
@@ -374,6 +374,7 @@ impl Editor {
             return Some(Vec::new());
         }
         match mode.find(&self.pending, is_first) {
+            Match::Steps(steps, _) if is_first && self.is_for_git_status(&steps) => None,
             Match::Steps(steps, given) => {
                 let keys = std::mem::take(&mut self.pending);
                 self.modes.given = given;
@@ -382,6 +383,25 @@ impl Editor {
             Match::Start => Some(Vec::new()),
             Match::Nothing => None,
         }
+    }
+
+    /// Whether the pressed keys are those of `*git*`, whose commands work on the selected lines. The
+    /// steps of the mode for these keys edit the text, which is not possible there.
+    fn is_for_git_status(&self, steps: &[Step]) -> bool {
+        let own = self.own_keys().filter(|_| self.in_git_status());
+        steps.iter().any(Step::edits)
+            && own.is_some_and(|own| own.keys().any(|keys| keys.starts_with(&self.pending)))
+    }
+
+    /// Ends the selection of a mode or of the mark. The cursor stays at its end.
+    pub(in crate::editor) fn end_selection(&mut self) {
+        if let Some((_, first)) = self.spot().filter(|_| self.moves().extends()) {
+            self.enter_mode(first);
+        }
+        let Focused { document, marking, .. } = self.focused();
+        *marking = false;
+        let cursor = Selection::cursor(document.selections().cursor());
+        document.select(&Selections::new(vec![cursor]));
     }
 
     /// Lets an operator wait for its target.

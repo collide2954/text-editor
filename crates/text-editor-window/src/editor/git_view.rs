@@ -322,13 +322,13 @@ impl Editor {
             self.ask(label, Purpose::Git(GitQuestion::Arrange(own)));
             return Vec::new();
         }
+        self.end_selection();
         self.perform_in_git(GitAct::Arrange(own))
     }
 
     pub(super) fn perform_in_git(&mut self, act: GitAct) -> Vec<Effect> {
         match act {
             GitAct::Arrange(own) => {
-                self.marking = false;
                 let Arrangement { folder, act, parts, .. } = own.clone();
                 let call = Call::Arrange { folder, act, parts };
                 vec![self.send(call, Waiting::Git(GitCall::Arrange(own)))]
@@ -340,7 +340,10 @@ impl Editor {
     /// Runs the action of a question after a yes.
     pub(super) fn agree_in_git(&mut self, question: GitQuestion) -> Vec<Effect> {
         match question {
-            GitQuestion::Arrange(own) => self.perform_in_git(GitAct::Arrange(own)),
+            GitQuestion::Arrange(own) => {
+                self.end_selection();
+                self.perform_in_git(GitAct::Arrange(own))
+            }
             GitQuestion::CommitAll => self.ask_for_draft(CommitContent::Tracked),
             GitQuestion::AmendPushed(draft) => {
                 self.open_message(CommitContent::Amended, *draft);

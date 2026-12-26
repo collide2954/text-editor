@@ -7,7 +7,10 @@ mod session;
 use session::{Session, table};
 use text_editor_interface::{FromPlugin, Input, Line, Piece, Tone, View, ViewId, encode};
 use text_editor_plugin::CodeCommand;
-use text_editor_protocol::{Answer, Call, Event, Folder, Item, ItemKind, Passage, PluginVersion};
+use text_editor_protocol::{
+    Answer, Area, Call, ChangeState, ChangedFile, Diff, Event, Folder, Hunk, HunkLine,
+    HunkLineKind, Item, ItemKind, Passage, PluginVersion, Repository, StageAct,
+};
 use text_editor_window::{Code, Contents, PluginNews};
 
 const TEXT: &str = "one two\nthree four\n";
@@ -124,6 +127,50 @@ fn a_listing_has_the_movements_and_keeps_its_own_keys() {
     assert_eq!(session.clipboard, "d\n");
     session.press("vjc");
     assert_eq!((session.mode().as_str(), session.text()), ("<N>", before));
+}
+
+/// The keys that change text have no use in the view, so they are those of the view with a selection
+/// too.
+#[test]
+fn the_git_view_takes_the_selected_lines() {
+    let mut session = session();
+    session.press("<C-x>g");
+    let line = |kind, text: &str| HunkLine { kind, text: text.into() };
+    let lines = vec![
+        line(HunkLineKind::Old, "-one"),
+        line(HunkLineKind::New, "+1"),
+        line(HunkLineKind::New, "+2"),
+    ];
+    let hunk = Hunk { head: "@@ -1 +1,2 @@".into(), start: 1, lines };
+    let file = |area| ChangedFile {
+        area,
+        path: "a".into(),
+        state: ChangeState::Modified,
+        id: 1,
+        diff: Some(Diff { notes: Vec::new(), hunks: vec![hunk.clone()], is_divisible: true }),
+    };
+    let files = vec![file(Area::Unstaged), file(Area::Staged)];
+    session.answer(Answer::Repository(Repository { files, ..Repository::default() }));
+    let mut arranged = |keys: &str, question: &str| {
+        session.calls.clear();
+        session.press(keys);
+        assert_eq!(session.bottom(), question, "{keys}");
+        if !question.is_empty() {
+            session.press("y");
+        }
+        assert_eq!(session.mode(), "<N>", "{keys}");
+        let call = session.calls.pop().map(|request| request.call);
+        let Some(Call::Arrange { act, parts, .. }) = call else { panic!("{keys}: {call:?}") };
+        (act, parts[0].area, parts[0].lines.clone())
+    };
+    // The first change is unfolded, and its lines start 2 lines below its name.
+    let (unstaged, staged) = (Area::Unstaged, Area::Staged);
+    assert_eq!(arranged("gg3j<TAB>3jVs", ""), (StageAct::Stage, unstaged, Some(vec![1])));
+    assert_eq!(arranged("Vjs", ""), (StageAct::Stage, unstaged, Some(vec![1, 2])));
+    assert_eq!(arranged("vs", ""), (StageAct::Stage, unstaged, Some(vec![2])));
+    let question = "Discard 2 lines in a? (y/n) ";
+    assert_eq!(arranged("Vk\\k", question), (StageAct::Discard, unstaged, Some(vec![1, 2])));
+    assert_eq!(arranged("GVu", ""), (StageAct::Unstage, staged, None));
 }
 
 #[test]

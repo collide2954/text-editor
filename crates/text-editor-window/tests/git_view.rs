@@ -312,7 +312,9 @@ fn a_heading_in_a_selection_stands_for_its_changes_unless_they_are_selected() {
     // Staged files beside them are left out.
     session.press("C-g C-a C-SPC M-> s");
     assert_eq!(arranged(&session), (StageAct::Stage, vec![whole(Unstaged, "src/b.rs", 3)]));
-    session.press("k");
+    // The selection ends with the act.
+    assert!(session.editor.document().selections().primary().is_empty());
+    session.press("p C-SPC M-> k");
     assert_eq!(session.editor.message(), "Select either staged or unstaged changes");
 }
 

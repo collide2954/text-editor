@@ -1075,7 +1075,8 @@ terminal do not have modes, so `C-x o` leaves the terminal.
 In a listing, in `*git*`, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`,
 `G`, `/`, `?`, `n`, `N`, `C-d`, `C-u`, `v`, `V`, `y`, `:`, `\` and counts. All other keys of the view stay,
 so `d` still flags a file in `dired`. `gr` stands for its `g`, and `\` for each other key that it shares with
-Vim, such as `\k` in `*git*`. The movements that the view does not use, such as `w` and `$`, work too.
+Vim, such as `\k` in `*git*`. The movements that the view does not use, such as `w` and `$`, work too. In
+`*git*`, `V` selects lines, and `s` and `u` then stage them or take them out.
 
 These differences from Vim are intended or known:
 
