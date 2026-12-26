@@ -19,7 +19,16 @@ language = "python"
 features = ["diagnostics", "completion", "definition", "hover", "rename"]
 # Otherwise a project can make ty run uv, which the user has not allowed.
 options = { untrustedWorkspace = true }
-roots = ["uv.lock", "pixi.lock", "pixi.toml", "pyproject.toml", "setup.py", "requirements.txt", ".git"]
+roots = [
+    "uv.lock",
+    "pixi.lock",
+    "pixi.toml",
+    "pyproject.toml",
+    "setup.py",
+    "requirements.txt",
+    ".venv",
+    ".git",
+]
 
 [[server]]
 program = "ruff"

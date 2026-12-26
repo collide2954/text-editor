@@ -228,9 +228,11 @@ fn a_selected_environment_applies_to_its_project() {
     let project = dunce::canonicalize(data.path()).unwrap().join("project");
     environment(&project.join(".venv"));
     environment(&project.join("other"));
-    let toml = project.join("pyproject.toml");
-    fs::write(&toml, "").unwrap();
-    let toml = Call::Open { path: toml.to_str().unwrap().into() };
+    // The folder with `.venv` is the project folder also without a build file.
+    let inner = project.join("docs/a.txt");
+    fs::create_dir(inner.parent().unwrap()).unwrap();
+    fs::write(&inner, "").unwrap();
+    let inner = Call::Open { path: inner.to_str().unwrap().into() };
     let (ask, bring) = (Call::Environments { file: FILE }, bring(&python()));
     let choose = |folder: &str| Call::UseEnvironment { file: FILE, folder: Some(folder.into()) };
     let found = |folders: &[&str], is_chosen| {
@@ -239,7 +241,7 @@ fn a_selected_environment_applies_to_its_project() {
     };
     let nothing = project.join("nothing").display().to_string();
     let talk = |calls: &[Call]| {
-        let said = talk(data.path(), [std::slice::from_ref(&toml), calls].concat());
+        let said = talk(data.path(), [std::slice::from_ref(&inner), calls].concat());
         answers(&said)[1..].iter().map(|&answer| answer.clone()).collect::<Vec<_>>()
     };
 
