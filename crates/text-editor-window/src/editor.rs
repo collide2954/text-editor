@@ -679,6 +679,7 @@ impl Editor {
         self.last_saves.clear();
         self.pressed = None;
         self.edited = None;
+        self.drop_late_lists();
         self.file_mut().follows = true;
         *self.focused().follows = true;
         if self.prompt.is_some() {
@@ -870,6 +871,16 @@ impl Editor {
             (_, Ok(_)) => {}
         }
         Vec::new()
+    }
+
+    /// Ignores the pending responses that open a prompt. After another key, the prompt would receive
+    /// input for the file.
+    fn drop_late_lists(&mut self) {
+        for waiting in self.waiting.values_mut() {
+            if let Waiting::Lookup(Lookup::Actions(_) | Lookup::References { .. }) = waiting {
+                *waiting = Waiting::GivenUp;
+            }
+        }
     }
 
     fn receive_lookup(&mut self, lookup: Lookup, result: Result<Answer, Problem>) -> Vec<Effect> {

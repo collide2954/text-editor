@@ -107,6 +107,20 @@ fn one_action_needs_no_pane() {
 }
 
 #[test]
+fn only_the_last_request_opens_a_list() {
+    let mut session = Session::with("one");
+    session.press("C-c a");
+    let first = session.last(|call| matches!(call, Call::Actions { .. }));
+    session.press("C-g C-c a");
+    let second = session.last(|call| matches!(call, Call::Actions { .. }));
+    let answer = || Ok(Answer::Actions(vec![action(0, "A", ActionKind::Fix)]));
+    session.reply(first, answer());
+    assert!(session.editor.prompt().is_none());
+    session.reply(second, answer());
+    assert!(session.editor.prompt().is_some());
+}
+
+#[test]
 fn a_late_list_or_a_wrong_input_changes_nothing() {
     let mut session = Session::with("one");
     session.press("C-c a x");
