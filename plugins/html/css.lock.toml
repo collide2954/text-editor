@@ -1,0 +1,16 @@
+name = "tree-sitter-css"
+version = "0.25.0"
+commit = "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-css.wasm"
+url = "https://github.com/tree-sitter/tree-sitter-css/releases/download/v0.25.0/tree-sitter-css.wasm"
+size = 128668
+sha256 = "8a23977fe271357cce6f254ef88c9bebf3854602d8046605aef6a45c02135c59"
+
+[[file]]
+name = "LICENSE"
+url = "https://raw.githubusercontent.com/tree-sitter/tree-sitter-css/dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f/LICENSE"
+size = 1080
+sha256 = "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78"

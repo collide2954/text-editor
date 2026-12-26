@@ -66,15 +66,15 @@ fn an_editor_changes_a_file_through_a_real_host() {
     assert!(!editor.is_modified());
 }
 
-/// Opens a Rust file, and then takes the Rust plugin and waits for a comment in the first line.
-fn colored(folder: &Path, text: &str) -> Editor {
-    let path = folder.join("a.rs");
+/// Opens a file, and then takes its plugin and waits for a comment in the first line.
+fn colored(folder: &Path, plugin: &str, name: &str, text: &str) -> Editor {
+    let path = folder.join(name);
     fs::write(&path, text).unwrap();
     let (connection, news) = start_in(folder);
     let mut editor = Editor::default();
     let effects = editor.open(path.to_str().unwrap());
     settle(&mut editor, &connection, &news, effects);
-    let package = shared::rust();
+    let package = shared::plugin(plugin);
     let mut effects = editor.set_plugins(vec![shared::version(&package)]);
     let is_colored = |editor: &mut Editor| {
         let parts = &editor.screen(9, 40).rows[0].parts;
@@ -104,7 +104,15 @@ fn colored(folder: &Path, text: &str) -> Editor {
 #[test]
 fn an_open_file_gets_the_colors_of_a_new_plugin() {
     let folder = tempfile::tempdir().unwrap();
-    colored(folder.path(), "// a\n");
+    colored(folder.path(), "rust", "a.rs", "// a\n");
+}
+
+/// Presses keys and returns the text after them.
+fn press(editor: &mut Editor, keys: &str) -> String {
+    for key in keys.split(' ') {
+        editor.press(key.parse().unwrap());
+    }
+    editor.document().text().to_string()
 }
 
 const CODE: &str = r##"fn a() { // {
@@ -124,13 +132,8 @@ const CODE: &str = r##"fn a() { // {
 #[test]
 fn code_is_indented_by_the_brackets_that_the_grammar_finds() {
     let folder = tempfile::tempdir().unwrap();
-    let mut editor = colored(folder.path(), CODE);
-    let mut press = |keys: &str| {
-        for key in keys.split(' ') {
-            editor.press(key.parse().unwrap());
-        }
-        editor.document().text().to_string()
-    };
+    let mut editor = colored(folder.path(), "rust", "a.rs", CODE);
+    let mut press = |keys: &str| press(&mut editor, keys);
     assert_eq!(press("C-x h TAB"), CODE);
     let changed = |old: &str, new: &str| CODE.replacen(old, new, 1);
     assert_eq!(press("M-< down down end RET }"), changed("\n{\n", "\n{\n}\n"));
@@ -138,6 +141,58 @@ fn code_is_indented_by_the_brackets_that_the_grammar_finds() {
     assert_eq!(press("M-< end RET x"), changed("// {\n", "// {\n    x\n"));
     press("C-z C-z");
     assert_eq!(press("M-> up RET }"), changed("});\n}", "});\n\n}}"));
+}
+
+#[test]
+fn an_html_file_is_indented_by_its_tags_and_its_scripts() {
+    const PAGE: &str = "<!-- ( -->
+<ul>
+  <li class=\"a\">:(</li>
+</ul>
+<script>
+  if (a < b) {
+    c(\"</li> {\");
+  }
+</script>
+";
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = colored(folder.path(), "html", "a.html", PAGE);
+    let mut press = |keys: &str| press(&mut editor, keys);
+    let changed = |old: &str, new: &str| PAGE.replacen(old, new, 1);
+    assert_eq!(press("C-x h TAB"), PAGE);
+    let list = "<ul>\n  <b>\n    c\n  </b>\n";
+    assert_eq!(press("M-< down end RET < b > RET c RET < / b >"), changed("<ul>\n", list));
+    press("C-/ C-/ C-/ C-/ C-/ C-/ C-/ C-/");
+    let line = "  <li class=\"a\">:(</li>";
+    let comment = format!("  <!-- {} -->", line.trim_start());
+    assert_eq!(press("C-x C-r"), PAGE);
+    assert_eq!(press("M-< down down M-;"), changed(line, &comment));
+    assert_eq!(press("M-;"), PAGE);
+    assert_eq!(press("down down down M-;"), changed("if (a", "// if (a"));
+}
+
+#[test]
+fn a_component_is_indented_by_its_elements_and_its_brackets() {
+    const COMPONENT: &str = "// a
+const a = (b: C<D>) => (
+  <Menu.Item
+    e={\"{\"}
+  >
+    {f < 1 ? <g /> : (
+      <h>i</h>
+    )}
+  </Menu.Item>
+);
+";
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = colored(folder.path(), "typescript", "a.tsx", COMPONENT);
+    let mut press = |keys: &str| press(&mut editor, keys);
+    assert_eq!(press("C-x h TAB"), COMPONENT);
+    let changed = |old: &str, new: &str| COMPONENT.replacen(old, new, 1);
+    assert_eq!(press("M-> up up M-;"), changed("</Menu.Item>", "{/* </Menu.Item> */}"));
+    assert_eq!(press("M-;"), COMPONENT);
+    let child = "{/* {f < 1 ? <g /> : ( */}";
+    assert_eq!(press("up up up M-;"), changed("{f < 1 ? <g /> : (", child));
 }
 
 #[test]

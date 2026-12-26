@@ -10,10 +10,23 @@ pub struct Known {
 pub const ALL: &[Known] = &[
     Known { id: "adwaita", name: "Adwaita", kind: "theme", extensions: &[] },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
+    Known { id: "html", name: "HTML", kind: "language", extensions: &["html", "htm"] },
+    Known {
+        id: "javascript",
+        name: "JavaScript",
+        kind: "language",
+        extensions: &["js", "mjs", "cjs", "jsx"],
+    },
     Known { id: "pixi", name: "Pixi", kind: "package manager", extensions: &[] },
     Known { id: "python", name: "Python", kind: "language", extensions: &["py", "pyi"] },
     Known { id: "rust", name: "Rust", kind: "language", extensions: &["rs"] },
     Known { id: "telegram", name: "Telegram", kind: "chat client", extensions: &[] },
+    Known {
+        id: "typescript",
+        name: "TypeScript",
+        kind: "language",
+        extensions: &["ts", "mts", "cts", "tsx"],
+    },
 ];
 
 /// Returns the plugin for the extension of a file name.

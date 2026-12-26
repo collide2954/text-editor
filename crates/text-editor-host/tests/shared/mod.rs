@@ -24,6 +24,11 @@ pub fn python() -> Vec<u8> {
     pack_folder(Path::new("../../plugins/python")).unwrap().1
 }
 
+/// The package of a plugin of this repository.
+pub fn plugin(id: &str) -> Vec<u8> {
+    pack_folder(&Path::new("../../plugins").join(id)).unwrap().1
+}
+
 /// A Rust plugin with another version, program and rules for its colors.
 pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
     let manifest = format!(

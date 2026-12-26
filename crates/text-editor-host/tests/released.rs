@@ -13,11 +13,21 @@ use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
 /// A text with something to color for each extension that a plugin takes.
-const SAMPLES: [(&str, &str); 4] = [
+const SAMPLES: [(&str, &str); 14] = [
+    ("cjs", "// a\n"),
+    ("cts", "let a: string;\n"),
     ("go", "// a\npackage a\n"),
+    ("htm", "<p>a</p>\n"),
+    ("html", "<script>let a;</script>\n"),
+    ("js", "let a = <b />;\n"),
+    ("jsx", "let a = <b />;\n"),
+    ("mjs", "// a\n"),
+    ("mts", "let a: string;\n"),
     ("py", "# a\ndef a(): pass\n"),
     ("pyi", "# a\ndef a(): ...\n"),
     ("rs", "// a\nfn a() {}\n"),
+    ("ts", "let a = <string>b;\n"),
+    ("tsx", "let a: b = <c />;\n"),
 ];
 
 #[test]

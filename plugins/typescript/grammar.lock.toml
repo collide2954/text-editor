@@ -1,0 +1,22 @@
+name = "tree-sitter-typescript"
+version = "0.23.2"
+commit = "f975a621f4e7f532fe322e13c4f79495e0a7b2e7"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-typescript.wasm"
+url = "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-typescript.wasm"
+size = 1413849
+sha256 = "778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d"
+
+[[file]]
+name = "tree-sitter-tsx.wasm"
+url = "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-tsx.wasm"
+size = 1445638
+sha256 = "79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8"
+
+[[file]]
+name = "LICENSE"
+url = "https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/f975a621f4e7f532fe322e13c4f79495e0a7b2e7/LICENSE"
+size = 1080
+sha256 = "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"

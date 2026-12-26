@@ -4,7 +4,7 @@ mod shared;
 
 use std::fs;
 
-use shared::{bring, go, python, rust, talk};
+use shared::{bring, go, plugin, python, rust, talk};
 use text_editor_protocol::{Call, Event, FileId, FromHost, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 
@@ -140,6 +140,246 @@ fn code_in_a_python_string_is_not_highlighted_as_text() {
             ("'", Text),
         ],
     )]);
+}
+
+/// Checks the colors of each line of a file.
+fn check(id: &str, name: &str, lines: &[(&str, &[(&str, Kind)])]) {
+    let text: Vec<_> = lines.iter().map(|(text, _)| *text).collect();
+    let found = colors_of(&plugin(id), name, &text.join("\n"), Vec::new());
+    for ((text, expected), line) in lines.iter().zip(&found) {
+        let own: Vec<_> = kinds(line, text);
+        let own: Vec<_> = own.iter().map(|(part, kind)| (part.as_str(), *kind)).collect();
+        assert_eq!(own, *expected, "{text}");
+    }
+    assert_eq!(found.len(), lines.len());
+}
+
+/// Lines that have the same colors in JavaScript and in TypeScript.
+const SCRIPT: &[(&str, &[(&str, Kind)])] = {
+    use Kind::{Attribute, Comment, Constant, Function, Keyword, Text, Type};
+    &[
+        (
+            "import { a as B } from \"c\"; // é",
+            &[
+                ("import", Keyword),
+                ("as", Keyword),
+                ("B", Type),
+                ("from", Keyword),
+                ("\"c\"", Text),
+                ("// é", Comment),
+            ],
+        ),
+        (
+            "const go = async (a) => a?.b(MAX_2, 1.5e3) ?? null;",
+            &[
+                ("const", Keyword),
+                ("go", Function),
+                ("async", Keyword),
+                ("b", Function),
+                ("MAX_2", Constant),
+                ("1.5e3", Constant),
+                ("null", Constant),
+            ],
+        ),
+        (
+            "let s = `a ${this.b(\"c\")} \\n`;",
+            &[
+                ("let", Keyword),
+                ("`a ", Text),
+                ("this", Keyword),
+                ("b", Function),
+                ("\"c\"", Text),
+                (" ", Text),
+                ("\\n", Constant),
+                ("`", Text),
+            ],
+        ),
+        ("x = new URL(/[/{]+/g, y.z);", &[("new", Keyword), ("URL", Type), ("/[/{]+/g", Text)]),
+        (
+            "function* f() { yield { g: () => 1, h: 2 }; }",
+            &[
+                ("function", Keyword),
+                ("f", Function),
+                ("yield", Keyword),
+                ("g", Function),
+                ("1", Constant),
+                ("2", Constant),
+            ],
+        ),
+        (
+            "@a.b(1) class C extends D {",
+            &[
+                ("@a.b", Attribute),
+                ("1", Constant),
+                ("class", Keyword),
+                ("C", Type),
+                ("extends", Keyword),
+                ("D", Type),
+            ],
+        ),
+        (
+            "  static #e() { super.f(); } }",
+            &[("static", Keyword), ("#e", Function), ("super", Keyword), ("f", Function)],
+        ),
+    ]
+};
+
+#[test]
+fn a_javascript_file_has_the_colors_of_its_grammar() {
+    use Kind::{Attribute, Constant, Keyword, Tag, Text, Type};
+    let elements: &[(&str, &[(&str, Kind)])] = &[
+        (
+            "const a = <Menu.Item b=\"c\" d={1}>if &amp; <em>{e}</em></Menu.Item>;",
+            &[
+                ("const", Keyword),
+                ("Menu.Item", Tag),
+                ("b", Attribute),
+                ("\"c\"", Text),
+                ("d", Attribute),
+                ("1", Constant),
+                ("&amp;", Constant),
+                ("em", Tag),
+                ("em", Tag),
+                ("Menu.Item", Tag),
+            ],
+        ),
+        ("return a < B && <><Br /></>;", &[("return", Keyword), ("B", Type), ("Br", Tag)]),
+    ];
+    let lines = [SCRIPT, elements].concat();
+    for name in ["a.js", "a.jsx", "a.mjs", "a.cjs"] {
+        check("javascript", name, &lines);
+    }
+}
+
+#[test]
+fn a_typescript_file_has_the_colors_of_its_grammar() {
+    use Kind::{Attribute, Function, Keyword, Tag, Text, Type};
+    let types: &[(&str, &[(&str, Kind)])] = &[
+        (
+            "abstract class A<T> implements b { private c?: string[]; d = () => {}; }",
+            &[
+                ("abstract", Keyword),
+                ("class", Keyword),
+                ("A", Type),
+                ("T", Type),
+                ("implements", Keyword),
+                ("b", Type),
+                ("private", Keyword),
+                ("string", Type),
+                ("d", Function),
+            ],
+        ),
+        (
+            "type e = { readonly [f in keyof g]: void } | \"h\";",
+            &[
+                ("type", Keyword),
+                ("e", Type),
+                ("readonly", Keyword),
+                ("f", Type),
+                ("in", Keyword),
+                ("keyof", Keyword),
+                ("g", Type),
+                ("void", Type),
+                ("\"h\"", Text),
+            ],
+        ),
+        (
+            "function i(j: unknown): j is k { return j as k; }",
+            &[
+                ("function", Keyword),
+                ("i", Function),
+                ("unknown", Type),
+                ("is", Keyword),
+                ("k", Type),
+                ("return", Keyword),
+                ("as", Keyword),
+                ("k", Type),
+            ],
+        ),
+    ];
+    let cast: (&str, &[(&str, Kind)]) =
+        ("let l = <string>m;", &[("let", Keyword), ("string", Type)]);
+    let element: (&str, &[(&str, Kind)]) =
+        ("let l = <m n={o} />;", &[("let", Keyword), ("m", Tag), ("n", Attribute)]);
+    for name in ["a.ts", "a.mts", "a.cts"] {
+        check("typescript", name, &[SCRIPT, types, &[cast]].concat());
+    }
+    check("typescript", "a.tsx", &[SCRIPT, types, &[element]].concat());
+}
+
+#[test]
+fn an_html_file_has_the_colors_of_its_scripts_and_styles() {
+    use Kind::{Attribute, Comment, Constant, Function, Keyword, Tag, Text, Type};
+    let lines: &[(&str, &[(&str, Kind)])] = &[
+        ("<!DOCTYPE html>", &[("<!DOCTYPE html>", Constant)]),
+        (
+            "<p class=\"a\" hidden>if &lt; é</p>",
+            &[
+                ("p", Tag),
+                ("class", Attribute),
+                ("\"a\"", Text),
+                ("hidden", Attribute),
+                ("&lt;", Constant),
+                ("p", Tag),
+            ],
+        ),
+        (
+            "<!-- <b> --><style>/* é",
+            &[("<!-- <b> -->", Comment), ("style", Tag), ("/* é", Comment)],
+        ),
+        (
+            "*/ .a:hover, #b { color: #fff; margin: 1px }</style>é<script>f(\"é\")",
+            &[
+                ("*/", Comment),
+                ("a", Type),
+                ("hover", Attribute),
+                ("b", Type),
+                ("#fff", Constant),
+                ("1px", Constant),
+                ("style", Tag),
+                ("script", Tag),
+                ("f", Function),
+                ("\"é\"", Text),
+            ],
+        ),
+        (
+            "if (a) b();</script><i>",
+            &[("if", Keyword), ("b", Function), ("script", Tag), ("i", Tag)],
+        ),
+    ];
+    check("html", "a.html", lines);
+    check("html", "a.htm", lines);
+}
+
+#[test]
+fn colors_in_html_after_changes_equal_those_of_the_finished_text() {
+    let start = "<p>a</p>\n<script>\nlet a = 1;\n</script>\n<style>\na { b: c }\n</style>\n";
+    let changes = [
+        // In the script, before it, and then its end is gone and comes back
+        vec![Edit::new(23..24, "b(\"é\")")],
+        vec![Edit::new(3..3, "é\n")],
+        vec![Edit::new(42..43, "")],
+        vec![Edit::new(42..42, "<")],
+    ];
+    let changes = changes.map(|edits| Change::new(edits).unwrap()).to_vec();
+    for count in 1..=changes.len() {
+        let mut text = Text::from(start);
+        for change in &changes[..count] {
+            change.apply(&mut text).unwrap();
+        }
+        let finished = colors_of(&plugin("html"), "a.html", &text.to_string(), Vec::new());
+        let own = colors_of(&plugin("html"), "a.html", start, changes[..count].to_vec());
+        assert_eq!(own, finished, "{text}");
+    }
+}
+
+#[test]
+fn the_plugins_share_the_same_rules() {
+    let read = |name: &str| fs::read_to_string(format!("../../plugins/{name}")).unwrap();
+    let script = read("javascript/highlights.scm");
+    assert_eq!(read("typescript/javascript.scm"), script);
+    assert_eq!(read("html/javascript.scm"), script);
+    assert_eq!(read("typescript/jsx.scm"), read("javascript/jsx.scm"));
 }
 
 #[test]

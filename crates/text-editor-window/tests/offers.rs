@@ -179,10 +179,13 @@ fn a_new_plugin_reaches_the_host_at_once() {
     let all = [
         ("adwaita", "theme"),
         ("go", ".go"),
+        ("html", ".html .htm"),
+        ("javascript", ".js .mjs .cjs .jsx"),
         ("pixi", "package manager"),
         ("python", ".py .pyi"),
         ("rust", ".rs"),
         ("telegram", "chat client"),
+        ("typescript", ".ts .mts .cts .tsx"),
     ];
     assert_eq!(session.editor.offers(), all.map(|(id, files)| (id.into(), files.into())));
     session.write("Rust");

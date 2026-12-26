@@ -531,7 +531,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::tests::{failing, hanging, rust};
+    use crate::plugin::tests::{failing, hanging, html, rust};
 
     const PARTS: [&str; 13] = [
         "",
@@ -596,6 +596,28 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_grammar_for_inner_code_leaves_the_other_colors() {
+        let mut plugin = html();
+        let mut grammar = plugin.grammars.remove(0);
+        drop(plugin);
+        let inner = &mut Arc::get_mut(&mut grammar).unwrap().inner;
+        let css = inner.iter_mut().find(|inner| inner.name == "css").unwrap();
+        Arc::get_mut(css).unwrap().wasm.clear();
+        let mut brush = Brush::new(&grammar).unwrap();
+        let text = Text::from("<style>a {}</style><script>let b</script><style>c {}</style>");
+        let mut file = Painted::new(text, 0);
+        for _ in 0..2 {
+            let lines = brush.lines(&mut file).unwrap();
+            let kinds: Vec<_> = lines[0].iter().map(|span| span.kind).collect();
+            let expected = [&[Kind::Tag; 3][..], &[Kind::Keyword], &[Kind::Tag; 3]].concat();
+            assert_eq!(kinds, expected);
+        }
+        let failures = brush.injections.unwrap().failures;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].starts_with("Could not load the css grammar: "), "{failures:?}");
+    }
+
+    #[test]
     fn a_grammar_that_hangs_holds_nobody_up() {
         let (sender, told) = channel();
         let tell: Tell = Arc::new(move |event| sender.send(event).unwrap());
@@ -608,6 +630,29 @@ mod tests {
     #[test]
     fn colors_of_the_changed_lines_fit_those_of_the_rest() {
         check_changes(&rust().grammars.remove(0), START, &PARTS);
+    }
+
+    #[test]
+    fn colors_of_code_inside_html_fit_the_whole_file() {
+        const PARTS: [&str; 14] = [
+            "",
+            "\n",
+            "\"",
+            "/*",
+            "*/",
+            "<!--",
+            "-->",
+            "<",
+            ">",
+            "{",
+            "</script>",
+            "<style>",
+            "é",
+            "<p>\n",
+        ];
+        let start = "<p>é</p>\n<script>let a = `\nb`;</script><script>c(1)</script>\n\
+            <style>\nd { e: 1px }\n</style>\n";
+        check_changes(&html().grammars.remove(0), start, &PARTS);
     }
 
     fn check_changes(grammar: &Grammar, start: &str, parts: &'static [&'static str]) {

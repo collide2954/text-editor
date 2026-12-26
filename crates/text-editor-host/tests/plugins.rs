@@ -6,12 +6,12 @@ use std::fs;
 use std::path::Path;
 
 use shared::{
-    bare, bring, bring_file, environment, go, python, rust, talk, trust, variant, version,
+    bare, bring, bring_file, environment, go, plugin, python, rust, talk, trust, variant, version,
 };
 use text_editor_protocol::{
     Answer, Call, Event, FileId, FromHost, Kind, Language, Problem, Project, Reply, Span,
 };
-use text_editor_text::{Change, Edit};
+use text_editor_text::{Change, Edit, Tags};
 
 const FILE: FileId = FileId(0);
 const PROGRAM: &str = "text-editor-server-that-is-not-there";
@@ -220,6 +220,29 @@ fn a_python_file_has_its_language_and_one_question_for_both_servers() {
     let (name, comment, indent) = ("Python".into(), Some("#".into()), Some("    ".into()));
     let language = Language { name, comment, indent, block: Some(':'), ..Language::default() };
     assert_eq!(languages(&said), [Some(language)]);
+}
+
+#[test]
+fn a_file_has_the_tags_of_its_own_grammar() {
+    for (id, extension, tags) in [
+        ("html", "html", Some(Tags::Html)),
+        ("javascript", "js", Some(Tags::Jsx)),
+        ("typescript", "ts", None),
+        ("typescript", "tsx", Some(Tags::Jsx)),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(format!("a.{extension}"));
+        fs::write(&path, "").unwrap();
+        let mut calls = bring(&plugin(id)).to_vec();
+        calls.push(Call::Open { path: path.to_str().unwrap().into() });
+        let said = talk(data.path(), calls);
+        let [Some(language)] = &languages(&said)[..] else { panic!("one language") };
+        assert_eq!(language.tags, tags, "{extension}");
+        let (start, end) = if id == "html" { ("<!--", Some("-->")) } else { ("//", None) };
+        let signs = (language.comment.as_deref(), language.comment_end.as_deref());
+        assert_eq!(signs, (Some(start), end));
+        assert_eq!(questions(&said), [] as [&str; 0]);
+    }
 }
 
 #[test]

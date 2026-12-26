@@ -1,0 +1,13 @@
+id = "javascript"
+name = "JavaScript"
+version = "1.0.0"
+interface = "^1.8"
+extensions = ["js", "mjs", "cjs", "jsx"]
+comment = "//"
+indent = "  "
+
+[grammar]
+name = "javascript"
+wasm = "grammar/tree-sitter-javascript.wasm"
+highlights = ["highlights.scm", "jsx.scm"]
+tags = "jsx"

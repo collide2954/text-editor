@@ -1,0 +1,20 @@
+id = "typescript"
+name = "TypeScript"
+version = "1.0.0"
+interface = "^1.8"
+extensions = ["ts", "mts", "cts", "tsx"]
+comment = "//"
+indent = "  "
+
+[[grammar]]
+name = "typescript"
+wasm = "grammar/tree-sitter-typescript.wasm"
+highlights = ["javascript.scm", "types.scm"]
+extensions = ["ts", "mts", "cts"]
+
+[[grammar]]
+name = "tsx"
+wasm = "grammar/tree-sitter-tsx.wasm"
+highlights = ["javascript.scm", "types.scm", "jsx.scm"]
+extensions = ["tsx"]
+tags = "jsx"

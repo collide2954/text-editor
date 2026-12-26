@@ -1,0 +1,28 @@
+id = "html"
+name = "HTML"
+version = "1.0.0"
+interface = "^1.8"
+extensions = ["html", "htm"]
+comment = "<!--"
+comment_end = "-->"
+indent = "  "
+
+[[grammar]]
+name = "html"
+wasm = "grammar/tree-sitter-html.wasm"
+highlights = "highlights.scm"
+injections = "injections.scm"
+tags = "html"
+
+# The grammars for the code in `script` and `style`
+[[grammar]]
+name = "javascript"
+wasm = "javascript/tree-sitter-javascript.wasm"
+highlights = "javascript.scm"
+extensions = []
+
+[[grammar]]
+name = "css"
+wasm = "css/tree-sitter-css.wasm"
+highlights = "css.scm"
+extensions = []
