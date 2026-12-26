@@ -56,6 +56,23 @@ fn the_current_file_comes_first_and_the_next_reference_is_selected() {
 }
 
 #[test]
+fn the_list_is_as_high_as_its_entries_and_keeps_its_height() {
+    let mut session = with_references();
+    let height = |session: &mut Session| session.editor.screen(30, 80).pane_rows();
+    assert_eq!(height(&mut session), Some(4));
+    session.write("c.rs");
+    assert_eq!((list(&mut session).0.len(), height(&mut session)), (1, Some(4)));
+    session.press("C-g");
+    assert_eq!(height(&mut session), None);
+    // A list that covers another pane has the usual height.
+    session.press("C-h .");
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: Vec::new() }));
+    assert_eq!(height(&mut session), Some(1));
+    session.press("C-x b TAB");
+    assert!(height(&mut session) > Some(4));
+}
+
+#[test]
 fn a_reference_in_another_file_opens_it() {
     let mut session = with_references();
     session.write("c.rs one");

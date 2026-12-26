@@ -660,13 +660,23 @@ impl Editor {
         }
     }
 
-    /// Returns the height of the list in a pane. A list of code actions has at most half of the
-    /// rows, and its height does not depend on the input, so that the diff below it does not move.
+    /// Returns the height of the list in a pane with at most `height` rows. A complete list is only
+    /// as high as all of its entries, unless it covers another pane. This does not depend on the
+    /// input, so that the text above the list does not move. A list of code actions has at most half
+    /// of the rows, because their diff is below it.
     fn list_height(&self, height: usize) -> usize {
-        match self.prompt.as_ref().map(|prompt| &prompt.purpose) {
-            Some(Purpose::Act { actions, .. }) => actions.len().min(height.div_ceil(2)),
+        let count = match self.prompt.as_ref().map(|prompt| &prompt.purpose) {
+            Some(Purpose::Act { actions, .. }) => return actions.len().min(height.div_ceil(2)),
+            _ if self.has_pane() => height,
+            Some(Purpose::Visit(Places { list, query: None, .. })) => list.len(),
+            Some(Purpose::Choose(Choices { list, query: None, .. })) => list.len(),
+            Some(Purpose::SelectTheme) => self.themes.fitting("").len(),
+            Some(Purpose::SelectModeLine) => self.mode_lines.fitting("").len(),
+            Some(Purpose::SelectKeys) => self.key_tables.fitting("").len(),
+            Some(Purpose::SwitchFile) => self.buffers("").len(),
             _ => height,
-        }
+        };
+        count.clamp(1, height)
     }
 
     /// Returns the diff of the selected code action, cut to the rows and cells below the list.
@@ -695,11 +705,13 @@ impl Editor {
         diff
     }
 
-    /// Returns the `*Completions*` pane, if it is open.
+    /// Returns the `*Completions*` pane with at most `height` rows, if it is open.
     pub(super) fn completions_pane(&self, height: usize) -> Option<DocumentationPane> {
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
         let list_height = self.list_height(height);
+        let has_diff = matches!(prompt.purpose, Purpose::Act { .. });
+        let height = if has_diff { height } else { list_height };
         let top = prompt.top?.min(choices.len().saturating_sub(list_height));
         let (detail_cell, details) = described(&choices);
         let room = self.size.1.saturating_sub(detail_cell);
