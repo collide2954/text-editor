@@ -6,7 +6,7 @@ use crate::command::Command;
 use crate::completion::{List, ListPane, Places};
 use crate::file::{Meeting, is_part};
 
-/// A call for a list that has no answer yet.
+/// A pending request for completions.
 #[derive(Clone, Copy, Debug)]
 pub struct Asked {
     call: u64,
@@ -19,7 +19,8 @@ impl Editor {
         self.asked = None;
     }
 
-    /// Whether the cursor is still in the name that starts here.
+    /// Returns whether the cursor is still in the name that starts at `start`, outside comments and
+    /// strings.
     fn is_in_name(&self, start: usize) -> bool {
         let (document, cursor) = (self.document(), self.file().cursor());
         if document.selections().len() != 1 || start > cursor {
@@ -33,7 +34,7 @@ impl Editor {
             && !self.file().is_prose(start)
     }
 
-    /// Opens a list or makes it shorter after a typed character.
+    /// Opens or filters the completion list after a typed character.
     pub(super) fn complete_typed(&mut self, character: char) -> Vec<Effect> {
         if !is_part(character) {
             self.close_list();
@@ -41,8 +42,9 @@ impl Editor {
         self.complete(matches!(character, '.' | ':') || is_part(character))
     }
 
-    /// Fits the list to the letters before the cursor, and asks for a new one. More letters can
-    /// bring names that the host left out before, such as those that need an import.
+    /// Filters the completion list by the typed prefix, and requests a new list if `asks` is set or
+    /// if nothing in the old one matches. A longer prefix can match completions that the host left
+    /// out before, such as names that need an import.
     pub(super) fn complete(&mut self, asks: bool) -> Vec<Effect> {
         let cursor = self.file().cursor();
         let had_list = self.list.is_some();
@@ -100,14 +102,14 @@ impl Editor {
         } else if result != Err(Problem::Outdated) {
             return Vec::new();
         }
-        // The letters since the call can make a new list.
+        // The characters that were typed since the request can match other completions.
         if has_changed { self.complete(true) } else { Vec::new() }
     }
 
-    /// Runs a command that means something else while a list is open or places wait. Without a
-    /// value, it means what it always does.
+    /// Runs a command that has another meaning while the completion list is open or placeholders
+    /// remain. Returns `None` if the command has its usual meaning.
     pub(super) fn run_in_list(&mut self, command: Command, extend: bool) -> Option<Vec<Effect>> {
-        let goes_back = command == Command::Indent && extend;
+        let goes_back = command == Command::Outdent;
         if goes_back && self.list.is_some() {
             self.close_list();
             if self.places.is_none() {
@@ -123,10 +125,10 @@ impl Editor {
             }
             return Some(Vec::new());
         }
-        if command == Command::Indent
+        if (goes_back || command == Command::Indent)
             && let Some(places) = &mut self.places
         {
-            if places.step(!extend) || extend {
+            if places.step(!goes_back) || goes_back {
                 self.select_place();
                 return Some(Vec::new());
             }
@@ -135,7 +137,20 @@ impl Editor {
         None
     }
 
-    /// Puts the chosen entry into the text. Its import comes later.
+    /// Accepts the completion in a visible row of the list.
+    pub fn click_list(&mut self, row: usize) -> Vec<Effect> {
+        if !self.list.as_mut().is_some_and(|list| list.choose_row(row)) {
+            return Vec::new();
+        }
+        self.stop_motion();
+        self.message.clear();
+        self.file_mut().follows = true;
+        let effects = self.accept();
+        self.leave_places();
+        effects
+    }
+
+    /// Inserts the selected completion, and requests its import, which is added later.
     fn accept(&mut self) -> Vec<Effect> {
         let list = self.list.take();
         self.asked = None;
@@ -151,7 +166,8 @@ impl Editor {
         let Ok(change) = Change::new(vec![edit]) else { return Vec::new() };
         let edits = self.change(self.current, &change, None);
         let step = self.document().step();
-        // The host gets this call before the edit, because its answer belongs to the text before.
+        // The host must receive this request before the edit, because the positions in the response
+        // refer to the document before the edit.
         let import = Call::Import { file, list: list.id, entry };
         let mut effects = vec![self.send(import, Waiting::Import { file, revision, step })];
         effects.extend(edits);
@@ -162,7 +178,7 @@ impl Editor {
             places.map(|stop| (start + stop.start).min(after)..(start + stop.end).min(after));
         let places: Vec<_> = places.collect();
         let first = places.first().cloned().unwrap_or(after..after);
-        // An entry without places of its own stays inside the place that it was typed into.
+        // A completion without placeholders keeps the current ones, because it can be inside one.
         if places.len() > 1 {
             self.places = Some(Places::new(places));
         }
@@ -186,7 +202,7 @@ impl Editor {
         if let Some(change) = self.files[index].today(&change, revision, Meeting::Next) {
             return self.change(index, &change, Some(step));
         }
-        self.message = "The import does not fit the text any more".into();
+        self.message = "The import was not added, because the file was edited".into();
         Vec::new()
     }
 
@@ -199,7 +215,7 @@ impl Editor {
         self.file_mut().document.select(&Selections::new(vec![selection]));
     }
 
-    /// Forgets the places as soon as the cursor is outside the one that it filled in.
+    /// Removes the placeholders if the selection is no longer inside the current one.
     pub(super) fn leave_places(&mut self) {
         let Some(place) = self.places.as_ref().map(Places::current) else { return };
         let selections = self.document().selections();

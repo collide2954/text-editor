@@ -5,8 +5,10 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, environment, python, rust, talk, variant, version};
-use text_editor_protocol::{Answer, Call, Event, FileId, FromHost, Kind, Problem, Reply, Span};
+use shared::{bare, bring, environment, go, python, rust, talk, trust, variant, version};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, FromHost, Kind, Language, Problem, Project, Reply, Span,
+};
 use text_editor_text::{Change, Edit};
 
 const FILE: FileId = FileId(0);
@@ -87,6 +89,19 @@ fn a_file_gets_the_colors_of_a_plugin_that_comes_later() {
 }
 
 #[test]
+fn a_replaced_text_gets_its_colors() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&rust()).to_vec();
+    calls.push(open(data.path(), "// a\n1;"));
+    calls.push(Call::Replace { file: FILE, text: "1;\n\n// a".into(), edits: 5 });
+    let change = Change::new(vec![Edit::new(0..0, "\n")]).unwrap();
+    calls.push(Call::Edit { file: FILE, change });
+    let (number, comment) = (vec![span(0, 1, Kind::Constant)], vec![span(0, 4, Kind::Comment)]);
+    let expected = vec![vec![], number, vec![], comment];
+    assert_eq!(colors(&talk(data.path(), calls)), (expected, 6));
+}
+
+#[test]
 fn a_new_version_colors_the_open_files_again() {
     let data = tempfile::tempdir().unwrap();
     let mut calls = bring(&variant("1.0.0", PROGRAM, COMMENTS)).to_vec();
@@ -98,6 +113,43 @@ fn a_new_version_colors_the_open_files_again() {
     assert_eq!(colors(&new).0, [vec![], vec![span(0, 1, Kind::Constant)]]);
     calls.push(Call::Plugins { active: Vec::new() });
     assert_eq!(colors(&talk(data.path(), calls)).0, [[]; 0]);
+}
+
+fn languages(said: &[FromHost]) -> Vec<Option<Language>> {
+    let languages = said.iter().filter_map(|message| match message {
+        FromHost::Event(Event::Language { language, .. }) => Some(language.clone()),
+        _ => None,
+    });
+    languages.collect()
+}
+
+#[test]
+fn a_new_version_tells_its_comment_sign_for_the_open_files() {
+    let data = tempfile::tempdir().unwrap();
+    let mut calls = bring(&bare("1.0.0", None)).to_vec();
+    calls.push(open(data.path(), ""));
+    calls.extend(bring(&bare("1.0.1", Some("//"))));
+    calls.push(Call::Plugins { active: Vec::new() });
+    let said = talk(data.path(), calls);
+    let rust = |sign: Option<&str>| {
+        let (name, comment) = ("Rust".into(), sign.map(Into::into));
+        Some(Language { name, comment, indent: None })
+    };
+    assert_eq!(languages(&said), [rust(None), rust(Some("//")), None]);
+}
+
+#[test]
+fn a_go_file_has_its_language_and_asks_for_gopls() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("a.go");
+    fs::write(&path, "package a\n").unwrap();
+    let mut calls = bring(&go()).to_vec();
+    calls.push(Call::Open { path: path.to_str().unwrap().into() });
+    let said = talk(data.path(), calls);
+    let (name, comment, indent) = ("Go".into(), Some("//".into()), Some("\t".into()));
+    let language = Language { name, comment, indent };
+    assert_eq!(languages(&said), [Some(language)]);
+    assert_eq!(questions(&said), ["gopls"]);
 }
 
 #[test]
@@ -155,9 +207,10 @@ fn a_package_that_does_not_fit_is_refused() {
     wrong.id = "other".into();
     let mut damaged = version(&rust());
     damaged.sha256 = text_editor_plugin::sha256(b"damaged");
-    for (version, bytes, reason) in
-        [(wrong, rust(), "its package has rust"), (damaged, b"damaged".to_vec(), "is damaged")]
-    {
+    for (version, bytes, reason) in [
+        (wrong, rust(), "its package contains the plugin rust"),
+        (damaged, b"damaged".to_vec(), "is damaged"),
+    ] {
         let calls = vec![
             Call::Plugins { active: vec![version] },
             Call::Package { bytes },
@@ -170,7 +223,7 @@ fn a_package_that_does_not_fit_is_refused() {
 }
 
 #[test]
-fn the_choice_of_an_environment_holds_for_its_project() {
+fn a_selected_environment_applies_to_its_project() {
     let data = tempfile::tempdir().unwrap();
     let project = dunce::canonicalize(data.path()).unwrap().join("project");
     environment(&project.join(".venv"));
@@ -191,9 +244,15 @@ fn the_choice_of_an_environment_holds_for_its_project() {
     };
 
     assert_eq!(talk(std::slice::from_ref(&ask)), [Err(Problem::NoInterpreter)]);
-    let calls = [&bring[..], &[ask.clone(), choose("nothing"), choose("other")]].concat();
+    let folder = project.to_str().unwrap().to_owned();
+    let untrusted = Project { folder: folder.clone(), has_subfolders: true };
+    let trust = trust(&project);
+    let calls = [ask.clone(), choose("other"), trust, choose("nothing"), choose("other")];
+    let calls = [&bring[..], &calls].concat();
     let expected = [
         found(&[".venv"], false),
+        Err(Problem::NotTrusted { project: untrusted, program: "python".into() }),
+        Ok(Answer::Path(folder)),
         Err(Problem::NoEnvironment { folder: nothing }),
         found(&["other", ".venv"], true),
     ];

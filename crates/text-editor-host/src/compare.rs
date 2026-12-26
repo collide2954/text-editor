@@ -7,26 +7,27 @@ use std::time::Duration;
 use text_editor_protocol::{Difference, Event, FileId};
 use text_editor_text::{Text, matches};
 
-/// The pause between two comparisons, so that fast typing in a long file leaves the processor free.
+/// The pause between two comparisons, which limits the CPU load during fast typing in a long file.
 const PAUSE: Duration = Duration::from_millis(20);
 
 enum Job {
     Open(FileId, Text),
     Edit(FileId, Text),
+    Replace(FileId, Text, u64),
     Staged(FileId, Option<String>),
     Close(FileId),
 }
 
 struct File {
     text: Text,
-    /// The number of edits so far.
+    /// The number of edits since the file was opened.
     edits: u64,
-    /// A number for each line of the staged text.
+    /// The hash of each line of the staged version.
     staged: Option<Vec<u64>>,
     has_news: bool,
 }
 
-/// Compares the open files with their staged texts, on a thread of its own.
+/// Compares the open files with their staged versions on a separate thread.
 #[derive(Clone, Debug)]
 pub struct Comparer {
     jobs: Sender<Job>,
@@ -43,12 +44,17 @@ impl Comparer {
         let _ = self.jobs.send(Job::Open(file, text));
     }
 
-    /// Takes the text after one more edit.
+    /// Sends the new text after one more edit.
     pub fn edit(&self, file: FileId, text: Text) {
         let _ = self.jobs.send(Job::Edit(file, text));
     }
 
-    /// Takes the staged text of a file, if it has one.
+    /// Sends the new text after a number of edits.
+    pub fn replace(&self, file: FileId, text: Text, edits: u64) {
+        let _ = self.jobs.send(Job::Replace(file, text, edits));
+    }
+
+    /// Sends the staged version of a file, if there is one.
     pub fn stage(&self, file: FileId, text: Option<String>) {
         let _ = self.jobs.send(Job::Staged(file, text));
     }
@@ -91,6 +97,12 @@ fn take(files: &mut BTreeMap<FileId, File>, job: Job) {
                 file.has_news |= file.staged.is_some();
             }
         }
+        Job::Replace(file, text, edits) => {
+            if let Some(file) = files.get_mut(&file) {
+                (file.text, file.edits) = (text, edits);
+                file.has_news |= file.staged.is_some();
+            }
+        }
         Job::Staged(file, text) => {
             if let Some(file) = files.get_mut(&file) {
                 file.has_news = file.staged.is_some() || text.is_some();
@@ -103,7 +115,8 @@ fn take(files: &mut BTreeMap<FileId, File>, job: Job) {
     }
 }
 
-/// A number for each line with its end. The end of a text is no line.
+/// Returns a hash for each line with its line break. A line break at the end does not start another
+/// line.
 fn lines(text: &str) -> Vec<u64> {
     let number = |line: &str| {
         let mut hasher = DefaultHasher::new();
@@ -181,6 +194,10 @@ mod tests {
         let is_last = |event: &Event| matches!(event, Event::Differences { edits: 2, differences, .. } if *differences == [last.clone()]);
         let long = Duration::from_secs(20);
         while !is_last(&told.recv_timeout(long).unwrap()) {}
+        comparer.replace(file, Text::from("a\n"), 7);
+        let same = Event::Differences { file, edits: 7, differences: Vec::new() };
+        assert_eq!(told.recv_timeout(long).unwrap(), same);
+        comparer.replace(file, Text::from("a\nb\n"), 2);
         comparer.stage(file, None);
         let nothing = Event::Differences { file, edits: 2, differences: Vec::new() };
         assert_eq!(told.recv_timeout(long).unwrap(), nothing);

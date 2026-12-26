@@ -6,25 +6,25 @@ use std::thread;
 
 use crate::command::Command;
 
-/// The most commands that the file has.
+/// Maximum number of commands in the file.
 const MOST: usize = 100;
 
-/// The names of the commands that the user ran with `M-x`, in a file on this computer. A thread
-/// writes it.
+/// The history of `M-x`, which a separate thread writes to a file on this computer.
 #[derive(Debug)]
 pub struct Recent {
     commands: Sender<Command>,
 }
 
 impl Recent {
-    /// Reads the names, with the last one first. A file that cannot be read is empty.
+    /// Starts the thread and returns the names in the history, with the most recent one first. An
+    /// unreadable file counts as empty.
     pub fn start(data: &Path) -> (Self, Vec<String>) {
         let folder = data.to_owned();
         let names = read(&folder);
         let (commands, waiting) = channel::<Command>();
         thread::spawn(move || {
             for command in waiting {
-                // Without the file, only the order of the next start is lost.
+                // An error affects only the order of the commands after the next start.
                 let _ = add(&folder, command.name());
             }
         });
@@ -45,7 +45,8 @@ fn read(folder: &Path) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-/// Puts a name before the others, which can come from another window since the last time.
+/// Moves a name to the start of the history. It reads the file again, because another window may
+/// have changed it.
 fn add(folder: &Path, name: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let lock = File::create(folder.join("commands.lock"))?;

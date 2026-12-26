@@ -1,0 +1,140 @@
+# The licenses that the programs may contain. `cargo about` fails for any other one.
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "BSL-1.0",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "Unicode-3.0",
+]
+private = { ignore = true }
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Deep enough for the licenses of bundled C code, such as the one in tree-sitter/src/unicode.
+max-depth = 3
+
+# Crates without a license file in their package, or with one that the program does not recognize.
+[iced_core.clarify]
+license = "MIT"
+
+[[iced_core.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_debug.clarify]
+license = "MIT"
+
+[[iced_debug.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_futures.clarify]
+license = "MIT"
+
+[[iced_futures.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_graphics.clarify]
+license = "MIT"
+
+[[iced_graphics.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_program.clarify]
+license = "MIT"
+
+[[iced_program.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_renderer.clarify]
+license = "MIT"
+
+[[iced_renderer.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_runtime.clarify]
+license = "MIT"
+
+[[iced_runtime.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_tiny_skia.clarify]
+license = "MIT"
+override-git-commit = "38237dd294da3256c2ac4d3f8288fc73956c91e0"
+
+[[iced_tiny_skia.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_wgpu.clarify]
+license = "MIT"
+
+[[iced_wgpu.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_widget.clarify]
+license = "MIT"
+
+[[iced_widget.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[iced_winit.clarify]
+license = "MIT"
+
+[[iced_winit.clarify.git]]
+path = "LICENSE"
+checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+
+[dpi.clarify]
+license = "Apache-2.0 AND MIT"
+
+[[dpi.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a"
+
+[[dpi.clarify.files]]
+path = "LICENSE-LIBM-MIT"
+license = "MIT"
+checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997"
+
+[libm.clarify]
+license = "MIT"
+
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"

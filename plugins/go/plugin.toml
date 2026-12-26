@@ -1,0 +1,23 @@
+id = "go"
+name = "Go"
+version = "1.0.0"
+interface = "^1.2"
+extensions = ["go"]
+comment = "//"
+indent = "\t"
+
+[grammar]
+name = "go"
+wasm = "grammar/tree-sitter-go.wasm"
+highlights = "grammar/highlights.scm"
+
+[server]
+program = "gopls"
+language = "go"
+roots = ["go.work", "go.mod"]
+
+[tests]
+program = "go"
+query = "tests.scm"
+one = ["test", "-v", "-run", "^{name}$"]
+all = ["test"]

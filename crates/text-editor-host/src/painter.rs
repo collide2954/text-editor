@@ -17,22 +17,26 @@ use tree_sitter::{
 use crate::outlet::{Outlet, Tell};
 use crate::plugin::Grammar;
 
-/// How long a grammar can read one file.
+/// The maximum time to parse one file.
 const LONGEST_READ: Duration = Duration::from_secs(10);
-/// How long the last colors can take when the host ends.
+/// The maximum time that the last highlights can delay the exit of the host.
 const LONGEST_END: Duration = Duration::from_secs(30);
 
-/// What happens to a file with colors.
-#[derive(Debug)]
+/// A job for the highlighter thread.
 pub enum Job {
-    /// The number counts the edits that the text has already.
+    /// The document, and the number of edits that it already contains.
     Open(FileId, Text, u64),
     Edit(FileId, Change),
-    /// Takes the colors away.
+    /// Removes the highlights of a file.
     Close(FileId),
+    /// Calls the function with the name of the test at a position.
+    Test(FileId, usize, Found),
 }
 
-/// A thread that colors the files of one grammar.
+/// A function that receives the name of a test, or the reason why there is none.
+pub type Found = Box<dyn FnOnce(Result<&str, String>) + Send>;
+
+/// The highlighter thread for the files of one grammar.
 pub struct Painter {
     jobs: Sender<Job>,
     outlet: Outlet,
@@ -45,8 +49,13 @@ impl Painter {
         let own = outlet.clone();
         thread::spawn(move || {
             if let Err(error) = paint(&grammar, &waiting, &|event| own.tell(event)) {
-                let name = &grammar.name;
-                own.tell(Event::Notice(format!("The {name} grammar does not load: {error}")));
+                let reason = format!("Could not load the {} grammar: {error}", grammar.name);
+                own.tell(Event::Notice(reason.clone()));
+                for job in waiting {
+                    if let Job::Test(_, _, found) = job {
+                        found(Err(reason.clone()));
+                    }
+                }
             }
         });
         Self { jobs, outlet }
@@ -56,8 +65,8 @@ impl Painter {
         let _ = self.jobs.send(job);
     }
 
-    /// Lets no more colors come, and returns how many lines of each file have some. The thread can
-    /// hang in its grammar, so nobody waits for it.
+    /// Discards all further highlights, and returns the number of highlighted lines of each file.
+    /// It does not wait for the thread, which can hang in its grammar.
     pub fn end(&self) -> BTreeMap<FileId, usize> {
         self.outlet.close()
     }
@@ -77,7 +86,8 @@ struct Painted {
     edits: u64,
     lines: Lines,
     is_new: bool,
-    /// How many lines at the start and at the end no edit has touched since the last colors.
+    /// The number of lines at the start (`above`) and at the end (`below`) that are unchanged since
+    /// the last highlighting.
     above: usize,
     below: usize,
 }
@@ -86,7 +96,27 @@ struct Brush {
     parser: Parser,
     query: Query,
     kinds: Vec<Option<Kind>>,
+    tests: Option<Tests>,
     limit: Duration,
+}
+
+/// The query for tests, with the indexes of its captures `@test` and `@name`.
+struct Tests {
+    query: Query,
+    test: u32,
+    name: u32,
+}
+
+impl Tests {
+    fn new(language: &Language, rules: &str) -> Result<Self, String> {
+        let query = Query::new(language, rules).map_err(|error| error.to_string())?;
+        let number = |name: &str| {
+            let missing = || format!("the test query lacks the capture @{name}");
+            query.capture_index_for_name(name).ok_or_else(missing)
+        };
+        let (test, name) = (number("test")?, number("name")?);
+        Ok(Self { query, test, name })
+    }
 }
 
 impl Brush {
@@ -101,10 +131,29 @@ impl Brush {
         let query =
             Query::new(&language, &grammar.highlights).map_err(|error| error.to_string())?;
         let kinds = query.capture_names().iter().map(|name| kind(name)).collect();
-        Ok(Self { parser, query, kinds, limit: LONGEST_READ })
+        let tests = grammar.tests.as_ref().map(|rules| Tests::new(&language, rules)).transpose()?;
+        Ok(Self { parser, query, kinds, tests, limit: LONGEST_READ })
     }
 
-    /// Reads a text, unless the grammar fails or takes too long.
+    /// Returns the name of the innermost test that contains a position.
+    fn test(&self, file: &Painted, position: usize) -> Option<String> {
+        let (tests, tree) = (self.tests.as_ref()?, file.tree.as_ref()?);
+        let (text, byte) = (file.text.to_string(), file.text.byte(position));
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&tests.query, tree.root_node(), text.as_bytes());
+        let mut best: Option<(usize, Range<usize>)> = None;
+        while let Some(found) = matches.next() {
+            let part = |index| Some(found.nodes_for_capture_index(index).next()?.byte_range());
+            let (Some(whole), Some(name)) = (part(tests.test), part(tests.name)) else { continue };
+            let is_around = (whole.start..=whole.end).contains(&byte);
+            if is_around && best.as_ref().is_none_or(|(length, _)| whole.len() < *length) {
+                best = Some((whole.len(), name));
+            }
+        }
+        best.map(|(_, name)| text[name].to_owned())
+    }
+
+    /// Parses a file. Returns `None` if the grammar fails or takes too long.
     fn read(&mut self, text: &str, old: Option<&Tree>) -> Option<Tree> {
         let start = Instant::now();
         let limit = self.limit;
@@ -120,13 +169,15 @@ impl Brush {
         tree
     }
 
-    /// Colors a file again. Only the lines that changed go through the rules of the grammar.
+    /// Parses a file again and returns its highlights. The highlight query runs only on the changed
+    /// lines.
     fn lines(&mut self, file: &mut Painted) -> Option<Lines> {
         let text = file.text.to_string();
         let count = text.split('\n').count();
         let old = file.tree.take();
         let mut tree = self.read(&text, old.as_ref())?;
-        // Around an error, a tree that grew from an old one can differ from a new one.
+        // Near a syntax error, the tree of an incremental parse can differ from that of a full
+        // parse.
         if old.is_some() && tree.root_node().has_error() {
             tree = self.read(&text, None)?;
         }
@@ -153,11 +204,11 @@ impl Brush {
         Some([&old[..above], &middle, &old[old.len() - below..]].concat())
     }
 
-    /// The colors of whole lines.
+    /// Returns the highlights of a range of whole lines.
     fn part(&self, tree: &Tree, text: &str, part: Range<usize>) -> Lines {
         let mut found = Vec::new();
         let mut cursor = QueryCursor::new();
-        // An empty range would mean the whole text.
+        // `QueryCursor` interprets an empty range as the whole file.
         if !part.is_empty() {
             cursor.set_byte_range(part.clone());
         }
@@ -169,7 +220,7 @@ impl Brush {
                 found.push((capture.node.byte_range(), matched.pattern_index, kind));
             }
         }
-        // The inner part wins over the part around it, and the later rule over the earlier one.
+        // An inner node takes precedence over its parents, and a later pattern over an earlier one.
         found.sort_by_key(|(range, rule, _)| (range.start, Reverse(range.end), *rule));
         let mut painted = vec![None; part.len()];
         for (range, _, kind) in found {
@@ -200,7 +251,7 @@ fn spans(line: &str, painted: &[Option<Kind>]) -> Vec<Span> {
     spans
 }
 
-/// The meaning of a name in the color rules of a grammar.
+/// Returns the kind of highlight for a capture name in the highlight query.
 fn kind(name: &str) -> Option<Kind> {
     Some(match name.split('.').next()? {
         "keyword" => Kind::Keyword,
@@ -216,30 +267,37 @@ fn kind(name: &str) -> Option<Kind> {
 
 fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Result<(), String> {
     let mut brush = Brush::new(grammar)?;
-    let mut files: BTreeMap<FileId, Painted> = BTreeMap::new();
+    let failure = format!("The {} grammar failed or timed out", grammar.name);
+    // A file is `None` after the grammar failed for it.
+    let mut files: BTreeMap<FileId, Option<Painted>> = BTreeMap::new();
     while let Ok(first) = jobs.recv() {
-        // Fast typing can add more changes in the meantime. One new tree covers them all.
+        // Fast typing can queue several edits. One parse covers all of them.
         let mut waiting = Vec::new();
+        let mut wanted = None;
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             let id = match job {
                 Job::Open(id, text, edits) => {
                     let (tree, lines) = (None, Lines::new());
-                    files.insert(
-                        id,
-                        Painted { text, tree, edits, lines, is_new: true, above: 0, below: 0 },
-                    );
+                    let is_new = true;
+                    let new = Painted { text, tree, edits, lines, is_new, above: 0, below: 0 };
+                    files.insert(id, Some(new));
                     id
                 }
                 Job::Edit(id, change) => {
-                    let Some(file) = files.get_mut(&id) else { continue };
+                    let Some(Some(file)) = files.get_mut(&id) else { continue };
                     follow(file, &change);
                     id
                 }
                 Job::Close(id) => {
-                    if let Some(file) = files.remove(&id) {
+                    if let Some(file) = files.remove(&id).flatten() {
                         tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
                     }
                     continue;
+                }
+                // The position is valid only before the next edit, so this job ends the batch.
+                Job::Test(id, position, found) => {
+                    wanted = Some((id, position, found));
+                    break;
                 }
             };
             if !waiting.contains(&id) {
@@ -247,14 +305,11 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             }
         }
         for id in waiting {
-            let Some(file) = files.get_mut(&id) else { continue };
+            let Some(Some(file)) = files.get_mut(&id) else { continue };
             let Some(lines) = brush.lines(file) else {
                 tell(difference(id, file.edits, &file.lines, &Lines::new(), true));
-                files.remove(&id);
-                let name = &grammar.name;
-                tell(Event::Notice(format!(
-                    "The {name} grammar failed or took too long, so this file has no more colors"
-                )));
+                files.insert(id, None);
+                tell(Event::Notice(format!("{failure}, so highlighting is off in this file")));
                 continue;
             };
             let event = difference(id, file.edits, &file.lines, &lines, file.is_new);
@@ -262,11 +317,21 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             file.is_new = false;
             tell(event);
         }
+        if let Some((id, position, found)) = wanted {
+            let name = match files.get(&id) {
+                Some(None) => Err(format!("{failure}, so the tests of this file are unknown")),
+                Some(Some(file)) => Ok(brush.test(file, position)),
+                None => Ok(None),
+            };
+            let name = name.and_then(|name| name.ok_or_else(|| "No test at the cursor".into()));
+            found(name.as_deref().map_err(Clone::clone));
+        }
     }
     Ok(())
 }
 
-/// Applies a change to the text, and tells the old tree which parts moved.
+/// Applies a change to the text, and shifts the positions in the old tree for the incremental
+/// parse.
 fn follow(file: &mut Painted, change: &Change) {
     file.edits += 1;
     if let (Some(first), Some(last)) = (change.edits().first(), change.edits().last()) {
@@ -276,7 +341,7 @@ fn follow(file: &mut Painted, change: &Change) {
         file.below = file.below.min(after);
     }
     if let Some(tree) = &mut file.tree {
-        // From the end to the start, so that no edit moves the places of the next one.
+        // In reverse order, so that no edit shifts the positions of the next one.
         for edit in change.edits().iter().rev() {
             tree.edit(&input_edit(&file.text, edit));
         }
@@ -327,7 +392,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::tests::{hanging, rust};
+    use crate::plugin::tests::{failing, hanging, rust};
 
     const PARTS: [&str; 13] = [
         "",
@@ -360,6 +425,40 @@ mod tests {
         assert!(brush.lines(&mut painted(text.clone())).is_none());
         brush.limit = LONGEST_READ;
         assert!(brush.lines(&mut painted(text)).is_some());
+    }
+
+    /// Returns the notices for a file with an edit, and the answer for its tests.
+    fn test_in(grammar: Arc<Grammar>) -> (Vec<Event>, Result<String, String>) {
+        let (sender, told) = channel();
+        let (answer, answers) = channel();
+        let painter = Painter::start(grammar, Arc::new(move |event| sender.send(event).unwrap()));
+        painter.send(Job::Open(FileId(0), Text::from(START), 0));
+        let change = Change::new(vec![Edit::new(0..0, "//\n")]).unwrap();
+        painter.send(Job::Edit(FileId(0), change));
+        let found = move |name: Result<&str, String>| {
+            answer.send(name.map(str::to_owned)).unwrap();
+        };
+        painter.send(Job::Test(FileId(0), 0, Box::new(found)));
+        let answer = answers.recv().unwrap();
+        let notices = told.try_iter().filter(|event| matches!(event, Event::Notice(_)));
+        (notices.collect(), answer)
+    }
+
+    #[test]
+    fn a_failed_grammar_is_the_reason_for_no_test() {
+        let (notices, answer) = test_in(rust().grammar.unwrap());
+        assert_eq!((notices, answer), (Vec::new(), Err("No test at the cursor".into())));
+        let failure = "The rust grammar failed or timed out, so ";
+        let (notices, answer) = test_in(failing().grammar.unwrap());
+        let off = format!("{failure}highlighting is off in this file");
+        assert_eq!(notices, [Event::Notice(off)]);
+        assert_eq!(answer, Err(format!("{failure}the tests of this file are unknown")));
+        let mut grammar = rust().grammar.unwrap();
+        Arc::get_mut(&mut grammar).unwrap().wasm.clear();
+        let (notices, answer) = test_in(grammar);
+        let reason = answer.unwrap_err();
+        assert!(reason.starts_with("Could not load the rust grammar: "), "{reason}");
+        assert_eq!(notices, [Event::Notice(reason)]);
     }
 
     #[test]

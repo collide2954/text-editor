@@ -6,21 +6,23 @@ use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-/// The version of what plugins and the editor expect from each other. A new field of a manifest or
-/// a new ability raises the second number, and a change that breaks a plugin raises the first one.
-pub const INTERFACE: Version = Version::new(1, 1, 0);
+/// The version of the plugin interface. A new manifest field or a new feature increases the minor
+/// version, and a change that breaks existing plugins increases the major version.
+pub const INTERFACE: Version = Version::new(1, 4, 0);
 
 const LONGEST_NAME: usize = 64;
-/// The user reads all programs of a plugin in one question.
+const LONGEST_SIGN: usize = 8;
+const WIDEST_INDENT: usize = 8;
+/// Maximum number of language servers. The user reads all of them in one question.
 const MOST_SERVERS: usize = 4;
 const MOST_ARGUMENTS: usize = 4;
 
-/// The part of a manifest that every version of the editor can read.
+/// The fields of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Head {
     pub id: String,
     pub version: Version,
-    /// The versions of the interface that the plugin works with.
+    /// The compatible versions of the plugin interface.
     pub interface: VersionReq,
 }
 
@@ -28,7 +30,7 @@ impl Head {
     pub fn read(text: &str) -> Result<Self, String> {
         let head: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
         if !is_id(&head.id) {
-            return Err("its id is not made of small letters, digits and single dashes".into());
+            return Err("its id must start with a-z and use a-z, 0-9 and single hyphens".into());
         }
         if head.version.to_string().len() > LONGEST_NAME {
             return Err("its version is too long".into());
@@ -36,18 +38,18 @@ impl Head {
         Ok(head)
     }
 
-    /// Why this version of the editor cannot use the plugin.
+    /// Returns an error message if the plugin is not compatible with this version of the editor.
     pub fn misfit(&self) -> Option<String> {
         let Self { id, version, interface } = self;
         (!interface.matches(&INTERFACE)).then(|| {
             format!(
-                "{id} {version} needs a plugin interface that fits {interface}, and this editor has {INTERFACE}"
+                "{id} {version} requires plugin interface {interface}, but this editor has {INTERFACE}"
             )
         })
     }
 }
 
-/// What a plugin says about itself in its `plugin.toml`.
+/// The contents of `plugin.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -55,22 +57,22 @@ pub struct Manifest {
     pub name: String,
     pub version: Version,
     pub interface: VersionReq,
+    /// The extensions of the files that the plugin is for. A theme does not have any.
+    #[serde(default)]
     pub extensions: Vec<String>,
+    /// The line comment prefix, such as `//`.
+    pub comment: Option<String>,
+    /// The indentation unit, which is a tab or 1 to 8 spaces.
+    pub indent: Option<String>,
     pub grammar: Option<GrammarFiles>,
-    /// The language servers, with the most important one first. Since the interface 1.1 there can be
-    /// more than one.
+    /// The language servers, in order of priority. A manifest has one `[server]` or a list of
+    /// `[[server]]`.
     #[serde(default, rename = "server", deserialize_with = "one_or_more")]
     pub servers: Vec<ServerProgram>,
-    /// What runs the code of the language. Its environment in a project is the one of the servers too.
-    /// Since the interface 1.1.
     pub interpreter: Option<Interpreter>,
-}
-
-/// A program that runs code and that a project can bring in an environment of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Interpreter {
-    Python,
+    pub tests: Option<TestCommands>,
+    /// The name of the theme file.
+    pub theme: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -81,55 +83,88 @@ pub struct GrammarFiles {
     pub highlights: String,
 }
 
-/// A language server. The user has to allow its program first.
+/// An interpreter that runs the code of a language. A project can have its own version of it in an
+/// environment, together with its packages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interpreter {
+    Python,
+}
+
+impl Interpreter {
+    /// Returns the name that the user allows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+        }
+    }
+}
+
+/// A language server of a plugin. The user must allow its program first.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerProgram {
     pub program: String,
-    /// Since the interface 1.1.
     #[serde(default)]
     pub arguments: Vec<String>,
     pub language: String,
-    /// What the editor wants from this server. Since the interface 1.1.
-    #[serde(default = "Task::all")]
-    pub tasks: Vec<Task>,
-    /// What the server gets as its options at the start. They only turn something on or off, so that
-    /// none of them can name a program. Since the interface 1.1.
+    /// The features that the editor uses. The default is all of them.
+    #[serde(default = "Feature::all")]
+    pub features: Vec<Feature>,
+    /// The `initializationOptions` of the server. The values are limited to `true` and `false`, so
+    /// that no option can contain the name of another program.
     #[serde(default)]
     pub options: BTreeMap<String, bool>,
-    /// The names that mark the folder of a project, with the most important one first. All servers
-    /// of a plugin run in the same folder, so the first server names them for all.
+    /// The names of the files that mark the root folder of a project, in order of priority. The
+    /// first server of a plugin has the names for all of its servers.
     #[serde(default)]
     pub roots: Vec<String>,
 }
 
 impl ServerProgram {
-    /// The program with its arguments, as the user reads and allows it.
+    /// Returns the program with its arguments, as the user reads and allows it.
     pub fn line(&self) -> String {
         [std::slice::from_ref(&self.program), &self.arguments].concat().join(" ")
     }
 }
 
-/// Something that a language server does for a file. When several servers can answer a question, the
-/// first one does. The errors come from all of them.
+/// A feature of a language server. If several servers have the same feature, the first one of them
+/// handles the request. The diagnostics of all servers are shown together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Task {
-    Errors,
-    /// What names are, where they come from, and how they can go on.
-    Names,
-    /// The usual form of a file.
+pub enum Feature {
+    Diagnostics,
+    Completion,
+    Definition,
+    Hover,
+    Rename,
     Format,
 }
 
-impl Task {
+impl Feature {
     fn all() -> Vec<Self> {
-        vec![Self::Errors, Self::Names, Self::Format]
+        use Feature::{Completion, Definition, Diagnostics, Format, Hover, Rename};
+        vec![Diagnostics, Completion, Definition, Hover, Rename, Format]
     }
 }
 
+/// The commands that run the tests of a language. The user must allow their program first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCommands {
+    pub program: String,
+    /// The file with the tree-sitter query, which captures each test as `@test` and its name as
+    /// `@name`.
+    pub query: String,
+    /// The arguments that run one test. `{name}` is replaced by the name of the test, and `{file}`
+    /// by the name of its file.
+    pub one: Vec<String>,
+    /// The arguments that run every test in the folder of a file.
+    pub all: Vec<String>,
+}
+
 impl Manifest {
-    /// Reads a manifest for this version of the interface.
+    /// Parses and validates a manifest for this version of the plugin interface.
     pub fn read(text: &str) -> Result<Self, String> {
         if let Some(misfit) = Head::read(text)?.misfit() {
             return Err(misfit);
@@ -138,26 +173,44 @@ impl Manifest {
         if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
             return Err("its name is empty, too long or has special characters".into());
         }
+        if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
+            return Err("its comment prefix must be short ASCII without spaces".into());
+        }
+        if manifest.indent.as_ref().is_some_and(|unit| !is_indent(unit)) {
+            return Err("its indentation must be one tab or 1 to 8 spaces".into());
+        }
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
-            return Err("its grammar has a name that is not a word".into());
+            return Err("its grammar name is not a valid identifier".into());
         }
-        if manifest.servers.len() > MOST_SERVERS {
-            return Err("it has too many servers".into());
+        let servers = &manifest.servers;
+        if servers.len() > MOST_SERVERS {
+            return Err(format!("it has more than {MOST_SERVERS} language servers"));
         }
-        for server in &manifest.servers {
-            if !is_program(&server.program) {
-                return Err("its program is not a short name without a folder".into());
-            }
-            let arguments = &server.arguments;
-            if arguments.len() > MOST_ARGUMENTS || !arguments.iter().all(|text| is_argument(text)) {
-                return Err("the arguments of its program are not a few short words".into());
-            }
+        let tests = manifest.tests.as_ref();
+        let programs = servers.iter().map(|server| &server.program);
+        if programs.chain(tests.map(|tests| &tests.program)).any(|own| !is_program(own)) {
+            return Err("its program must be a short name, not a path".into());
+        }
+        let is_short = |arguments: &[String]| {
+            arguments.len() <= MOST_ARGUMENTS && arguments.iter().all(|word| is_argument(word))
+        };
+        if !servers.iter().all(|server| is_short(&server.arguments)) {
+            return Err(format!(
+                "the arguments of a language server must be at most {MOST_ARGUMENTS} short words"
+            ));
+        }
+        if tests.is_some() && manifest.grammar.is_none() {
+            return Err("its test commands need a grammar".into());
+        }
+        if tests.is_some_and(|tests| tests.one.iter().chain(&tests.all).any(|word| !is_plain(word)))
+        {
+            return Err("a test argument is empty or has special characters".into());
         }
         Ok(manifest)
     }
 }
 
-/// Whether a text can name a plugin in files and tags.
+/// Whether a string is a valid plugin ID, which is also a part of file names and Git tags.
 pub fn is_id(text: &str) -> bool {
     let is_part = |part: &str| {
         !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -167,29 +220,30 @@ pub fn is_id(text: &str) -> bool {
         && text.split('-').all(is_part)
 }
 
-/// Whether a grammar can have this name, which is a part of a name in its code.
+/// Whether a string is a valid grammar name, which is also a part of a symbol in the WebAssembly
+/// module.
 fn is_word(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= LONGEST_NAME
         && text.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Whether a text names a program that the system finds by itself. A path could lead into the
-/// project of the user, whose files nobody has allowed. The user reads the name in a question, and
-/// the approvals are lines of a file.
+/// Whether a string is the name of a program that the system finds in `PATH`. A path could point to
+/// a file in the opened project, which the user has not allowed. Special characters are refused,
+/// because a prompt shows the name and a file stores each allowed program on its own line.
 fn is_program(text: &str) -> bool {
     is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\', ':'])
 }
 
-/// Whether a text can be an argument of a program. A path or a piece of code cannot, for the same
-/// reason as for the program.
+/// Whether a string is an argument of a language server. The user reads the arguments in the same
+/// question as the program, so they cannot contain a path or code.
 fn is_argument(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= LONGEST_NAME
         && text.chars().all(|c| c.is_ascii_alphanumeric() || ['-', '_', '='].contains(&c))
 }
 
-/// Reads one table or a list of tables.
+/// Deserializes one table or a list of tables.
 fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerProgram>, D::Error> {
     struct Servers;
 
@@ -197,7 +251,7 @@ fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerPro
         type Value = Vec<ServerProgram>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a server or a list of servers")
+            f.write_str("a table or a list of tables")
         }
 
         fn visit_map<A: MapAccess<'a>>(self, map: A) -> Result<Self::Value, A::Error> {
@@ -210,6 +264,15 @@ fn one_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<ServerPro
     }
 
     deserializer.deserialize_any(Servers)
+}
+
+fn is_sign(text: &str) -> bool {
+    is_plain(text) && text.len() <= LONGEST_SIGN && !text.contains(' ')
+}
+
+fn is_indent(text: &str) -> bool {
+    let is_spaces = !text.is_empty() && text.chars().all(|character| character == ' ');
+    text == "\t" || is_spaces && text.len() <= WIDEST_INDENT
 }
 
 fn is_plain(text: &str) -> bool {
@@ -231,30 +294,33 @@ mod tests {
         );
         let [server] = manifest.servers.as_slice() else { panic!("{manifest:?}") };
         assert_eq!(server.line(), "rust-analyzer");
-        assert_eq!(server.tasks, [Task::Errors, Task::Names, Task::Format]);
+        assert_eq!(server.features, Feature::all());
+        assert_eq!(manifest.comment.as_deref(), Some("//"));
+        assert_eq!(manifest.indent.as_deref(), Some("    "));
     }
 
+    /// The manifest of the Rust plugin with other servers.
     fn with_servers(servers: &str) -> Result<Manifest, String> {
         let start = RUST.find("[server]").unwrap();
         Manifest::read(&format!("{}{servers}", &RUST[..start]))
     }
 
     #[test]
-    fn a_plugin_can_have_no_server_or_several_ones() {
+    fn a_plugin_can_have_no_server_or_several() {
         assert_eq!(with_servers("").unwrap().servers, []);
         let servers = "[[server]]\nprogram = 'ty'\narguments = ['server']\nlanguage = 'python'\n\
-             tasks = ['errors', 'names']\nroots = ['pyproject.toml']\noptions = { a = true }\n\
-             [[server]]\nprogram = 'ruff'\nlanguage = 'python'\ntasks = ['format']\n";
+             features = ['diagnostics', 'hover']\nroots = ['pyproject.toml']\noptions = { a = true }\n\
+             [[server]]\nprogram = 'ruff'\nlanguage = 'python'\nfeatures = ['format']\n";
         let servers = with_servers(servers).unwrap().servers;
         let [ty, ruff] = servers.as_slice() else { panic!("{servers:?}") };
         assert_eq!((ty.line().as_str(), ruff.line().as_str()), ("ty server", "ruff"));
-        assert_eq!(ty.tasks, [Task::Errors, Task::Names]);
+        assert_eq!(ty.features, [Feature::Diagnostics, Feature::Hover]);
         assert_eq!((ty.options["a"], ruff.options.len()), (true, 0));
-        assert_eq!((ruff.tasks.as_slice(), ruff.roots.len()), (&[Task::Format][..], 0));
+        assert_eq!((ruff.features.as_slice(), ruff.roots.len()), (&[Feature::Format][..], 0));
     }
 
     #[test]
-    fn only_a_known_interpreter_is_taken() {
+    fn only_a_known_interpreter_is_accepted() {
         let with = |name| Manifest::read(&format!("interpreter = '{name}'\n{RUST}"));
         assert_eq!(with("python").unwrap().interpreter, Some(Interpreter::Python));
         assert!(with("sh").unwrap_err().contains("sh"));
@@ -262,41 +328,40 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_server_says_what_is_wrong() {
+    fn the_error_names_the_wrong_field_of_a_server() {
         let server = "program = 'a'\nlanguage = 'a'\n";
         for head in ["[server]", "[[server]]"] {
             let error = with_servers(&format!("{head}\n{server}port = 1")).unwrap_err();
             assert!(error.contains("port"), "{error}");
-            let error = with_servers(&format!("{head}\n{server}tasks = ['cook']")).unwrap_err();
+            let error = with_servers(&format!("{head}\n{server}features = ['cook']")).unwrap_err();
             assert!(error.contains("cook"), "{error}");
             let command = format!("{head}\n{server}options = {{ command = 'sh' }}");
             assert!(with_servers(&command).is_err());
         }
         let many = format!("[[server]]\n{server}").repeat(5);
-        assert_eq!(with_servers(&many).unwrap_err(), "it has too many servers");
+        assert_eq!(with_servers(&many).unwrap_err(), "it has more than 4 language servers");
     }
 
     #[test]
-    fn an_argument_is_a_word_and_not_a_path_or_code() {
+    fn a_server_argument_is_a_word_and_not_a_path_or_code() {
         let long = "a".repeat(65);
         let with = |arguments: &str| {
             let server = "[server]\nprogram = 'a'\nlanguage = 'a'\narguments = ";
             with_servers(&format!("{server}[{arguments}]"))
         };
         assert!(with("'server', '--log_level=0'").is_ok());
+        let expected = "the arguments of a language server must be at most 4 short words";
         for argument in ["", "a b", "a.py", "./a", "/a", "C:a", "a;b", "$(a)", "é", &long] {
-            let error = with(&format!("'{argument}'")).unwrap_err();
-            assert_eq!(error, "the arguments of its program are not a few short words");
+            assert_eq!(with(&format!("'{argument}'")).unwrap_err(), expected, "{argument}");
         }
-        assert!(with("'a', 'b', 'c', 'd', 'e'").is_err());
+        assert_eq!(with("'a', 'b', 'c', 'd', 'e'").unwrap_err(), expected);
     }
 
     #[test]
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
-        let newer = format!("future = 1\n{}", RUST.replace("^1.0", "^2.3"));
-        let expected =
-            "rust 1.0.0 needs a plugin interface that fits ^2.3, and this editor has 1.1.0";
+        let newer = format!("future = 1\n{}", RUST.replace("^1.2", "^2.3"));
+        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.4.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));
@@ -318,8 +383,55 @@ mod tests {
         for program in ["", "a\\nrust: sh", "a\\u202Eb", &long].into_iter().chain(paths) {
             let text = RUST.replace("\"rust-analyzer\"", &format!("\"{program}\""));
             let error = Manifest::read(&text).unwrap_err();
-            assert_eq!(error, "its program is not a short name without a folder", "{program}");
+            assert_eq!(error, "its program must be a short name, not a path", "{program}");
         }
+    }
+
+    #[test]
+    fn test_commands_need_a_grammar_a_program_and_plain_words() {
+        let tests = "[tests]\nprogram = \"a\"\nquery = \"a.scm\"\none = [\"{name}\"]\nall = []\n";
+        let read = |tests: &str| Manifest::read(&format!("{RUST}{tests}"));
+        assert_eq!(read(tests).unwrap().tests.unwrap().one, ["{name}"]);
+        let program = read(&tests.replace("\"a\"", "\"./a\"")).unwrap_err();
+        assert_eq!(program, "its program must be a short name, not a path");
+        for word in ["", "a\\nb", "\\u001b", "\\u202E"] {
+            let error = read(&tests.replace("{name}", word)).unwrap_err();
+            assert_eq!(error, "a test argument is empty or has special characters", "{word}");
+        }
+        let bare =
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\ninterface = \"1\"\nextensions = []\n";
+        let error = Manifest::read(&format!("{bare}{tests}")).unwrap_err();
+        assert_eq!(error, "its test commands need a grammar");
+    }
+
+    #[test]
+    fn a_comment_starts_with_a_short_sign() {
+        let with = |sign: &str| {
+            Manifest::read(&RUST.replace("comment = \"//\"", &format!("comment = \"{sign}\"")))
+        };
+        for sign in ["", " ", "# ", " #", "a\\nb", "é", "123456789"] {
+            let error = with(sign).unwrap_err();
+            assert_eq!(error, "its comment prefix must be short ASCII without spaces", "{sign}");
+        }
+        assert_eq!(with("--").unwrap().comment.as_deref(), Some("--"));
+        assert_eq!(Manifest::read(&RUST.replace("comment", "# ")).unwrap().comment, None);
+    }
+
+    #[test]
+    fn an_indentation_is_a_tab_or_some_spaces() {
+        let with = |unit: &str| {
+            let indent = format!("indent = \"{unit}\"");
+            Manifest::read(&RUST.replace("indent = \"    \"", &indent))
+        };
+        for unit in ["", "\\t\\t", "\\t ", "a", "\\n", "\\u00a0", "         "] {
+            let error = with(unit).unwrap_err();
+            assert_eq!(error, "its indentation must be one tab or 1 to 8 spaces", "{unit:?}");
+        }
+        for (unit, expected) in [("\\t", "\t"), (" ", " "), ("        ", "        ")] {
+            assert_eq!(with(unit).unwrap().indent.as_deref(), Some(expected));
+        }
+        let without = RUST.replace("indent = \"    \"\n", "");
+        assert_eq!(Manifest::read(&without).unwrap().indent, None);
     }
 
     #[test]
@@ -328,7 +440,7 @@ mod tests {
             let grammar = format!("[grammar]\nname = \"{name}\"");
             let text = RUST.replace("[grammar]\nname = \"rust\"", &grammar);
             let error = Manifest::read(&text).unwrap_err();
-            assert_eq!(error, "its grammar has a name that is not a word", "{name}");
+            assert_eq!(error, "its grammar name is not a valid identifier", "{name}");
         }
         assert!(Manifest::read(&RUST.replace("name = \"rust\"", "name = \"c_sharp2\"")).is_ok());
     }

@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Grid, Hue, Language, Problem, Reply, Run, TerminalId,
+    Answer, Call, Event, FileId, Grid, Hue, Problem, Reply, Run, TerminalId,
 };
 use text_editor_window::{Editor, Effect};
 
@@ -96,53 +96,6 @@ fn a_terminal_opens_below_the_file_and_takes_the_keys() {
     assert_eq!(session.editor.document().text().to_string(), "text");
 }
 
-fn with_code(text: &str) -> Session {
-    let mut session = Session::new(text);
-    let language = Some(Language { name: "Python".into(), runs_code: true });
-    session.editor.hear(Event::Language { file: FILE, language });
-    session
-}
-
-#[test]
-fn code_runs_in_a_terminal_behind_the_file() {
-    let mut session = with_code("ab\ncd");
-    let start = Call::StartTerminal { file: Some(FILE), rows: 8, cells: 80 };
-    let run = |terminal, start, end| Call::Run { terminal, file: FILE, start, end };
-    assert_eq!(session.press("C-RET"), [start, run(None, 0, 0)]);
-    let opened =
-        Reply { id: session.last - 1, result: Ok(Answer::Terminal { terminal: TERMINAL }) };
-    session.editor.receive(opened);
-    assert!(matches!(session.press("x").as_slice(), [Call::Edit { .. }, ..]));
-    session.press("right S-down");
-    assert_eq!(session.press("C-RET"), [run(Some(TERMINAL), 2, 6)]);
-    session.answer(Err(Problem::PartOfCode));
-    assert_eq!(session.editor.message(), "The line needs the ones after it, so select them too");
-    let screen = session.editor.screen(20, 70);
-    assert!(!screen.terminal.unwrap().is_active);
-}
-
-#[test]
-fn a_shell_that_does_not_start_is_named_also_with_code() {
-    let mut session = with_code("a");
-    session.press("C-RET");
-    let id = session.last;
-    let failed = Err(Problem::System("no shell".into()));
-    session.editor.receive(Reply { id: id - 1, result: failed });
-    session.answer(Err(Problem::UnknownTerminal));
-    assert_eq!(session.editor.message(), "no shell");
-}
-
-#[test]
-fn a_file_that_no_plugin_runs_opens_no_terminal() {
-    let mut session = Session::new("a");
-    assert_eq!(session.press("C-RET"), []);
-    assert_eq!(session.editor.message(), "No active plugin runs code");
-    assert_eq!(session.editor.screen(20, 70).terminal, None);
-    let language = Some(Language { name: "Rust".into(), runs_code: false });
-    session.editor.hear(Event::Language { file: FILE, language });
-    assert_eq!(session.press("C-RET"), []);
-}
-
 #[test]
 fn keys_typed_before_the_shell_runs_are_kept() {
     let mut session = Session::new("");
@@ -202,6 +155,104 @@ fn the_pane_shows_the_newest_picture_and_closes_with_its_shell() {
 }
 
 #[test]
+fn a_shell_that_ends_at_once_leaves_no_pane() {
+    let mut session = Session::new("text");
+    session.press("C-x t");
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.screen(20, 70).terminal, None);
+    session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
+    session.press("x");
+    assert_eq!(session.editor.document().text().to_string(), "xtext");
+}
+
+impl Session {
+    /// Presses keys, and returns whether the editor quits and the program that it asks for.
+    fn quit_with(&mut self, keys: &str) -> (bool, Option<u64>) {
+        let press = |key: &str| self.editor.press(key.parse().unwrap());
+        let effects: Vec<_> = keys.split(' ').flat_map(press).collect();
+        let quits = effects.contains(&Effect::Quit);
+        let asked = effects.iter().find_map(|effect| match effect {
+            Effect::Send(request) if request.call == Call::Program { terminal: TERMINAL } => {
+                Some(request.id)
+            }
+            _ => None,
+        });
+        assert!(asked.is_none_or(|call| effects.contains(&Effect::Limit(call))));
+        (quits, asked)
+    }
+
+    fn program(&mut self, call: u64, name: Option<&str>) -> Vec<Effect> {
+        let result = Ok(Answer::Program(name.map(str::to_owned)));
+        self.editor.receive(Reply { id: call, result })
+    }
+
+    fn label(&self) -> &str {
+        self.editor.prompt().map_or("no prompt", |prompt| &prompt.label)
+    }
+}
+
+const RUNS: &str = "cargo is running in the terminal. Quit anyway? (y/n) ";
+
+#[test]
+fn quitting_asks_about_the_program_in_the_terminal() {
+    let mut session = Session::with_terminal();
+    let (quits, asked) = session.quit_with("C-x C-c");
+    assert!(!quits);
+    // Until the host answers, no key reaches the program or answers the question.
+    assert_eq!(session.quit_with("y"), (false, None));
+    assert_eq!(session.program(asked.unwrap(), Some("cargo")), []);
+    assert_eq!(session.label(), RUNS);
+    assert_eq!(session.quit_with("n"), (false, None));
+    assert_eq!(session.label(), "no prompt");
+    let (_, asked) = session.quit_with("C-x C-c");
+    session.program(asked.unwrap(), Some("cargo"));
+    assert_eq!(session.quit_with("y"), (true, None));
+}
+
+#[test]
+fn quitting_with_an_idle_shell_asks_nothing() {
+    let mut session = Session::with_terminal();
+    let (_, asked) = session.quit_with("C-x C-c");
+    assert_eq!(session.program(asked.unwrap(), None), [Effect::Quit]);
+    let (_, asked) = session.quit_with("C-x C-c C-g");
+    assert_eq!(session.program(asked.unwrap(), None), []);
+    let (_, asked) = session.quit_with("C-x C-c C-g");
+    assert_eq!(session.editor.give_up(asked.unwrap()), []);
+}
+
+#[test]
+fn quitting_asks_about_the_files_before_the_program() {
+    let mut session = Session::with_terminal();
+    session.press("C-x o x");
+    assert_eq!(session.quit_with("C-x C-c"), (false, None));
+    assert_eq!(session.label(), "a.rs is not saved. Quit anyway? (y/n) ");
+    let (quits, asked) = session.quit_with("y");
+    assert!(!quits);
+    session.program(asked.unwrap(), Some("cargo"));
+    assert_eq!(session.label(), RUNS);
+    assert_eq!(session.quit_with("y"), (true, None));
+}
+
+#[test]
+fn quitting_does_not_wait_for_a_host_that_does_not_answer() {
+    let mut session = Session::with_terminal();
+    let (_, asked) = session.quit_with("C-x C-c");
+    assert_eq!(session.editor.give_up(asked.unwrap()), [Effect::Quit]);
+    assert_eq!(session.program(asked.unwrap(), Some("cargo")), []);
+    let (_, asked) = session.quit_with("C-x C-c");
+    let failed = Reply { id: asked.unwrap(), result: Err(Problem::UnknownTerminal) };
+    assert_eq!(session.editor.receive(failed), [Effect::Quit]);
+    let (_, asked) = session.quit_with("C-x C-c");
+    session.program(asked.unwrap(), Some("cargo"));
+    // The question stays after a late timeout.
+    assert_eq!(session.editor.give_up(asked.unwrap()), []);
+    assert_eq!(session.label(), RUNS);
+    session.press("n");
+    session.editor.disconnect("The host process exited");
+    assert_eq!(session.quit_with("C-x C-c"), (true, None));
+}
+
+#[test]
 fn a_new_size_reaches_the_terminal() {
     let mut session = Session::with_terminal();
     let effects = session.editor.set_size(30, 100);
@@ -209,4 +260,15 @@ fn a_new_size_reaches_the_terminal() {
     assert_eq!(calls, [Call::Resize { terminal: TERMINAL, rows: 12, cells: 100 }]);
     let effects = session.editor.set_size(30, 100);
     assert_eq!(session.calls(effects), []);
+}
+
+#[test]
+fn a_new_size_reaches_a_terminal_that_is_still_starting() {
+    let mut session = Session::new("text");
+    session.press("C-x t");
+    assert_eq!(session.editor.set_size(30, 100), []);
+    let started = Ok(Answer::Terminal { terminal: TERMINAL });
+    let effects = session.editor.receive(Reply { id: session.last, result: started });
+    let resize = Call::Resize { terminal: TERMINAL, rows: 12, cells: 100 };
+    assert_eq!(session.calls(effects), [resize]);
 }

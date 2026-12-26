@@ -1,36 +1,84 @@
-use text_editor_protocol::Call;
+use text_editor_protocol::{Call, FileId, Problem};
 
-use super::{Editor, Effect, Waiting};
+use super::{Editor, Effect, Waiting, explain};
+use crate::command::Command;
 use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
 
+/// An action that the host refused until the user answers a question.
+#[derive(Clone, Debug)]
+pub enum Blocked {
+    Command(Command),
+    Stage { file: FileId, name: String },
+    Commit { file: FileId, message: String },
+    Environment { file: FileId, folder: Option<String> },
+}
+
 impl Editor {
-    /// Asks without the keyboard, and never the same thing again after a no.
+    /// Queues a question that does not take the keyboard focus, unless it is already in the queue
+    /// or was refused before.
     pub(super) fn raise(&mut self, question: Question) {
-        if !self.asking.contains(&question) && !self.refused.contains(&question) {
+        let mut known = self.asking.iter().chain(&self.refused);
+        if !known.any(|other| other.is_same(&question)) {
             self.asking.push_back(question);
         }
     }
 
-    /// The question for the line at the bottom, unless something else has the line.
+    /// Shows a question before all others, and keeps the action that it blocks. The user has just
+    /// requested the action, so an earlier refusal does not count.
+    fn block(&mut self, question: Question, action: Blocked) {
+        self.asking.retain(|other| !other.is_same(&question));
+        self.asking.push_front(question.clone());
+        self.after_yes = Some((question, action));
+    }
+
+    /// Shows the question of a refusal and keeps the action, or shows the error.
+    pub(super) fn receive_refusal(&mut self, problem: Problem, action: Blocked) {
+        match problem {
+            Problem::NotAllowed { plugin, name, program } => {
+                self.block(Question::Run { plugin, name, programs: vec![program] }, action);
+            }
+            Problem::NotTrusted { project, program } => {
+                self.block(Question::Trust { project, program }, action);
+            }
+            problem => self.message = explain(&problem),
+        }
+    }
+
+    /// Runs the action that a question has blocked.
+    pub(super) fn unblock(&mut self, question: &Question) -> Vec<Effect> {
+        let blocked = self.after_yes.take_if(|(own, _)| own.is_same(question));
+        match blocked.map(|(_, action)| action) {
+            Some(Blocked::Command(command)) => self.run(command),
+            Some(Blocked::Stage { file, name }) => {
+                vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
+            }
+            Some(Blocked::Commit { file, message }) => self.commit(Some(file), &message),
+            Some(Blocked::Environment { file, folder }) => self.use_environment(file, folder),
+            None => Vec::new(),
+        }
+    }
+
+    /// Returns the question for the minibuffer, unless a prompt, a key sequence or a message is
+    /// shown there.
     pub(super) fn shown_question(&mut self) -> Option<String> {
         if self.prompt.is_some() || !self.pending.is_empty() || !self.message.is_empty() {
             return None;
         }
         let question = self.asking.front()?;
         self.seen = Some(question.clone());
-        // A program in the terminal gets the other keys.
+        // In the terminal, the program receives `C-c`.
         let in_terminal = self.in_pane && !self.in_documentation();
         let (yes, no) =
             if in_terminal { ("M-x answer-yes", "M-x answer-no") } else { ("C-c y", "C-c n") };
         Some(question.text(yes, no))
     }
 
-    /// Takes the question that the user has read. One that something else covered shows up now, and
-    /// waits for the next answer.
+    /// Removes and returns the first question, if the minibuffer has shown it. A question that was
+    /// hidden until now is shown instead, and waits for another answer.
     fn take_question(&mut self) -> Option<Question> {
         if self.asking.is_empty() {
-            self.message = "Nothing asks for an answer".into();
+            self.message = "No question to answer".into();
             return None;
         }
         self.message.clear();
@@ -42,23 +90,28 @@ impl Editor {
     }
 
     pub(super) fn say_yes(&mut self) -> Vec<Effect> {
-        match self.take_question() {
-            Some(Question::Run { plugin, programs, .. }) => {
-                vec![self.send(Call::Allow { plugin, programs }, Waiting::Nothing)]
+        let Some(question) = self.take_question() else { return Vec::new() };
+        let mut effects = Vec::new();
+        match question.clone() {
+            Question::Run { plugin, programs, .. } => {
+                effects.push(self.send(Call::Allow { plugin, programs }, Waiting::Nothing));
             }
-            Some(Question::Install { id, .. }) => self.install(id),
-            Some(Question::Update { release, name, .. }) => {
+            Question::Trust { project, .. } => effects.push(self.trust(project, false)),
+            Question::Install { id, .. } => return self.install(id),
+            Question::Update { release, name, .. } => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
-                vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))]
+                return vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))];
             }
-            None => Vec::new(),
         }
+        effects.extend(self.unblock(&question));
+        effects
     }
 
     pub(super) fn say_no(&mut self) -> Vec<Effect> {
         let Some(question) = self.take_question() else { return Vec::new() };
         self.message = question.refusal();
-        // The user asks for updates with a command, and can do it again.
+        self.after_yes.take_if(|(own, _)| own.is_same(&question));
+        // `update-plugins` can offer the same update again.
         if !matches!(question, Question::Update { .. }) {
             self.refused.push(question);
         }

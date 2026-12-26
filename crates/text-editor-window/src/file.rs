@@ -1,15 +1,18 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-use text_editor_protocol::{Difference, Fault, FileId, Kind, Language, Span};
+use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
 use text_editor_text::{Change, Document, Edit, Selection, Side, Text};
 
 use crate::colors::Colors;
+use crate::diff::smallest;
 use crate::differences::Differences;
+use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
+use crate::path;
 use crate::screen::{Row, View};
 
-/// How many changes stay for answers that arrive late.
+/// Number of changes that are kept, so that a late response can be mapped to the current version.
 const OLD_CHANGES: usize = 1000;
 
 #[derive(Clone, Debug)]
@@ -18,28 +21,31 @@ struct Host {
     path: String,
 }
 
-/// How the file is on the disk.
+/// The line endings and the write permission of the file on disk.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Kept {
     pub has_windows_line_ends: bool,
     pub is_read_only: bool,
 }
 
-/// How far the saving of a file is.
+/// The state of a save in progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Saving {
     Formatting,
-    /// The file is on its way to the disk, and maybe it was saved again since.
+    /// The host is writing the text of the undo step `step`. `again` is set if another save was
+    /// requested since then.
     Writing {
+        step: usize,
         again: bool,
     },
 }
 
-/// How close a change may come to later ones.
+/// The minimum distance between a change of an older version and each later change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Meeting {
-    /// Next to them, but not over them.
+    /// The changes can be adjacent, but cannot overlap.
     Next,
+    /// At least one character is between the changes.
     Apart,
 }
 
@@ -53,34 +59,41 @@ impl Meeting {
     }
 }
 
-/// An open file, or the empty text that the editor starts with.
+/// An open file, a listing, or the `*scratch*` buffer that the editor starts with.
 #[derive(Debug, Default)]
 pub struct File {
     host: Option<Host>,
+    /// The listing, if the buffer shows a folder instead of a file.
+    pub listing: Option<Box<Listing>>,
     pub document: Document,
     pub view: View,
-    /// The next screen shows the place of the cursor.
+    /// The width of the window in cells.
+    width: usize,
+    /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     pub colors: Colors,
-    /// What is wrong, in the order of the text.
+    /// The visible diagnostics, in the order of the text.
     faults: Vec<Fault>,
-    /// All that each language server has told.
-    told: BTreeMap<usize, Vec<Fault>>,
+    /// All diagnostics of each language server.
+    all_faults: BTreeMap<usize, Vec<Fault>>,
     differences: Differences,
-    /// The number of changes so far.
+    /// The number of changes since the file was opened.
     pub revision: u64,
-    pub saved: u64,
     pub saving: Option<Saving>,
-    /// The last save failed, because another program had written the file.
+    /// Whether another program has changed the file, and the changes here are not saved.
     pub changed_on_disk: bool,
-    /// The file closes after the save that runs.
+    /// The ID of the last call that replaced the whole text on the host.
+    pub replaced: u64,
+    /// Whether the file closes after the current save.
     pub closes: bool,
-    /// The turn in which the file was shown last.
+    /// The value of a counter when the file was last shown. A larger value is more recent.
     pub shown: u64,
     pub kept: Kept,
     pub branch: Option<String>,
-    /// What the plugin that takes the file tells about it.
+    /// The language of the file, as defined by its plugin.
     pub language: Option<Language>,
+    /// The program of each language server, and the server or the reason why it is off.
+    pub services: BTreeMap<usize, (String, Service)>,
     changes: VecDeque<Change>,
 }
 
@@ -95,22 +108,65 @@ impl File {
         }
     }
 
+    /// Changes the path of the file after a move. `text` is the content that the host read there.
+    /// Returns the change from that content to the document, which the host does not have yet.
+    pub fn move_to(&mut self, file: FileId, path: String, text: &str) -> Change {
+        let now = self.document.text().to_string();
+        self.host = Some(Host { file, path });
+        self.colors = Colors::new(Text::from(text));
+        self.faults.clear();
+        self.all_faults.clear();
+        self.differences = Differences::default();
+        // The host sends the language only if a plugin supports the new name.
+        self.language = None;
+        self.services.clear();
+        self.changes.clear();
+        (self.revision, self.saving) = (0, None);
+        let change = difference(self.colors.text(), now, self.cursor());
+        if change.is_empty() {
+            let step = self.document.seal_step();
+            self.document.set_saved(Some(step));
+        } else {
+            self.follow(&change);
+            if self.document.is_saved() {
+                self.document.set_saved(None);
+            }
+        }
+        change
+    }
+
+    /// Returns the change from the document to a new text, with small edits, so that the cursor and
+    /// the view keep their positions in the text.
+    pub fn change_to(&self, text: &str) -> Change {
+        difference(self.document.text(), text, self.cursor())
+    }
+
     pub fn id(&self) -> Option<FileId> {
         self.host.as_ref().map(|host| host.file)
     }
 
+    /// Returns the path of the file or of the listed folder.
     pub fn path(&self) -> &str {
-        self.host.as_ref().map_or("", |host| &host.path)
+        match (&self.host, &self.listing) {
+            (Some(host), _) => &host.path,
+            (None, Some(listing)) => listing.path(),
+            (None, None) => "",
+        }
     }
 
-    /// The last part of the path.
+    /// Whether this is the `*scratch*` buffer, which is neither a file nor a listing.
+    pub const fn is_scratch(&self) -> bool {
+        self.host.is_none() && self.listing.is_none()
+    }
+
+    /// Returns the name of the file or of the listed folder, without its path.
     pub fn name(&self) -> &str {
-        self.path().rsplit(['/', '\\']).next().unwrap_or_default()
+        self.listing.as_ref().map_or_else(|| path::name(self.path()), |listing| listing.name())
     }
 
-    /// What the user reads in a list of files.
+    /// Returns the name of the buffer.
     pub fn label(&self) -> &str {
-        if self.host.is_some() { self.name() } else { "*scratch*" }
+        if self.is_scratch() { "*scratch*" } else { self.name() }
     }
 
     pub fn not_saved(&self) -> String {
@@ -120,25 +176,87 @@ impl File {
         }
     }
 
-    pub const fn is_modified(&self) -> bool {
-        self.revision != self.saved
+    /// Whether the text differs from the one on the disk, or from the one that the host is writing.
+    pub fn is_modified(&self) -> bool {
+        let is_overwritten = match self.saving {
+            Some(Saving::Writing { step, .. }) => step != self.document.step(),
+            _ => false,
+        };
+        self.listing.is_none() && (is_overwritten || !self.document.is_saved())
     }
 
-    /// Whether the user saved the file and the host does not know it yet.
+    /// Whether a save was requested and is not sent to the host yet.
     pub const fn waits_to_be_written(&self) -> bool {
-        matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true }))
+        matches!(self.saving, Some(Saving::Formatting | Saving::Writing { again: true, .. }))
     }
 
     pub fn cursor(&self) -> usize {
         self.document.selections().primary().head
     }
 
-    /// The rows for some lines of the text.
+    /// Returns the rows for a range of lines.
     pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
+        if let Some(listing) = &self.listing {
+            return listing.rows(&self.view, lines, &self.document, self.width);
+        }
         self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
     }
 
+    /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
+    pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
+        let text = self.document.text();
+        match &self.listing {
+            Some(listing) => {
+                listing.mark_found(&self.view, rows, text, matches, current, self.width);
+            }
+            None => self.view.mark_found(rows, text, matches, current),
+        }
+    }
+
+    /// Sets the size of the view. `width` is the full width of the window, and `cells` is the width
+    /// without the line numbers. A listing is drawn without line numbers and uses `width`.
+    pub fn fit(&mut self, rows: usize, cells: usize, width: usize, has_icons: bool) {
+        if let Some(listing) = &mut self.listing {
+            listing.has_icons = has_icons;
+        }
+        let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
+        self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
+        (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
+        self.width = width;
+        if std::mem::take(&mut self.follows) {
+            self.view.follow(&self.document);
+            if self.listing.is_some() && self.document.text().place(self.cursor()).line == 0 {
+                // The view of the path does not depend on that of the names.
+                self.view.left = 0;
+            }
+        }
+    }
+
+    /// Returns the position in the text at a row and a cell of the view.
+    pub fn position(&self, row: usize, cell: usize) -> usize {
+        let line = self.view.top + row;
+        let listing = self.listing.as_ref();
+        let view = listing.map(|listing| listing.view_of(&self.view, line, self.width));
+        let (view, start) = view.unwrap_or((self.view, 0));
+        view.position(self.document.text(), row, cell.saturating_sub(start))
+    }
+
     pub fn mode(&self, is_active: bool) -> ModeLine {
+        if let Some(listing) = &self.listing {
+            return ModeLine {
+                signs: mode::signs(false, !listing.is_typed(), !listing.new_names().is_empty()),
+                name: listing.name().to_owned(),
+                part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
+                branch: listing.branch.clone(),
+                language: if listing.is_typed() {
+                    "Editable Dired".into()
+                } else {
+                    format!("Dired by {}", listing.order())
+                },
+                is_active,
+                ..ModeLine::default()
+            };
+        }
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
@@ -150,11 +268,12 @@ impl File {
             branch: self.branch.clone(),
             language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
+            servers: Vec::new(),
             is_active,
         }
     }
 
-    /// The part of the text with the name at a position, or right before it.
+    /// Returns the range of the name at a position, or directly before it.
     pub fn name_at(&self, position: usize) -> Option<Range<usize>> {
         let text = self.document.text();
         let place = text.place(position);
@@ -166,8 +285,8 @@ impl File {
         (!first.is_numeric()).then_some(position - before..position + after)
     }
 
-    /// Where the letters begin that stand before a position. It is the position itself after a
-    /// number or a sign.
+    /// Returns the start of the name before a position. After a number or a symbol, this is the
+    /// position itself.
     pub fn name_start(&self, position: usize) -> usize {
         let text = self.document.text();
         let line = text.slice(text.line_start(text.place(position).line)..position);
@@ -176,51 +295,43 @@ impl File {
         if letters.last().is_some_and(char::is_numeric) { position } else { position - count }
     }
 
-    /// Whether a position is inside a comment or a text in quotes, as far as the colors tell.
+    /// Whether a position is inside a comment or a string literal, according to the syntax
+    /// highlighting.
     pub fn is_prose(&self, position: usize) -> bool {
-        let text = self.document.text();
-        let place = text.place(position);
-        let is_around = |span: &&Span| {
-            (span.start as usize) < place.column && place.column <= span.end as usize
-        };
-        let Some(span) = self.colors.line(place.line).iter().find(is_around) else { return false };
-        let start = position - (place.column - span.start as usize);
-        let before = text.slice(start..position);
-        let goes_on = place.column < span.end as usize;
-        match span.kind {
-            Kind::Comment => goes_on || !before.ends_with("*/"),
-            Kind::Text => {
-                goes_on || before.chars().count() == 1 || !before.ends_with(['"', '\'', '`', '#'])
-            }
-            _ => false,
-        }
+        self.colors.prose(position).is_some()
     }
 
-    /// Notes a change of the document, so that all that belongs to the text moves with it.
+    /// Records a change of the document, and shifts the highlights, the diagnostics and the
+    /// differences with it. In a listing, it updates the edited names instead.
     pub fn follow(&mut self, change: &Change) {
+        if let Some(listing) = &mut self.listing {
+            listing.type_names(&self.document.text().to_string());
+            return;
+        }
         self.revision += 1;
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);
         move_faults(&mut self.faults, change);
-        self.told.values_mut().for_each(|faults| move_faults(faults, change));
+        self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
         }
     }
 
-    /// The changes after a revision, if they are all still there.
+    /// Returns the changes after a revision, or `None` if some of them are no longer kept.
     fn since(&self, revision: u64) -> Option<impl Iterator<Item = &Change>> {
         let newer = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
         Some(self.changes.range(self.changes.len().checked_sub(newer)?..))
     }
 
-    /// Where a position of an older text is today.
+    /// Maps a position in an older revision to the current document.
     pub fn moved(&self, position: usize, revision: u64, side: Side) -> Option<usize> {
         Some(self.since(revision)?.fold(position, |position, change| change.map(position, side)))
     }
 
-    /// Moves a change of an older text to the text of today, as a whole or not at all.
+    /// Maps a change of an older revision to the current document. Returns `None` if one of its
+    /// edits is closer to a later change than `meeting` allows.
     pub fn today(&self, change: &Change, revision: u64, meeting: Meeting) -> Option<Change> {
         let mut edits = change.edits().to_vec();
         for later in self.since(revision)? {
@@ -238,36 +349,43 @@ impl File {
         (end <= self.document.text().len()).then_some(change)
     }
 
-    /// Takes the differences of the text after some number of changes. The host sends newer ones
-    /// soon if the text has changed since.
+    /// Stores the differences of a revision. Outdated ones are ignored, because the host sends
+    /// newer ones soon.
     pub fn receive_differences(&mut self, revision: u64, differences: Vec<Difference>) {
         if revision == self.revision {
             self.differences.receive(differences);
         }
     }
 
-    /// Takes the faults that a server found in the text after some number of changes.
+    /// Stores the diagnostics of one language server for a revision, and shifts them with the changes
+    /// since then.
     pub fn receive_faults(&mut self, server: usize, revision: u64, mut faults: Vec<Fault>) {
         let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
         let old = self.changes.len().saturating_sub(newer);
         for change in self.changes.range(old..) {
             move_faults(&mut faults, change);
         }
-        self.told.insert(server, faults);
-        self.faults = worst(&self.told);
+        self.all_faults.insert(server, faults);
+        self.faults = without_duplicates(&self.all_faults);
     }
 
-    /// What is wrong on the line of the cursor.
-    pub fn fault_here(&self) -> Option<String> {
-        let text = self.document.text();
-        let line = |position| text.place(position).line;
-        let here = line(self.cursor());
-        let mut faults = self.faults.iter();
-        let fault = faults.find(|fault| (line(fault.start)..=line(fault.end)).contains(&here));
-        fault.map(|fault| fault.message.lines().collect::<Vec<_>>().join(" "))
+    /// Returns the message of the diagnostic under the cursor, or else of the first one on the line,
+    /// without line breaks and tabs. The number is that of the other diagnostics on the line.
+    pub fn fault_here(&self) -> Option<(String, usize)> {
+        let (text, cursor) = (self.document.text(), self.cursor());
+        let line = text.place(cursor).line;
+        let (start, end) = (text.line_start(line), text.line_end(line));
+        let is_here = |fault: &&Fault| fault.start <= end && fault.end >= start;
+        let faults: Vec<_> = self.faults.iter().filter(is_here).collect();
+        // The last start is that of the innermost diagnostic. Among equal ones, the first is the
+        // most severe.
+        let under = faults.iter().rev().filter(|fault| (fault.start..=fault.end).contains(&cursor));
+        let fault = under.max_by_key(|fault| fault.start).or(faults.first())?;
+        let message = fault.message.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some((message, faults.len() - 1))
     }
 
-    /// The start of the next fault after the cursor, or else of the first one.
+    /// Returns a cursor at the next diagnostic, or at the first one if none follows.
     pub fn next_fault(&self) -> Option<Selection> {
         let head = self.cursor();
         let next = self.faults.iter().find(|fault| fault.start > head).or(self.faults.first());
@@ -275,19 +393,25 @@ impl File {
     }
 }
 
+fn difference(old: &Text, new: impl Into<String>, cursor: usize) -> Change {
+    let change = Change::new(vec![Edit::new(0..old.len(), new)]).unwrap_or_default();
+    smallest(&change, old, cursor).unwrap_or_default()
+}
+
 /// Whether a character can be part of a name.
 pub fn is_part(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// The faults of all servers. Two servers often mean the same with other words, so each part of the
-/// text has only the faults of one of them: of one with an error, and else of the first one.
-fn worst(told: &BTreeMap<usize, Vec<Fault>>) -> Vec<Fault> {
+/// Returns the diagnostics of all servers. Two servers often report the same problem in different
+/// words, so each range has only the diagnostics of one server. A server with an error takes
+/// precedence, and then the first one.
+fn without_duplicates(all: &BTreeMap<usize, Vec<Fault>>) -> Vec<Fault> {
     let of_server = |(server, faults): (&usize, &Vec<Fault>)| {
         let server = *server;
         faults.clone().into_iter().map(move |fault| (server, fault))
     };
-    let mut faults: Vec<(usize, Fault)> = told.iter().flat_map(of_server).collect();
+    let mut faults: Vec<(usize, Fault)> = all.iter().flat_map(of_server).collect();
     faults.sort_by_key(|(_, fault)| (fault.start, !fault.is_error));
     let mut chosen = BTreeMap::new();
     faults.retain(|(server, fault)| {

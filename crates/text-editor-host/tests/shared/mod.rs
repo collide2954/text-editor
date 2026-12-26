@@ -5,13 +5,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use text_editor_plugin::{Package, pack, pack_folder, sha256};
-use text_editor_protocol::{Call, FromHost, PluginVersion, Request, VERSION, read, write};
+use text_editor_protocol::{Call, FromHost, PluginVersion, Project, Request, VERSION, read, write};
 
 const FOLDER: &str = "../../plugins/rust";
 
 /// The package of the Rust plugin of this repository.
 pub fn rust() -> Vec<u8> {
     pack_folder(Path::new(FOLDER)).unwrap().1
+}
+
+/// The package of the Go plugin of this repository.
+pub fn go() -> Vec<u8> {
+    pack_folder(Path::new("../../plugins/go")).unwrap().1
 }
 
 /// The package of the Python plugin of this repository.
@@ -33,6 +38,16 @@ pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
     pack(&files).unwrap().1
 }
 
+/// A Rust plugin with nothing but its name and perhaps a comment sign.
+pub fn bare(version: &str, comment: Option<&str>) -> Vec<u8> {
+    let comment = comment.map_or_default(|sign| format!("comment = '{sign}'\n"));
+    let manifest = format!(
+        "id = 'rust'\nname = 'Rust'\nversion = '{version}'\ninterface = '1'\n\
+         extensions = ['rs']\n{comment}"
+    );
+    pack(&[("plugin.toml".to_owned(), manifest.into_bytes())].into()).unwrap().1
+}
+
 pub fn version(package: &[u8]) -> PluginVersion {
     let manifest = Package::read(package).unwrap().manifest;
     let version = manifest.version.to_string();
@@ -43,6 +58,12 @@ pub fn version(package: &[u8]) -> PluginVersion {
 pub fn bring(package: &[u8]) -> [Call; 2] {
     let active = vec![version(package)];
     [Call::Plugins { active }, Call::Package { bytes: package.to_vec() }]
+}
+
+/// The call that trusts a folder with its subfolders.
+pub fn trust(folder: &Path) -> Call {
+    let folder = folder.to_str().unwrap().into();
+    Call::Trust { project: Project { folder, has_subfolders: true } }
 }
 
 /// Greets a host, makes the calls and returns all that it says until it ends.
@@ -58,7 +79,8 @@ pub fn talk(data: &Path, calls: Vec<Call>) -> Vec<FromHost> {
     std::iter::from_fn(|| read(&mut reader).unwrap()).collect()
 }
 
-/// Makes a folder that looks like an environment of Python, and returns the one with its programs.
+/// Creates a Python environment with an empty file as its interpreter, and returns the folder with
+/// its programs.
 pub fn environment(folder: &Path) -> PathBuf {
     let (programs, python) =
         if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };

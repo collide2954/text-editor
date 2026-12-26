@@ -1,31 +1,33 @@
+//! The part of a file that runs in the interpreter.
+
 use std::ops::Range;
 
 use text_editor_protocol::Problem;
 use text_editor_text::Text;
 
-/// A part of a file that Python can run.
+/// Code from a file, without the blank lines around it and without its common indentation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Code {
+pub struct Excerpt {
     pub text: String,
-    /// The number of lines before it in the file.
+    /// The number of lines before the code in the file.
     pub line: usize,
 }
 
-/// The code that a user means with a selection in a file with Python: the selected text, or else the
-/// cell around the cursor in a file with `# %%`, or else the line.
-pub fn code(text: &Text, selection: Range<usize>) -> Result<Code, Problem> {
+/// Returns the selected code. Without a selection, this is the cell at the cursor in a file with
+/// `# %%` lines, or else the line at the cursor.
+pub fn excerpt(text: &Text, selection: Range<usize>) -> Result<Excerpt, Problem> {
     let (start, end) = (selection.start.min(text.len()), selection.end.min(text.len()));
     let line = text.place(start).line;
     let code = if start < end {
         let first = text.line_start(line);
-        // The first line has the indentation of the others also when the selection does not.
+        // The other lines keep their indentation, so the first line needs all of its own too.
         let is_indented = text.slice(first..start).trim().is_empty();
-        plain(&text.slice(if is_indented { first } else { start }..end), line)
+        dedent(&text.slice(if is_indented { first } else { start }..end), line)
     } else {
         let all = text.to_string();
         let lines: Vec<_> = all.lines().collect();
-        let lines_around = around(&lines, line);
-        plain(&lines[lines_around.clone()].join("\n"), lines_around.start)
+        let cell = cell(&lines, line);
+        dedent(&lines[cell.clone()].join("\n"), cell.start)
     };
     if !code.text.lines().any(is_code) {
         return Err(Problem::NoCode);
@@ -35,8 +37,8 @@ pub fn code(text: &Text, selection: Range<usize>) -> Result<Code, Problem> {
     if is_part(&code.text) { Err(Problem::PartOfCode) } else { Ok(code) }
 }
 
-/// The lines of the cell with a line, or that line in a file without cells.
-fn around(lines: &[&str], line: usize) -> Range<usize> {
+/// Returns the lines of the cell that contains a line, or only this line in a file without cells.
+fn cell(lines: &[&str], line: usize) -> Range<usize> {
     let is_marker = |line: &&str| {
         line.strip_prefix('#').is_some_and(|rest| rest.trim_start().starts_with("%%"))
     };
@@ -54,35 +56,35 @@ fn is_code(line: &str) -> bool {
     !line.is_empty() && !line.starts_with('#')
 }
 
-/// The code without empty lines around it and without the indentation of its first line.
-fn plain(code: &str, line: usize) -> Code {
+/// Removes the blank lines around the code, and the indentation of its first line from every line.
+fn dedent(code: &str, line: usize) -> Excerpt {
     let lines: Vec<_> = code.trim_end().lines().collect();
     let empty = lines.iter().take_while(|line| line.trim().is_empty()).count();
     let first = lines.get(empty).copied().unwrap_or_default();
     let indentation = &first[..first.len() - first.trim_start().len()];
     let lines = lines[empty..].iter().map(|line| line.strip_prefix(indentation).unwrap_or(line));
-    Code { text: lines.collect::<Vec<_>>().join("\n"), line: line + empty }
+    Excerpt { text: lines.collect::<Vec<_>>().join("\n"), line: line + empty }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The code for a text whose selection is between two bars, or whose cursor is at one bar.
+    /// Returns the code of a text with the selection between two bars, or with the cursor at one bar.
     fn chosen(text: &str) -> Result<String, Problem> {
         placed(text).map(|code| code.text)
     }
 
-    fn placed(text: &str) -> Result<Code, Problem> {
+    fn placed(text: &str) -> Result<Excerpt, Problem> {
         let start = text.find('|').unwrap();
         let end = text.rfind('|').unwrap().saturating_sub(1).max(start);
         let text = text.replace('|', "");
         let count = |end: usize| text[..end].chars().count();
-        code(&Text::from(text.as_str()), count(start)..count(end))
+        excerpt(&Text::from(text.as_str()), count(start)..count(end))
     }
 
     #[test]
-    fn a_line_goes_alone_and_without_its_indentation() {
+    fn a_line_runs_alone_and_without_its_indentation() {
         assert_eq!(chosen("a = 1\n    b =| 'é'  \nc"), Ok("b = 'é'".into()));
         assert_eq!(chosen("a\nb|"), Ok("b".into()));
         for nothing in ["|", "a\n|", "a\n  |\n", "# a|\nb"] {
@@ -91,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_keeps_its_form() {
+    fn a_selection_keeps_the_indentation_inside_it() {
         assert_eq!(chosen("a = |b + c|"), Ok("b + c".into()));
         let text = "def f():\n    |if a:\n        b\n\n    c\n|d";
         assert_eq!(chosen(text), Ok("if a:\n    b\n\nc".into()));
@@ -100,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_goes_as_a_whole() {
+    fn a_cell_runs_as_a_whole() {
         let text = "a\n# %% one\nb\n\nif c:\n    d\n\n#%% two\ne\n";
         let at = |place: usize| chosen(&format!("{}|{}", &text[..place], &text[place..]));
         assert_eq!(at(0), Ok("a".into()));
@@ -113,14 +115,14 @@ mod tests {
     }
 
     #[test]
-    fn code_knows_the_line_that_it_comes_from() {
+    fn the_code_has_the_number_of_lines_before_it() {
         for (text, line) in [("a\n|b", 1), ("a|\n\n b|", 2), ("a\n# %%\n\nb\nc|", 3), ("a|", 0)] {
             assert_eq!(placed(text).unwrap().line, line, "{text}");
         }
     }
 
     #[test]
-    fn the_start_of_a_block_does_not_go_alone() {
+    fn the_first_line_of_a_block_does_not_run_alone() {
         for start in ["    def f():|", "@cache|", "|if a:|\n    b"] {
             assert_eq!(chosen(start), Err(Problem::PartOfCode), "{start}");
         }

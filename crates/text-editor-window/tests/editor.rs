@@ -70,7 +70,7 @@ fn a_file_opens_by_its_path() {
     assert_eq!(session.editor.prompt().unwrap().label, "Open file: ");
     session.write("/a.rs");
     session.press("RET");
-    assert_eq!(session.calls[0].call, Call::Open { path: "/a.rs".into() });
+    assert_eq!(session.calls.last().unwrap().call, Call::Open { path: "/a.rs".into() });
     session.answer(Ok(Answer::Opened { file: FileId(4), path: "/a.rs".into(), text: "hi".into() }));
     assert_eq!(session.text(), "hi");
     assert_eq!(session.editor.name(), "a.rs");
@@ -159,7 +159,7 @@ fn an_unknown_chord_says_so_and_types_nothing() {
     let mut session = Session::with("");
     session.press("C-x q");
     assert_eq!(session.text(), "");
-    assert_eq!(session.editor.message(), "C-x q has no command");
+    assert_eq!(session.editor.message(), "C-x q is undefined");
 }
 
 #[test]
@@ -179,6 +179,47 @@ fn cut_and_paste_use_the_system_clipboard() {
     let effects = session.editor.paste("one\r\n");
     session.take(effects);
     assert_eq!(session.text(), " twoone\n");
+}
+
+#[test]
+fn a_run_of_kills_goes_to_the_clipboard_together() {
+    let copies = |session: &mut Session| -> Vec<_> {
+        let copies = session.effects.drain(..).filter_map(|effect| match effect {
+            Effect::Copy(text) => Some(text),
+            _ => None,
+        });
+        copies.collect()
+    };
+    let mut session = Session::with("one\ntwo\nthree\nfour");
+    session.press("C-k C-k C-k");
+    assert_eq!(copies(&mut session), ["one", "one\n", "one\ntwo"]);
+    let ends: [fn(&mut Session); 6] = [
+        |session| session.press("C-f C-b"),
+        |session| session.press("x DEL"),
+        |session| session.press("C-x q"),
+        |session| {
+            session.editor.click(0, 0, false);
+        },
+        |session| {
+            session.editor.paste("");
+        },
+        |session| session.press("C-g"),
+    ];
+    for end in ends {
+        let mut session = Session::with("one\ntwo");
+        session.editor.screen(5, 40);
+        session.press("C-k");
+        end(&mut session);
+        session.press("C-k C-k");
+        assert_eq!(copies(&mut session), ["one", "\n", "\ntwo"]);
+    }
+}
+
+#[test]
+fn a_copy_or_a_cut_of_nothing_keeps_the_clipboard() {
+    let mut session = Session::with("one\n");
+    session.press("M-> M-w C-w C-k");
+    assert_eq!(session.effects, []);
 }
 
 #[test]
@@ -268,6 +309,6 @@ fn shift_with_a_movement_selects_and_a_movement_alone_ends_it() {
 #[test]
 fn a_host_that_ends_is_named_in_the_bottom_line() {
     let mut session = Session::with("");
-    session.editor.disconnect("The host has ended");
-    assert_eq!(session.editor.message(), "The host has ended");
+    session.editor.disconnect("The host process exited");
+    assert_eq!(session.editor.message(), "The host process exited");
 }

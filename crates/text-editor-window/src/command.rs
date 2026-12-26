@@ -1,3 +1,5 @@
+use text_editor_text::Motion;
+
 macro_rules! commands {
     ($($command:ident $name:literal $help:literal)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,63 +27,178 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
-    SwitchFile "switch-file" "Goes to another open file or pane by its name."
+    Dired "dired" "Lists a folder. Its keys open, mark, copy and rename files."
+    DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
+    SwitchFile "switch-file" "Switches to another open file or pane by its name."
     CloseFile "close-file" "Closes the file or the pane with the cursor."
-    Save "save" "Writes the file to the disk, in its usual form if its language has one."
-    SaveAll "save-all" "Writes each changed file to the disk."
-    Quit "quit" "Closes the editor. It asks first when a change is not saved."
+    Save "save" "Formats the file, if its language has a formatter, and saves it."
+    SaveAs "save-as" "Saves the text under another name, and continues in the new file."
+    SaveAll "save-all" "Saves every changed file."
+    Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
+    Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."
-    Cancel "cancel" "Drops the prompt, the chord, the list, the selection and the added cursors."
+    Cancel "cancel" "Cancels the prompt, the key sequence, the list, the selection and the added cursors."
     Left "left" "Moves one character to the left."
     Right "right" "Moves one character to the right."
     Up "up" "Moves one line up."
     Down "down" "Moves one line down."
     WordLeft "word-left" "Moves to the start of the word."
     WordRight "word-right" "Moves to the end of the word."
-    StartOfLine "start-of-line" "Moves to the first letter of the line, and then to its edge."
+    StartOfLine "start-of-line" "Moves to the first non-blank character of the line, and then to the first column."
     EndOfLine "end-of-line" "Moves to the end of the line."
-    PageUp "page-up" "Moves up by one screen."
-    PageDown "page-down" "Moves down by one screen."
+    PageUp "page-up" "Moves up by one page."
+    PageDown "page-down" "Moves down by one page."
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
-    Define "go-to-definition" "Goes to the definition of the name at the cursor."
-    GoBack "go-back" "Goes back to the place before the last jump to a definition."
+    GoToLine "go-to-line" "Jumps to a line, or to a line and a column as in 120:8."
+    Search "search" "Searches forward while you type. In the prompt, it moves to the next match."
+    SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
+    Define "go-to-definition" "Jumps to the definition of the name at the cursor."
+    GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
-    Rename "rename-name" "Gives the name at the cursor another one in every file, without a save."
+    Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
     NextFault "next-error" "Moves to the next error or warning."
-    Commit "git-commit" "Makes a commit of all that is staged."
-    StageFile "git-stage" "Adds the saved file to the next commit."
-    RunCode "run-code" "Runs the selection, the cell or the line in the terminal."
-    OpenTerminal "open-terminal" "Opens a shell below the file, or goes to it."
-    OtherPane "other-pane" "Goes from the file to the pane below it and back."
-    ChooseEnvironment "choose-environment" "Chooses the Python environment for the project of the file."
-    Accept "answer-yes" "Says yes to the question in the bottom line."
-    Refuse "answer-no" "Says no to the question in the bottom line, until the editor ends."
+    Commit "git-commit" "Commits the staged changes."
+    StageFile "git-stage" "Stages the saved file."
+    OpenTerminal "open-terminal" "Opens a terminal below the file, or moves to it."
+    ReadTerminal "read-terminal" "Shows the terminal output as text for movement, search and copies, or returns to the shell."
+    RunCode "run-code" "Runs the selection, the cell or the line in the Python prompt of the terminal."
+    RunTest "run-test" "Runs the test at the cursor in the terminal."
+    RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
+    OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
+    OtherPane "other-pane" "Switches between the file and the pane below it."
+    SelectEnvironment "select-environment" "Lists the Python environments of the project and selects one."
+    Accept "answer-yes" "Answers yes to the question in the minibuffer."
+    Refuse "answer-no" "Answers no to the question in the minibuffer."
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
-    UpdatePlugins "update-plugins" "Asks GitHub for new versions of the plugins, and you about each one."
-    RestorePlugin "restore-plugin" "Goes back to the version of a plugin before its last update."
-    SetMark "set-mark" "Starts a selection that each movement extends."
-    SelectAll "select-all" "Selects the full text."
+    UpdatePlugins "update-plugins" "Checks GitHub for new plugin versions, and asks before each update."
+    RestorePlugin "restore-plugin" "Restores the previous version of a plugin."
+    SelectTheme "select-theme" "Lists the installed themes and shows the selected one in the window. RET keeps it."
+    TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
+    SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
+    SelectAll "select-all" "Selects the whole file."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
     CursorBelow "cursor-below" "Adds a cursor on the line below."
-    Cut "cut" "Moves the selection, or else the line, to the clipboard."
-    Copy "copy" "Copies the selection, or else the line, to the clipboard."
-    Paste "paste" "Puts the clipboard into the text."
-    CutToEndOfLine "cut-to-end-of-line" "Moves the rest of the line to the clipboard."
+    Cut "cut" "Cuts the selection, or else the line."
+    Copy "copy" "Copies the selection, or else the line."
+    Paste "paste" "Pastes from the clipboard."
+    CutToEndOfLine "cut-to-end-of-line" "Cuts to the end of the line."
     DeleteLeft "delete-left" "Deletes the selection or the character before the cursor."
     DeleteRight "delete-right" "Deletes the selection or the character after the cursor."
     DeleteWordLeft "delete-word-left" "Deletes to the start of the word."
     DeleteWordRight "delete-word-right" "Deletes to the end of the word."
-    NewLine "new-line" "Starts a new line."
-    Indent "indent" "Takes the marked entry of the list, goes to the next argument place, or types four spaces."
-    Undo "undo" "Takes the last step back."
-    Redo "redo" "Does the step again that was taken back."
+    NewLine "new-line" "Inserts a line break and indents the new line."
+    Indent "indent" "Accepts the selected completion, moves to the next placeholder, or indents the line or the selected lines."
+    Outdent "outdent" "Moves to the previous placeholder, or removes one indentation unit from the line or the selected lines."
+    Comment "comment-lines" "Comments out the line or the selected lines, or uncomments them."
+    Undo "undo" "Undoes the last change."
+    Redo "redo" "Redoes the last undone change."
+    DiredOpen "dired-open" "Opens the file or the folder at the cursor."
+    DiredUp "dired-up" "Lists the parent folder, with the cursor on this one."
+    DiredUnfold "dired-unfold" "Expands the folder at the cursor in place, or collapses it."
+    DiredRefresh "dired-refresh" "Refreshes the listing."
+    DiredSort "dired-sort" "Sorts by name, by date or by size, in turn."
+    DiredDetails "dired-details" "Shows all columns of ls -l, or the short form."
+    DiredHideIgnored "dired-hide-ignored" "Hides or shows the files that Git ignores."
+    DiredQuit "dired-quit" "Returns from the listing to the last file."
+    DiredPreview "dired-preview" "Previews the file at the cursor in the other pane, or closes the preview."
+    DiredMark "dired-mark" "Marks the file at the cursor, or each selected file."
+    DiredUnmark "dired-unmark" "Unmarks the file at the cursor, or each selected file."
+    DiredUnmarkBackward "dired-unmark-backward" "Moves to the file above and unmarks it."
+    DiredUnmarkAll "dired-unmark-all" "Removes all marks."
+    DiredToggleMarks "dired-toggle-marks" "Inverts the marks."
+    DiredMarkFolders "dired-mark-folders" "Marks all folders."
+    DiredFlag "dired-flag-deletion" "Flags the file at the cursor with D, for dired-delete-flagged."
+    DiredDeleteFlagged "dired-delete-flagged" "Moves the files flagged with D to the recycle bin."
+    DiredDelete "dired-delete" "Moves the marked files, or the one at the cursor, to the recycle bin."
+    DiredCopy "dired-copy" "Copies the marked files, or the one at the cursor."
+    DiredMove "dired-move" "Moves the marked files, or renames the one at the cursor."
+    DiredMakeFolder "dired-make-folder" "Creates a folder."
+    DiredEditNames "dired-edit-names" "Makes the file names in the listing editable."
+    DiredFinishNames "dired-finish-names" "Shows the renames, and applies them when repeated."
+    DiredStopNames "dired-stop-names" "Discards the edited names."
 }
 
+/// The names of commands in Emacs. `M-x` finds a command by the start of such a name, and shows the
+/// name of the command in this editor.
+pub const ALIASES: &[(&str, Command)] = &[
+    ("backward-char", Command::Left),
+    ("backward-word", Command::WordLeft),
+    ("beginning-of-buffer", Command::StartOfFile),
+    ("beginning-of-line", Command::StartOfLine),
+    ("comment-dwim", Command::Comment),
+    ("comment-line", Command::Comment),
+    ("eglot-rename", Command::Rename),
+    ("eldoc-doc-buffer", Command::Describe),
+    ("end-of-buffer", Command::EndOfFile),
+    ("eshell", Command::OpenTerminal),
+    ("find-file", Command::OpenFile),
+    ("forward-char", Command::Right),
+    ("forward-word", Command::WordRight),
+    ("goto-line", Command::GoToLine),
+    ("isearch-backward", Command::SearchBackward),
+    ("isearch-forward", Command::Search),
+    ("keyboard-quit", Command::Cancel),
+    ("kill-buffer", Command::CloseFile),
+    ("kill-line", Command::CutToEndOfLine),
+    ("kill-region", Command::Cut),
+    ("kill-ring-save", Command::Copy),
+    ("load-theme", Command::SelectTheme),
+    ("mark-whole-buffer", Command::SelectAll),
+    ("next-line", Command::Down),
+    ("other-window", Command::OtherPane),
+    ("previous-line", Command::Up),
+    ("revert-buffer", Command::Revert),
+    ("save-buffer", Command::Save),
+    ("save-buffers-kill-terminal", Command::Quit),
+    ("save-some-buffers", Command::SaveAll),
+    ("scroll-down-command", Command::PageUp),
+    ("scroll-up-command", Command::PageDown),
+    ("set-mark-command", Command::SetMark),
+    ("shell", Command::OpenTerminal),
+    ("switch-to-buffer", Command::SwitchFile),
+    ("undo-redo", Command::Redo),
+    ("vc-next-action", Command::Commit),
+    ("write-file", Command::SaveAs),
+    ("xref-find-definitions", Command::Define),
+    ("xref-go-back", Command::GoBack),
+    ("yank", Command::Paste),
+];
+
 impl Command {
-    /// Whether the command goes to a far place in the text.
+    /// Returns the names of the command in Emacs that start with the input, if it is not empty.
+    pub fn aliases(self, input: &str) -> impl Iterator<Item = &'static str> {
+        let own = ALIASES.iter().filter(move |(_, command)| *command == self);
+        own.map(|(alias, _)| *alias)
+            .filter(move |alias| !input.is_empty() && alias.starts_with(input))
+    }
+
+    /// Returns the motion of a command that only moves the cursor. The motion of a page depends on
+    /// the view, so it is not included.
+    pub const fn motion(self) -> Option<Motion> {
+        Some(match self {
+            Self::Left => Motion::Left,
+            Self::Right => Motion::Right,
+            Self::Up => Motion::Up,
+            Self::Down => Motion::Down,
+            Self::WordLeft => Motion::WordLeft,
+            Self::WordRight => Motion::WordRight,
+            Self::StartOfLine => Motion::LineStart,
+            Self::EndOfLine => Motion::LineEnd,
+            Self::StartOfFile => Motion::Start,
+            Self::EndOfFile => Motion::End,
+            _ => return None,
+        })
+    }
+
+    /// Whether the command scrolls by a page or more.
     pub const fn is_scroll(self) -> bool {
         matches!(self, Self::PageUp | Self::PageDown | Self::StartOfFile | Self::EndOfFile)
+    }
+
+    /// Whether the command works only in a `dired` listing. These commands come last in the enum.
+    pub const fn needs_listing(self) -> bool {
+        self as usize >= Self::DiredOpen as usize
     }
 
     pub const fn is_deletion(self) -> bool {
@@ -91,37 +208,128 @@ impl Command {
         )
     }
 
-    /// Whether the command moves in the text of a file or changes it.
+    /// Whether the command moves the cursors, selects or copies. Such a command also works in a
+    /// read-only document.
+    pub const fn only_reads(self) -> bool {
+        matches!(
+            self,
+            Self::Left
+                | Self::Right
+                | Self::Up
+                | Self::Down
+                | Self::WordLeft
+                | Self::WordRight
+                | Self::StartOfLine
+                | Self::EndOfLine
+                | Self::PageUp
+                | Self::PageDown
+                | Self::StartOfFile
+                | Self::EndOfFile
+                | Self::SetMark
+                | Self::SelectAll
+                | Self::CursorAbove
+                | Self::CursorBelow
+                | Self::Copy
+                | Self::Search
+                | Self::SearchBackward
+                | Self::GoToLine
+        )
+    }
+
+    /// Whether the command moves the cursor in a file or edits it.
     pub const fn works_on_text(self) -> bool {
         !matches!(
             self,
             Self::OpenFile
+                | Self::Dired
+                | Self::DiredJump
                 | Self::SwitchFile
                 | Self::CloseFile
                 | Self::Save
+                | Self::SaveAs
                 | Self::SaveAll
+                | Self::Revert
                 | Self::Quit
                 | Self::RunCommand
                 | Self::Cancel
                 | Self::StageFile
                 | Self::Commit
-                | Self::ChooseEnvironment
+                | Self::SelectEnvironment
                 | Self::OpenTerminal
+                | Self::ReadTerminal
                 | Self::OtherPane
+                | Self::OpenLink
+                | Self::RunTest
+                | Self::RunTests
                 | Self::Accept
                 | Self::Refuse
                 | Self::InstallPlugin
                 | Self::UpdatePlugins
                 | Self::RestorePlugin
+                | Self::SelectTheme
+                | Self::TrustFolder
         )
     }
 }
 
+/// The keys in a `dired` listing. All other keys work as in a file.
+pub const LISTING_KEYS: &[(&str, Command)] = &[
+    ("n", Command::Down),
+    ("SPC", Command::Down),
+    ("p", Command::Up),
+    ("RET", Command::DiredOpen),
+    ("f", Command::DiredOpen),
+    ("e", Command::DiredOpen),
+    ("^", Command::DiredUp),
+    ("TAB", Command::DiredUnfold),
+    ("i", Command::DiredUnfold),
+    ("g", Command::DiredRefresh),
+    ("s", Command::DiredSort),
+    ("(", Command::DiredDetails),
+    ("C-x M-o", Command::DiredHideIgnored),
+    ("C-o", Command::DiredPreview),
+    ("q", Command::DiredQuit),
+    ("m", Command::DiredMark),
+    ("* m", Command::DiredMark),
+    ("u", Command::DiredUnmark),
+    ("* u", Command::DiredUnmark),
+    ("DEL", Command::DiredUnmarkBackward),
+    ("* DEL", Command::DiredUnmarkBackward),
+    ("U", Command::DiredUnmarkAll),
+    ("* !", Command::DiredUnmarkAll),
+    ("t", Command::DiredToggleMarks),
+    ("* t", Command::DiredToggleMarks),
+    ("* /", Command::DiredMarkFolders),
+    ("d", Command::DiredFlag),
+    ("x", Command::DiredDeleteFlagged),
+    ("D", Command::DiredDelete),
+    ("C", Command::DiredCopy),
+    ("R", Command::DiredMove),
+    ("+", Command::DiredMakeFolder),
+    ("C-x C-q", Command::DiredEditNames),
+];
+
+/// The keys in a listing while its file names are editable.
+pub const NAME_KEYS: &[(&str, Command)] = &[
+    ("C-c C-c", Command::DiredFinishNames),
+    ("C-x C-s", Command::DiredFinishNames),
+    ("C-c C-k", Command::DiredStopNames),
+    ("RET", Command::Down),
+    ("TAB", Command::Down),
+    ("S-TAB", Command::Up),
+];
+
+/// The keys in the terminal, and in its output while that is open as text.
+pub const TERMINAL_KEYS: &[(&str, Command)] = &[("C-x C-j", Command::ReadTerminal)];
+
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),
+    ("C-x d", Command::Dired),
+    ("C-x C-j", Command::DiredJump),
     ("C-x b", Command::SwitchFile),
     ("C-x k", Command::CloseFile),
     ("C-x C-s", Command::Save),
+    ("C-x C-w", Command::SaveAs),
     ("C-x s", Command::SaveAll),
     ("C-x C-c", Command::Quit),
     ("M-x", Command::RunCommand),
@@ -151,6 +359,10 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-home", Command::StartOfFile),
     ("M->", Command::EndOfFile),
     ("C-end", Command::EndOfFile),
+    ("M-g g", Command::GoToLine),
+    ("M-g M-g", Command::GoToLine),
+    ("C-s", Command::Search),
+    ("C-r", Command::SearchBackward),
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
     ("C-h .", Command::Describe),
@@ -158,11 +370,14 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
+    ("M-g l", Command::OpenLink),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
     ("C-RET", Command::RunCode),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
+    ("C-c t", Command::RunTest),
+    ("C-c T", Command::RunTests),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
     ("C-S-up", Command::CursorAbove),
@@ -180,7 +395,33 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-d", Command::DeleteWordRight),
     ("RET", Command::NewLine),
     ("TAB", Command::Indent),
+    ("S-TAB", Command::Outdent),
+    ("M-;", Command::Comment),
     ("C-z", Command::Undo),
     ("C-/", Command::Undo),
     ("C-S-z", Command::Redo),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_commands_of_a_listing_come_last() {
+        for command in Command::ALL {
+            let is_of_listing =
+                command.name().starts_with("dired-") && *command != Command::DiredJump;
+            assert_eq!(command.needs_listing(), is_of_listing, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_emacs_is_not_the_name_of_a_command() {
+        assert!(ALIASES.is_sorted_by_key(|(alias, _)| alias));
+        for (alias, command) in ALIASES {
+            assert!(Command::ALL.iter().all(|own| own.name() != *alias), "{alias}");
+            assert!(command.aliases(alias).eq([*alias]), "{alias}");
+            assert_eq!(command.aliases("").count(), 0);
+        }
+    }
+}

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
-/// The variables that name an environment. A program can believe the wrong one, so the others go.
+/// The variables that name the active environment. Several at the same time can refer to different
+/// environments, so a program gets only the one for its environment.
 const VARIABLES: [&str; 3] = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"];
 
-/// A folder with a Python and its packages.
+/// A folder with a Python interpreter, packages and programs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Environment {
     pub folder: PathBuf,
@@ -18,14 +19,15 @@ pub struct Environment {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// One of `uv` or `venv`.
+    /// An environment of `uv` or `venv`.
     Virtual,
-    /// One of Pixi or Conda.
+    /// An environment of Pixi or Conda.
     Conda,
 }
 
 impl Environment {
-    /// The environment in a folder. One without a Python, or with a link to one that is gone, is none.
+    /// Returns the environment in a folder. This only reads files. Returns `None` if the interpreter
+    /// is missing, also behind a broken link.
     pub fn read(folder: &Path) -> Option<Self> {
         let kind = if folder.join("pyvenv.cfg").is_file() {
             Kind::Virtual
@@ -35,30 +37,29 @@ impl Environment {
             return None;
         };
         let environment = Self { folder: folder.to_owned(), kind };
-        environment.python().is_file().then_some(environment)
+        environment.program("python").is_some().then_some(environment)
     }
 
-    /// The environments of a project, with the one that counts first. The nearest folder counts most,
-    /// and in each folder Pixi counts more than `.venv`.
-    fn of_project(root: &Path) -> Vec<Self> {
-        let end = root.ancestors().position(|folder| folder.join(".git").exists());
-        let folders = root.ancestors().take(end.unwrap_or_default() + 1);
+    /// Returns the environments of a project in order of priority. `root` is the root folder of the
+    /// language servers, and `top` the folder that contains the whole project. The nearest folder
+    /// takes precedence, and in each folder Pixi takes precedence over `.venv`.
+    fn of_project(root: &Path, top: &Path) -> Vec<Self> {
+        let folders = root.ancestors().take_while(|folder| folder.starts_with(top));
         folders
             .flat_map(|folder| [pixi(folder), vec![folder.join(".venv")]].concat())
             .filter_map(|folder| Self::read(&folder))
             .collect()
     }
 
-    pub fn python(&self) -> PathBuf {
-        self.folder.join(match self.kind {
-            _ if cfg!(unix) => "bin/python",
-            Kind::Virtual => "Scripts\\python.exe",
-            Kind::Conda => "python.exe",
-        })
+    /// Returns the path of a program in the environment, or `None` if the environment does not have
+    /// it.
+    pub fn program(&self, name: &str) -> Option<PathBuf> {
+        let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+        self.folders().iter().map(|folder| folder.join(&file)).find(|path| path.is_file())
     }
 
-    /// The folders with its programs.
-    pub fn programs(&self) -> Vec<PathBuf> {
+    /// Returns the folders with programs, which activation adds to `PATH`.
+    pub fn folders(&self) -> Vec<PathBuf> {
         let folders: &[&str] = match self.kind {
             _ if cfg!(unix) => &["bin"],
             Kind::Virtual => &["Scripts"],
@@ -69,19 +70,21 @@ impl Environment {
         folders.iter().map(|folder| self.folder.join(folder)).collect()
     }
 
-    /// The variables that tell a program about it. The ones without a value have to go.
+    /// Returns the variables that activate the environment. A variable without a value must be
+    /// removed.
     pub fn variables(&self) -> [(&'static str, Option<&OsStr>); 3] {
         let folder = Some(self.folder.as_os_str());
         let values = match self.kind {
             Kind::Virtual => [folder, None, None],
             Kind::Conda => [None, folder, self.folder.file_name()],
         };
-        std::array::from_fn(|at| (VARIABLES[at], values[at]))
+        std::array::from_fn(|index| (VARIABLES[index], values[index]))
     }
 }
 
-/// The folders of the Pixi environments beside a manifest or a lock file of Pixi, with the default
-/// one first. The home folder has a similar folder for the programs of all projects.
+/// Returns the folders of the Pixi environments in a folder with a manifest or a lock file of Pixi,
+/// starting with the default one. The home folder also has a folder `.pixi/envs`, with the global
+/// programs of Pixi.
 fn pixi(folder: &Path) -> Vec<PathBuf> {
     if !["pixi.toml", "pixi.lock"].iter().any(|name| folder.join(name).is_file()) {
         return Vec::new();
@@ -93,7 +96,8 @@ fn pixi(folder: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// What the user has chosen for each project, in a file.
+/// The environment that the user has selected for each project. The file maps the root folder of
+/// each project to the folder of its environment.
 #[derive(Debug)]
 pub struct Environments {
     file: PathBuf,
@@ -104,21 +108,22 @@ impl Environments {
         Self { file: data.join("environments.json") }
     }
 
-    /// The environment that the user has chosen for a project, unless it is gone.
+    /// Returns the environment that the user has selected for a project, unless it was deleted.
     pub fn chosen(&self, root: &Path) -> Option<Environment> {
         Environment::read(Path::new(self.all().get(root.to_str()?)?))
     }
 
-    /// All environments for a project, with the one that counts first. Without any, the programs of
-    /// the path count.
-    pub fn found(&self, root: &Path) -> Vec<Environment> {
+    /// Returns all environments for a project in order of priority. `top` is the folder that
+    /// contains the whole project.
+    pub fn found(&self, root: &Path, top: &Path) -> Vec<Environment> {
         let chosen = self.chosen(root);
-        let mut others = Environment::of_project(root);
+        let mut others = Environment::of_project(root, top);
         others.retain(|other| Some(other) != chosen.as_ref());
         chosen.into_iter().chain(others).collect()
     }
 
-    /// Takes an environment for a project from now on, or again the first one that it has.
+    /// Stores the environment for a project. `None` removes the entry, so that the project uses its
+    /// first environment again.
     pub fn choose(&self, root: &Path, choice: Option<&Environment>) -> io::Result<()> {
         let text = |path: &Path| path.to_str().map(str::to_owned).ok_or(ErrorKind::InvalidFilename);
         let mut all = self.all();
@@ -134,7 +139,7 @@ impl Environments {
         Ok(())
     }
 
-    /// The chosen folder of each project. Another window can have written the file.
+    /// Reads the file. Each call reads it again, because another window can have changed it.
     fn all(&self) -> BTreeMap<String, String> {
         let bytes = fs::read(&self.file).unwrap_or_default();
         serde_json::from_slice(&bytes).unwrap_or_default()
@@ -147,7 +152,7 @@ pub mod tests {
 
     use super::*;
 
-    /// Makes an environment with a file in the place of its Python.
+    /// Creates an environment with an empty file as its interpreter.
     pub fn make(folder: &Path, is_virtual: bool) -> Environment {
         fs::create_dir_all(folder).unwrap();
         let kind = if is_virtual { Kind::Virtual } else { Kind::Conda };
@@ -157,29 +162,30 @@ pub mod tests {
         }
         let environment = Environment { folder: folder.to_owned(), kind };
         assert_eq!(Environment::read(folder), None);
-        fs::create_dir_all(environment.python().parent().unwrap()).unwrap();
-        fs::write(environment.python(), "").unwrap();
+        let python = if cfg!(windows) { "python.exe" } else { "python" };
+        fs::create_dir_all(&environment.folders()[0]).unwrap();
+        fs::write(environment.folders()[0].join(python), "").unwrap();
         environment
     }
 
     #[test]
-    fn pixi_counts_before_venv() {
+    fn an_environment_of_pixi_takes_precedence_over_venv() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        assert_eq!(Environment::of_project(root), []);
+        assert_eq!(Environment::of_project(root, root), []);
         let venv = make(&root.join(".venv"), true);
         let a = make(&root.join(".pixi/envs/a"), false);
         let default = make(&root.join(".pixi/envs/default"), false);
         fs::create_dir(root.join(".pixi/envs/b")).unwrap();
-        assert_eq!(Environment::of_project(root), slice::from_ref(&venv));
+        assert_eq!(Environment::of_project(root, root), slice::from_ref(&venv));
         fs::write(root.join("pixi.lock"), "").unwrap();
-        assert_eq!(Environment::of_project(root), [default.clone(), a.clone(), venv]);
-        fs::remove_file(default.python()).unwrap();
-        assert_eq!(Environment::of_project(root)[0], a);
+        assert_eq!(Environment::of_project(root, root), [default.clone(), a.clone(), venv]);
+        fs::remove_file(default.program("python").unwrap()).unwrap();
+        assert_eq!(Environment::of_project(root, root)[0], a);
     }
 
     #[test]
-    fn a_choice_counts_first_until_it_is_gone() {
+    fn the_selected_environment_is_the_first_one_until_it_is_deleted() {
         let folder = tempfile::tempdir().unwrap();
         let root = &folder.path().join("project");
         let data = folder.path().join("data");
@@ -187,40 +193,52 @@ pub mod tests {
         let own = make(&root.join(".venv"), true);
         let other = make(&folder.path().join("other"), false);
         assert_eq!(
-            (environments.chosen(root), environments.found(root)),
+            (environments.chosen(root), environments.found(root, root)),
             (None, vec![own.clone()])
         );
         Environments::new(&data).choose(root, Some(&other)).unwrap();
         assert_eq!(environments.chosen(root), Some(other.clone()));
         assert_eq!(environments.chosen(folder.path()), None);
-        assert_eq!(environments.found(root), [other.clone(), own.clone()]);
-        fs::remove_file(other.python()).unwrap();
+        assert_eq!(environments.found(root, root), [other.clone(), own.clone()]);
+        fs::remove_file(other.program("python").unwrap()).unwrap();
         assert_eq!(
-            (environments.chosen(root), environments.found(root)),
+            (environments.chosen(root), environments.found(root, root)),
             (None, vec![own.clone()])
         );
         environments.choose(root, Some(&own)).unwrap();
         assert_eq!(environments.chosen(root), Some(own.clone()));
         environments.choose(root, None).unwrap();
-        assert_eq!((environments.chosen(root), environments.found(root)), (None, vec![own]));
+        assert_eq!((environments.chosen(root), environments.found(root, root)), (None, vec![own]));
     }
 
     #[test]
-    fn an_environment_above_the_project_counts_inside_the_same_repository() {
+    fn a_folder_inside_a_repository_uses_the_environments_above_it() {
         let folder = tempfile::tempdir().unwrap();
         let (top, root) = (folder.path().join("top"), folder.path().join("top/tools/a"));
         make(&folder.path().join(".venv"), true);
         fs::create_dir_all(&root).unwrap();
         let above = make(&top.join(".venv"), true);
-        assert_eq!(Environment::of_project(&root), []);
-        fs::create_dir(top.join(".git")).unwrap();
-        assert_eq!(Environment::of_project(&root), slice::from_ref(&above));
+        assert_eq!(Environment::of_project(&root, &root), []);
+        assert_eq!(Environment::of_project(&root, &top), slice::from_ref(&above));
         let own = make(&root.join(".venv"), true);
-        assert_eq!(Environment::of_project(&root), [own, above]);
+        assert_eq!(Environment::of_project(&root, &top), [own, above]);
     }
 
     #[test]
-    fn a_program_hears_of_one_environment_only() {
+    fn a_program_is_found_only_in_the_folders_for_programs() {
+        let folder = tempfile::tempdir().unwrap();
+        let environment = make(&folder.path().join("a"), true);
+        assert_eq!(environment.program("ruff"), None);
+        let file = if cfg!(windows) { "ruff.exe" } else { "ruff" };
+        fs::write(environment.folder.join(file), "").unwrap();
+        assert_eq!(environment.program("ruff"), None);
+        let ruff = environment.folders()[0].join(file);
+        fs::write(&ruff, "").unwrap();
+        assert_eq!(environment.program("ruff"), Some(ruff));
+    }
+
+    #[test]
+    fn the_variables_name_one_environment_only() {
         let folder = tempfile::tempdir().unwrap();
         let [a, b] = ["a", "b"].map(|name| folder.path().join(name));
         let expected = [

@@ -1,4 +1,4 @@
-//! The ways to go on with a name.
+//! Conversion of LSP completion items to the completions in the window.
 
 use serde_json::Value;
 use text_editor_protocol::Entry;
@@ -7,19 +7,20 @@ use text_editor_text::Text;
 use super::place::{self, Unit};
 use super::snippet::{self, Snippet};
 
-/// How many entries the window gets. Nobody reads more, and each new letter asks again.
+/// Maximum number of completions sent to the window. A longer list is not useful, because each
+/// typed character requests a new one.
 const MOST: usize = 200;
 const SNIPPET: u64 = 2;
 const AS_IT_IS: u64 = 1;
 
-/// Servers write a list, or an object with a list in it.
+/// Returns the items of a completion result, which is a list or a `CompletionList` object.
 pub fn items(result: &Value) -> Vec<&Value> {
     let items = result["items"].as_array().or(result.as_array());
     items.into_iter().flatten().collect()
 }
 
-/// The entries for the name before a position, with the items of the server that they come from.
-/// The best one is first.
+/// Returns the completions that match the name before a position, each with its LSP item. The best
+/// one is first.
 pub fn entries(result: &Value, text: &Text, position: usize, unit: Unit) -> Vec<(Entry, Value)> {
     let position = position.min(text.len());
     let mut items = items(result);
@@ -34,7 +35,7 @@ pub fn entries(result: &Value, text: &Text, position: usize, unit: Unit) -> Vec<
     entries.take(MOST).collect()
 }
 
-/// Whether two items of different lists mean the same entry.
+/// Whether two items from different lists are the same completion.
 pub fn same(one: &Value, other: &Value) -> bool {
     ["label", "labelDetails", "kind", "filterText"].iter().all(|part| one[part] == other[part])
 }
@@ -42,7 +43,7 @@ pub fn same(one: &Value, other: &Value) -> bool {
 fn entry(item: &Value, text: &Text, position: usize, unit: Unit) -> Option<Entry> {
     let label = item["label"].as_str()?;
     let edit = &item["textEdit"];
-    // An edit can have one range to insert at, and one to replace.
+    // An `InsertReplaceEdit` has the ranges `insert` and `replace` instead of `range`.
     let range = match (&edit["range"], &edit["insert"]) {
         (Value::Null, Value::Null) => place::name(text, position).start..position,
         (Value::Null, range) | (range, _) => unit.range(text, range)?,
@@ -66,13 +67,15 @@ fn entry(item: &Value, text: &Text, position: usize, unit: Unit) -> Option<Entry
     Some(Entry { label, detail: detail(item), filter, range, text, stops })
 }
 
-/// The spaces before the line of a position, which the other lines of an entry get too.
+/// Returns the indentation of the line at a position. The other lines of a completion get the same
+/// indentation.
 fn indentation(text: &Text, position: usize) -> String {
     let start = text.line_start(text.place(position).line);
     text.slice(start..position).chars().take_while(|c| c.is_whitespace()).collect()
 }
 
-/// The module that an entry comes from, and its type.
+/// Returns the `labelDetails` of an item, such as its module, or else its `detail`, such as its
+/// type.
 fn detail(item: &Value) -> String {
     let details = &item["labelDetails"];
     let parts = [&details["detail"], &details["description"]];
@@ -81,7 +84,8 @@ fn detail(item: &Value) -> String {
     if detail.is_empty() { item["detail"].as_str().unwrap_or_default().to_owned() } else { detail }
 }
 
-/// Whether a name has some letters in their order. No way to compare them finds more.
+/// Whether a name contains the typed characters in order, ignoring case. A stricter match, such as
+/// a prefix match, never finds a name that this one misses.
 fn has_letters(name: &str, typed: &str) -> bool {
     let mut letters = name.chars().flat_map(char::to_lowercase);
     typed.chars().flat_map(char::to_lowercase).all(|typed| letters.any(|letter| letter == typed))

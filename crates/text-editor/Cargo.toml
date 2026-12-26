@@ -11,7 +11,8 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Turns the program into a test of the time from a key to a finished frame.
+# Builds a latency test instead of the editor. It measures the time from a key press to the
+# finished frame.
 speed = ["dep:iced_wgpu", "dep:text-editor-protocol"]
 
 [dependencies]
@@ -19,12 +20,16 @@ iced.workspace = true
 iced_wgpu = { workspace = true, optional = true }
 text-editor-protocol = { workspace = true, optional = true }
 text-editor-window.workspace = true
+unicode-segmentation.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 mundy.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["UI_ViewManagement"] }
+
+[build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true

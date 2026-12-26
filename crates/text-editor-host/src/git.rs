@@ -1,18 +1,26 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Event, FileId, Problem, Reply};
+use text_editor_protocol::{Answer, Event, FileId, Problem, Reply, Standing};
 
 use crate::compare::Comparer;
 use crate::files::decode;
+use crate::later::Later;
+use crate::trusted::{Trusted, repository};
 
-/// The most bytes of a staged text that is compared.
+/// The maximum size in bytes of a staged version that is compared.
 const LONGEST: usize = 16 * 1024 * 1024;
 
-/// What Git does with a file and its repository.
+/// The environment variables in which Git passes the repository and the author of a commit to its
+/// editor.
+const OF_ONE_COMMIT: [&str; 5] =
+    ["GIT_DIR", "GIT_WORK_TREE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"];
+
+/// A Git command that changes the repository of a file.
 #[derive(Debug)]
 pub enum Action {
     Stage,
@@ -24,9 +32,10 @@ enum Job {
     Act(u64, PathBuf, Action),
     Look(FileId, PathBuf),
     Forget(FileId),
+    Standings(PathBuf, Later),
 }
 
-/// Runs Git on a thread of its own, one command after the other. A hook can take long.
+/// Runs Git commands one after the other on a separate thread, because a hook can take a long time.
 #[derive(Debug)]
 pub struct Git {
     jobs: Sender<Job>,
@@ -37,11 +46,13 @@ impl Git {
         reply: impl Fn(Reply) + Send + 'static,
         tell: impl Fn(Event) + Send + 'static,
         comparer: Comparer,
+        trusted: Trusted,
     ) -> Self {
         let (jobs, waiting) = channel();
         let watch = Watch {
             tell,
             comparer,
+            trusted,
             open: BTreeMap::new(),
             looks: BTreeMap::new(),
             staged: BTreeMap::new(),
@@ -50,12 +61,12 @@ impl Git {
         Self { jobs }
     }
 
-    /// Answers the call with this number later.
+    /// Queues an action. The reply to the request `id` follows when the action ends.
     pub fn start(&self, id: u64, path: PathBuf, action: Action) {
         let _ = self.jobs.send(Job::Act(id, path, action));
     }
 
-    /// Tells the state of the repository of a file, once the other work is done.
+    /// Requests the branch and the staged version of a file. The other jobs in the queue run first.
     pub fn look(&self, file: FileId, path: PathBuf) {
         let _ = self.jobs.send(Job::Look(file, path));
     }
@@ -63,16 +74,22 @@ impl Git {
     pub fn forget(&self, file: FileId) {
         let _ = self.jobs.send(Job::Forget(file));
     }
+
+    /// Queues a request for the branch and the `git status` of a folder.
+    pub fn standings(&self, folder: PathBuf, later: Later) {
+        let _ = self.jobs.send(Job::Standings(folder, later));
+    }
 }
 
 struct Watch<Tell> {
     tell: Tell,
     comparer: Comparer,
-    /// Every file that it has looked at and that is still open.
+    trusted: Trusted,
+    /// The open files whose Git state was requested.
     open: BTreeMap<FileId, PathBuf>,
-    /// The files to look at.
+    /// The files whose branch and staged version must be read again.
     looks: BTreeMap<FileId, PathBuf>,
-    /// The number of the staged text of each file, as the comparer knows it.
+    /// The blob ID of the staged version that the comparer has for each file.
     staged: BTreeMap<FileId, String>,
 }
 
@@ -86,8 +103,8 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             };
             match job {
                 Ok(Job::Act(id, path, action)) => {
-                    reply(Reply { id, result: run(&path, action).map_err(Problem::System) });
-                    // A commit is news for the other files of the repository too.
+                    reply(Reply { id, result: run(&path, action, &self.trusted) });
+                    // A commit also changes the state of the other files in the repository.
                     self.looks.clone_from(&self.open);
                 }
                 Ok(Job::Look(file, path)) => {
@@ -99,13 +116,20 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     self.looks.remove(&file);
                     self.staged.remove(&file);
                 }
+                Ok(Job::Standings(folder, later)) => {
+                    let standings = standings(&folder);
+                    let branch = standings.is_ok().then(|| branch(&folder)).flatten();
+                    let standings = standings.unwrap_or_default();
+                    later.answer(Ok(Answer::Standings { branch, standings }));
+                }
                 Err(TryRecvError::Empty) => self.look_into_a_folder(),
                 Err(TryRecvError::Disconnected) => return,
             }
         }
     }
 
-    /// Looks at the files of one folder together, since each start of Git takes a while.
+    /// Updates the waiting files of one folder together, because each Git process takes time to
+    /// start.
     fn look_into_a_folder(&mut self) {
         let Some(folder) = self.looks.values().next().map(|path| folder(path).to_owned()) else {
             return;
@@ -137,15 +161,17 @@ fn folder(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
-/// The numbers of the staged texts of some files in a folder, by their names. A file in a conflict
-/// has none.
+/// Returns the blob IDs of the staged versions of some files in a folder, by file name. A file with
+/// a merge conflict is left out.
 fn staged<'a>(
     folder: &Path,
     files: impl Iterator<Item = &'a PathBuf> + Clone,
 ) -> Result<BTreeMap<String, String>, String> {
     let names = files.filter_map(|path| path.file_name());
     let list = git(folder, |git| {
-        git.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"]).args(names.clone())
+        only_look(git)
+            .args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .args(names.clone())
     })?;
     let entry = |line: &str| {
         let (numbers, name) = line.split_once('\t')?;
@@ -156,52 +182,144 @@ fn staged<'a>(
     Ok(list.split('\0').filter_map(entry).collect())
 }
 
-/// A staged text with the line ends of an open file.
+/// Returns a staged version, with its line endings converted as in an open file.
 fn content(folder: &Path, number: &str) -> Option<String> {
-    let text = output(folder, |git| git.args(["cat-file", "blob", number])).ok()?;
+    let text = output(folder, |git| only_look(git).args(["cat-file", "blob", number])).ok()?;
     let (text, _) = decode(Some(text).filter(|text| text.len() <= LONGEST)?).ok()?;
     Some(text)
 }
 
-/// The current branch, or the start of the current commit if it is on none.
+/// Runs `git status` in a folder. The command does not write to the index, and it does not start a
+/// hook or a filter of the repository. Only the commit of a submodule is compared, because its
+/// files can have filters of their own.
+fn standings(folder: &Path) -> Result<Vec<Standing>, String> {
+    let prefix = git(folder, |git| git.args(["rev-parse", "--show-prefix"]))?;
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
+    let filters = own_filters(folder)?;
+    let list = git(folder, |git| {
+        only_look(git).envs(filters.iter().map(|(name, value)| (name, value)));
+        git.args(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames"]);
+        git.args(["--untracked-files=normal", "--ignored=traditional"]);
+        git.args(["--ignore-submodules=dirty", "--", "."])
+    })?;
+    let standing = |entry: &str| {
+        let mut signs = entry.chars();
+        let signs = [signs.next()?, signs.next()?];
+        let path = entry.get(3..)?;
+        // If this folder or one of its parents is untracked or ignored, Git reports only that one.
+        // The path is then empty, which stands for this folder.
+        let path = path.strip_prefix(prefix).unwrap_or_default().trim_end_matches('/');
+        Some(Standing { path: path.to_owned(), signs })
+    };
+    Ok(list.split('\0').filter_map(standing).collect())
+}
+
+/// Returns the current branch, or the short commit hash if `HEAD` is detached.
 fn branch(folder: &Path) -> Option<String> {
-    let name = git(folder, |git| git.args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
-    let name = name.or_else(|_| git(folder, |git| git.args(["rev-parse", "--short", "HEAD"])));
+    let name =
+        git(folder, |git| only_look(git).args(["symbolic-ref", "--quiet", "--short", "HEAD"]));
+    let name =
+        name.or_else(|_| git(folder, |git| only_look(git).args(["rev-parse", "--short", "HEAD"])));
     name.ok().map(|name| name.trim().to_owned())
 }
 
-fn run(path: &Path, action: Action) -> Result<Answer, String> {
+/// Runs an action in a repository that the user has trusted, because the repository can define
+/// hooks and filters.
+fn run(path: &Path, action: Action, trusted: &Trusted) -> Result<Answer, Problem> {
     let folder = folder(path);
+    let git =
+        |fill: &dyn Fn(&mut Command) -> &mut Command| git(folder, fill).map_err(Problem::System);
+    let top = git(&|git| git.args(["rev-parse", "--show-toplevel"]))?;
+    // The name of a folder can also end in a line break.
+    let project = repository(Path::new(top.strip_suffix('\n').unwrap_or(&top)));
+    let project = project.map_err(crate::files::system)?;
+    if !trusted.covers(&project) {
+        return Err(Problem::NotTrusted { project, program: "Git".into() });
+    }
     match action {
         Action::Stage => {
-            git(folder, |git| git.args(["add", "--"]).arg(path))?;
+            git(&|git| git.args(["--literal-pathspecs", "add", "--"]).arg(path))?;
             Ok(Answer::Done)
         }
         Action::Commit { message } => {
-            git(folder, |git| git.args(["commit", "--quiet", "-m", &message]))?;
-            let summary = git(folder, |git| git.args(["log", "-1", "--format=%h %s"]))?;
+            git(&|git| git.args(["commit", "--quiet", "-m", &message]))?;
+            let summary = git(&|git| git.args(["log", "-1", "--format=%h %s"]))?;
             Ok(Answer::Committed { summary: summary.trim().to_owned() })
         }
     }
+}
+
+/// Configures a command that the user did not request, so that it does not start a program from the
+/// configuration of the repository.
+fn only_look(git: &mut Command) -> &mut Command {
+    // In a partial clone, Git would download a missing blob from the server.
+    git.args(["-c", "core.fsmonitor=false"]).env("GIT_NO_LAZY_FETCH", "1")
+}
+
+/// Returns the environment variables that replace each filter from the configuration of the
+/// repository with the one of the user, or with none.
+fn own_filters(folder: &Path) -> Result<Vec<(String, String)>, String> {
+    let list = output(folder, |git| {
+        // Without any match, the command fails. The first option prevents that.
+        git.args(["-c", "filter.none.required=false", "config", "--show-scope", "-z"]);
+        git.args(["--get-regexp", r"^filter\."])
+    })?;
+    // With a replacement character in its name, the filter would stay active.
+    let list = String::from_utf8(list).map_err(|_| "A filter has an invalid name".to_owned())?;
+    let mut parts = list.split('\0');
+    let mut settings = BTreeMap::<_, (bool, Option<&str>)>::new();
+    while let (Some(scope), Some(setting)) = (parts.next(), parts.next()) {
+        let (name, value) = setting.split_once('\n').unwrap_or((setting, "true"));
+        let setting = settings.entry(name).or_default();
+        if matches!(scope, "system" | "global" | "command") {
+            setting.1 = Some(value);
+        } else {
+            setting.0 = true;
+        }
+    }
+    // The user can have set some variables of this kind, which stay valid.
+    let first = env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok());
+    let mut count: usize = first.unwrap_or_default();
+    let mut variables = Vec::new();
+    for (name, (_, own)) in
+        settings.into_iter().filter(|(_, (is_of_repository, _))| *is_of_repository)
+    {
+        let none = if name.ends_with(".required") { "false" } else { "" };
+        variables.push((format!("GIT_CONFIG_KEY_{count}"), name.to_owned()));
+        variables.push((format!("GIT_CONFIG_VALUE_{count}"), own.unwrap_or(none).to_owned()));
+        count += 1;
+    }
+    variables.push(("GIT_CONFIG_COUNT".to_owned(), count.to_string()));
+    Ok(variables)
 }
 
 fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<String, String> {
     output(folder, fill).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// What a command of Git prints, or the first line of what went wrong.
+/// Runs Git and returns its output, or the first line of its error message.
 fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());
-    // No window shows a question of Git, so it fails instead.
+    // The editor cannot show a password prompt of Git, so the command fails instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
+    // Git sets this variable for the editor of a commit message, and it is valid only in that
+    // repository.
+    command.env_remove("GIT_INDEX_FILE");
+    // Git sets `GIT_EXEC_PATH` for the programs that it starts. Without it, the other variables are
+    // settings of the user, so Git must receive them.
+    if env::var_os("GIT_EXEC_PATH").is_some() {
+        for name in OF_ONE_COMMIT {
+            command.env_remove(name);
+        }
+    }
     let output = fill(crate::server::quiet(&mut command)).output();
-    let output = output.map_err(|error| format!("Git does not run: {error}"))?;
+    let output = output.map_err(|error| format!("Could not start Git: {error}"))?;
     if output.status.success() {
         return Ok(output.stdout);
     }
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let all = text(&output.stderr) + "\n" + &text(&output.stdout);
     let first = all.lines().find(|line| !line.trim().is_empty() && !line.starts_with("On branch"));
-    Err(first.unwrap_or("Git failed without a word").to_owned())
+    Err(first.unwrap_or("Git failed without an error message").to_owned())
 }

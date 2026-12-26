@@ -1,8 +1,9 @@
-//! A client of a language server.
+//! An LSP client that runs one language server.
 
 mod address;
 mod completion;
 mod description;
+mod imports;
 mod place;
 mod snippet;
 
@@ -10,13 +11,17 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use text_editor_plugin::{ServerProgram, Task};
-use text_editor_protocol::{Answer, Event, Fault, FileChange, FileId, Problem, Spot};
+use text_editor_plugin::{Feature, ServerProgram};
+use text_editor_protocol::{
+    Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState, Spot,
+};
 use text_editor_text::{Change, Edit, Side, Text};
 
 use crate::environment::Environment;
@@ -26,38 +31,45 @@ use crate::outlet::{Outlet, Tell};
 use address::uri;
 use place::Unit;
 
-/// How many older texts stay, for faults that belong to one of them.
+/// Maximum number of versions kept of each document, for diagnostics that refer to an older one.
 const OLD_TEXTS: usize = 100;
-/// How many lists of each file stay. The window can mean the list before one that it has not seen.
+/// Maximum number of completion lists kept for each file. A request can refer to the previous list
+/// when the window has not received the newest one yet.
 const LISTS: usize = 2;
+/// Maximum time to wait for the rest of stderr after the server exits.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+/// JSON-RPC error code `MethodNotFound`.
 const NOT_KNOWN: i32 = -32601;
-/// The code of a question that the client took back.
+/// LSP error code `RequestCancelled`, for a request that the client canceled.
 const TAKEN_BACK: i32 = -32800;
-/// The codes of a server that dropped a question, since something changed or it had other work.
+/// LSP error codes `ContentModified` and `ServerCancelled`, for a request that the server dropped.
 const DROPPED: [i32; 2] = [-32801, -32802];
 
-/// What happens to a file with a language server.
+/// A message to the client thread, from the host or from the language server.
 #[derive(Debug)]
 pub enum Job {
-    /// The number counts the edits that the text has already.
+    /// The last field is the number of edits already applied to the text, which is the version of
+    /// the LSP document.
     Open(FileId, PathBuf, Text, u64),
-    /// A file that is open with another server. This one knows only its text on the disk.
+    /// A file that is open in another server. This server reads it only from the disk.
     OpenElsewhere(FileId, PathBuf, Text),
     Edit(FileId, Change),
+    /// The whole text after a number of edits.
+    Replace(FileId, Text, u64),
     Save(FileId),
     Close(FileId),
     Ask(FileId, Question, Later),
-    /// A message of the server, or why there are no more.
+    /// A message from the server, or the error that ended the connection.
     Heard(Result<Value, String>),
     Stop,
 }
 
-/// What a user wants to know, at a position of a file.
+/// An LSP request about one file. An unnamed `usize` is a position, as a character offset.
 #[derive(Debug)]
 pub enum Question {
     Complete(usize),
-    /// What else an entry changes. The edits after this question wait for its answer, because the
-    /// server forgets its lists with each edit.
+    /// The additional edits of a completion, such as an import. Later edits are held back until the
+    /// response, because the server discards its completion lists after each edit.
     Import {
         list: u64,
         entry: usize,
@@ -65,75 +77,95 @@ pub enum Question {
     Define(usize),
     Describe(usize),
     Rename(usize, String),
+    /// Organizes the imports, or requests formatting if they are already correct.
+    Organize,
     Format,
 }
 
 impl Question {
-    /// How long the server can think about it. A file that is saved waits for its form.
+    /// Timeout of the request. It is shorter for requests that hold back an edit or a save.
     const fn limit(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Import { .. } => 1,
+            Self::Import { .. } | Self::Organize => 1,
             Self::Format => 2,
             _ => 30,
         })
     }
 
-    /// What a server has to do to answer it.
-    pub const fn task(&self) -> Task {
+    /// Returns the feature that a server needs for the request.
+    pub const fn feature(&self) -> Feature {
         match self {
-            Self::Format => Task::Format,
-            _ => Task::Names,
+            Self::Complete(_) | Self::Import { .. } => Feature::Completion,
+            Self::Define(_) => Feature::Definition,
+            Self::Describe(_) => Feature::Hover,
+            Self::Rename(..) => Feature::Rename,
+            Self::Organize | Self::Format => Feature::Format,
         }
     }
 
-    /// Whether the answer has positions in other files too.
+    /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
         matches!(self, Self::Define(_) | Self::Rename(..))
     }
 }
 
-/// What it takes to start a server.
+/// The parameters for the start of a language server.
 #[derive(Clone, Debug)]
 pub struct Start {
-    pub program: ServerProgram,
-    /// The place of the program in the list of its plugin.
-    pub place: usize,
-    /// The folder of the project.
+    pub id: ServerId,
+    /// The index of the server in the manifest of its plugin.
+    pub index: usize,
+    pub server: ServerProgram,
+    /// The path of the program, or its name if the system finds it in `PATH`.
+    pub program: PathBuf,
+    /// The project folder.
     pub root: PathBuf,
-    /// What the program looks into, if its plugin has environments and the project has one.
     pub environment: Option<Environment>,
 }
 
-/// A running language server. It ends when this value goes away.
+/// A running language server. Dropping this value stops it.
 pub struct Server {
-    pub environment: Option<Environment>,
+    pub start: Start,
     jobs: Sender<Job>,
     outlet: Outlet,
-    /// The files that its answers lead to, as they come.
+    /// Receives the path of each file that a response refers to, unless it is open in this server.
     finds: Receiver<PathBuf>,
     found: BTreeSet<PathBuf>,
+    has_ended: Arc<AtomicBool>,
 }
 
 impl Server {
-    /// Starts the program in the folder of the project, on a thread of its own.
+    /// Starts the program in the project folder, on a separate thread.
     pub fn start(start: Start, tell: Tell) -> Self {
-        let environment = start.environment.clone();
+        let own_start = start.clone();
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
         let tell = move |event| own.tell(event);
         let (jobs, waiting) = channel();
         let heard = jobs.clone();
         let (found, finds) = channel();
+        let has_ended = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&has_ended);
         thread::spawn(move || {
-            if let Err(error) = run(&start, heard, waiting, found, &tell) {
-                tell(Event::Notice(format!("{} does not run: {error}", start.program.program)));
+            let result = run(&own_start, heard, waiting, found, &tell);
+            if let Err(End { was_ready, error }) = result {
+                let Start { id, server, .. } = own_start;
+                ended.store(was_ready, Ordering::Release);
+                tell(Event::Notice(format!("{} is not running: {error}", server.program)));
+                tell(Event::ServerState { server: id, state: ServerState::Ended });
             }
         });
-        Self { environment, jobs, outlet, finds, found: BTreeSet::new() }
+        Self { start, jobs, outlet, finds, found: BTreeSet::new(), has_ended }
     }
 
-    /// Whether an answer led to this file, so that the server knows it. One that has ended knows
-    /// nothing.
+    /// Whether the server ended unexpectedly after it was ready. A program that is missing or fails
+    /// at its start does not count, because it would fail again.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended.load(Ordering::Acquire)
+    }
+
+    /// Whether a response referred to this file, so that this server can handle it too. Returns
+    /// `false` after the server exits.
     pub fn has_found(&mut self, path: &Path) -> bool {
         loop {
             match self.finds.try_recv() {
@@ -148,7 +180,7 @@ impl Server {
         let _ = self.jobs.send(job);
     }
 
-    /// Lets no more faults come. The thread can still have some from before its end.
+    /// Drops all further events. The thread can still produce diagnostics before it exits.
     pub fn silence(&self) {
         self.outlet.close();
     }
@@ -160,17 +192,29 @@ impl Drop for Server {
     }
 }
 
+/// The unexpected end of a language server.
+struct End {
+    /// The server had responded to `initialize`.
+    was_ready: bool,
+    error: io::Error,
+}
+
+impl From<io::Error> for End {
+    fn from(error: io::Error) -> Self {
+        Self { was_ready: false, error }
+    }
+}
+
 fn run(
     start: &Start,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
     found: Sender<PathBuf>,
     tell: &impl Fn(Event),
-) -> io::Result<()> {
-    let Start { program, place, root, environment } = start;
-    let mut command = Command::new(&program.program);
-    command.args(&program.arguments).current_dir(root);
-    for (name, value) in environment.iter().flat_map(Environment::variables) {
+) -> Result<(), End> {
+    let mut command = Command::new(&start.program);
+    command.args(&start.server.arguments).current_dir(&start.root);
+    for (name, value) in start.environment.iter().flat_map(Environment::variables) {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
@@ -181,22 +225,44 @@ fn run(
     let (Some(input), Some(output), Some(errors)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        return Err(ErrorKind::BrokenPipe.into());
+        return Err(io::Error::from(ErrorKind::BrokenPipe).into());
     };
-    let complaint = thread::spawn(move || {
-        let lines = BufReader::new(errors).lines().map_while(Result::ok);
-        lines.filter(|line| !line.trim().is_empty()).last()
-    });
+    let complaint = last_complaint(errors);
     listen(output, heard);
-    let mut client = Client::new(feed(input), program, *place, found, tell);
-    let result = client.greet(root).and_then(|()| client.work(jobs));
+    let mut client = Client::new(feed(input), start, found, tell);
+    let result = client.greet().and_then(|()| client.work(jobs));
+    let was_ready = client.state != ServerState::Starting;
     drop(client);
     let _ = child.kill();
     child.wait()?;
-    match (result, complaint.join().ok().flatten()) {
-        (Err(_), Some(complaint)) => Err(io::Error::other(complaint)),
-        (result, _) => result,
+    result.map_err(|error| End { was_ready, error: complaint().map_or(error, io::Error::other) })
+}
+
+/// Reads the stderr of a server on a separate thread. After the server exits, the returned function
+/// returns the last line.
+fn last_complaint(errors: impl Read + Send + 'static) -> impl FnOnce() -> Option<String> {
+    let last = Arc::new(Mutex::new(None));
+    let (is_open, end) = channel::<()>();
+    let newest = Arc::clone(&last);
+    thread::spawn(move || {
+        for complaint in complaints(errors) {
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(complaint);
+        }
+        drop(is_open);
+    });
+    move || {
+        // A child process of the server can keep stderr open forever.
+        let _ = end.recv_timeout(LAST_WORDS);
+        last.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
+}
+
+/// Returns the non-empty lines of stderr. Invalid UTF-8 is replaced and does not stop the iterator,
+/// because the server can fail when the pipe closes before all output is read.
+fn complaints(errors: impl Read) -> impl Iterator<Item = String> {
+    let lines = BufReader::new(errors).split(b'\n').map_while(Result::ok);
+    let lines = lines.map(|line| String::from_utf8_lossy(&line).trim_end().to_owned());
+    lines.filter(|line| !line.is_empty())
 }
 
 fn listen(output: impl Read + Send + 'static, heard: Sender<Job>) {
@@ -212,7 +278,8 @@ fn listen(output: impl Read + Send + 'static, heard: Sender<Job>) {
     });
 }
 
-/// The input of a program that takes its messages late without a wait here.
+/// The stdin of a process. A separate thread writes to it, so that a slow process does not block
+/// the client.
 struct Pipe(Sender<Vec<u8>>);
 
 impl Write for Pipe {
@@ -240,7 +307,7 @@ fn feed(mut input: impl Write + Send + 'static) -> Pipe {
 struct Open {
     uri: String,
     path: PathBuf,
-    /// The text after each of the last edits, with their number.
+    /// The last versions of the document, oldest first, each with its number of edits.
     texts: Vec<(u64, Text)>,
 }
 
@@ -250,7 +317,7 @@ impl Open {
     }
 }
 
-/// The items of the server behind the entries that the window got.
+/// The LSP items of a completion list that was sent to the window.
 struct List {
     number: u64,
     edits: u64,
@@ -258,11 +325,11 @@ struct List {
     items: Vec<Value>,
 }
 
-/// A question that the server has.
+/// A pending request.
 struct Waiting {
     file: FileId,
     question: Question,
-    /// The item of an older list that the server looks for in the text of now.
+    /// The item of an older completion list, to be found again in a list for the current text.
     sought: Option<Value>,
     later: Later,
     until: Instant,
@@ -274,42 +341,41 @@ impl Waiting {
     }
 }
 
+/// The server capabilities from the `initialize` response.
+#[derive(Clone, Copy, Debug, Default)]
+struct Abilities {
+    /// The server supports `completionItem/resolve`.
+    more: bool,
+    /// The server supports the code action `source.organizeImports`.
+    imports: bool,
+}
+
 struct Client<'a, Input, Tell> {
     input: Input,
-    program: &'a ServerProgram,
-    place: usize,
+    start: &'a Start,
     found: Sender<PathBuf>,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
-    /// The files that are open with other servers, with their text of now.
+    /// The files that are open in other servers, with their current text.
     others: BTreeMap<FileId, (PathBuf, Text)>,
     unit: Unit,
     waiting: BTreeMap<u64, Waiting>,
     lists: BTreeMap<FileId, Vec<List>>,
-    /// The number of the last request. The greeting has the first one.
+    /// The ID of the last request. `initialize` has the ID 0.
     last: u64,
-    /// The server has answered the greeting. It takes nothing before.
-    is_ready: bool,
-    /// The server can say more about an entry than the list has.
-    has_more: bool,
-    /// The server still reads the project, so it finds little.
-    is_busy: bool,
-    /// What the server last told about its own problems.
+    /// The server does not accept messages while it is starting. While it is loading the project,
+    /// its results are incomplete.
+    state: ServerState,
+    has: Abilities,
+    /// The last problem in the server status, or an empty string.
     trouble: String,
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
-    const fn new(
-        input: Input,
-        program: &'a ServerProgram,
-        place: usize,
-        found: Sender<PathBuf>,
-        tell: &'a Tell,
-    ) -> Self {
+    const fn new(input: Input, start: &'a Start, found: Sender<PathBuf>, tell: &'a Tell) -> Self {
         Self {
             input,
-            program,
-            place,
+            start,
             found,
             tell,
             files: BTreeMap::new(),
@@ -318,23 +384,23 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             waiting: BTreeMap::new(),
             lists: BTreeMap::new(),
             last: 0,
-            is_ready: false,
-            has_more: false,
-            is_busy: false,
+            state: ServerState::Starting,
+            has: Abilities { more: false, imports: false },
             trouble: String::new(),
         }
     }
 
-    fn greet(&mut self, root: &Path) -> io::Result<()> {
-        let root = uri(root);
+    fn greet(&mut self) -> io::Result<()> {
+        let root = uri(&self.start.root);
         let parameters = json!({
             "processId": std::process::id(),
             "clientInfo": { "name": "text-editor" },
             "rootUri": root,
             "workspaceFolders": [{ "uri": root, "name": "project" }],
-            "initializationOptions": self.program.options,
+            "initializationOptions": self.start.server.options,
             "capabilities": {
-                // With these, a rename that needs more than edits is known and can be refused.
+                // With these capabilities, the server lists the file operations of a rename, so
+                // that `changes` can refuse them.
                 "workspace": { "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],
@@ -352,6 +418,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     } },
                     "definition": { "linkSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "codeAction": imports::support(),
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -359,8 +426,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.write(json!({ "id": 0, "method": "initialize", "params": parameters }))
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "the questions that are left end with it")]
     fn work(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
+        let result = self.take_jobs(jobs);
+        if result.is_err() {
+            // The server can no longer clear its diagnostics itself.
+            for (id, file) in &self.files {
+                let edits = file.newest().0;
+                let index = self.start.index;
+                (self.tell)(Event::Faults { file: *id, index, edits, faults: Vec::new() });
+            }
+        }
+        result
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "dropping it answers the queued requests")]
+    fn take_jobs(&mut self, jobs: Receiver<Job>) -> io::Result<()> {
         let mut held = VecDeque::new();
         loop {
             self.give_up()?;
@@ -378,8 +458,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Job::Stop) => return Ok(()),
                 Ok(Job::Heard(message)) => self.hear(&message.map_err(io::Error::other)?)?,
-                // It goes away without an answer, which tells the window that no server is ready.
-                Ok(Job::Ask(..)) if !self.is_ready => {}
+                // Dropping the request answers it with `Problem::NoServer`.
+                Ok(Job::Ask(..)) if self.state == ServerState::Starting => {}
                 Ok(job) => held.push_back(job),
             }
         }
@@ -387,7 +467,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn takes_jobs(&self) -> bool {
         let mut questions = self.waiting.values().map(|waiting| &waiting.question);
-        self.is_ready && !questions.any(|question| matches!(question, Question::Import { .. }))
+        self.state != ServerState::Starting
+            && !questions.any(|question| matches!(question, Question::Import { .. }))
     }
 
     fn pass(&mut self, job: Job) -> io::Result<()> {
@@ -396,7 +477,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let uri = uri(&path);
                 let document = json!({
                     "uri": uri,
-                    "languageId": self.program.language,
+                    "languageId": self.start.server.language,
                     "version": edits,
                     "text": text.to_string(),
                 });
@@ -415,7 +496,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let Some(file) = self.files.get_mut(&id) else { return Ok(()) };
                 let (edits, mut text) = file.newest();
                 let place = |position| self.unit.write(&text, position);
-                // From the end to the start, so that no edit moves the places of the next one.
+                // Last edit first, so that no edit shifts the positions of the next one.
                 let changes = change.edits().iter().rev().map(|edit| {
                     let (start, end) = (place(edit.range.start), place(edit.range.end));
                     json!({ "range": { "start": start, "end": end }, "text": edit.text })
@@ -434,6 +515,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 self.notify("textDocument/didChange", parameters)?;
                 self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
             }
+            Job::Replace(id, text, edits) => self.replace(id, text, edits),
             Job::Save(id) => self.name("textDocument/didSave", id),
             Job::Close(id) => {
                 self.name("textDocument/didClose", id)?;
@@ -447,6 +529,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         }
     }
 
+    fn replace(&mut self, id: FileId, text: Text, edits: u64) -> io::Result<()> {
+        self.lists.remove(&id);
+        if let Some((_, old)) = self.others.get_mut(&id) {
+            *old = text;
+        } else if let Some(file) = self.files.get_mut(&id) {
+            let document = json!({ "uri": file.uri, "version": edits });
+            let changes = json!([{ "text": text.to_string() }]);
+            // The older versions have other numbers than in the window.
+            file.texts = vec![(edits, text)];
+            let parameters = json!({ "textDocument": document, "contentChanges": changes });
+            self.notify("textDocument/didChange", parameters)?;
+        }
+        self.drop_questions(&Problem::Outdated, |waiting| waiting.needs(id))
+    }
+
     fn ask(&mut self, id: FileId, question: Question, later: Later) -> io::Result<()> {
         let Some(file) = self.files.get(&id) else { return Ok(()) };
         let (_, text) = file.newest();
@@ -457,12 +554,25 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Complete(position) => ("completion", at(position)),
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
-            // A part of a rename breaks the program, and the user cannot see that files are missing.
-            Question::Rename(..) if self.is_busy => return Ok(()),
+            // While the project loads, a rename can miss files. The user cannot see that, and an
+            // incomplete rename breaks the program.
+            Question::Rename(..) if self.state == ServerState::Loading => return Ok(()),
             Question::Rename(position, name) => {
                 let mut parameters = at(position);
                 parameters["newName"] = name.as_str().into();
                 ("rename", parameters)
+            }
+            Question::Organize if !self.has.imports => {
+                return self.ask(id, Question::Format, later);
+            }
+            Question::Organize => {
+                let range = json!({ "start": self.unit.write(&text, 0),
+                    "end": self.unit.write(&text, text.len()) });
+                let context = imports::context();
+                (
+                    "codeAction",
+                    json!({ "textDocument": document, "range": range, "context": context }),
+                )
             }
             Question::Format => {
                 let options = json!({ "tabSize": 4, "insertSpaces": true });
@@ -480,8 +590,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.write(json!({ "id": self.last, "method": method, "params": parameters }))
     }
 
-    /// Asks for the other changes of an entry. When the user typed on after the list, the server
-    /// first makes the list again.
+    /// Requests the additional edits of a completion. If the text has changed since the list, this
+    /// first requests a new list, to find the same item in it.
     fn import(&mut self, id: FileId, number: u64, entry: usize, later: Later) -> io::Result<()> {
         let Some(file) = self.files.get(&id) else { return Ok(()) };
         let (edits, text) = file.newest();
@@ -504,7 +614,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn resolve(&mut self, item: &Value, waiting: Waiting) -> io::Result<()> {
-        if self.has_more {
+        if self.has.more {
             return self.request("completionItem/resolve", item, waiting);
         }
         let result = self.read(0, &waiting, item);
@@ -512,14 +622,22 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(())
     }
 
-    /// Drops the questions that have waited too long.
+    /// Cancels the requests that have timed out. After an `Organize`, it requests `Format` instead.
     fn give_up(&mut self) -> io::Result<()> {
         let now = Instant::now();
+        let is_late = |waiting: &Waiting| {
+            matches!(waiting.question, Question::Organize) && waiting.until <= now
+        };
+        let late = self.waiting.extract_if(.., |_, waiting| is_late(waiting));
+        for (id, waiting) in late.collect::<Vec<_>>() {
+            self.notify("$/cancelRequest", json!({ "id": id }))?;
+            self.ask(waiting.file, Question::Format, waiting.later)?;
+        }
         self.drop_questions(&Problem::Outdated, |waiting| waiting.until <= now)
     }
 
-    /// Answers some questions without the server. After an edit nobody knows whether the server
-    /// means the text before it or after it.
+    /// Cancels the matching requests and answers them with `problem`. This is necessary after an
+    /// edit, because a response could refer to the text before or after it.
     fn drop_questions(
         &mut self,
         problem: &Problem,
@@ -535,13 +653,16 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
 
     fn take_answer(&mut self, message: &Value) -> io::Result<()> {
         let id = message["id"].as_u64();
-        if id == Some(0) && !self.is_ready {
+        if id == Some(0) && self.state == ServerState::Starting {
             let capabilities = &message["result"]["capabilities"];
             if capabilities["positionEncoding"] == "utf-32" {
                 self.unit = Unit::Character;
             }
-            self.has_more = capabilities["completionProvider"]["resolveProvider"] == true;
-            self.is_ready = true;
+            self.has = Abilities {
+                more: capabilities["completionProvider"]["resolveProvider"] == true,
+                imports: imports::has(capabilities),
+            };
+            self.change_state(ServerState::Ready);
             return self.notify("initialized", json!({}));
         }
         let waiting = id.and_then(|id| Some((id, self.waiting.remove(&id)?)));
@@ -554,25 +675,37 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             waiting.later.answer(Err(Problem::Outdated));
             return Ok(());
         }
-        // The text is still the same, because an edit drops the question. So the server has read
-        // more of the project in the meantime.
+        // The text is unchanged, because an edit cancels the request. So the server has loaded more
+        // of the project in the meantime, and the same request can succeed now.
         if is_dropped(&message["error"])
-            && !self.is_busy
+            && self.state != ServerState::Loading
             && !matches!(waiting.question, Question::Import { .. })
         {
             return self.ask(waiting.file, waiting.question, waiting.later);
+        }
+        if matches!(waiting.question, Question::Organize) {
+            return match self.organized(waiting.file, &message["result"]) {
+                Some(change) => {
+                    waiting.later.answer(Ok(Answer::Imports(change)));
+                    Ok(())
+                }
+                None => self.ask(waiting.file, Question::Format, waiting.later),
+            };
         }
         let result = match &message["error"] {
             Value::Null => self.read(id, &waiting, &message["result"]),
             error => Err(problem(error)),
         };
-        let result =
-            if self.is_busy && has_nothing(&result) { Err(Problem::NoServer) } else { result };
+        let result = if self.state == ServerState::Loading && has_nothing(&result) {
+            Err(Problem::NoServer)
+        } else {
+            result
+        };
         waiting.later.answer(result);
         Ok(())
     }
 
-    /// Turns what the server found into the answer for the window.
+    /// Converts the result of a request to the answer for the window.
     fn read(&mut self, id: u64, waiting: &Waiting, result: &Value) -> Result<Answer, Problem> {
         let file = self.files.get(&waiting.file).ok_or(Problem::UnknownFile)?;
         let (edits, text) = file.newest();
@@ -595,12 +728,15 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let (title, text) = description::describe(&result["contents"], &name);
                 Ok(Answer::Description { title, text })
             }
-            Question::Rename(..) => self.changes(result),
-            Question::Format => self.unit.change(&text, result).map(Answer::Change),
+            Question::Rename(..) => self.changes(result).map(Answer::Changes),
+            Question::Organize | Question::Format => {
+                self.unit.change(&text, result).map(Answer::Change)
+            }
         }
     }
 
-    /// Servers write one place, or a list of them. A link has the item and the name in it.
+    /// Converts the result of a definition request: a `Location`, or a list of `Location` or
+    /// `LocationLink`. In a link, `targetSelectionRange` is the range of the name.
     fn spots(&self, result: &Value) -> Result<Answer, Problem> {
         let mut spots = Vec::new();
         let places = result.as_array().map_or(std::slice::from_ref(result), Vec::as_slice);
@@ -625,12 +761,21 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(Answer::Spots(spots))
     }
 
-    /// Servers write a list of files with edits, or an older map from files to edits.
-    fn changes(&self, result: &Value) -> Result<Answer, Problem> {
+    /// Returns the change that corrects the imports of a file, or `None` if there is none.
+    fn organized(&self, id: FileId, result: &Value) -> Option<Change> {
+        let changes = self.changes(imports::edits(result)?).ok()?;
+        let own = self.files.get(&id)?.path.to_string_lossy();
+        let is_own = |file: &FileChange| file.path == own && !file.change.is_empty();
+        changes.into_iter().find(is_own).map(|file| file.change)
+    }
+
+    /// Converts a `WorkspaceEdit`. Its edits are in the list `documentChanges`, or in the older map
+    /// `changes`.
+    fn changes(&self, result: &Value) -> Result<Vec<FileChange>, Problem> {
         let mut files = Vec::new();
         for change in result["documentChanges"].as_array().into_iter().flatten() {
             if change["kind"].is_string() {
-                let reason = "This name belongs to a file, which the editor cannot rename yet";
+                let reason = "This rename needs a file operation, which is not supported yet";
                 return Err(Problem::System(reason.into()));
             }
             files.push((change["textDocument"]["uri"].as_str(), &change["edits"]));
@@ -652,11 +797,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             let change = Change::new(edits).map_err(|_| Problem::BadChange)?;
             Ok(FileChange { path, change })
         });
-        changes.collect::<Result<_, _>>().map(Answer::Changes)
+        changes.collect()
     }
 
-    /// The path of a file as the window knows it, its text as the server knows it, and what the
-    /// window has changed in that text without telling this server.
+    /// Returns the path of a file as the window uses it, the text that this server has, and the
+    /// unsaved changes that this server has not received.
     fn text_of(&self, path: &Path) -> Result<(String, Text, Change), Problem> {
         let open = |path: &Path| {
             let file = self.files.values().find(|file| address::same(&file.path, path))?;
@@ -669,7 +814,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         if let Some(found) = open(&path) {
             return Ok(found);
         }
-        let text = files::read(&path)?;
+        let text = files::read(&path)?.text;
         let _ = self.found.send(path.clone());
         let other = self.others.values().find(|(other, _)| address::same(other, &path));
         let unsaved = other.map(|(_, newest)| place::difference(&text, newest));
@@ -683,8 +828,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             (Some("textDocument/publishDiagnostics"), _) => self.faults(parameters),
             (Some("experimental/serverStatus"), _) => {
                 self.note_trouble(parameters);
-                self.is_busy = parameters["quiescent"] == false;
-                if self.is_busy {
+                let is_loading = parameters["quiescent"] == false;
+                self.change_state(if is_loading {
+                    ServerState::Loading
+                } else {
+                    ServerState::Ready
+                });
+                if is_loading {
                     let is_rename =
                         |waiting: &Waiting| matches!(waiting.question, Question::Rename(..));
                     return self.drop_questions(&Problem::NoServer, is_rename);
@@ -710,18 +860,29 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         Ok(())
     }
 
-    /// Tells the user once about each problem that makes the server know too little.
+    fn change_state(&mut self, state: ServerState) {
+        if self.state != state {
+            self.state = state;
+            (self.tell)(Event::ServerState { server: self.start.id, state });
+        }
+    }
+
+    /// Sends a notice for each new problem in the server status, because the results of the server
+    /// are then incomplete. A repeated status is ignored.
     fn note_trouble(&mut self, status: &Value) {
         let message = if status["health"] == "ok" { None } else { status["message"].as_str() };
         let trouble = message.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         if trouble != self.trouble && !trouble.is_empty() {
-            (self.tell)(Event::Notice(format!("The language server has a problem: {trouble}")));
+            (self.tell)(Event::Notice(format!(
+                "The language server reported a problem: {trouble}"
+            )));
         }
         self.trouble = trouble;
     }
 
     fn faults(&self, parameters: &Value) {
-        if !self.program.tasks.contains(&Task::Errors) {
+        let Start { index, server, .. } = self.start;
+        if !server.features.contains(&Feature::Diagnostics) {
             return;
         }
         let Some(path) = parameters["uri"].as_str().and_then(address::file) else { return };
@@ -743,12 +904,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 message: fault["message"].as_str()?.to_owned(),
             })
         });
-        (self.tell)(Event::Faults {
-            file: *id,
-            server: self.place,
-            edits,
-            faults: faults.collect(),
-        });
+        let faults = faults.collect();
+        (self.tell)(Event::Faults { file: *id, index: *index, edits, faults });
     }
 
     fn name(&mut self, method: &str, file: FileId) -> io::Result<()> {
@@ -757,7 +914,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         self.notify(method, parameters)
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "the callers make the value for it")]
+    #[expect(clippy::needless_pass_by_value, reason = "the callers create the value for this call")]
     fn notify(&mut self, method: &str, parameters: Value) -> io::Result<()> {
         self.write(json!({ "method": method, "params": parameters }))
     }
@@ -783,7 +940,7 @@ fn problem(error: &Value) -> Problem {
 }
 
 fn not_saved(path: &str) -> Problem {
-    Problem::System(format!("Save {path} first, because another project uses it too"))
+    Problem::System(format!("Save {path} first, because the language server reads it from disk"))
 }
 
 fn has_nothing(result: &Result<Answer, Problem>) -> bool {
@@ -802,7 +959,10 @@ fn receive(output: &mut impl BufRead) -> io::Result<Value> {
     loop {
         let mut line = String::new();
         if output.read_line(&mut line)? == 0 {
-            return Err(io::Error::new(ErrorKind::UnexpectedEof, "it has ended"));
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "it exited without an error message",
+            ));
         }
         match line.trim().split_once(':') {
             Some((name, value)) if name.eq_ignore_ascii_case("content-length") => {
@@ -812,13 +972,13 @@ fn receive(output: &mut impl BufRead) -> io::Result<Value> {
             None => break,
         }
     }
-    let length = length.ok_or_else(|| io::Error::other("a message has no length"))?;
+    let length = length.ok_or_else(|| io::Error::other("a message lacks Content-Length"))?;
     let mut body = Vec::new();
     output.take(length).read_to_end(&mut body)?;
     serde_json::from_slice(&body).map_err(io::Error::other)
 }
 
-/// Keeps Windows from opening a console for the program.
+/// Prevents Windows from opening a console window for the process.
 pub fn quiet(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
@@ -831,31 +991,26 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
+    use text_editor_plugin::Manifest;
     use text_editor_protocol::{FromHost, Reply};
 
     use super::*;
 
     const ID: FileId = FileId(3);
+    const SERVER: ServerId = ServerId(5);
 
-    fn program(name: &str) -> ServerProgram {
-        ServerProgram {
-            program: name.into(),
-            arguments: Vec::new(),
-            language: "rust".into(),
-            tasks: vec![Task::Errors, Task::Names, Task::Format],
-            options: BTreeMap::new(),
-            roots: Vec::new(),
-        }
-    }
-
-    /// Gives jobs to a client, and returns what it wrote and told.
+    /// Gives jobs to a client, and returns what it wrote and told, without the states.
     fn talk(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
-        talk_as(&program("server"), jobs)
+        let (messages, mut events) = talk_with_states(jobs);
+        events.retain(|event| !matches!(event, Event::ServerState { .. }));
+        (messages, events)
     }
 
-    fn talk_as(program: &ServerProgram, jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
+    fn talk_with_states(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
+        talk_as(&start("server"), jobs)
+    }
+
+    fn talk_as(start: &Start, jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
         let (sender, waiting) = channel();
         for job in jobs {
             sender.send(job).unwrap();
@@ -864,8 +1019,8 @@ mod tests {
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
         let mut written = Vec::new();
-        let mut client = Client::new(&mut written, program, 0, channel().0, &tell);
-        client.greet(Path::new("/work")).unwrap();
+        let mut client = Client::new(&mut written, start, channel().0, &tell);
+        client.greet().unwrap();
         client.work(waiting).unwrap();
         drop(client);
         drop(tell);
@@ -878,10 +1033,37 @@ mod tests {
         Job::Open(ID, "/work/a b.rs".into(), Text::from(text), 0)
     }
 
+    /// The start of a server with all features.
+    fn start(program: &str) -> Start {
+        let manifest = "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n\
+                        [server]\nprogram = 'server'\nlanguage = 'rust'\n";
+        let server = Manifest::read(manifest).unwrap().servers.remove(0);
+        let server = ServerProgram { program: program.into(), ..server };
+        let (program, root) = (program.into(), "/work".into());
+        Start { id: SERVER, index: 0, server, program, root, environment: None }
+    }
+
     fn ready() -> Job {
         let capabilities = json!({ "positionEncoding": "utf-16",
             "completionProvider": { "resolveProvider": true } });
         Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
+    }
+
+    #[test]
+    fn complaints_can_have_strange_bytes() {
+        let complaints: Vec<_> = complaints(&b"a\xff\r\n \nwhy\n"[..]).collect();
+        assert_eq!(complaints, ["a\u{fffd}", "why"]);
+    }
+
+    #[test]
+    fn nobody_waits_for_a_program_that_the_server_left_behind() {
+        let (output, mut input) = io::pipe().unwrap();
+        let complaint = last_complaint(output);
+        input.write_all(b"why\n").unwrap();
+        let (sender, answer) = channel();
+        thread::spawn(move || sender.send(complaint()));
+        assert_eq!(answer.recv_timeout(10 * LAST_WORDS), Ok(Some("why".into())));
+        drop(input);
     }
 
     #[test]
@@ -908,6 +1090,21 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_text_is_sent_as_a_whole() {
+        let change = Change::new(vec![Edit::new(4..4, "x")]).unwrap();
+        let replace = Job::Replace(ID, Text::from("other"), 4);
+        let (messages, _) = talk(vec![open("one"), ready(), replace, Job::Edit(ID, change)]);
+        let whole = &messages[3]["params"];
+        assert_eq!(whole["textDocument"]["version"], 4);
+        assert_eq!(whole["contentChanges"], json!([{ "text": "other" }]));
+        let next = &messages[4]["params"];
+        assert_eq!(next["textDocument"]["version"], 5);
+        let place = json!({ "line": 0, "character": 4 });
+        let changes = json!([{ "range": { "start": place, "end": place }, "text": "x" }]);
+        assert_eq!(next["contentChanges"], changes);
+    }
+
+    #[test]
     fn faults_belong_to_the_text_that_the_server_saw() {
         let change = Change::new(vec![Edit::new(0..0, "\n\n")]).unwrap();
         let place = |character| json!({ "line": 0, "character": character });
@@ -925,31 +1122,48 @@ mod tests {
             talk(vec![open("🦀b"), ready(), Job::Edit(ID, change), Job::Heard(Ok(message))]);
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
-        assert_eq!(events, [Event::Faults { file: ID, server: 0, edits: 0, faults }]);
+        assert_eq!(events, [Event::Faults { file: ID, index: 0, edits: 0, faults }]);
     }
 
     #[test]
-    fn a_server_gets_its_options_with_the_greeting() {
-        let mut program = program("server");
-        program.options.insert("untrustedWorkspace".into(), true);
-        let (messages, _) = talk_as(&program, Vec::new());
+    fn a_server_receives_its_options() {
+        let mut start = start("server");
+        start.server.options.insert("untrustedWorkspace".into(), true);
+        let (messages, _) = talk_as(&start, Vec::new());
         let options = &messages[0]["params"]["initializationOptions"];
         assert_eq!(*options, json!({ "untrustedWorkspace": true }));
     }
 
     #[test]
-    fn a_server_without_that_task_tells_no_errors() {
+    fn the_diagnostics_of_a_server_without_this_feature_are_ignored() {
         let place = json!({ "line": 0, "character": 0 });
         let fault = json!({ "range": { "start": place, "end": place }, "message": "wrong" });
         let parameters = json!({ "uri": "file:///work/a%20b.rs", "diagnostics": [fault] });
         let message = json!({ "method": "textDocument/publishDiagnostics", "params": parameters });
-        let mut program = program("server");
-        let told = |program: &ServerProgram| {
-            talk_as(program, vec![open("a"), ready(), Job::Heard(Ok(message.clone()))]).1.len()
+        let mut start = start("server");
+        let count = |start: &Start| {
+            let (_, events) =
+                talk_as(start, vec![open("a"), ready(), Job::Heard(Ok(message.clone()))]);
+            events.iter().filter(|event| matches!(event, Event::Faults { .. })).count()
         };
-        assert_eq!(told(&program), 1);
-        program.tasks = vec![Task::Names, Task::Format];
-        assert_eq!(told(&program), 0);
+        assert_eq!(count(&start), 1);
+        start.server.features = vec![Feature::Hover, Feature::Format];
+        assert_eq!(count(&start), 0);
+    }
+
+    #[test]
+    fn faults_go_away_with_their_server() {
+        let (sender, jobs) = channel();
+        for job in [open("a"), ready(), edit(0, "b"), Job::Heard(Err("it has ended".into()))] {
+            sender.send(job).unwrap();
+        }
+        let (events, told) = channel();
+        let tell = move |event| events.send(event).unwrap();
+        let start = start("server");
+        let mut client = Client::new(Vec::new(), &start, channel().0, &tell);
+        assert!(client.work(jobs).is_err());
+        let expected = Event::Faults { file: ID, index: 0, edits: 1, faults: Vec::new() };
+        assert_eq!(told.try_iter().last(), Some(expected));
     }
 
     #[test]
@@ -978,9 +1192,17 @@ mod tests {
         text: &str,
         jobs: impl FnOnce(&dyn Fn(Question) -> Job) -> Vec<Job>,
     ) -> (Vec<Value>, Vec<Result<Answer, Problem>>) {
+        consult_after(ready(), text, jobs)
+    }
+
+    fn consult_after(
+        ready: Job,
+        text: &str,
+        jobs: impl FnOnce(&dyn Fn(Question) -> Job) -> Vec<Job>,
+    ) -> (Vec<Value>, Vec<Result<Answer, Problem>>) {
         let (sender, replies) = channel();
         let ask = |question| Job::Ask(ID, question, Later::new(7, sender.clone()));
-        let mut all = vec![ready(), open(text)];
+        let mut all = vec![ready, open(text)];
         all.extend(jobs(&ask));
         let (messages, _) = talk(all);
         drop(sender);
@@ -1278,6 +1500,94 @@ mod tests {
         assert_eq!(results, [Err(Problem::NoServer)]);
     }
 
+    /// The greeting of a server that corrects imports.
+    fn organizing() -> Job {
+        let kinds = ["quickfix", "source.organizeImports"];
+        let capabilities = json!({ "codeActionProvider": { "codeActionKinds": kinds } });
+        Job::Heard(Ok(json!({ "id": 0, "result": { "capabilities": capabilities } })))
+    }
+
+    /// The action that a server names for the imports, with the edits of one file.
+    fn organizes(uri: &str, edits: &Value) -> Value {
+        let change = json!({ "textDocument": { "uri": uri, "version": 0 }, "edits": edits });
+        json!([{ "title": "Organize Imports", "kind": "source.organizeImports",
+            "edit": { "documentChanges": [change] } }])
+    }
+
+    const OWN: &str = "file:///work/a%20b.rs";
+
+    #[test]
+    fn wrong_imports_come_before_the_usual_form() {
+        let (messages, results) = consult_after(organizing(), "🦀\nab", |ask| {
+            let result = organizes(OWN, &json!([adds("import a\n")]));
+            vec![ask(Question::Organize), answer(1, result)]
+        });
+        assert_eq!(methods(&messages), ["textDocument/codeAction"]);
+        let parameters = &messages[0]["params"];
+        assert_eq!(parameters["context"]["only"], json!(["source.organizeImports"]));
+        assert_eq!(parameters["range"]["start"], json!({ "line": 0, "character": 0 }));
+        assert_eq!(parameters["range"]["end"], json!({ "line": 1, "character": 2 }));
+        let change = Change::new(vec![Edit::new(0..0, "import a\n")]).unwrap();
+        assert_eq!(results, [Ok(Answer::Imports(change))]);
+    }
+
+    #[test]
+    fn a_file_without_wrong_imports_gets_its_usual_form_at_once() {
+        let edits = json!([adds("b")]);
+        let nothing = [
+            answer(1, Value::Null),
+            answer(1, json!([])),
+            answer(1, json!([{ "title": "a", "kind": "source.organizeImports" }])),
+            answer(
+                1,
+                json!([{ "title": "a", "kind": "quickfix",
+                "edit": organizes(OWN, &edits)[0]["edit"] }]),
+            ),
+            answer(1, organizes(OWN, &json!([]))),
+            answer(1, organizes("file:///work/other.rs", &edits)),
+            answer(1, organizes(OWN, &json!([{}]))),
+            failure(1, -32603),
+        ];
+        for heard in nothing {
+            let shown = format!("{heard:?}");
+            let (messages, results) = consult_after(organizing(), "a", |ask| {
+                vec![ask(Question::Organize), heard, answer(2, edits.clone())]
+            });
+            let expected = ["textDocument/codeAction", "textDocument/formatting"];
+            assert_eq!(methods(&messages), expected, "{shown}");
+            let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+            assert_eq!(results, [Ok(Answer::Change(change))], "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_server_without_imports_is_asked_for_the_usual_form_only() {
+        let (messages, results) =
+            consult("a", |ask| vec![ask(Question::Organize), answer(1, Value::Null)]);
+        assert_eq!(methods(&messages), ["textDocument/formatting"]);
+        assert_eq!(results, [Ok(Answer::Change(Change::default()))]);
+    }
+
+    #[test]
+    fn imports_that_take_too_long_do_not_hold_up_the_usual_form() {
+        let (sender, replies) = channel();
+        let mut later = Later::new(7, sender);
+        later.asked -= Duration::from_secs(1);
+        let jobs = vec![
+            organizing(),
+            open("a"),
+            Job::Ask(ID, Question::Organize, later),
+            Job::Save(ID),
+            answer(1, organizes(OWN, &json!([adds("late")]))),
+            answer(2, json!([adds("b")])),
+        ];
+        let (messages, _) = talk(jobs);
+        let expected = ["textDocument/codeAction", "$/cancelRequest", "textDocument/formatting"];
+        assert_eq!(methods(&messages[3..])[..3], expected);
+        let result = Ok(Answer::Change(Change::new(vec![Edit::new(0..0, "b")]).unwrap()));
+        assert_eq!(replies.iter().collect::<Vec<_>>(), [FromHost::Reply(Reply { id: 7, result })]);
+    }
+
     #[test]
     fn a_server_that_thinks_too_long_is_not_waited_for() {
         let (sender, replies) = channel();
@@ -1299,10 +1609,9 @@ mod tests {
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (sender, replies) = channel();
-        let program = self::program(program.to_str().unwrap());
+        let program = program.to_str().unwrap().to_owned();
         let tell: Tell = Arc::new(|_| {});
-        let root = folder.path().into();
-        let server = Server::start(Start { program, place: 0, root, environment: None }, tell);
+        let server = Server::start(Start { root: folder.path().into(), ..start(&program) }, tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1354,6 +1663,17 @@ mod tests {
     }
 
     #[test]
+    fn each_new_state_of_the_server_is_told() {
+        let repeated = [status(false), status(false), status(true), status(true), status(false)];
+        let jobs = [open("a"), ready()].into_iter().chain(repeated);
+        let (_, events) = talk_with_states(jobs.collect());
+        let states =
+            [ServerState::Ready, ServerState::Loading, ServerState::Ready, ServerState::Loading];
+        assert_eq!(events, states.map(|state| Event::ServerState { server: SERVER, state }));
+        assert_eq!(talk_with_states(vec![open("a")]).1, []);
+    }
+
+    #[test]
     fn a_problem_of_the_server_is_told_once() {
         let status = |health: &str, message: Value| {
             let parameters = json!({ "health": health, "quiescent": true, "message": message });
@@ -1363,7 +1683,7 @@ mod tests {
         let jobs =
             vec![ready(), status("ok", Value::Null), broken(), broken(), status("ok", Value::Null)];
         let (_, events) = talk(jobs);
-        let notice = "The language server has a problem: no library";
+        let notice = "The language server reported a problem: no library";
         assert_eq!(events, [Event::Notice(notice.into())]);
     }
 
@@ -1412,12 +1732,12 @@ mod tests {
     #[test]
     fn a_server_that_is_missing_is_reported() {
         let (events, told) = channel();
-        let missing = program("text-editor-server-that-is-not-there");
+        let missing = start("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let root = std::env::temp_dir();
-        let start = Start { program: missing, place: 0, root, environment: None };
-        let _server = Server::start(start, tell);
+        let _server = Server::start(Start { root: std::env::temp_dir(), ..missing }, tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
-        assert!(notice.contains("does not run"), "{notice}");
+        assert!(notice.contains("is not running"), "{notice}");
+        let ended = Event::ServerState { server: SERVER, state: ServerState::Ended };
+        assert_eq!(told.recv(), Ok(ended));
     }
 }

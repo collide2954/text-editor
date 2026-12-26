@@ -9,6 +9,8 @@ use text_editor_window::Effect;
 
 const FILE: FileId = FileId(0);
 const SAVE: Call = Call::Save { file: FILE, overwrite: false };
+const FORM: Call = Call::Format { file: FILE, imports: true };
+const FORM_ALONE: Call = Call::Format { file: FILE, imports: false };
 
 type Lines = fn(usize) -> String;
 
@@ -23,7 +25,7 @@ fn saves(session: &Session) -> usize {
 /// Presses the keys to save and returns the number of the call for the usual form.
 fn save(session: &mut Session) -> u64 {
     session.press("C-x C-s");
-    session.last(|call| *call == Call::Format { file: FILE })
+    session.last(|call| *call == FORM)
 }
 
 #[test]
@@ -40,6 +42,109 @@ fn a_file_gets_its_usual_form_before_it_is_saved() {
     assert!(!session.editor.is_modified());
     session.press("C-z");
     assert_eq!(session.text(), "a=1;\nb=2;\n");
+}
+
+fn adds(position: usize, text: &str) -> Change {
+    Change::new(vec![Edit::new(position..position, text)]).unwrap()
+}
+
+#[test]
+fn the_imports_come_before_the_usual_form_and_go_with_one_undo() {
+    let mut session = Session::with("a=1;\n");
+    session.press("end");
+    let first = save(&mut session);
+    session.reply(first, Ok(Answer::Imports(adds(0, "import a\n"))));
+    assert_eq!((session.text().as_str(), saves(&session)), ("import a\na=1;\n", 0));
+    let second = session.last(|call| *call == FORM_ALONE);
+    assert_eq!(session.effects, [Effect::Limit(first), Effect::Limit(second)]);
+    session.reply(second, Ok(whole("import a\na=1;\n", "import a\n\na = 1;\n")));
+    assert_eq!(session.text(), "import a\n\na = 1;\n");
+    assert_eq!(session.calls.last().unwrap().call, SAVE);
+    session.answer(Ok(Answer::Done));
+    assert!(!session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!(session.text(), "a=1;\n");
+}
+
+#[test]
+fn a_save_keeps_the_imports_when_the_usual_form_fails_or_is_slow() {
+    for is_slow in [false, true] {
+        let mut session = Session::with("a=1;");
+        let first = save(&mut session);
+        session.reply(first, Ok(Answer::Imports(adds(0, "import a\n"))));
+        let second = session.last(|call| *call == FORM_ALONE);
+        if is_slow {
+            let effects = session.editor.give_up(second);
+            session.take(effects);
+        } else {
+            session.reply(second, Err(Problem::System("no".into())));
+        }
+        assert_eq!((session.text().as_str(), saves(&session)), ("import a\na=1;", 1));
+    }
+}
+
+#[test]
+fn typing_during_the_search_for_imports_stays_a_step_of_its_own() {
+    let mut session = Session::with("a=1;\n");
+    let first = save(&mut session);
+    session.press("M-> x");
+    session.reply(first, Ok(Answer::Imports(adds(0, "import a\n"))));
+    session.press("y");
+    let second = session.last(|call| *call == FORM_ALONE);
+    session.reply(second, Ok(Answer::Change(adds(9, "\n"))));
+    assert_eq!((session.text().as_str(), saves(&session)), ("import a\n\na=1;\nxy", 1));
+    let texts = ["import a\na=1;\nxy", "import a\na=1;\nx", "a=1;\nx", "a=1;\n"];
+    for text in texts {
+        session.press("C-z");
+        assert_eq!(session.text(), text);
+    }
+}
+
+#[test]
+fn undo_back_to_the_saved_text_is_not_a_change() {
+    let mut session = Session::with("a=1;");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Ok(whole("xa=1;", "xa = 1;")));
+    session.press("y");
+    let number = session.last(|call| *call == SAVE);
+    session.reply(number, Ok(Answer::Done));
+    assert!(session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("xa = 1;", false));
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("xa=1;", true));
+    session.press("C-z");
+    assert_eq!((session.text().as_str(), session.editor.is_modified()), ("a=1;", true));
+    session.press("C-S-z C-S-z");
+    assert!(!session.editor.is_modified());
+    session.effects.clear();
+    session.press("C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn undo_during_a_save_is_a_change_unless_the_save_fails() {
+    for (result, is_modified) in
+        [(Ok(Answer::Done), true), (Err(Problem::System("the disk is full".into())), false)]
+    {
+        let mut session = Session::with("a");
+        session.editor.set_formats(false);
+        session.press("x C-x C-s C-z");
+        assert!(session.editor.is_modified());
+        let number = session.last(|call| *call == SAVE);
+        session.reply(number, result);
+        assert_eq!(session.editor.is_modified(), is_modified);
+    }
+}
+
+#[test]
+fn undo_of_every_change_without_a_save_is_not_a_change() {
+    let mut session = Session::with("a");
+    session.press("x C-z");
+    assert!(!session.editor.is_modified());
+    session.press("y");
+    assert!(session.editor.is_modified());
 }
 
 #[test]
@@ -93,14 +198,12 @@ fn two_saves_do_not_race() {
     session.press("x C-x C-s");
     session.reply(format, Err(Problem::NoServer));
     session.press("y C-x C-s C-x C-s");
-    let formats = |session: &Session| {
-        let format = Call::Format { file: FILE };
-        session.calls.iter().filter(|request| request.call == format).count()
-    };
+    let formats =
+        |session: &Session| session.calls.iter().filter(|request| request.call == FORM).count();
     assert_eq!((saves(&session), formats(&session)), (1, 1));
     let first = session.last(|call| *call == SAVE);
     session.reply(first, Ok(Answer::Done));
-    let format = session.last(|call| *call == Call::Format { file: FILE });
+    let format = session.last(|call| *call == FORM);
     session.reply(format, Err(Problem::NoServer));
     session.answer(Ok(Answer::Done));
     assert_eq!(saves(&session), 2);
@@ -147,6 +250,22 @@ fn quitting_waits_for_a_save_that_has_not_begun() {
     session.press("C-x C-c y");
     assert_eq!((saves(&session), session.effects.len()), (1, 0));
     session.answer(Ok(Answer::Done));
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+#[test]
+fn without_its_host_the_editor_saves_nothing_and_says_so() {
+    let mut session = Session::with("a");
+    session.press("x");
+    let format = save(&mut session);
+    session.reply(format, Err(Problem::NoServer));
+    session.editor.disconnect("The host process exited");
+    session.press("C-x C-s");
+    assert_eq!(session.editor.message(), "The host process exited, so a.rs is not saved");
+    session.press("C-x C-f / b RET");
+    assert_eq!(session.editor.message(), "The host process exited");
+    session.effects.clear();
+    session.press("C-x C-c y");
     assert_eq!(session.effects, [Effect::Quit]);
 }
 
@@ -245,4 +364,18 @@ fn the_cursor_keeps_its_place_in_a_long_file() {
         assert_eq!(letters(now), letters(here), "{place:?}");
         assert!((900..=901).contains(&number), "{place:?}");
     }
+}
+
+#[test]
+fn an_added_import_leaves_the_start_of_a_short_file_in_sight() {
+    let mut session = Session::with("one\ntwo\nthree");
+    session.editor.set_size(20, 40);
+    session.press("M->");
+    session.editor.screen(20, 40);
+    session.press("x C-x C-s");
+    let format = session.calls.last().unwrap().id;
+    let change = Change::new(vec![Edit::new(4..4, "import\n\n")]).unwrap();
+    session.reply(format, Ok(Answer::Change(change)));
+    let screen = session.editor.screen(20, 40);
+    assert_eq!((screen.rows[0].line, screen.rows.len()), (1, 5));
 }

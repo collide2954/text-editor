@@ -1,24 +1,35 @@
-//! What a plugin is, and the package that brings it.
+//! The plugin manifest and the package format.
 
 mod manifest;
 mod package;
+mod theme;
 
 use std::path::PathBuf;
 use std::{env, io};
 
 pub use manifest::{
-    GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, Task, is_id,
+    Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TestCommands,
+    is_id,
 };
 pub use package::{LONGEST_PACKAGE, Package, file_name, hex, pack, pack_folder, sha256, unhex};
 pub use semver::Version;
+pub use theme::{Rgb, ThemeColors, ThemeFile, ThemeSpace};
 
-/// The folder where the editor and its host keep their data. Tests keep theirs away from that of
-/// the user.
+/// Returns the data folder of the editor and its host. Tests set `TEXT_EDITOR_DATA` to keep their
+/// data separate from that of the user.
 pub fn data_folder() -> io::Result<PathBuf> {
-    match env::var_os("TEXT_EDITOR_DATA") {
+    folder("TEXT_EDITOR_DATA", ".local/share/text-editor")
+}
+
+/// Returns the folder of the settings, which contains nothing private. Tests set
+/// `TEXT_EDITOR_SETTINGS`.
+pub fn settings_folder() -> io::Result<PathBuf> {
+    folder("TEXT_EDITOR_SETTINGS", ".config/text-editor")
+}
+
+fn folder(variable: &str, in_home: &str) -> io::Result<PathBuf> {
+    match env::var_os(variable) {
         Some(folder) => Ok(folder.into()),
-        None => {
-            Ok(env::home_dir().ok_or(io::ErrorKind::NotFound)?.join(".local/share/text-editor"))
-        }
+        None => Ok(env::home_dir().ok_or(io::ErrorKind::NotFound)?.join(in_home)),
     }
 }

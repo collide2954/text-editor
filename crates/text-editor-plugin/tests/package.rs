@@ -54,7 +54,7 @@ fn a_package_gives_its_files_back() {
     assert_eq!(package.manifest.version.to_string(), "1.2.3");
     assert_eq!(package.file("g/a.wasm").unwrap(), b"\0asm");
     assert_eq!(package.text("g/a.scm").unwrap(), "(a) @type");
-    assert_eq!(package.file("b").unwrap_err(), "the package has no b");
+    assert_eq!(package.file("b").unwrap_err(), "the package lacks b");
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
 fn a_name_that_leaves_the_folder_is_refused() {
     let file = EntryType::Regular;
     for name in ["../a", "/a", "a/../../b", "C:/a", "a\\b", "./a", "a//b", "a/", "", "a\nb"] {
-        assert!(refusal(&with_entry(name, file, b"")).contains("with the name"), "{name:?}");
+        assert!(refusal(&with_entry(name, file, b"")).contains("invalid name"), "{name:?}");
     }
 }
 
@@ -80,7 +80,7 @@ fn a_name_that_leaves_the_folder_is_refused() {
 fn only_plain_files_are_taken() {
     use EntryType::{Directory, GNULongName, Link, Symlink, XHeader};
     for kind in [Symlink, Link, Directory, GNULongName, XHeader, EntryType::Fifo] {
-        assert!(refusal(&with_entry("b", kind, b"")).contains("not a plain file"), "{kind:?}");
+        assert!(refusal(&with_entry("b", kind, b"")).contains("not a regular file"), "{kind:?}");
     }
 }
 
@@ -89,7 +89,7 @@ fn a_package_has_limits() {
     let large = vec![0; 65 * 1024 * 1024];
     let packed = with_entry("large", EntryType::Regular, &large);
     assert!(packed.len() < 1024 * 1024);
-    assert_eq!(refusal(&packed), "the content of the package is too large");
+    assert_eq!(refusal(&packed), "the unpacked package is too large");
     let many = (0..200).map(|n| (format!("f{n}"), Vec::new())).chain(files()).collect();
     assert_eq!(pack(&many).unwrap_err(), "the package has too many files");
 }
@@ -99,11 +99,11 @@ fn a_package_that_is_not_whole_is_refused() {
     assert!(refusal(&with_entry("plugin.toml", EntryType::Regular, b"")).contains("twice"));
     let (_, mut bytes) = pack(&files()).unwrap();
     bytes.push(0);
-    assert_eq!(refusal(&bytes), "the package has something after its end");
+    assert_eq!(refusal(&bytes), "the package has trailing data");
     for missing in files().keys() {
         let mut files = files();
         files.remove(missing);
-        assert_eq!(pack(&files).unwrap_err(), format!("the package has no {missing}"));
+        assert_eq!(pack(&files).unwrap_err(), format!("the package lacks {missing}"));
     }
 }
 

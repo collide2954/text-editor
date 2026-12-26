@@ -1,36 +1,44 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{Interpreter, Package, ServerProgram, sha256};
+use text_editor_plugin::{Interpreter, Package, ServerProgram, TestCommands, sha256};
 
-/// A parser in WebAssembly with the rules that name the parts of its tree.
+/// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
 pub struct Grammar {
     pub name: String,
     pub wasm: Vec<u8>,
     pub highlights: String,
+    /// The query that finds the tests in a file.
+    pub tests: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Plugin {
     pub id: String,
     pub name: String,
-    /// The SHA-256 of its package.
+    /// The SHA-256 of the package.
     pub hash: [u8; 32],
     extensions: Vec<String>,
+    pub comment: Option<String>,
+    pub indent: Option<String>,
     pub grammar: Option<Arc<Grammar>>,
     pub servers: Vec<ServerProgram>,
     pub interpreter: Option<Interpreter>,
+    pub tests: Option<TestCommands>,
 }
 
 impl Plugin {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let package = Package::read(bytes)?;
+        let tests = package.manifest.tests.as_ref();
+        let tests = tests.map(|tests| package.text(&tests.query)).transpose()?;
         let grammar = package.manifest.grammar.as_ref().map(|files| {
             Ok::<_, String>(Arc::new(Grammar {
                 name: files.name.clone(),
                 wasm: package.file(&files.wasm)?.to_vec(),
                 highlights: package.text(&files.highlights)?.to_owned(),
+                tests: tests.map(ToOwned::to_owned),
             }))
         });
         let grammar = grammar.transpose()?;
@@ -40,9 +48,12 @@ impl Plugin {
             name: manifest.name,
             hash: sha256(bytes),
             extensions: manifest.extensions,
+            comment: manifest.comment,
+            indent: manifest.indent,
             grammar,
             servers: manifest.servers,
             interpreter: manifest.interpreter,
+            tests: manifest.tests,
         })
     }
 
@@ -51,7 +62,7 @@ impl Plugin {
         extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
     }
 
-    /// The names that mark the folder of a project.
+    /// Returns the names of the files that mark the root folder of a project.
     pub fn roots(&self) -> &[String] {
         let mut roots = self.servers.iter().map(|server| server.roots.as_slice());
         roots.find(|roots| !roots.is_empty()).unwrap_or_default()
@@ -74,12 +85,22 @@ pub mod tests {
 
     /// The same plugin with a scanner that never returns.
     pub fn hanging() -> Plugin {
+        // No variables, a loop that starts again, and nothing.
+        with_scanner(&[0, 3, 0x40, 0x0c, 0, 0x0b, 0])
+    }
+
+    /// The same plugin with a scanner that fails.
+    pub fn failing() -> Plugin {
+        // No variables, and code that must not run.
+        with_scanner(&[0, 0])
+    }
+
+    fn with_scanner(code: &[u8]) -> Plugin {
         let mut plugin = rust();
         let grammar = Arc::get_mut(plugin.grammar.as_mut().unwrap()).unwrap();
         let body = scanner(&grammar.wasm);
-        // No variables, a loop that starts again, nothing, and the end.
         grammar.wasm[body.clone()].fill(1);
-        grammar.wasm[body.start..body.start + 7].copy_from_slice(&[0, 3, 0x40, 0x0c, 0, 0x0b, 0]);
+        grammar.wasm[body.start..body.start + code.len()].copy_from_slice(code);
         grammar.wasm[body.end - 1] = 0x0b;
         plugin
     }

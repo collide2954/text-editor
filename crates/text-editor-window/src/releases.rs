@@ -3,14 +3,14 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use text_editor_plugin::{Head, LONGEST_PACKAGE, Package, Version, file_name, sha256, unhex};
-use ureq::http::Uri;
+use ureq::http::{HeaderMap, StatusCode, Uri};
 use ureq::{Agent, Error};
 
-/// The place of all plugins. No setting changes it.
+/// URL of the release list, which contains every plugin. No setting changes it.
 const RELEASES: &str = "https://api.github.com/repos/collide2954/text-editor/releases";
 const PAGE: usize = 100;
 const PAGES: usize = 20;
-/// How many versions without a fit are looked at.
+/// Maximum number of releases of a plugin that are checked for compatibility.
 const TRIES: usize = 20;
 const REDIRECTS: usize = 5;
 const LONGEST_LIST: usize = 16 * 1024 * 1024;
@@ -21,10 +21,10 @@ const VISIT: Duration = Duration::from_secs(120);
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Why GitHub did not give what was asked.
+/// The reason why a request to GitHub failed.
 struct Failure {
     text: String,
-    /// The next question would fail as well.
+    /// Whether the next request would fail for the same reason.
     is_general: bool,
 }
 
@@ -46,7 +46,7 @@ impl From<Failure> for String {
     }
 }
 
-/// Where releases come from, and which addresses belong to it.
+/// The URL of the release list, and a filter for the URLs that the editor is allowed to request.
 #[derive(Clone, Copy, Debug)]
 pub struct Source<'a> {
     releases: &'a str,
@@ -64,7 +64,7 @@ fn is_github(address: &Uri) -> bool {
             || host.ends_with(".githubusercontent.com"))
 }
 
-/// A release as GitHub lists it.
+/// A release in the format of the GitHub API.
 #[derive(Debug, Deserialize)]
 struct Listed {
     tag_name: String,
@@ -77,11 +77,11 @@ struct Listed {
 struct Asset {
     name: String,
     browser_download_url: String,
-    /// Old releases have none.
+    /// The SHA-256 of the file. Old releases do not have it.
     digest: Option<String>,
 }
 
-/// A version of a plugin that this editor can use.
+/// A release of a plugin that is compatible with this editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub id: String,
@@ -90,14 +90,14 @@ pub struct Release {
     sums: Asset,
 }
 
-/// The newest version that fits, and why a newer one does not.
+/// The newest compatible release, and the reason why a newer one cannot be used.
 #[derive(Debug, Default)]
 pub struct Newest {
     pub release: Option<Release>,
     pub misfit: Option<String>,
 }
 
-/// Some questions to GitHub with one limit for their time.
+/// A series of requests to GitHub with a common timeout.
 pub struct Visit<'a> {
     source: Source<'a>,
     agent: Agent,
@@ -107,14 +107,15 @@ pub struct Visit<'a> {
 
 impl<'a> Visit<'a> {
     pub fn new(source: Source<'a>) -> Self {
-        // Each redirect is checked here before anyone follows it.
+        // `get` follows the redirects, because it checks each URL first.
         let config = Agent::config_builder().max_redirects(0).user_agent("text-editor");
-        let config = config.timeout_connect(Some(CONNECT));
+        // As an error, a response would not have its headers.
+        let config = config.http_status_as_error(false).timeout_connect(Some(CONNECT));
         let agent = config.build().new_agent();
         Self { source, agent, until: Instant::now() + VISIT, listed: Vec::new() }
     }
 
-    /// Gets the list of all releases.
+    /// Downloads the list of all releases.
     pub fn list(&mut self) -> Result<()> {
         for page in 1..=PAGES {
             let address = format!("{}?per_page={PAGE}&page={page}", self.source.releases);
@@ -128,7 +129,7 @@ impl<'a> Visit<'a> {
         Ok(())
     }
 
-    /// Finds the newest listed version of a plugin that this editor can use.
+    /// Returns the newest compatible release of a plugin from the downloaded list.
     pub fn newest(&self, id: &str) -> Result<Newest> {
         let released = self.listed.iter().filter(|listed| !listed.draft && !listed.prerelease);
         let mut found: Vec<_> = released
@@ -151,7 +152,7 @@ impl<'a> Visit<'a> {
             let misfit = match self.head(&manifest, id, &version) {
                 Ok(head) => head.misfit(),
                 Err(failure) if failure.is_general => return Err(failure.text),
-                Err(Failure { text, .. }) => Some(format!("{id} {version} is broken: {text}")),
+                Err(Failure { text, .. }) => Some(format!("{id} {version} cannot be used: {text}")),
             };
             if let Some(misfit) = misfit {
                 newest.misfit.get_or_insert(misfit);
@@ -171,12 +172,12 @@ impl<'a> Visit<'a> {
     ) -> std::result::Result<Head, Failure> {
         let head = Head::read(&self.text(manifest)?)?;
         if head.id != id || head.version != *version {
-            return Err("its plugin.toml has another plugin or version".into());
+            return Err("its plugin.toml is for a different plugin or version".into());
         }
         Ok(head)
     }
 
-    /// Downloads a package and compares it with its checksums.
+    /// Downloads a package and verifies its checksums.
     pub fn load(&self, release: &Release) -> Result<(Package, Vec<u8>)> {
         let Release { id, version, package, sums } = release;
         let sums = self.text(sums)?;
@@ -184,7 +185,7 @@ impl<'a> Visit<'a> {
             let (sum, name) = line.split_once("  ")?;
             (name == package.name).then_some(sum)
         });
-        let sum = sum.and_then(unhex).ok_or("the release has no checksum for its package")?;
+        let sum = sum.and_then(unhex).ok_or("the release lacks a checksum for its package")?;
         let bytes = self.get(&package.browser_download_url, LONGEST_PACKAGE)?;
         let digest = package.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:"));
         let hash = sha256(&bytes);
@@ -193,28 +194,31 @@ impl<'a> Visit<'a> {
         }
         let read = Package::read(&bytes)?;
         if read.manifest.id != *id || read.manifest.version != *version {
-            return Err("the package has another plugin or version than its release".into());
+            return Err("the package is for a different plugin or version".into());
         }
         Ok((read, bytes))
     }
 
     fn json<T: DeserializeOwned>(&self, address: &str) -> Result<T> {
         let bytes = self.get(address, LONGEST_LIST)?;
-        serde_json::from_slice(&bytes).map_err(|_| "GitHub sent a list that makes no sense".into())
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "the release list from GitHub is not valid".into())
     }
 
     fn text(&self, asset: &Asset) -> std::result::Result<String, Failure> {
         let bytes = self.get(&asset.browser_download_url, LONGEST_TEXT)?;
-        String::from_utf8(bytes).map_err(|_| format!("{} is not text", asset.name).into())
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", asset.name).into())
     }
 
     fn get(&self, address: &str, limit: usize) -> std::result::Result<Vec<u8>, Failure> {
         let mut address = address.to_owned();
         for _ in 0..=REDIRECTS {
-            let uri: Uri = address.parse().map_err(|_| "GitHub sent a broken address")?;
+            let uri: Uri = address.parse().map_err(|_| "GitHub sent an invalid URL")?;
             if !(self.source.allows)(&uri) {
-                let host = uri.host().unwrap_or("nothing");
-                return Err(format!("the download leads to {host}, which is not GitHub").into());
+                let host = uri.host().unwrap_or("an unknown host");
+                return Err(
+                    format!("the download URL points to {host}, which is not GitHub").into()
+                );
             }
             let left = self.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -222,26 +226,40 @@ impl<'a> Visit<'a> {
             }
             let request = self.agent.get(uri).config().timeout_global(Some(left.min(REQUEST)));
             let mut response = request.build().call().map_err(|error| failure(&error))?;
+            if response.status().is_client_error() || response.status().is_server_error() {
+                return Err(refusal(response.status(), response.headers()));
+            }
             if !response.status().is_redirection() {
                 let body = response.body_mut().with_config().limit(limit as u64);
                 return body.read_to_vec().map_err(|error| failure(&error));
             }
             let next = response.headers().get("location").and_then(|next| next.to_str().ok());
-            next.ok_or("GitHub sent a broken address")?.clone_into(&mut address);
+            next.ok_or("GitHub sent an invalid redirect")?.clone_into(&mut address);
         }
-        Err("GitHub leads from one address to the next".into())
+        Err("GitHub sent too many redirects".into())
     }
 }
 
-const SLOW: &str = "GitHub took too long";
+const SLOW: &str = "GitHub did not respond in time";
+
+/// Returns the failure for a response with an error status. GitHub also refuses a request with the
+/// status 403 for other reasons than its rate limit.
+fn refusal(status: StatusCode, headers: &HeaderMap) -> Failure {
+    let has_none_left = headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0");
+    let is_limit =
+        status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN && has_none_left;
+    let text = if is_limit {
+        "the rate limit of GitHub is reached, so try again in an hour".into()
+    } else {
+        format!("GitHub returned HTTP error {}", status.as_u16())
+    };
+    let is_general = is_limit || status == StatusCode::FORBIDDEN || status.is_server_error();
+    Failure { text, is_general }
+}
 
 fn failure(error: &Error) -> Failure {
-    let is_own = match error {
-        Error::StatusCode(code) => (400..500).contains(code) && ![403, 429].contains(code),
-        Error::BodyExceedsLimit(_) => true,
-        _ => false,
-    };
-    Failure { text: explain(error), is_general: !is_own }
+    let is_general = !matches!(error, Error::BodyExceedsLimit(_));
+    Failure { text: explain(error), is_general }
 }
 
 fn explain(error: &Error) -> String {
@@ -250,11 +268,7 @@ fn explain(error: &Error) -> String {
             "there is no connection to GitHub".into()
         }
         Error::Timeout(_) | Error::BodyStalled => SLOW.into(),
-        Error::StatusCode(403 | 429) => {
-            "GitHub takes no more questions for now, so try it again in an hour".into()
-        }
-        Error::StatusCode(code) => format!("GitHub answered with the error {code}"),
-        Error::BodyExceedsLimit(_) => "GitHub sent more than a plugin can have".into(),
+        Error::BodyExceedsLimit(_) => "the response from GitHub is too large".into(),
         other => format!("the connection to GitHub failed: {other}"),
     }
 }
@@ -412,7 +426,7 @@ pub mod tests {
         server.change(|release| release["prerelease"] = true.into());
         let found = newest(&server);
         assert_eq!(version(&found), "1.10.0");
-        assert!(found.misfit.unwrap().starts_with("a 2.0.0 needs a plugin interface that fits ^2"));
+        assert!(found.misfit.unwrap().starts_with("a 2.0.0 requires plugin interface ^2"));
         assert_eq!(load(&server).unwrap().1, plugin("a", "1.10.0").1);
     }
 
@@ -423,19 +437,19 @@ pub mod tests {
         server.release("a", "1.1.0", "1");
         let manifest = "/a-v1.1.0/plugin.toml";
         for (answer, body, reason) in [
-            ("200 OK", &b"\xff"[..], "plugin.toml is not text"),
+            ("200 OK", &b"\xff"[..], "plugin.toml is not UTF-8 text"),
             ("200 OK", b"id = 1", "invalid type"),
-            ("200 OK", &vec![b' '; LONGEST_TEXT + 1], "more than a plugin can have"),
-            ("404 No", b"", "the error 404"),
+            ("200 OK", &vec![b' '; LONGEST_TEXT + 1], "is too large"),
+            ("404 No", b"", "HTTP error 404"),
         ] {
             server.answer(manifest, answer, body);
             let newest = newest(&server);
             assert_eq!(version(&newest), "1.0.0");
             let misfit = newest.misfit.unwrap();
-            assert!(misfit.starts_with("a 1.1.0 is broken: "), "{misfit}");
+            assert!(misfit.starts_with("a 1.1.0 cannot be used: "), "{misfit}");
             assert!(misfit.contains(reason), "{misfit}");
         }
-        for answer in ["403 Forbidden", "500 Error"] {
+        for answer in ["403 Forbidden", "429 Too Many Requests", "500 Error"] {
             server.answer(manifest, answer, b"");
             let mut visit = Visit::new(server.source());
             visit.list().unwrap();
@@ -473,7 +487,7 @@ pub mod tests {
         server.change(|release| release["assets"][0]["digest"] = Value::Null);
         assert!(load(&server).is_ok());
         server.answer("/a-v1.0.1/SHA256SUMS", "200 OK", b"00  a-1.0.1.tar.gz\n");
-        assert_eq!(load(&server).unwrap_err(), "the release has no checksum for its package");
+        assert_eq!(load(&server).unwrap_err(), "the release lacks a checksum for its package");
     }
 
     #[test]
@@ -487,10 +501,10 @@ pub mod tests {
         server.answer(path, "302 Found\r\nlocation: http://localhost:1/there", b"");
         assert_eq!(
             load(&server).unwrap_err(),
-            "the download leads to localhost, which is not GitHub"
+            "the download URL points to localhost, which is not GitHub"
         );
         server.answer(path, &format!("302 Found\r\nlocation: {}{path}", server.address), b"");
-        assert_eq!(load(&server).unwrap_err(), "GitHub leads from one address to the next");
+        assert_eq!(load(&server).unwrap_err(), "GitHub sent too many redirects");
     }
 
     #[test]
@@ -529,14 +543,27 @@ pub mod tests {
         let server = Server::start();
         let list = || Visit::new(server.source()).list().unwrap_err();
         let path = format!("/?per_page={PAGE}&page=1");
-        server.answer(&path, "403 Forbidden", b"");
-        assert!(list().contains("in an hour"));
+        for (answer, is_limit) in [
+            ("403 Forbidden", false),
+            ("403 Forbidden\r\nx-ratelimit-remaining: 59", false),
+            ("403 Forbidden\r\nx-ratelimit-remaining: 0", true),
+            ("429 Too Many Requests", true),
+            ("404 Not Found\r\nx-ratelimit-remaining: 0", false),
+        ] {
+            server.answer(&path, answer, b"");
+            let expected = if is_limit {
+                "the rate limit of GitHub is reached, so try again in an hour".to_owned()
+            } else {
+                format!("GitHub returned HTTP error {}", &answer[..3])
+            };
+            assert_eq!(list(), expected, "{answer}");
+        }
         server.answer(&path, "500 Error", b"");
-        assert_eq!(list(), "GitHub answered with the error 500");
+        assert_eq!(list(), "GitHub returned HTTP error 500");
         server.answer(&path, "200 OK", b"{}");
-        assert_eq!(list(), "GitHub sent a list that makes no sense");
+        assert_eq!(list(), "the release list from GitHub is not valid");
         server.answer(&path, "200 OK", &vec![b' '; LONGEST_LIST + 1]);
-        assert_eq!(list(), "GitHub sent more than a plugin can have");
+        assert_eq!(list(), "the response from GitHub is too large");
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let releases = format!("http://{nobody}");
         let source = Source { releases: &releases, allows: |_| true };

@@ -9,12 +9,12 @@ pub type Tell = Arc<dyn Fn(Event) + Send + Sync>;
 
 struct Open {
     tell: Tell,
-    /// How many lines of each file have colors in the window.
+    /// The number of highlighted lines of each file in the window.
     lines: BTreeMap<FileId, usize>,
 }
 
-/// The way from a thread to the window. The host can close it at any time, even when the thread
-/// hangs in the code of a plugin.
+/// The event channel from a thread to the window. The host can close it at any time, even when the
+/// thread hangs in the code of a plugin.
 #[derive(Clone)]
 pub struct Outlet(Arc<Mutex<Option<Open>>>);
 
@@ -33,12 +33,12 @@ impl Outlet {
         (open.tell)(event);
     }
 
-    /// Lets nothing more through, and returns how many lines of each file have colors.
+    /// Drops all further events, and returns the number of highlighted lines of each file.
     pub fn close(&self) -> BTreeMap<FileId, usize> {
         self.lock().take().map_or_default(|open| open.lines)
     }
 
-    /// Closes the way after a while, unless its thread has ended before.
+    /// Closes the channel after `limit`, unless its thread exits first.
     pub fn close_after(&self, limit: Duration) {
         let way = Arc::downgrade(&self.0);
         thread::spawn(move || {

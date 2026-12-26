@@ -1,20 +1,21 @@
 use std::ops::Range;
 
 use text_editor_protocol::{Fault, Kind, Span};
-use text_editor_text::{Document, Place, Text};
+use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
+use crate::listing::{Piece, RowIcon};
 use crate::mode::ModeLine;
 use crate::moves::Moves;
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
 
-/// Letters next to each other with one color.
+/// A run of characters with the same highlight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub cell: usize,
@@ -22,40 +23,61 @@ pub struct Part {
     pub kind: Option<Kind>,
 }
 
-/// The cells with an error or a warning.
+/// The cells of a diagnostic in a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
     pub cells: Range<usize>,
     pub is_error: bool,
 }
 
-/// The marks in the strips beside a row.
+/// The cells of a match of the search in a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub cells: Range<usize>,
+    /// Whether the cursor is at this match.
+    pub is_current: bool,
+}
+
+/// The marks in the fringes on both sides of a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fringe {
-    /// An error begins in the line, or else a warning, which is false.
+    /// `Some(true)` if an error starts on the line, or `Some(false)` if only warnings do.
     pub has_error: Option<bool>,
     pub novelty: Option<Novelty>,
     pub is_after_deleted: bool,
-    /// The last line of the text can also be before deleted lines.
+    /// Whether lines were deleted after the last line of the document.
     pub is_before_deleted: bool,
-    /// The line goes on to the left and to the right of the screen.
+    /// Whether the line is cut off at the left and at the right edge.
     pub is_cut: [bool; 2],
 }
 
-/// One line of the text as the screen shows it, measured in cells.
+/// A visible line of the document, measured in cells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
-    /// The number of the line, counted from one.
+    /// The line number, counted from 1.
     pub line: usize,
     pub parts: Vec<Part>,
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
     pub faults: Vec<Mark>,
+    /// The cells of links to a line of a file, in the output of the terminal.
+    pub links: Vec<Range<usize>>,
+    /// The matches of a search.
+    pub found: Vec<Found>,
     pub is_current: bool,
     pub fringe: Fringe,
+    /// The pieces of a line in a listing, which replace `parts`.
+    pub pieces: Vec<Piece>,
+    /// The icon before the name in a listing, if the theme has icons.
+    pub icon: Option<RowIcon>,
 }
 
 impl Row {
+    /// Creates a row without highlights.
+    pub fn plain(text: &str) -> Self {
+        Self { parts: vec![Part { cell: 0, text: text.into(), kind: None }], ..Self::default() }
+    }
+
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
@@ -65,48 +87,58 @@ impl Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pane {
     Terminal(TerminalPane),
-    Documentation(DocumentationPane),
+    Documentation(Box<DocumentationPane>),
 }
 
-/// What RET takes in a prompt. It stands behind the text of the user.
+/// The completion that `RET` accepts in a prompt, shown after the input.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hint {
-    /// The letters that are not written yet, or the whole name if it starts in another way.
+    /// The part of the completion after the input, or an arrow and the whole completion if it does
+    /// not start with the input.
     pub rest: String,
     /// The keys and the description of a command, or the path of a file.
     pub about: String,
     pub is_path: bool,
-    /// Its place among all choices, from one.
+    /// The position among all completions, counted from 1.
     pub place: usize,
     pub count: usize,
-    /// Whether a pane shows all choices.
+    /// Whether the `*Completions*` pane is open.
     pub has_pane: bool,
 }
 
-/// All that the window draws.
+/// The content of a frame of the window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
     pub rows: Vec<Row>,
-    /// The rows around the others, as long as the text can glide.
+    /// The rows above and below the visible ones, for a smooth scroll of the text.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
+    /// Whether the rows are a listing, which is drawn without line numbers and fringes.
+    pub is_listing: bool,
     pub mode: ModeLine,
+    /// The content of the minibuffer.
     pub bottom: String,
+    /// The length in bytes of the label at the start of `bottom`, which stays visible when a long
+    /// input is truncated.
+    pub bottom_label: usize,
     pub bottom_cursor: Option<usize>,
+    /// The text at the right end of the minibuffer, such as the number of matches of a search.
+    pub note: String,
     pub terminal: Option<TerminalPane>,
-    /// It takes the place of the terminal.
+    /// The read-only document that covers the terminal.
     pub documentation: Option<DocumentationPane>,
-    /// The pane that was there before, as long as it can slide away.
+    /// The pane that was just closed, for its closing animation.
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
     pub hint: Option<Hint>,
-    /// The next letter is a key of a command or an answer, and not a text.
+    /// Whether the next key is part of a command or answers a question. The window then disables
+    /// the input method.
     pub wants_key: bool,
     pub moves: Moves,
 }
 
-/// The part of the text that is on the screen.
-#[derive(Clone, Copy, Debug, Default)]
+/// The visible part of the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub top: usize,
     pub left: usize,
@@ -115,10 +147,14 @@ pub struct View {
 }
 
 impl View {
-    /// Moves as little as possible, so that the cursor is on the screen.
+    /// Scrolls by the smallest distance that makes the cursor visible.
     pub fn follow(&mut self, document: &Document) {
-        let text = document.text();
-        let Place { line, column } = text.place(document.selections().primary().head);
+        self.reveal(document.text(), document.selections().primary().head);
+    }
+
+    /// Scrolls by the smallest distance that makes a position visible.
+    pub fn reveal(&mut self, text: &Text, position: usize) {
+        let Place { line, column } = text.place(position);
         let last_top = line.saturating_sub(self.rows.saturating_sub(1));
         self.top = self.top.clamp(last_top.min(line), line);
         let cell = cell(&text.line(line).unwrap_or_default(), column);
@@ -129,7 +165,26 @@ impl View {
         }
     }
 
-    /// Shows a cursor that is off the screen with some lines above it.
+    /// The number of lines in a scroll by a page, which keeps two lines visible.
+    fn page(&self) -> usize {
+        self.rows.saturating_sub(2).max(1)
+    }
+
+    /// Scrolls down by a page, up to the last page, and returns the motion that keeps the cursor in
+    /// its row. On the last page, the motion ends at the last line.
+    pub fn page_down(&mut self, text: &Text) -> Motion {
+        let last = text.line_count().saturating_sub(self.rows);
+        self.top = (self.top + self.page()).min(last.max(self.top));
+        Motion::LinesDown(self.page())
+    }
+
+    /// Scrolls up by a page, as `page_down` scrolls down.
+    pub fn page_up(&mut self) -> Motion {
+        self.top = self.top.saturating_sub(self.page());
+        Motion::LinesUp(self.page())
+    }
+
+    /// Scrolls to a cursor that is not visible, with a third of the rows above it.
     pub fn approach(&mut self, document: &Document) {
         let line = document.text().place(document.selections().primary().head).line;
         if !(self.top..self.top + self.rows).contains(&line) {
@@ -137,13 +192,18 @@ impl View {
         }
     }
 
-    /// Where the line starts that stays on its row when the text changes: the line of the cursor,
-    /// or the first one if the cursor is off the screen.
-    pub fn still_line(&self, document: &Document) -> usize {
-        let text = document.text();
-        let line = text.place(document.selections().primary().head).line;
+    /// Scrolls after a change from `old` to `new`, so that the line of the cursor keeps its row, or
+    /// the first visible line if the cursor is not visible. `cursor` is its position in `old`.
+    /// A document that fits into the view stays whole.
+    pub fn keep_row(&mut self, cursor: usize, change: &Change, old: &Text, new: &Text) {
+        if self.top == 0 && new.line_count() <= self.rows {
+            return;
+        }
+        let line = old.place(cursor).line;
         let is_shown = (self.top..self.top + self.rows).contains(&line);
-        text.line_start(if is_shown { line } else { self.top })
+        let line = if is_shown { line } else { self.top };
+        let new_line = new.place(change.map(old.line_start(line), Side::After)).line;
+        self.top = (self.top + new_line).saturating_sub(line);
     }
 
     pub fn scroll(&mut self, lines: isize, text: &Text) {
@@ -164,7 +224,7 @@ impl View {
         text.position(Place { line, column: column.count() })
     }
 
-    /// The row and the cell of a position that is on the screen.
+    /// Returns the row and the cell of a position, or `None` if its line is not visible.
     pub fn cell(&self, text: &Text, position: usize) -> Option<(usize, usize)> {
         let Place { line, column } = text.place(position);
         let row = line.checked_sub(self.top).filter(|row| *row < self.rows)?;
@@ -172,7 +232,7 @@ impl View {
         Some((row, cell.min(self.cells - 1)))
     }
 
-    /// The lines on the screen.
+    /// Returns the range of the visible lines, which can end after the last line.
     pub const fn lines(&self) -> Range<usize> {
         self.top..self.top + self.rows
     }
@@ -214,6 +274,58 @@ impl View {
         lines.map(row).collect()
     }
 
+    /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
+    pub fn mark_found(
+        &self,
+        rows: &mut [Row],
+        text: &Text,
+        matches: &[Range<usize>],
+        current: Option<usize>,
+    ) {
+        for row in rows {
+            row.found = self.found(text, row.line - 1, matches, current);
+        }
+    }
+
+    /// Returns the visible cells of the matches in a line. It reads the line once, because a long
+    /// line can have thousands of matches.
+    fn found(
+        &self,
+        text: &Text,
+        line: usize,
+        matches: &[Range<usize>],
+        current: Option<usize>,
+    ) -> Vec<Found> {
+        let (start, end) = (text.line_start(line), text.line_end(line));
+        let mut index = matches.partition_point(|range| range.end <= start);
+        if matches.get(index).is_none_or(|range| range.start > end) {
+            return Vec::new();
+        }
+        let content = text.line(line).unwrap_or_default();
+        let shown = self.left..self.left + self.cells;
+        let mut found: Vec<(usize, Found)> = Vec::new();
+        let mut at = 0;
+        // The line ending counts as one cell, as in a selection.
+        for (position, character) in (start..).zip(content.chars().chain(['\n'])) {
+            let next = at + width(character, at);
+            while matches.get(index).is_some_and(|range| range.end <= position) {
+                index += 1;
+            }
+            let Some(range) = matches.get(index).filter(|_| at < shown.end) else { break };
+            if range.contains(&position) && next > shown.start && next > at {
+                let cells = at.max(shown.start) - shown.start..next.min(shown.end) - shown.start;
+                match found.last_mut().filter(|(last, _)| *last == index) {
+                    Some((_, last)) => last.cells.end = cells.end,
+                    None => {
+                        found.push((index, Found { cells, is_current: current == Some(index) }));
+                    }
+                }
+            }
+            at = next;
+        }
+        found.into_iter().map(|(_, found)| found).collect()
+    }
+
     fn row(&self, document: &Document, line: usize, spans: &[Span]) -> Row {
         let text = document.text();
         let content = text.line(line).unwrap_or_default();
@@ -235,8 +347,8 @@ impl View {
         row
     }
 
-    /// The cells of a line that a part of the text covers. A line end counts as one cell.
-    fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
+    /// Returns the visible cells of a line that a range covers. A line ending counts as one cell.
+    pub fn covered(&self, text: &Text, line: usize, range: &Range<usize>) -> Option<Range<usize>> {
         let (start, end) = (text.line_start(line), text.line_end(line));
         if range.is_empty() || range.start > end || range.end <= start {
             return None;
@@ -249,16 +361,17 @@ impl View {
         (from < to).then_some(from..to)
     }
 }
-fn width(character: char, at: usize) -> usize {
+/// Returns the width of a character that starts at the cell `at` of its line.
+pub fn width(character: char, at: usize) -> usize {
     if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }
 }
 
-/// The cell in which a column of a line starts.
+/// Returns the cell where a column of a line starts.
 fn cell(line: &str, column: usize) -> usize {
     line.chars().take(column).fold(0, |at, character| at + width(character, at))
 }
 
-/// The parts of a line on the screen, and whether it goes on after them.
+/// Returns the visible parts of a line, and whether the line is cut off on the right.
 fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) {
     let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
@@ -287,12 +400,12 @@ fn parts(line: &str, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) 
     }
     (parts, at > shown.end)
 }
-/// The number of cells that a text without tabs takes.
+/// Returns the width of a string without tabs, in cells.
 pub fn length(text: &str) -> usize {
     cell(text, usize::MAX)
 }
 
-/// The end of a text that is too long for its cells.
+/// Truncates the start of a string that is wider than `cells`, and adds an ellipsis.
 pub fn cut_start(text: &str, cells: usize) -> String {
     let mut left = length(text);
     if left <= cells {
@@ -306,7 +419,7 @@ pub fn cut_start(text: &str, cells: usize) -> String {
     format!("\u{2026}{}", text.chars().skip(gone.count()).collect::<String>())
 }
 
-/// The start of a text that is too long for its cells.
+/// Truncates the end of a string that is wider than `cells`, and adds an ellipsis.
 pub fn cut(text: &str, cells: usize) -> String {
     if length(text) <= cells {
         return text.to_owned();

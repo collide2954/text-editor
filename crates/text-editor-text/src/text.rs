@@ -4,15 +4,15 @@ use std::ops::Range;
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A line and a column, both counted from zero.
+/// A zero-based line and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     pub line: usize,
     pub column: usize,
 }
 
-/// A text in which each position counts characters from the start.
-#[derive(Clone, Debug, Default)]
+/// A text buffer. A position is the number of `char` values before it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Text {
     rope: Rope,
 }
@@ -38,6 +38,12 @@ impl Text {
         self.len() == 0
     }
 
+    /// Whether both are copies of the same version. This does not compare the content, so it can
+    /// return `false` for equal content.
+    pub fn is_same_version(&self, other: &Self) -> bool {
+        self.rope.is_instance(&other.rope)
+    }
+
     pub fn line_count(&self) -> usize {
         self.rope.len_lines()
     }
@@ -60,7 +66,7 @@ impl Text {
         self.rope.insert(start, text);
     }
 
-    /// Replaces parts that are in their order, all at once.
+    /// Replaces several ranges at once. They must be in ascending order, without overlaps.
     pub(crate) fn replace_all<'a>(
         &mut self,
         parts: impl Iterator<Item = (&'a Range<usize>, &'a str)>,
@@ -77,7 +83,7 @@ impl Text {
         *self = Self::from(new.as_str());
     }
 
-    /// The number of UTF-8 bytes before a position.
+    /// Converts a position to a byte offset in UTF-8.
     pub fn byte(&self, position: usize) -> usize {
         self.rope.char_to_byte(position.min(self.len()))
     }
@@ -138,30 +144,71 @@ impl Text {
             - before.graphemes(true).next_back().map_or(0, |character| character.chars().count())
     }
 
+    /// Returns the start of the grapheme cluster at a position.
+    pub(crate) fn character_start(&self, position: usize) -> usize {
+        let line = self.place(position).line;
+        let mut start = self.line_start(line);
+        for character in self.slice(start..self.line_end(line)).graphemes(true) {
+            let end = start + character.chars().count();
+            if end > position {
+                return start;
+            }
+            start = end;
+        }
+        position
+    }
+
     pub fn next_word(&self, position: usize) -> usize {
-        let characters = self.rope.chars_at(position.min(self.len()));
-        position + word_length(characters)
+        let position = position.min(self.len());
+        let line = self.place(position).line;
+        let first = self.slice(position..self.line_start(line + 1));
+        let others = (line + 1..self.line_count()).map(|line| self.whole_line(line));
+        let parts = std::iter::once(first).chain(others).flat_map(|line| parts(&line));
+        position + word_length(parts)
     }
 
     pub fn previous_word(&self, position: usize) -> usize {
-        let characters = self.rope.chars_at(position.min(self.len())).reversed();
-        position - word_length(characters)
+        let position = position.min(self.len());
+        let line = self.place(position).line;
+        let first = self.slice(self.line_start(line)..position);
+        let others = (0..line).rev().map(|line| self.whole_line(line));
+        let parts =
+            std::iter::once(first).chain(others).flat_map(|line| parts(&line).into_iter().rev());
+        position - word_length(parts)
+    }
+
+    /// Returns the characters before a position, with the last one first.
+    pub(crate) fn characters_before(&self, position: usize) -> impl Iterator<Item = char> + '_ {
+        self.rope.chars_at(position).reversed()
+    }
+
+    fn whole_line(&self, line: usize) -> String {
+        self.slice(self.line_start(line)..self.line_start(line + 1))
     }
 
     pub(crate) fn first_letter(&self, line: usize) -> usize {
         let text = self.line(line).unwrap_or_default();
         self.line_start(line) + text.chars().take_while(|c| c.is_whitespace()).count()
     }
+
+    pub(crate) fn is_blank(&self, line: usize) -> bool {
+        self.first_letter(line) == self.line_end(line)
+    }
 }
 
-fn word_length(characters: impl Iterator<Item = char>) -> usize {
+/// Returns the number of `char` values in each grapheme cluster, and whether it belongs to a word.
+fn parts(line: &str) -> Vec<(usize, bool)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let parts = line.graphemes(true);
+    parts.map(|part| (part.chars().count(), part.chars().any(is_word))).collect()
+}
+
+fn word_length(parts: impl Iterator<Item = (usize, bool)>) -> usize {
     let mut inside = false;
-    characters
-        .take_while(|&c| {
-            let word = c.is_alphanumeric() || c == '_';
-            let goes_on = word || !inside;
-            inside |= word;
-            goes_on
-        })
-        .count()
+    let word = parts.take_while(|&(_, is_word)| {
+        let goes_on = is_word || !inside;
+        inside |= is_word;
+        goes_on
+    });
+    word.map(|(length, _)| length).sum()
 }

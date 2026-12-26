@@ -3,7 +3,8 @@ use text_editor_text::{Selection, Selections, Side};
 
 use super::{Editor, Effect, Opening, Waiting, explain};
 
-/// A cursor in a text. As long as the same value comes back, neither has moved.
+/// The position of the cursor in a revision of a file. If two values are equal, neither the cursor
+/// nor the document has changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Here {
     pub(super) file: FileId,
@@ -11,7 +12,7 @@ pub struct Here {
     pub(super) position: usize,
 }
 
-/// The state of each open file at the time of a call.
+/// The revision of each open file at the time of a request.
 pub type Revisions = Vec<(FileId, u64)>;
 
 impl Editor {
@@ -24,7 +25,8 @@ impl Editor {
         self.files.iter().filter_map(|file| Some((file.id()?, file.revision))).collect()
     }
 
-    /// The state that an answer means. A file that was not open yet is as it was on the disk.
+    /// Returns the revision that the positions in a response refer to. It is 0, the version on the
+    /// disk, for a file that was not open at the time of the request.
     pub(super) fn revision_of(&self, index: usize, revisions: &Revisions) -> u64 {
         let id = self.files[index].id();
         revisions.iter().find(|(file, _)| Some(*file) == id).map_or(0, |(_, revision)| *revision)
@@ -69,7 +71,8 @@ impl Editor {
         Vec::new()
     }
 
-    /// Goes to a position of an older text and remembers where the user was.
+    /// Jumps to a position that refers to an older revision of a file, and saves the current
+    /// position for `go-back`.
     pub(super) fn jump(&mut self, here: Here, index: usize, position: usize, revision: u64) {
         if self.here() != Some(here) || self.prompt.is_some() {
             return;
@@ -90,10 +93,10 @@ impl Editor {
                 return;
             }
         }
-        self.message = "There is no place to go back to".into();
+        self.message = "No earlier position to go back to".into();
     }
 
-    fn go_to(&mut self, index: usize, position: usize) {
+    pub(super) fn go_to(&mut self, index: usize, position: usize) {
         self.show(index);
         self.tracker.glide();
         self.in_pane = false;

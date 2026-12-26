@@ -1,4 +1,4 @@
-//! Positions as language servers write them, with a line and a column.
+//! Conversion between LSP positions, with a line and a column, and character offsets.
 
 use std::ops::Range;
 
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use text_editor_protocol::Problem;
 use text_editor_text::{Change, Edit, Place, Text};
 
-/// What a server counts in a line.
+/// The position encoding of the server, which is the unit of its columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Character,
@@ -35,7 +35,7 @@ impl Unit {
         Some(self.read(text, &value["start"])?..self.read(text, &value["end"])?)
     }
 
-    /// The edits of a list, which is missing when there are none.
+    /// Converts a list of LSP text edits. A missing list means that there are none.
     pub fn edits(self, text: &Text, list: &Value) -> Result<Vec<Edit>, Problem> {
         let edit = |edit: &Value| {
             let range = self.range(text, &edit["range"])?;
@@ -50,7 +50,7 @@ impl Unit {
     }
 }
 
-/// The change from one text to another, as one edit around all that differs.
+/// Returns the change from the old to the new text, as one edit that covers all differences.
 pub fn difference(old: &Text, new: &Text) -> Change {
     let [old, new] = [old, new].map(|text| text.to_string().chars().collect::<Vec<_>>());
     let start = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
@@ -60,7 +60,7 @@ pub fn difference(old: &Text, new: &Text) -> Change {
     Change::new(vec![Edit::new(start..old.len() - same, text)]).unwrap_or_default()
 }
 
-/// The name around a position.
+/// Returns the range of the name at a position, which is empty if there is none.
 pub fn name(text: &Text, position: usize) -> Range<usize> {
     let position = position.min(text.len());
     let line = text.place(position).line;

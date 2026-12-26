@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use crate::history::History;
-use crate::{Change, Edit, Place, Selection, Selections, Text};
+use crate::{Change, Edit, Place, Selection, Selections, Side, Syntax, Text, comment, indent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -17,17 +19,20 @@ pub enum Motion {
     End,
 }
 
-/// The changes that a document refuses as a whole. Undo and a load always work.
+/// The changes that a document refuses. A change with one forbidden edit is refused as a whole.
+/// Undo, redo and `load` always work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lock {
     #[default]
     Open,
-    /// Each change that adds or removes a line break.
-    Lines,
+    /// Refuses changes that add or remove a line break, and changes before the line `from`.
+    Lines {
+        from: usize,
+    },
     All,
 }
 
-/// A text with its selections and its history.
+/// A text buffer with its selections and its undo tree.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     text: Text,
@@ -35,6 +40,15 @@ pub struct Document {
     history: History,
     columns: Vec<usize>,
     lock: Lock,
+    run: Run,
+}
+
+/// The last edit of a run of typed characters or of single deletions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Run {
+    is_deletion: bool,
+    /// The last character that was typed or deleted.
+    last: Option<char>,
 }
 
 impl Document {
@@ -60,15 +74,19 @@ impl Document {
         self.lock = lock;
     }
 
+    /// Inserts text at each cursor, or replaces the selections with it. Consecutive calls share an
+    /// undo step up to the start of the next word or line.
     pub fn insert(&mut self, text: &str) -> Change {
+        self.continue_run(false, text.chars().next(), text.chars().next_back());
         self.columns.clear();
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
 
-    /// Makes a change that comes from elsewhere. The selections stay on their text. The change is
-    /// undone with the step that it joins, if that is still the last one, or else alone.
+    /// Applies a change that the user did not type, such as formatting. The selections move with
+    /// their text. The change is added to the undo step `joins` if that is still the current step
+    /// without later ones, and otherwise becomes a separate step.
     pub fn change(&mut self, change: &Change, joins: Option<usize>) -> Change {
-        let selections = self.selections.map(|selection| selection.after(change));
+        let selections = self.selections.moved(change);
         self.columns.clear();
         self.history.end_step();
         if let Some(step) = joins {
@@ -79,41 +97,57 @@ impl Document {
         change
     }
 
-    /// Puts a new text in place of the old one and forgets the history. The change leads from the old
-    /// text to the new one, so that the selections stay on their text. But a cursor stays before text
-    /// that is inserted exactly at it.
+    /// Replaces the text and clears the undo tree. `change` is the difference between the old and
+    /// the new text, and moves the selections with their text. A cursor at an insertion point
+    /// stays before the inserted text.
     pub fn load(&mut self, text: Text, change: &Change) {
-        self.selections =
-            self.selections.map(|selection| selection.after(change)).within(text.len());
+        self.selections = self.selections.moved(change).within(text.len());
         self.text = text;
         self.columns.clear();
         self.history = History::default();
     }
 
-    /// The number of the last step of the history.
+    /// Returns the number of the current undo step.
     pub const fn step(&self) -> usize {
         self.history.step()
     }
 
-    /// Whether the text holds the changes of a step, because it was not undone.
+    /// Whether the document contains the changes of an undo step, which an undo removes.
     pub fn has_step(&self, step: usize) -> bool {
         self.history.has_step(step)
     }
 
+    /// Ends the current undo step for good and returns its number, which then stands for exactly
+    /// one text.
+    pub fn seal_step(&mut self) -> usize {
+        self.history.seal_step()
+    }
+
+    /// Sets the undo step whose text was saved, or `None` if no step has the saved text. The step
+    /// must be sealed. A new document counts as saved.
+    pub const fn set_saved(&mut self, step: Option<usize>) {
+        self.history.set_saved(step);
+    }
+
+    /// Whether the text is that of the saved undo step.
+    pub fn is_saved(&self) -> bool {
+        self.history.is_saved()
+    }
+
     pub fn delete_backward(&mut self) -> Change {
-        self.delete(Text::previous_character)
+        self.delete_character(Text::previous_character)
     }
 
     pub fn delete_forward(&mut self) -> Change {
-        self.delete(Text::next_character)
+        self.delete_character(Text::next_character)
     }
 
     pub fn delete_word_backward(&mut self) -> Change {
-        self.delete(Text::previous_word)
+        self.delete_alone(Text::previous_word)
     }
 
     pub fn delete_word_forward(&mut self) -> Change {
-        self.delete(Text::next_word)
+        self.delete_alone(Text::next_word)
     }
 
     pub fn copy(&self) -> String {
@@ -131,6 +165,119 @@ impl Document {
             Edit::new(selection.head..end, "")
         });
         self.take(without_overlap(edits.collect()))
+    }
+
+    /// Comments out the lines of the selections with the line comment prefix `sign`, or uncomments
+    /// them. The selections then cover the same text and the added prefixes.
+    pub fn toggle_comment(&mut self, sign: &str) -> Change {
+        let lines = comment::lines(&self.text, self.selections.iter());
+        let edits = comment::toggle(&self.text, &lines, sign);
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Breaks the line at each cursor and indents the new line by the brackets of the code. A pair of
+    /// brackets around the cursor gets an indented line between them. `unit` is the indentation
+    /// unit. `syntax` returns the syntax at a place, where the end of a line stands for its line
+    /// break. Unless `is_code` is set, an empty line is followed by another empty line.
+    pub fn new_line(
+        &mut self,
+        unit: &str,
+        is_code: bool,
+        syntax: impl Fn(Place) -> Syntax,
+    ) -> Change {
+        let ranges = self.selections.iter().map(Selection::range);
+        let new_line = |range| indent::new_line(&self.text, &syntax, &range, unit, is_code);
+        let edits = ranges.map(new_line);
+        let edits = without_overlap(edits.collect());
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| {
+            let end = selection.range().end;
+            let edit = change.edits().iter().find(|edit| end <= edit.range.end);
+            let head = edit.map_or(end, |edit| {
+                let start = change.map(edit.range.start, Side::Before);
+                start + indent::cursor_in_new_line(&edit.text)
+            });
+            Selection::cursor(head)
+        });
+        self.apply_alone(change, after)
+    }
+
+    /// Types a closing bracket. At the start of a line, the line moves to the indentation of the
+    /// line with the matching opening bracket. `syntax` is the same as in `new_line`.
+    pub fn insert_closing(&mut self, bracket: char, syntax: impl Fn(Place) -> Syntax) -> Change {
+        self.continue_run(false, Some(bracket), Some(bracket));
+        self.columns.clear();
+        let mut edits: Vec<Edit> = Vec::new();
+        for range in self.selections.iter().map(Selection::range) {
+            let line = self.text.line_start(self.text.place(range.start).line);
+            if edits.last().is_none_or(|last| last.range.end < line) {
+                edits.extend(indent::before_closing(&self.text, &syntax, range.start, bracket));
+            }
+            edits.push(Edit::new(range, bracket));
+        }
+        self.apply(edits)
+    }
+
+    /// Indents each line of the selections by the lines above it, and moves a cursor in the
+    /// indentation to its end. In a line that starts inside a comment or a string, this inserts one
+    /// unit at the cursor. `unit` and `syntax` are the same as in `new_line`.
+    pub fn indent(&mut self, unit: &str, syntax: impl Fn(Place) -> Syntax) -> Change {
+        let text = &self.text;
+        let line = |selection: Selection| text.place(selection.head).line;
+        let is_in_prose = |selection: Selection| {
+            selection.is_empty() && indent::starts_in_prose(text, &syntax, line(selection))
+        };
+        let lines = self.lines_to_indent();
+        let mut edits = indent::indent(text, &syntax, lines.into_iter(), unit);
+        let in_prose = self.selections.iter().filter(|selection| is_in_prose(*selection));
+        edits.extend(in_prose.map(|selection| Edit::new(selection.range(), unit)));
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| {
+            if !selection.is_empty() || is_in_prose(selection) {
+                return selection.around(&change);
+            }
+            let head = selection.head.max(text.first_letter(line(selection)));
+            Selection::cursor(head).around(&change)
+        });
+        self.apply_alone(change, after)
+    }
+
+    /// Inserts one indentation unit at each cursor, or before each selected line.
+    pub fn add_indent(&mut self, unit: &str) -> Change {
+        if self.selections.iter().all(Selection::is_empty) {
+            return self.insert(unit);
+        }
+        let starts = self.lines_to_indent().into_iter().map(|line| self.text.line_start(line));
+        let edits = starts.map(|start| Edit::new(start..start, unit)).collect();
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Removes one indentation unit from the lines of the selections.
+    pub fn remove_indent(&mut self, unit: &str) -> Change {
+        let lines = comment::lines(&self.text, self.selections.iter()).into_iter();
+        let edits = lines.map(|line| {
+            let start = self.text.line_start(line);
+            let indentation = self.text.slice(start..self.text.first_letter(line));
+            Edit::new(start..start + indent::outdent(&indentation, unit), "")
+        });
+        let Ok(change) = Change::new(edits.collect()) else { return Change::default() };
+        let after = self.selections.map(|selection| selection.around(&change));
+        self.apply_alone(change, after)
+    }
+
+    /// Returns the lines of the selections without the selected blank lines. A blank line with a
+    /// cursor is included.
+    fn lines_to_indent(&self) -> BTreeSet<usize> {
+        let line = |position| self.text.place(position).line;
+        let cursors = self.selections.iter().filter(|selection| selection.is_empty());
+        let cursors: BTreeSet<_> = cursors.map(|selection| line(selection.head)).collect();
+        let mut lines = comment::lines(&self.text, self.selections.iter());
+        lines.retain(|line| cursors.contains(line) || !self.text.is_blank(*line));
+        lines
     }
 
     pub fn end_step(&mut self) {
@@ -186,6 +333,38 @@ impl Document {
         });
     }
 
+    /// Ends the undo step before a typed or deleted character, unless the character continues the
+    /// run. A run is one word with the whitespace after it, or a line break.
+    fn continue_run(&mut self, is_deletion: bool, first: Option<char>, last: Option<char>) {
+        let is_space = |character: Option<char>| character.is_some_and(char::is_whitespace);
+        let old = std::mem::replace(&mut self.run, Run { is_deletion, last });
+        let starts_word = is_space(old.last) && !is_space(first);
+        if old.is_deletion != is_deletion || old.last == Some('\n') || starts_word {
+            self.end_step();
+        }
+    }
+
+    /// Deletes the selections, or else a character at each cursor. The deleted characters of
+    /// consecutive calls share undo steps in the same way as typed ones.
+    fn delete_character(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
+        if self.selections.iter().any(|selection| !selection.is_empty()) {
+            return self.delete_alone(to);
+        }
+        let head = self.selections.primary().head;
+        let range = Selection { anchor: head, head: to(&self.text, head) }.range();
+        let character = self.text.slice(range).chars().next();
+        self.continue_run(true, character, character);
+        self.delete(to)
+    }
+
+    /// Deletes as a separate undo step.
+    fn delete_alone(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
+        self.end_step();
+        let change = self.delete(to);
+        self.end_step();
+        change
+    }
+
     fn delete(&mut self, to: impl Fn(&Text, usize) -> usize) -> Change {
         self.columns.clear();
         self.replace(|text, selection| {
@@ -198,7 +377,8 @@ impl Document {
         })
     }
 
-    /// Removes parts of the text and returns them, or no text if the change is refused.
+    /// Applies edits and returns the text that they remove, or an empty string if the change is
+    /// refused.
     fn take(&mut self, edits: Vec<Edit>) -> (String, Change) {
         self.end_step();
         let text = self.covered(&edits);
@@ -232,12 +412,26 @@ impl Document {
         change
     }
 
+    /// Applies a change as a separate undo step. The selections also move without a change.
+    fn apply_alone(&mut self, change: Change, after: Selections) -> Change {
+        self.columns.clear();
+        self.end_step();
+        if change.is_empty() {
+            self.selections = after;
+            return Change::default();
+        }
+        let change = self.apply_with(change, after);
+        self.end_step();
+        change
+    }
+
     fn refuses(&self, change: &Change) -> bool {
         let line = |position| self.text.place(position).line;
         match self.lock {
             Lock::Open => false,
-            Lock::Lines => change.edits().iter().any(|edit| {
-                edit.text.contains('\n') || line(edit.range.start) != line(edit.range.end)
+            Lock::Lines { from } => change.edits().iter().any(|edit| {
+                let first = line(edit.range.start);
+                edit.text.contains('\n') || first != line(edit.range.end) || first < from
             }),
             Lock::All => true,
         }
@@ -268,15 +462,16 @@ impl Document {
     }
 }
 
+/// Merges overlapping edits. For example, a cursor after a selection can delete a word that starts
+/// before the selection.
 fn without_overlap(edits: Vec<Edit>) -> Vec<Edit> {
     let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
-    for edit in edits {
-        match kept.last_mut() {
-            Some(last) if edit.range.start < last.range.end => {
-                last.range.end = last.range.end.max(edit.range.end);
-            }
-            _ => kept.push(edit),
+    for mut edit in edits {
+        while let Some(last) = kept.pop_if(|last| edit.range.start < last.range.end) {
+            let start = edit.range.start.min(last.range.start);
+            edit = Edit::new(start..edit.range.end.max(last.range.end), last.text);
         }
+        kept.push(edit);
     }
     kept
 }
@@ -290,7 +485,7 @@ fn vertical_target(text: &Text, head: usize, lines: usize, up: bool, column: usi
         return text.len();
     }
     let line = if up { line.saturating_sub(lines) } else { line.saturating_add(lines) };
-    text.position(Place { line: line.min(text.line_count() - 1), column })
+    text.character_start(text.position(Place { line: line.min(text.line_count() - 1), column }))
 }
 
 fn target(text: &Text, selection: Selection, motion: Motion, extend: bool) -> usize {

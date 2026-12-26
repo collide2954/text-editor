@@ -56,7 +56,7 @@ fn files_with_other_changes_are_counted() {
     session.press("end x C-x b RET");
     let call = rename(&mut session);
     session.reply(call, Ok(Answer::Changes(vec![change("/a.rs", &[0]), change("/b.rs", &[0])])));
-    assert_eq!(session.editor.message(), "Renamed in 2 files, 1 of them not saved before");
+    assert_eq!(session.editor.message(), "Renamed in 2 files, 1 with earlier unsaved changes");
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn typing_before_the_answer_moves_the_new_name_or_keeps_it_out() {
     session.press("x");
     session.reply(call, Ok(Answer::Changes(vec![change("/a.rs", &[4])])));
     assert_eq!(session.text(), "one\nonex");
-    assert_eq!(session.editor.message(), "Nothing was renamed. The text did not fit in a.rs");
+    assert_eq!(session.editor.message(), "Nothing was renamed. Could not change a.rs");
 }
 
 #[test]
@@ -82,11 +82,11 @@ fn a_file_that_is_not_as_expected_stays_as_it_is() {
     let call = rename(&mut session);
     session.reply(call, Ok(Answer::Changes(vec![change("/a.rs", &[0]), change("/b.rs", &[1])])));
     session.answer(Ok(opened("/b.rs", "other")));
-    assert_eq!(session.editor.message(), "Renamed in 1 file. The text did not fit in b.rs");
+    assert_eq!(session.editor.message(), "Renamed in 1 file. Could not change b.rs");
     let call = rename_two(&mut session);
     session.reply(call, Ok(Answer::Changes(vec![change("/c.rs", &[1])])));
     session.answer(Err(Problem::NotText));
-    assert_eq!(session.editor.message(), "Nothing was renamed. The text did not fit in c.rs");
+    assert_eq!(session.editor.message(), "Nothing was renamed. Could not change c.rs");
 }
 
 fn rename_two(session: &mut Session) -> u64 {

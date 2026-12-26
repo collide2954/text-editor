@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
+pub mod listing;
+
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
 use text_editor_window::{Command, Editor, Effect, Key};
 
@@ -51,6 +53,12 @@ impl Session {
             let effects = self.editor.press(key.parse().unwrap());
             self.take(effects);
         }
+    }
+
+    /// Clicks at a row and a cell of the pane below the file.
+    pub fn take_click(&mut self, row: usize, cell: usize) {
+        let effects = self.editor.click_pane(Some((row, cell)));
+        self.take(effects);
     }
 
     pub fn write(&mut self, text: &str) {

@@ -5,13 +5,13 @@ use text_editor_plugin::{Head, file_name, hex, pack_folder, sha256};
 
 use crate::grammar::{self, Result};
 
-/// Writes the files for the release of a plugin, and says which package is in them.
+/// Writes the release files of a plugin and returns the file name of its package.
 pub fn pack(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     grammar::check_all(plugins)?;
     let folder = plugins.join(id);
     let (package, bytes) = pack_folder(&folder)?;
     if package.manifest.id != id {
-        return Err(format!("the plugin in {} is {}", folder.display(), package.manifest.id).into());
+        return Err(format!("the id in {} is {}", folder.display(), package.manifest.id).into());
     }
     let name = file_name(id, &package.manifest.version);
     let manifest = fs::read(folder.join("plugin.toml"))?;
@@ -24,12 +24,12 @@ pub fn pack(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     Ok(name)
 }
 
-/// Says whether this version of the editor can use the plugin with a manifest.
+/// Checks whether the plugin of a manifest is compatible with this version of the editor.
 pub fn fits(manifest: &Path) -> Result<String> {
     let head = Head::read(&fs::read_to_string(manifest)?)?;
     match head.misfit() {
         Some(misfit) => Err(misfit.into()),
-        None => Ok(format!("{} {} fits", head.id, head.version)),
+        None => Ok(format!("{} {} is compatible with this editor", head.id, head.version)),
     }
 }
 
@@ -68,7 +68,7 @@ mod tests {
         let text = fs::read_to_string(plugins().join("rust/plugin.toml")).unwrap();
         fs::write(&file, &text).unwrap();
         assert!(fits(&file).is_ok());
-        fs::write(&file, text.replace("^1.0", "^9.0")).unwrap();
+        fs::write(&file, text.replace("^1.2", "^9.0")).unwrap();
         assert!(fits(&file).unwrap_err().to_string().contains("^9.0"));
     }
 

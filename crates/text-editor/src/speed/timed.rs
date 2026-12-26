@@ -1,7 +1,7 @@
-//! The renderer of iced with a clock around it.
+//! A wrapper around the iced renderer that measures the latency of the input.
 //!
-//! Each method hands its work to iced. [`Screen::present`] also waits until the graphics card is done
-//! with a frame that shows a key or a scroll, and notes the time.
+//! Each method calls the same method of iced. [`Screen::present`] also waits until the GPU has
+//! finished a frame that shows a key press or a scroll, and records the time.
 
 use std::borrow::Cow;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -17,27 +17,27 @@ use iced_wgpu::primitive::{self, Pipeline, Primitive};
 type Inner = iced::Renderer;
 type InnerScreen = <Inner as compositor::Default>::Compositor;
 
-/// What the user does while the clock runs.
+/// A kind of input whose latency is measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Key,
     Scroll,
-    /// A key while a list of names is open.
+    /// A key press while the completion list is open.
     KeyInList,
-    /// A key while the text glides.
+    /// A key press during a scroll animation.
     KeyInGlide,
 }
 
-/// The times so far, and what waits for the next frame.
+/// The measured latencies, and the inputs that wait for the next frame.
 #[derive(Default)]
 pub struct Clock {
-    /// The graphics card and its interface.
+    /// The names of the GPU and the graphics API.
     pub card: String,
-    /// The start of each key or scroll.
+    /// The start time of each key press or scroll.
     pub waiting: Vec<(Kind, Instant)>,
     pub times: Vec<(Kind, Duration)>,
     pub is_open: bool,
-    /// The start of the last scroll, if it moved the text.
+    /// The start time of the last scroll, if it moved the text.
     pub glide: Option<Instant>,
 }
 
@@ -47,7 +47,7 @@ static CARD: OnceLock<wgpu::Device> = OnceLock::new();
 pub fn clock() -> MutexGuard<'static, Clock> {
     CLOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
-/// The renderer of iced.
+/// The wrapper around the iced renderer.
 pub struct Timed(Inner);
 
 impl std::fmt::Debug for Timed {
@@ -56,7 +56,8 @@ impl std::fmt::Debug for Timed {
     }
 }
 
-/// An empty mark that hands over the graphics card, so that the clock can wait for it.
+/// An empty primitive that stores the GPU device in [`CARD`], so that [`Screen::present`] can wait
+/// for it.
 #[derive(Debug)]
 struct Mark;
 
@@ -87,7 +88,7 @@ impl Primitive for Mark {
     }
 }
 
-/// The screen of iced.
+/// The wrapper around the iced compositor.
 pub struct Screen(InnerScreen);
 
 impl std::fmt::Debug for Screen {
@@ -152,7 +153,8 @@ impl Compositor for Screen {
         on_pre_present: impl FnOnce(),
     ) -> Result<(), SurfaceError> {
         self.0.present(&mut renderer.0, surface, viewport, background_color, on_pre_present)?;
-        // The window itself never waits for the card, so a frame that shows no key does not either.
+        // The normal window never waits for the GPU, so a frame without a measured input does not
+        // wait either.
         let is_awaited = !clock().waiting.is_empty();
         if let Some(card) = CARD.get().filter(|_| is_awaited) {
             let _ = card.poll(wgpu::PollType::wait_indefinitely());

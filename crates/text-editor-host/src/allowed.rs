@@ -2,7 +2,8 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-/// The programs that the user lets a plugin run, one on each line of a file.
+/// The programs that the user has allowed each plugin to run. The file has one plugin and one
+/// program on each line.
 #[derive(Debug)]
 pub struct Allowed {
     file: PathBuf,
@@ -22,10 +23,17 @@ impl Allowed {
         if self.has(plugin, program) {
             return Ok(());
         }
-        fs::create_dir_all(self.file.parent().ok_or(ErrorKind::InvalidInput)?)?;
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file)?;
-        writeln!(file, "{}", line(plugin, program))
+        append(&self.file, &line(plugin, program))
     }
+}
+
+/// Appends a line to a file, which can be missing. The user can edit the file, so the last line can
+/// lack its line break.
+pub fn append(file: &Path, line: &str) -> io::Result<()> {
+    fs::create_dir_all(file.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let is_open = fs::read(file).is_ok_and(|text| text.last().is_some_and(|last| *last != b'\n'));
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(file)?;
+    writeln!(file, "{}{line}", if is_open { "\n" } else { "" })
 }
 
 fn line(plugin: &str, program: &str) -> String {

@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Problem, TerminalId};
-use text_editor_window::{Command, DocumentationPane, Pane, Screen};
+use text_editor_window::{Command, DocumentationPane, Effect, Hint, Pane, Screen};
 
 const TERMINAL: TerminalId = TerminalId(0);
 
@@ -82,8 +82,65 @@ fn the_line_has_the_rest_of_the_choice_and_its_description() {
     assert_eq!((hint.rest.as_str(), hint.place, hint.has_pane), ("-stage", 2, false));
     session.press("C-g M-x t e r m");
     assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} open-terminal");
-    session.write("x");
-    assert_eq!(screen(&mut session).hint, None);
+}
+
+#[test]
+fn a_prompt_with_choices_shows_when_none_matches() {
+    let mut session = session();
+    session.open(FileId(1), "/b.rs", "");
+    let mut hint = |keys: &str| {
+        session.press(keys);
+        screen(&mut session).hint
+    };
+    let none = Some(Hint::default());
+    assert_eq!(hint("M-x z z"), none);
+    assert_eq!(hint("C-g C-x b z z"), none);
+    assert_eq!(hint("C-g C-x C-f z z"), None);
+    let with_pane = Some(Hint { has_pane: true, ..Hint::default() });
+    assert_eq!(hint("C-g M-x TAB z z"), with_pane);
+    // Enter installs a plugin that the list does not contain yet.
+    assert_eq!(hint("C-g M-x i n s t a l l RET z i g"), None);
+    assert_eq!(hint("!"), none);
+}
+
+#[test]
+fn a_command_is_found_by_its_name_in_emacs() {
+    let mut session = session();
+    let mut found = |input: &str| {
+        session.press("C-g M-x");
+        session.write(input);
+        names(&mut session)
+    };
+    for (alias, name) in [
+        ("find-file", "open-file"),
+        ("yank", "paste"),
+        ("kill-r", "cut"),
+        ("scroll-down", "page-up"),
+        ("undo-redo", "redo"),
+        ("keyboard-quit", "cancel"),
+    ] {
+        assert_eq!(found(alias)[0], name, "{alias}");
+    }
+    assert_eq!(found("kill-"), ["close-file", "cut", "copy", "cut-to-end-of-line"]);
+    // An alias matches only from its start, and after the commands with the same start.
+    assert_eq!(found("ank"), [""; 0]);
+    assert_eq!(found("file save"), [""; 0]);
+    assert_eq!(found("undo"), ["undo", "redo"]);
+    assert_eq!(found("comment-line"), ["comment-lines"]);
+    assert_eq!(found("").iter().filter(|name| *name == "paste").count(), 1);
+}
+
+#[test]
+fn tab_replaces_a_name_in_emacs_with_the_own_one() {
+    let mut session = session();
+    session.press("M-x s c r o l l - u p TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "page-down");
+    session.press("RET");
+    assert_eq!(session.remembered, [Command::PageDown]);
+    session.press("M-x y a n");
+    assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} paste");
+    session.press("RET");
+    assert_eq!(session.effects, [Effect::Paste]);
 }
 
 #[test]
@@ -131,7 +188,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
     assert_eq!(screen(&mut session).documentation, None);
     session.press("TAB");
     let pane = completions(&mut session);
-    assert_eq!(pane.lines, ["cursor-above", "cursor-below"]);
+    assert_eq!(pane.lines(), ["cursor-above", "cursor-below"]);
     assert_eq!(pane.details[0], "C-S-up    Adds a cursor on the line above.");
     assert_eq!((pane.detail_cell, pane.chosen, pane.height), (14, Some(0), 8));
     assert_eq!(pane.mode.to_string(), "U:%%-  *Completions*  All  (Completions)");
@@ -145,7 +202,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
 #[test]
 fn tab_completes_a_single_choice_from_its_middle() {
     let mut session = session();
-    session.press("M-x t e r m TAB");
+    session.press("M-x n - t e r m TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "open-terminal");
     session.press("TAB");
     assert_eq!(screen(&mut session).documentation, None);
@@ -156,17 +213,17 @@ fn the_pane_follows_the_letters_and_the_choice() {
     let mut session = session();
     session.press("M-x TAB");
     let pane = completions(&mut session);
-    assert_eq!((pane.lines.len(), pane.mode.part.as_str()), (8, "Top"));
+    assert_eq!((pane.lines().len(), pane.mode.part.as_str()), (8, "Top"));
     for _ in 0..8 {
         session.press("C-n");
     }
     let moved = completions(&mut session);
-    assert_eq!((moved.chosen, &moved.lines[0]), (Some(7), &pane.lines[1]));
+    assert_eq!((moved.chosen, &moved.lines()[0]), (Some(7), &pane.lines()[1]));
     session.editor.scroll_pane(3);
     assert_eq!(completions(&mut session).chosen, Some(4));
     session.press("s a v");
     let pane = completions(&mut session);
-    assert_eq!((pane.lines[0].as_str(), pane.chosen), ("save", Some(0)));
+    assert_eq!((pane.lines()[0].as_ref(), pane.chosen), ("save", Some(0)));
 }
 
 #[test]
@@ -179,13 +236,13 @@ fn a_canceled_prompt_closes_its_pane_and_keeps_its_text() {
     session.press("C-g");
     let closed = screen(&mut session);
     assert!(closed.moves.pane.is_some() && closed.documentation.is_none());
-    assert!(matches!(closed.leaving, Some(Pane::Documentation(pane)) if pane.lines.len() == 2));
+    assert!(matches!(closed.leaving, Some(Pane::Documentation(pane)) if pane.lines().len() == 2));
     session.press("C-x b");
     assert_eq!(names(&mut session), ["*Completions*"]);
     session.press("RET");
     let pane = completions(&mut session);
     assert!(pane.mode.is_active);
-    assert_eq!(pane.lines[0], "cursor-above  C-S-up    Adds a cursor on the line above.");
+    assert_eq!(pane.lines()[0], "cursor-above  C-S-up    Adds a cursor on the line above.");
     session.press("q x");
     assert_eq!(session.text(), "xone();");
 }
@@ -222,7 +279,7 @@ fn the_other_panes_are_buffers_with_names() {
     assert!(screen(&mut session).terminal.unwrap().is_active);
     session.press("C-x b h e l p RET");
     let help = screen(&mut session).documentation.unwrap();
-    assert!(help.mode.is_active && help.lines == ["fn one()"]);
+    assert!(help.mode.is_active && help.lines() == ["fn one()"]);
     session.press("q C-x b");
     assert_eq!(names(&mut session), ["a.rs", "*terminal*", "*help*"]);
     session.press("RET");
@@ -263,7 +320,7 @@ fn a_running_program_is_named_and_ends_only_after_a_yes() {
     session.press("C-x k y");
     assert_eq!(session.calls.len(), 1);
     session.answer(Ok(Answer::Program(Some("cargo".into()))));
-    let label = "cargo runs in the terminal. End it? (y/n) ";
+    let label = "cargo is running in the terminal. Stop it? (y/n) ";
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("x n");
     assert_eq!((session.editor.prompt(), session.calls.len()), (None, 1));
@@ -301,12 +358,12 @@ fn the_kept_choices_have_their_whole_descriptions() {
     let mut session = session();
     session.editor.set_size(20, 40);
     session.press("M-x c u r s o r - TAB C-g C-x b RET");
-    let rows = completions(&mut session).lines;
+    let rows = completions(&mut session).lines();
     let above = "cursor-above  C-S-up    Adds a cursor on the line above.";
     assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
-    assert!(rows.join(" ").starts_with(above), "{rows:?}");
+    assert!(rows.concat().starts_with(above), "{rows:?}");
     session.editor.set_size(20, 80);
-    assert_eq!(completions(&mut session).lines[0], above);
+    assert_eq!(completions(&mut session).lines()[0], above);
 }
 
 #[test]
@@ -346,4 +403,73 @@ fn git_is_asked_whenever_the_keys_go_from_the_terminal_to_a_file() {
         session.press("x");
         assert_eq!(looks(&session), 1, "{way}");
     }
+}
+
+#[test]
+fn the_input_of_a_prompt_has_the_editing_keys_of_a_file() {
+    let edited = |keys: &str| {
+        let mut session = session();
+        session.press("C-x C-w");
+        session.write("one two");
+        session.press(keys);
+        let cursor = screen(&mut session).bottom_cursor.unwrap() - "Save as: ".len();
+        (session.editor.prompt().unwrap().input.clone(), cursor)
+    };
+    for (keys, input, cursor) in [
+        ("x", "/one twox", 9),
+        ("C-a x", "x/one two", 1),
+        ("home x end y", "x/one twoy", 10),
+        ("C-a C-k x", "x", 1),
+        ("M-b C-k", "/one ", 5),
+        ("left left DEL", "/one wo", 5),
+        ("C-b C-b C-d", "/one to", 6),
+        ("C-b C-f x", "/one twox", 9),
+        ("M-DEL", "/one ", 5),
+        ("C-DEL S-DEL", "/one", 4),
+        ("M-< right M-d", "/ two", 1),
+        ("C-left C-right", "/one two", 8),
+    ] {
+        assert_eq!(edited(keys), (input.to_owned(), cursor), "{keys}");
+    }
+}
+
+#[test]
+fn a_cut_in_a_prompt_goes_to_the_clipboard_and_a_paste_to_its_cursor() {
+    let mut session = session();
+    session.press("C-x C-w a b C-b C-k");
+    assert_eq!(session.effects, [Effect::Copy("b".into())]);
+    session.press("C-a C-y");
+    assert_eq!(session.effects.last(), Some(&Effect::Paste));
+    session.editor.paste("x\ty\nz");
+    assert_eq!(session.editor.prompt().unwrap().input, "x\ty/a");
+    // A tab in the input takes four cells.
+    assert_eq!(screen(&mut session).bottom_cursor, Some("Save as: x    y".len()));
+}
+
+#[test]
+fn an_edit_inside_the_input_looks_for_the_choices_again() {
+    let mut session = session();
+    session.press("M-x s t a g e right C-a g i t -");
+    assert_eq!(session.editor.prompt().unwrap().input, "git-stage");
+    assert_eq!(names(&mut session), ["git-stage"]);
+    session.press("C-k g TAB");
+    assert_eq!(session.editor.prompt().unwrap().input, "git-g");
+}
+
+#[test]
+fn a_shell_that_ends_takes_the_question_of_quitting_along() {
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    session.answer(Ok(Answer::Program(Some("vi".into()))));
+    assert!(session.editor.prompt().unwrap().label.starts_with("vi is running"));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    assert_eq!(session.editor.prompt(), None);
+
+    // Before the response, there is no question yet, and the editor quits as usual.
+    let mut session = with_terminal();
+    session.press("C-x C-c");
+    let call = session.last(|call| matches!(call, Call::Program { .. }));
+    session.editor.hear(Event::Ended { terminal: TERMINAL });
+    session.reply(call, Err(Problem::UnknownTerminal));
+    assert_eq!(session.effects.last(), Some(&Effect::Quit));
 }

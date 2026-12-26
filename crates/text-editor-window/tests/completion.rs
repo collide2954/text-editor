@@ -103,6 +103,37 @@ fn more_letters_bring_names_that_were_left_out() {
 }
 
 #[test]
+fn a_click_on_a_row_of_the_list_accepts_it() {
+    let names: Vec<_> = (10..30).map(|number| format!("p{number}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let click = |session: &mut Session, row| {
+        session.calls.clear();
+        let effects = session.editor.click_list(row);
+        session.take(effects);
+    };
+    let mut session = listing(&names);
+    click(&mut session, 2);
+    assert_eq!((session.text().as_str(), list(&mut session)), ("p12", None));
+    assert_eq!(session.editor.document().selections().primary().range(), 3..3);
+    assert_eq!(session.calls[0].call, Call::Import { file: FILE, list: 7, entry: 2 });
+    // The list scrolls after its last visible row.
+    let mut session = listing(&names);
+    for _ in 0..12 {
+        session.press("down");
+    }
+    assert_eq!(labels(&mut session)[0], "p13");
+    click(&mut session, 0);
+    assert_eq!(session.text(), "p13");
+    let mut session = listing(&names[..2]);
+    click(&mut session, 2);
+    assert_eq!((session.text().as_str(), labels(&mut session).len()), ("p", 2));
+    // Without a list, the click has no effect.
+    session.press("C-g");
+    click(&mut session, 0);
+    assert_eq!((session.text().as_str(), session.calls.len()), ("p", 0));
+}
+
+#[test]
 fn a_dot_and_two_colons_open_a_list() {
     let mut session = Session::with("");
     session.press("a . b : c : :");
@@ -356,6 +387,22 @@ fn an_import_stays_with_its_entry_when_later_letters_are_undone() {
 }
 
 #[test]
+fn an_import_after_a_save_is_a_change() {
+    let (mut session, call) = with_places();
+    session.editor.set_formats(false);
+    session.press("C-x C-s");
+    session.answer(Ok(Answer::Done));
+    session.reply(call, Ok(import()));
+    assert_eq!(session.text(), "use a;\npush(value, more)");
+    assert!(session.editor.is_modified());
+    session.press("C-z");
+    assert_eq!(
+        (session.text().as_str(), session.editor.is_modified()),
+        ("push(value, more)", false)
+    );
+}
+
+#[test]
 fn shift_and_tab_leave_a_list_for_the_place_before() {
     let (mut session, _) = with_places();
     session.press("TAB x");
@@ -399,4 +446,24 @@ fn the_cursor_stays_on_its_row_when_an_import_comes() {
         session.reply(call, Ok(import()));
         assert_eq!(row(&mut session), Some(start));
     }
+}
+
+#[test]
+fn the_cursor_is_visible_after_a_click_on_a_long_completion() {
+    let accepted = |accept: fn(&mut Session)| {
+        let mut session = Session::with("");
+        session.editor.screen(20, 60);
+        session.press("p");
+        answer(&mut session, Ok(entries(&[&format!("p{}", "u".repeat(80))], &(0..1))));
+        session.editor.screen(20, 60);
+        accept(&mut session);
+        session.editor.screen(20, 60).rows[0].cursors.clone()
+    };
+    let pressed = accepted(|session| session.press("TAB"));
+    assert_eq!(pressed, [59]);
+    let clicked = accepted(|session| {
+        let effects = session.editor.click_list(0);
+        session.take(effects);
+    });
+    assert_eq!(clicked, pressed);
 }

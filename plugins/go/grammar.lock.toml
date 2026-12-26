@@ -1,0 +1,22 @@
+name = "tree-sitter-go"
+version = "0.25.0"
+commit = "1547678a9da59885853f5f5cc8a99cc203fa2e2c"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-go.wasm"
+url = "https://github.com/tree-sitter/tree-sitter-go/releases/download/v0.25.0/tree-sitter-go.wasm"
+size = 217182
+sha256 = "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7"
+
+[[file]]
+name = "highlights.scm"
+url = "https://raw.githubusercontent.com/tree-sitter/tree-sitter-go/1547678a9da59885853f5f5cc8a99cc203fa2e2c/queries/highlights.scm"
+size = 1421
+sha256 = "81182c986547eba7fa6316e82dfd621fb13b8fc89efac85432aee51a48ed0896"
+
+[[file]]
+name = "LICENSE"
+url = "https://raw.githubusercontent.com/tree-sitter/tree-sitter-go/1547678a9da59885853f5f5cc8a99cc203fa2e2c/LICENSE"
+size = 1080
+sha256 = "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"

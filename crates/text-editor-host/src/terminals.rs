@@ -20,7 +20,8 @@ impl Terminals {
         Self { tell: Arc::new(tell), running: BTreeMap::new(), next: 0 }
     }
 
-    /// Starts a shell in a folder, with the programs of an environment before all others.
+    /// Starts a shell in a folder. With an environment, the shell finds the programs of the
+    /// environment first.
     pub fn start(
         &mut self,
         folder: Option<&Path>,
@@ -38,15 +39,9 @@ impl Terminals {
         Ok(Answer::Terminal { terminal })
     }
 
-    /// Ends a shell. The window hears of it when its thread has ended.
+    /// Kills a shell. The window receives `Event::Ended` when the thread of the terminal exits.
     pub fn end(&mut self, terminal: TerminalId) -> Result<Answer, Problem> {
         self.running.remove(&terminal).map(|_| Answer::Done).ok_or(Problem::UnknownTerminal)
-    }
-
-    /// A terminal, or else the one that started last.
-    pub fn get_or_last(&self, terminal: Option<TerminalId>) -> Result<&Terminal, Problem> {
-        let last = || self.running.values().next_back().ok_or(Problem::UnknownTerminal);
-        terminal.map_or_else(last, |terminal| self.get(terminal))
     }
 
     pub fn get(&self, terminal: TerminalId) -> Result<&Terminal, Problem> {

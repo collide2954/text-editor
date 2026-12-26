@@ -1,4 +1,4 @@
-//! The program that the user starts. It draws the window and connects it to a host.
+//! The `text-editor` executable, which draws the window and connects it to a host process.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
@@ -24,55 +24,64 @@ use iced::system;
 use iced::theme::Mode;
 use iced::{Element, Event, Font, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
-    Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
-    data_folder,
+    Active, Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
+    Settings, data_folder, settings_folder,
 };
 
 use alarm::Alarms;
 use desktop::Setting;
 use options::{Options, USAGE};
-use page::{DARK, FONT, Grays, Input, LIGHT, Page};
+use page::{FONT, Input, Look, Page};
 
-/// The name of the launcher and of the icon, by which a desktop finds them for the window.
+/// The application ID of the window. The desktop uses it to find the launcher and the icon, whose
+/// files have the same name.
 #[cfg(target_os = "linux")]
 const ID: &str = "io.github.collide2954.TextEditor";
 
-/// How long a save waits for the usual form of a file.
+/// The pixels of the icon of the window. The title bar and the taskbar do not use the one of the
+/// program.
+#[cfg(windows)]
+const ICON: (&[u8], u32) = (include_bytes!("../windows/icon-64.rgba"), 64);
+
+/// Maximum time that a save waits for the formatter.
 const LIMIT: Duration = Duration::from_millis(2500);
-/// How long the cursor rests on a name before its type shows.
+/// Delay before the minibuffer shows the type of the name at the cursor.
 const REST: Duration = Duration::from_millis(300);
 
-const FONTS: [&[u8]; 2] = [
+const FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/AdwaitaMono-Regular.ttf"),
     include_bytes!("../fonts/AdwaitaMono-Bold.ttf"),
+    include_bytes!("../fonts/Icons.ttf"),
 ];
 
 fn main() -> ExitCode {
-    let options = match Options::read(env::args().skip(1)) {
+    let options = match Options::read(env::args_os().skip(1)) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
-    let data = match data_folder() {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("There is no folder for the plugins: {error}");
+    let (data, settings) = match (data_folder(), settings_folder()) {
+        (Ok(data), Ok(settings)) => (data, Settings::new(&settings)),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("Could not find the home folder: {error}");
             return ExitCode::FAILURE;
         }
     };
     #[cfg(feature = "speed")]
-    return speed::run(options, data);
+    return speed::run(options, data, settings);
     #[cfg(not(feature = "speed"))]
-    start(options, data)
+    start(options, data, settings)
 }
 
-#[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own start"))]
-fn start(options: Options, data: PathBuf) -> ExitCode {
+#[cfg_attr(feature = "speed", expect(dead_code, reason = "the speed test has its own entry point"))]
+fn start(options: Options, data: PathBuf, own: Settings) -> ExitCode {
     let settings = iced::Settings { vsync: false, default_font: FONT, ..iced::Settings::default() };
     let window = window::Settings {
         exit_on_close_request: false,
+        #[cfg(windows)]
+        icon: window::icon::from_rgba(ICON.0.to_vec(), ICON.1, ICON.1).ok(),
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
             application_id: ID.into(),
@@ -81,7 +90,7 @@ fn start(options: Options, data: PathBuf) -> ExitCode {
         ..window::Settings::default()
     };
     let application = iced::application(
-        move || App::new(&options, &data),
+        move || App::new(&options, &data, &own),
         App::update,
         App::view::<iced::Renderer>,
     )
@@ -108,11 +117,12 @@ enum Message {
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
-    /// What the mouse has selected in any program, for the place of a middle click.
+    /// The position of a middle click, as in [`Input::ClickMiddle`], and the primary selection to
+    /// paste there.
     PastedAt(Option<(usize, usize)>, Option<String>),
     Desktop(Setting),
     Opened(window::Id),
-    /// The pixels of the screen for each pixel of the window.
+    /// The scale factor of the window.
     Scale(f32),
     CloseRequested,
     Focused,
@@ -126,17 +136,15 @@ struct App {
     alarms: Alarms<Message>,
     resting: Option<Here>,
     screen: Screen,
-    size: (usize, usize),
-    grays: Grays,
+    /// The rows and cells of the text area, or `None` until the window has its size.
+    size: Option<(usize, usize)>,
+    mode: Mode,
+    look: Look,
     scale: f32,
 }
 
-fn grays(mode: Mode) -> Grays {
-    if mode == Mode::Light { LIGHT } else { DARK }
-}
-
 impl App {
-    fn new(options: &Options, data: &Path) -> (Self, Task<Message>) {
+    fn new(options: &Options, data: &Path, settings: &Settings) -> (Self, Task<Message>) {
         let (sender, news) = unbounded();
         let host = options.clone();
         let connection = Connection::start(
@@ -146,15 +154,18 @@ impl App {
             },
         );
         let (sender, plugin_news) = unbounded();
-        let (plugins, active) = Plugins::start(data, options.plugin.as_deref(), move |news| {
+        let file = options.plugin.as_deref();
+        let (plugins, active) = Plugins::start(data, settings.clone(), file, move |news| {
             let _ = sender.unbounded_send(news);
         });
+        let Active { plugins: active, theme } = active;
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
         let mode = desktop::watch(move |setting| {
             let _ = desktop.unbounded_send(Message::Desktop(setting));
         });
+        let mode = mode.unwrap_or(Mode::Dark);
         let mut app = Self {
             editor: Editor::default(),
             connection,
@@ -165,15 +176,18 @@ impl App {
             }),
             resting: None,
             screen: Screen::default(),
-            size: (1, 1),
-            grays: mode.map_or(DARK, grays),
+            size: None,
+            mode,
+            look: Look::new(theme.as_ref(), mode),
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
+        app.editor.set_theme(theme);
         app.editor.set_recent(&commands);
-        // The host needs the plugins before it opens a file, so that the colors come at once.
+        // The host receives the plugins before it opens a file, so that highlighting starts at
+        // once.
         let mut effects = app.editor.set_plugins(active);
-        effects.extend(options.path.as_deref().map_or_default(|path| app.editor.open(path)));
+        effects.extend(app.editor.open(options.first()));
         let tasks = [
             app.perform(effects),
             Task::run(news, Message::News),
@@ -192,7 +206,7 @@ impl App {
         }
     }
 
-    #[expect(clippy::unused_self, reason = "the toolkit hands over the program")]
+    #[expect(clippy::unused_self, reason = "iced requires this signature")]
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             #[cfg(windows)]
@@ -207,15 +221,16 @@ impl App {
         ])
     }
 
-    /// The colors of the title bar, which the program draws itself on GNOME. Windows draws its own,
-    /// and says nothing about a change of its mode to a program with a theme.
+    /// Returns the theme of the title bar on Linux, because the application draws the title bar
+    /// itself on GNOME. Windows draws its own title bar, and does not report a change of the mode
+    /// to a window with an explicit theme.
     fn theme(&self) -> Option<Theme> {
-        let theme = if self.grays.is_light() { Theme::Light } else { Theme::Dark };
+        let theme = if self.look.grays.is_light() { Theme::Light } else { Theme::Dark };
         cfg!(target_os = "linux").then_some(theme)
     }
 
     const fn style(&self, _: &Theme) -> theme::Style {
-        theme::Style { background_color: self.grays.page, text_color: self.grays.text }
+        theme::Style { background_color: self.look.grays.window, text_color: self.look.grays.text }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -230,10 +245,17 @@ impl App {
                 return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));
             }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
-            Message::Input(Input::WheelInPane(lines)) => self.editor.scroll_pane(lines),
-            Message::Input(Input::EnterPane) => self.editor.enter_pane(),
+            Message::Input(Input::WheelInPane(lines)) => {
+                effects = self.editor.scroll_pane(lines);
+            }
+            Message::Input(Input::ClickList(row)) => effects = self.editor.click_list(row),
+            Message::Input(Input::ClickMode) => effects = self.editor.click_mode(),
+            Message::Input(Input::ClickPane(place)) => effects = self.editor.click_pane(place),
+            Message::Input(Input::SelectInPane { row, cell }) => {
+                self.editor.select_in_pane(row, cell);
+            }
             Message::Input(Input::Size { rows, cells, width }) => {
-                self.size = (rows, cells);
+                self.size = Some((rows, cells));
                 effects = self.editor.set_size(rows, width);
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
@@ -248,7 +270,7 @@ impl App {
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
             }
-            Message::Desktop(Setting::Mode(mode)) => self.grays = grays(mode),
+            Message::Desktop(Setting::Mode(mode)) => self.mode = mode,
             Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
@@ -263,7 +285,11 @@ impl App {
                 self.alarms.set(REST, Message::Rested(here));
             }
         }
-        self.screen = self.editor.screen(self.size.0, self.size.1);
+        self.look = Look::new(self.editor.theme(), self.mode);
+        // A smaller size than the real one would scroll the first lines of a listing out of view.
+        if let Some((rows, cells)) = self.size {
+            self.screen = self.editor.screen(rows, cells);
+        }
         task
     }
 
@@ -300,7 +326,17 @@ impl App {
     where
         Renderer: text::Renderer<Font = Font> + 'static,
     {
-        Element::from(Page::new(&self.screen, self.grays, self.scale)).map(Message::Input)
+        Element::from(Page::new(&self.screen, &self.look, self.scale)).map(Message::Input)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_has_the_right_number_of_pixels() {
+        assert!(window::icon::from_rgba(ICON.0.to_vec(), ICON.1, ICON.1).is_ok());
     }
 }
 

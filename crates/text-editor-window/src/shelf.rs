@@ -10,14 +10,14 @@ use text_editor_protocol::PluginVersion;
 type Result<T> = std::result::Result<T, String>;
 type Entries = BTreeMap<String, Entry>;
 
-/// The plugins on this computer: a file for each package, and one that names the active versions.
-/// Old packages stay, so that the user can go back.
+/// The stored plugins on this computer, with a file for each package and a list of the active
+/// versions. Old packages are kept, so that `restore-plugin` can activate them again.
 #[derive(Clone, Debug)]
 pub struct Shelf {
     folder: PathBuf,
 }
 
-/// The active version of a plugin.
+/// The active version of a plugin in the list.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
     version: Version,
@@ -31,13 +31,15 @@ impl Shelf {
 
     pub fn active(&self) -> Result<Vec<PluginVersion>> {
         let entries = self.entries()?.into_iter().map(|(id, Entry { version, sha256 })| {
-            let sha256 = unhex(&sha256).ok_or_else(|| format!("the checksum of {id} is broken"))?;
+            let sha256 =
+                unhex(&sha256).ok_or_else(|| format!("the checksum of {id} is not valid"))?;
             Ok(PluginVersion { id, version: version.to_string(), sha256 })
         });
         entries.collect()
     }
 
-    /// The package of a version, which is active in this window or was.
+    /// Reads the package of a version that is or was active in this window, and verifies its
+    /// checksum.
     pub fn read(&self, plugin: &PluginVersion) -> Result<Vec<u8>> {
         let name = format!("{}-{}.tar.gz", plugin.id, plugin.version);
         let bytes =
@@ -45,7 +47,7 @@ impl Shelf {
         if sha256(&bytes) == plugin.sha256 { Ok(bytes) } else { Err(format!("{name} is damaged")) }
     }
 
-    /// Keeps a package and makes its version the active one.
+    /// Stores a package and activates its version.
     pub fn add(&self, package: &Package, bytes: &[u8]) -> Result<()> {
         let manifest = &package.manifest;
         let name = file_name(&manifest.id, &manifest.version);
@@ -53,14 +55,14 @@ impl Shelf {
         self.activate(&manifest.id, &manifest.version, bytes)
     }
 
-    /// Goes back to the newest version before this one, and says which one it is. Another window
-    /// can have made a different one active.
+    /// Activates the newest stored version before `from`, and returns it. `from` is the version in
+    /// this window, because another window may have activated a different one.
     pub fn go_back(&self, from: &PluginVersion) -> Result<Version> {
         let id = &from.id;
         if !self.entries()?.contains_key(id) {
             return Err("it is not installed".into());
         }
-        let from: Version = from.version.parse().map_err(|_| "its version makes no sense")?;
+        let from: Version = from.version.parse().map_err(|_| "its version is not valid")?;
         let mut versions = self.versions(id).map_err(|error| error.to_string())?;
         versions.retain(|version| *version < from);
         versions.sort();
@@ -72,7 +74,7 @@ impl Shelf {
                 return Ok(version);
             }
         }
-        Err("this computer has no older version".into())
+        Err("no older version is stored".into())
     }
 
     fn versions(&self, id: &str) -> io::Result<Vec<Version>> {
@@ -86,11 +88,11 @@ impl Shelf {
     }
 
     fn activate(&self, id: &str, version: &Version, bytes: &[u8]) -> Result<()> {
-        let explain = |error: io::Error| format!("the list of plugins: {error}");
+        let explain = |error: io::Error| format!("the plugin list cannot be written: {error}");
         // Another window can change the list at the same time.
         let lock = File::create(self.folder.join("lock")).map_err(explain)?;
         lock.lock().map_err(explain)?;
-        // A list that is broken starts again, and the packages are still there.
+        // An invalid list is replaced by a new one. The packages are kept.
         let mut entries = self.entries().unwrap_or_default();
         let entry = Entry { version: version.clone(), sha256: hex(&sha256(bytes)) };
         entries.insert(id.to_owned(), entry);
@@ -102,12 +104,13 @@ impl Shelf {
         let text = match fs::read_to_string(self.folder.join(LIST)) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Entries::new()),
-            Err(error) => return Err(format!("the list of plugins: {error}")),
+            Err(error) => return Err(format!("the plugin list cannot be read: {error}")),
         };
-        toml::from_str(&text).map_err(|error| format!("the list of plugins: {}", error.message()))
+        toml::from_str(&text)
+            .map_err(|error| format!("the plugin list is not valid: {}", error.message()))
     }
 
-    /// Writes a new file and puts it in its place, so a crash leaves the old one or the new one.
+    /// Writes a temporary file and renames it, so that a crash leaves the old or the new version.
     fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.folder)?;
         let mut new = tempfile::Builder::new().prefix(".new-").tempfile_in(&self.folder)?;
@@ -175,7 +178,7 @@ pub mod tests {
         assert_eq!(versions(&shelf), ["a 1.10.0"]);
         assert!(shelf.read(&shelf.active().unwrap()[0]).is_ok());
         assert_eq!(go_back("1.10.0").unwrap(), Version::new(1, 9, 0));
-        assert_eq!(go_back("1.9.0").unwrap_err(), "this computer has no older version");
+        assert_eq!(go_back("1.9.0").unwrap_err(), "no older version is stored");
     }
 
     #[test]
@@ -188,7 +191,7 @@ pub mod tests {
         let error = shelf.read(&shelf.active().unwrap()[0]).unwrap_err();
         assert_eq!(error, "a-1.0.0.tar.gz is damaged");
         fs::write(data.path().join("plugins/active.toml"), "a = 1").unwrap();
-        assert!(shelf.active().unwrap_err().starts_with("the list of plugins: "));
+        assert!(shelf.active().unwrap_err().starts_with("the plugin list is not valid: "));
         shelf.add(&package, &bytes).unwrap();
         assert_eq!(versions(&shelf), ["a 1.0.0"]);
     }

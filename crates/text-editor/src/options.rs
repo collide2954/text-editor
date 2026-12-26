@@ -1,40 +1,51 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 use std::{env, io};
 
 pub const USAGE: &str = "text-editor [--host FILE] [--plugin FILE] [--no-format] [PATH]";
 
-/// What the user wrote after the name of the program.
+/// The command-line arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// The host program. Without one, it is the program beside this one.
+    /// Path of the host executable. The default is `text-editor-host` in the folder of this
+    /// executable.
     pub host: Option<PathBuf>,
-    /// The package of a plugin that takes the place of the installed one for this session.
+    /// Path of a plugin package that replaces the installed plugin for this session.
     pub plugin: Option<PathBuf>,
-    /// Saves files without the usual form of their language.
+    /// Whether to save files without formatting them.
     pub no_format: bool,
     pub path: Option<String>,
 }
 
 impl Options {
-    pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn read(words: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
+        let text = |word: OsString| {
+            word.into_string().map_err(|word| format!("{} is not UTF-8 text", word.display()))
+        };
         let mut options = Self::default();
-        let mut words = words.into_iter();
+        let mut words = words.into_iter().map(text);
         while let Some(word) = words.next() {
-            let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+            let word = word?;
+            let mut value = || words.next().unwrap_or_else(|| Err(format!("{word} needs a value")));
             match word.as_str() {
                 "--host" => options.host = Some(value()?.into()),
                 "--plugin" => options.plugin = Some(value()?.into()),
                 "--no-format" => options.no_format = true,
-                _ if word.starts_with("--") => return Err(format!("{word} is not an option")),
-                _ if options.path.is_some() => return Err("give one path".into()),
+                _ if word.starts_with("--") => return Err(format!("Unknown option {word}")),
+                _ if options.path.is_some() => return Err("Only one path is allowed".into()),
                 _ => options.path = Some(word),
             }
         }
         Ok(options)
     }
 
-    /// The command that starts the host.
+    /// Returns the path to open at the start. The default is the current folder.
+    pub fn first(&self) -> &str {
+        self.path.as_deref().unwrap_or(".")
+    }
+
+    /// Returns the command that starts the host process.
     pub fn host_command(self) -> io::Result<Command> {
         let beside = || -> io::Result<PathBuf> {
             let name = format!("text-editor-host{}", env::consts::EXE_SUFFIX);
@@ -51,7 +62,7 @@ mod tests {
     use super::*;
 
     fn read(line: &str) -> Result<Options, String> {
-        Options::read(line.split_whitespace().map(str::to_owned))
+        Options::read(line.split_whitespace().map(OsString::from))
     }
 
     #[test]
@@ -64,10 +75,24 @@ mod tests {
     }
 
     #[test]
+    fn the_first_screen_is_the_path_or_the_folder_of_the_start() {
+        assert_eq!(read("--no-format a.rs").unwrap().first(), "a.rs");
+        assert_eq!(read("--no-format").unwrap().first(), ".");
+    }
+
+    #[test]
     fn a_wrong_word_is_named() {
         assert_eq!(read("--host").unwrap_err(), "--host needs a value");
-        assert_eq!(read("--fast").unwrap_err(), "--fast is not an option");
-        assert_eq!(read("a b").unwrap_err(), "give one path");
+        assert_eq!(read("--fast").unwrap_err(), "Unknown option --fast");
+        assert_eq!(read("a b").unwrap_err(), "Only one path is allowed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_no_text_is_named() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = OsString::from_vec(b"a\xff.txt".to_vec());
+        assert_eq!(Options::read([path]).unwrap_err(), "a\u{fffd}.txt is not UTF-8 text");
     }
 
     #[test]

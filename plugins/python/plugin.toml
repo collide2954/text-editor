@@ -1,8 +1,10 @@
 id = "python"
 name = "Python"
 version = "1.0.0"
-interface = "^1.1"
+interface = "^1.4"
 extensions = ["py", "pyi"]
+comment = "#"
+indent = "    "
 interpreter = "python"
 
 [grammar]
@@ -14,8 +16,8 @@ highlights = "highlights.scm"
 program = "ty"
 arguments = ["server"]
 language = "python"
-tasks = ["errors", "names"]
-# A project can tell ty to run uv, which the user has not allowed.
+features = ["diagnostics", "completion", "definition", "hover", "rename"]
+# Otherwise a project can make ty run uv, which the user has not allowed.
 options = { untrustedWorkspace = true }
 roots = ["uv.lock", "pixi.lock", "pixi.toml", "pyproject.toml", "setup.py", "requirements.txt", ".git"]
 
@@ -23,4 +25,4 @@ roots = ["uv.lock", "pixi.lock", "pixi.toml", "pyproject.toml", "setup.py", "req
 program = "ruff"
 arguments = ["server"]
 language = "python"
-tasks = ["errors", "format"]
+features = ["diagnostics", "format"]

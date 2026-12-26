@@ -7,7 +7,7 @@ use text_editor_protocol::{
     Answer, Call, Event, FromHost, Problem, Reply, Request, VERSION, read, write,
 };
 
-/// What the host says.
+/// A message from the host, or the reason why the connection closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Reply(Reply),
@@ -15,14 +15,15 @@ pub enum News {
     Closed(String),
 }
 
-/// A running host. It ends when this value goes away.
+/// The connection to a host process. Dropping it closes the input of the host, which then exits.
 #[derive(Debug)]
 pub struct Connection {
     calls: Sender<Request>,
 }
 
 impl Connection {
-    /// Starts a host and greets it, all on a thread of its own. Calls wait until the host runs.
+    /// Starts a host on a separate thread. The handshake is the first request, and all requests
+    /// wait in a queue until the host runs.
     pub fn start(
         prepare: impl FnOnce() -> io::Result<Command> + Send + 'static,
         mut tell: impl FnMut(News) + Send + 'static,
@@ -39,7 +40,7 @@ impl Connection {
         connection
     }
 
-    /// Hands a call to the host without a wait.
+    /// Queues a request for the host without blocking.
     pub fn send(&self, request: Request) {
         let _ = self.calls.send(request);
     }
@@ -67,20 +68,24 @@ fn talk(
         match read(&mut output) {
             Ok(Some(FromHost::Reply(Reply { id: 0, result: Ok(Answer::Hello { .. }) }))) => {}
             Ok(Some(FromHost::Reply(Reply { id: 0, result: Err(Problem::Version { host }) }))) => {
-                break format!("The host speaks version {host}, and the window {VERSION}");
+                break format!(
+                    "The host uses protocol version {host}, but the window uses {VERSION}"
+                );
             }
             Ok(Some(FromHost::Reply(reply))) => tell(News::Reply(reply)),
             Ok(Some(FromHost::Event(event))) => tell(News::Event(event)),
-            Ok(None) => break "The host has ended".to_owned(),
-            Err(error) => break format!("The connection to the host broke: {error}"),
+            Ok(None) => break "The host process exited".to_owned(),
+            Err(error) => break format!("The connection to the host failed: {error}"),
         }
     };
     drop(output);
+    // After a version mismatch or a read error, the host does not exit by itself.
+    let _ = host.kill();
     host.wait()?;
     Ok(reason)
 }
 
-/// Keeps Windows from opening a console for the program.
+/// Prevents Windows from opening a console window for the program.
 fn quiet(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {

@@ -8,19 +8,23 @@ struct Step {
     changes: Vec<(Change, Change)>,
     before: Selections,
     after: Selections,
+    /// Whether no later change can join the step.
+    is_sealed: bool,
 }
 
-/// A tree of steps. The root holds no change, and nothing ever leaves the tree.
+/// The undo tree. Its root is a step without changes, and no step is ever removed.
 #[derive(Clone, Debug)]
 pub struct History {
     steps: Vec<Step>,
     current: usize,
     open: bool,
+    /// The step whose text was saved, or `None` if no step has the saved text.
+    saved: Option<usize>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self { steps: vec![Step::default()], current: 0, open: false }
+        Self { steps: vec![Step::default()], current: 0, open: false, saved: Some(0) }
     }
 }
 
@@ -50,20 +54,37 @@ impl History {
         self.open = false;
     }
 
-    /// Lets the next change join a step if nothing came after it.
+    /// Reopens a step for the next change, if it is the current step, is not sealed and does not
+    /// have children.
     pub fn resume_step(&mut self, step: usize) {
-        self.open = step != 0 && step == self.current && self.branches() == 0;
+        let is_sealed = step == 0 || self.steps[self.current].is_sealed;
+        self.open = step == self.current && !is_sealed && self.branches() == 0;
     }
 
-    /// The number of the last step. Undo goes back to the one before.
+    /// Ends the current step for good and returns its number.
+    pub fn seal_step(&mut self) -> usize {
+        self.end_step();
+        self.steps[self.current].is_sealed = true;
+        self.current
+    }
+
+    pub const fn set_saved(&mut self, step: Option<usize>) {
+        self.saved = step;
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.saved == Some(self.current)
+    }
+
+    /// Returns the number of the current step. Undo returns to its parent.
     pub const fn step(&self) -> usize {
         self.current
     }
 
-    /// Whether the text holds the changes of a step.
+    /// Whether the step is the current one or an ancestor of it.
     pub fn has_step(&self, step: usize) -> bool {
         let mut at = self.current;
-        // The steps before a step have smaller numbers.
+        // A parent always has a smaller number than its children.
         while at > step {
             at = self.steps[at].parent;
         }

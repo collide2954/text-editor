@@ -4,12 +4,17 @@ mod shared;
 
 use std::fs;
 
-use shared::{bring, python, rust, talk};
+use shared::{bring, go, python, rust, talk};
 use text_editor_protocol::{Call, Event, FileId, FromHost, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 
+/// The colors of the Rust plugin after some changes.
+fn colors(name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
+    colors_of(&rust(), name, text, changes)
+}
+
 /// The colors of a plugin after some changes, put together as the window does it.
-fn colors(plugin: &[u8], name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
+fn colors_of(plugin: &[u8], name: &str, text: &str, changes: Vec<Change>) -> Vec<Vec<Span>> {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join(name);
     fs::write(&path, text).unwrap();
@@ -45,7 +50,7 @@ fn kinds(line: &[Span], text: &str) -> Vec<(String, Kind)> {
 #[test]
 fn a_rust_file_has_the_colors_of_its_grammar() {
     let text = "// é\nfn main() { let a = \"é\"; }";
-    let lines = colors(&rust(), "a.rs", text, Vec::new());
+    let lines = colors("a.rs", text, Vec::new());
     assert_eq!(kinds(&lines[0], "// é"), [("// é".into(), Kind::Comment)]);
     let second = kinds(&lines[1], text.lines().nth(1).unwrap());
     let expected = [
@@ -57,11 +62,11 @@ fn a_rust_file_has_the_colors_of_its_grammar() {
     assert_eq!(second, expected.map(|(text, kind)| (text.to_owned(), kind)));
 }
 
-/// Each line with the parts that have a color, and the sign of their kind.
+/// Checks each line against its highlighted parts and their kinds.
 fn check_python(lines: &[(&str, &[(&str, Kind)])]) {
     let text = lines.iter().map(|(line, _)| *line).collect::<Vec<_>>().join("\n");
     for name in ["a.py", "a.pyi"] {
-        let found = colors(&python(), name, &text, Vec::new());
+        let found = colors_of(&python(), name, &text, Vec::new());
         assert_eq!(found.len(), lines.len());
         for (spans, (line, expected)) in found.iter().zip(lines) {
             let expected = expected.iter().map(|(part, kind)| ((*part).to_owned(), *kind));
@@ -116,7 +121,7 @@ fn a_python_file_has_the_colors_of_its_grammar() {
 }
 
 #[test]
-fn the_code_in_a_python_text_has_no_color_of_the_text() {
+fn code_in_a_python_string_is_not_highlighted_as_text() {
     use Kind::{Constant, Function, Keyword, Text};
     check_python(&[(
         "f'a {b:.2f} {len(c)!r} {{ {d if e else 1}'",
@@ -138,8 +143,44 @@ fn the_code_in_a_python_text_has_no_color_of_the_text() {
 }
 
 #[test]
+fn a_go_file_has_the_colors_of_its_grammar() {
+    let text =
+        "// é\npackage a\n\nfunc (b *B) C(d int) bool {\n\treturn len(\"é\\n\") > 1 && d.e(nil)\n}";
+    let lines = colors_of(&go(), "a.go", text, Vec::new());
+    let lines: Vec<_> =
+        lines.iter().zip(text.lines()).map(|(line, text)| kinds(line, text)).collect();
+    let expected = [
+        vec![("// é", Kind::Comment)],
+        vec![("package", Kind::Keyword)],
+        vec![],
+        vec![
+            ("func", Kind::Keyword),
+            ("B", Kind::Type),
+            ("C", Kind::Function),
+            ("int", Kind::Type),
+            ("bool", Kind::Type),
+        ],
+        vec![
+            ("return", Kind::Keyword),
+            ("len", Kind::Function),
+            ("\"é", Kind::Text),
+            ("\\n", Kind::Constant),
+            ("\"", Kind::Text),
+            ("1", Kind::Constant),
+            ("e", Kind::Function),
+            ("nil", Kind::Constant),
+        ],
+        vec![],
+    ];
+    let named = |line: Vec<(&str, Kind)>| -> Vec<_> {
+        line.into_iter().map(|(text, kind)| (text.to_owned(), kind)).collect()
+    };
+    assert_eq!(lines, expected.map(named));
+}
+
+#[test]
 fn a_file_without_a_plugin_has_no_colors() {
-    let lines = colors(&rust(), "a.txt", "fn main() {}", Vec::new());
+    let lines = colors("a.txt", "fn main() {}", Vec::new());
     assert_eq!(lines, Vec::<Vec<Span>>::new());
 }
 
@@ -157,6 +198,6 @@ fn colors_after_changes_equal_those_of_the_finished_text() {
     for change in &changes {
         change.apply(&mut text).unwrap();
     }
-    let finished = colors(&rust(), "a.rs", &text.to_string(), Vec::new());
-    assert_eq!(colors(&rust(), "a.rs", start, changes), finished);
+    let finished = colors("a.rs", &text.to_string(), Vec::new());
+    assert_eq!(colors("a.rs", start, changes), finished);
 }

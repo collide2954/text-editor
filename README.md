@@ -1,34 +1,34 @@
 # text-editor
 
-An editor in Rust that keeps the keys, the minibuffer and the self-explaining help of Emacs. It has no
-extension language. Languages are plugins in WebAssembly. Each one stands alone, with its own version
-and its own download.
+A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
+extension language. Each programming language is a separate WebAssembly plugin with its own version and
+download.
 
-It is at an early stage. It opens files on this computer. It has several cursors, an undo tree, colors
-for Rust and Python, staging and commits, and a terminal. A language server gives the errors, the names
-that can go on, definitions, documentation, new names and the usual form of a file. Search, panes,
-settings and SSH are still missing.
+Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
+multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
+terminal. Language servers provide diagnostics, completion, go to definition, documentation, rename and
+formatting. Split panes, settings and SSH are still missing.
 
-| Crate | Work |
+| Crate | Contents |
 |:--|:--|
 | `text-editor` | The window, drawn with iced |
-| `text-editor-window` | The keys, the commands and the open file, without the drawing |
-| `text-editor-text` | The text, its cursors and an undo tree |
+| `text-editor-window` | The state of the window, without the drawing: key bindings, commands and open files |
+| `text-editor-text` | The text buffer, the selections and the undo tree |
 | `text-editor-protocol` | The messages between the window and the host |
-| `text-editor-plugin` | What a plugin says about itself, and the package that brings it |
-| `text-editor-host` | The program beside the files, which runs Git, language servers and shells |
+| `text-editor-plugin` | The plugin manifest and the package format |
+| `text-editor-host` | The host process, which reads, writes, copies and moves files, and runs Git, language servers and shells |
 
 ## Build
 
-`rustup` installs the right version of Rust and `rust-analyzer` from `rust-toolchain.toml`. The host
-also needs a C compiler and `cmake`.
+`rustup` installs the Rust version in `rust-toolchain.toml`, with `rust-analyzer`. The host also needs a
+C compiler and `cmake`.
 
 ```sh
 cargo test --workspace
 cargo build --release
 ```
 
-On Linux, these commands put the editor, its launcher and its icon into the home folder:
+On Linux, these commands install the editor, its launcher and its icon in the home folder:
 
 ```sh
 install -D --target-directory ~/.local/bin target/release/text-editor target/release/text-editor-host
@@ -36,8 +36,9 @@ cp --recursive crates/text-editor/linux/share ~/.local
 update-desktop-database ~/.local/share/applications
 ```
 
-The last one lets the file manager offer the editor for text files. The Linux package of a release has
-the same folders. The first two options of `tar` leave the folders that are already there as they are:
+The last command registers the editor for text files, so that the file manager lists it. Releases have a
+Linux package with the same folders. It requires glibc 2.35, which Ubuntu 22.04, Debian 12 and Fedora 36
+already have. The first two options of `tar` keep existing folders and links unchanged:
 
 ```sh
 tar --extract --no-overwrite-dir --keep-directory-symlink \
@@ -45,132 +46,317 @@ tar --extract --no-overwrite-dir --keep-directory-symlink \
 update-desktop-database ~/.local/share/applications
 ```
 
-After `cargo install cargo-watch --locked`, these commands build the editor again after each change of
-the source:
+After `cargo install cargo-watch --locked`, these commands rebuild the editor after each change to the
+source:
 
 ```sh
 cargo dev
 cargo dev-release
 ```
 
-The first one makes the debug build in `target/debug`, which is ready much sooner. They start nothing.
-On Windows, close the editor of that folder first, because a program that runs cannot be replaced.
+`cargo dev` makes a debug build in `target/debug`, which takes much less time. Neither command starts the
+editor. On Windows, first close an editor that runs from the folder of the build, because Windows does not
+replace a running program.
 
-A save puts the file into the usual form of its language first. `--no-format` turns that off.
+Saving a file formats it first. In a Go file it also adds missing imports and removes unused ones.
+`--no-format` turns off both.
 
-The window is light or dark like the desktop. Scrolls, panes and lists move for about a tenth of a
-second, and not at all when GNOME is set to reduced motion or Windows shows no animations.
+The window follows the light or dark setting of the desktop. Scrolling, panes and lists are animated for
+about 0.1 s. The animations are off if reduced motion is on in GNOME, or if animation effects are off in
+Windows.
 
 ## Keys
 
-The keys are those of Emacs, and `M-x` lists every command. These are new:
+The key bindings are those of Emacs, and `M-x` lists every command. Besides the keys for movement and
+editing, these are the main ones:
 
-| Key | Work |
+| Key | Action |
 |:--|:--|
-| `TAB`, `C-n`, `C-p` | In the list of names, take one or move. `TAB` then goes to the next argument |
-| `C-x b` | Go to another open file, `*terminal*`, `*help*` or `*Completions*` |
-| `C-x k` | Close the file or the pane with the cursor. It asks before a change is lost or a program ends |
+| `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder |
+| `TAB`, `S-TAB` | Indent the line or the selected lines, or remove one indentation unit |
+| `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
+| `C-k` | Cut to the end of the line. Repeated cuts go to the clipboard together |
+| `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
+| `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
+| `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
-| `C-RET` | Run the selection, or else the cell or the line, with Python in the terminal |
-| `C-x t`, `C-x o` | Open a terminal, or go between it and the file |
+| `C-x C-w` | Save under another name, and continue in the new file. In `*scratch*`, `C-x C-s` does the same |
+| `C-s`, `C-r` | Search forward or backward |
+| `M-g g` | Go to a line such as `120`, or to a line and a column such as `120:8` |
+| `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
+| `C-RET` | Run the selection in the Python prompt of the terminal, or else the cell or the line at the cursor |
+| `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
+| `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
+| `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
-| `M-.`, `M-,` | Go to the definition of a name, or back |
-| `C-h .` | Show the documentation of a name in `*help*`, until `q` |
+| `M-.`, `M-,` | Go to the definition, or go back |
+| `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
-| `C-c y`, `C-c n` | Say yes or no to a question in the bottom line, which never takes the keyboard. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
-| `M-g n` | Go to the next error |
+| `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
+| `M-g n` | Go to the next error or warning |
+| `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
+| `M-;` | Comment or uncomment the line or the selected lines |
 | `C-S-up`, `C-S-down` | Add a cursor |
+
+A prompt in the minibuffer has the same keys for movement and editing as a file, such as `C-a`, `C-k` and
+`M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
+or a path from `~`, replaces the folder.
+
+The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*` or a preview. All of them
+except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in
+a file, and `q` closes them.
+
+`C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
+mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
+but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
+the file.
+
+Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
+bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In a file
+without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or else the unit
+of its plugin, or four spaces.
+
+When another program changes an open file, the editor loads the new version, as one undo step. A file with
+unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
+the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
+deleted file stays open, and a save creates the file again.
+
+## Search
+
+A search moves the cursor to the next match while you type. It marks every match and shows their number
+in the minibuffer. An uppercase letter in the input makes it case-sensitive. The prompt has these keys:
+
+| Key | Action |
+|:--|:--|
+| `C-s`, `C-r` | Go to the next or the previous match. If the input is empty, repeat the last search |
+| `C-w` | Add the rest of the word at the cursor to the input |
+| `M-r` | Switch between plain text and a regular expression |
+| `RET` | End the search at the match. In a file, `M-,` then returns to its start |
+| `C-g`, `ESC` | End the search and return to its start |
+
+The key of any other command, such as `C-n`, ends the search at the match and then runs the command. After
+`C-SPC`, a search extends the selection. It works in files, folders and the read-only panes, and finds words
+that a pane splits at its edge.
+
+## Folders
+
+Without a path, the editor starts with a listing of the current folder. A listing opens in the current
+pane and has the keys of `dired`:
+
+| Key | Action |
+|:--|:--|
+| `RET`, `^`, `q` | Open the file or the folder, list the parent folder, or go back to the last file |
+| `i`, `TAB` | Expand or collapse the folder in place |
+| `C-o` | Preview the file at the cursor in the pane below, or close the preview. It follows the cursor |
+| `g`, `s` | Refresh the listing, or sort by name, date or size |
+| `(`, `C-x M-o` | Show all columns of `ls -l`, or hide the files that Git ignores |
+| `m`, `u`, `DEL` | Mark the file, remove its mark, or remove the mark of the file above |
+| `U`, `t`, `* /` | Remove all marks, invert the marks, or mark all folders |
+| `C`, `R`, `D` | Copy, move or rename, or delete the marked files, or else the file at the cursor |
+| `d`, `x` | Flag the file with `D` for deletion, or delete the flagged files |
+| `+` | Create a folder |
+| `C-x C-q` | Edit the file names as text. `C-c C-c` shows the renames, and a second `C-c C-c` applies them. `C-c C-k` cancels |
+| `C-/` | Undo marks and edited names, and then the last file operation in this listing |
+
+Before files are copied, moved or deleted, each line shows the new path of its file or `recycle bin`, and
+the minibuffer asks for confirmation. An operation never overwrites an existing file. Copies run in the
+background.
+
+Deleted files go to the recycle bin of the system, and one `C-/` restores all of them. On a system without
+a recycle bin, the editor deletes nothing and shows a message. A move to another disk copies the file and
+moves the original to the recycle bin.
+
+The letters after a file name are the status codes of `git status`. Ignored files are gray. The code of a
+submodule does not show changes in its files. The preview of `C-o` does not open the file, so it is
+read-only and does not start a language server.
 
 ## Window
 
-The line below each pane is the one of Emacs:
+The mode line below each pane is the one of Emacs:
 
 ```text
-U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error
+U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error  [rust-analyzer]
 ```
 
-`**` is a changed text, `--` one without changes, and `%%` a file that cannot be written. `U(DOS)` has
-the line ends of Windows. Then come the name, the part of the text in the pane, the line and the
-column, which both count from one, the branch, the language and the errors.
+The first field is `U`, or `U(DOS)` for Windows line endings. `**` marks unsaved changes, `--` a file
+without them, and `%%` a read-only file. After that come the file name, the scroll position, the line and
+the column (both count from 1), the branch, the language, the number of errors, and the language servers.
 
-Beside the text, `!` marks a line with an error or a warning, and `‹` and `›` a line that goes on. The
-bars on the right compare the text with the one that is staged, also before a save: green for new
-lines, blue for changed lines and a red mark where lines are gone. A file that Git does not know has no
+| Language server | State |
+|:--|:--|
+| `[rust-analyzer]` | Ready |
+| `[rust-analyzer: starting]` | Started, but not ready for requests |
+| `[rust-analyzer: loading]` | Reading the project, so its results are incomplete |
+| `[rust-analyzer: not running]` | Missing, or ended unexpectedly |
+| `[rust-analyzer: not allowed]` | Off until you allow the program |
+| `[rust-analyzer: not trusted]` | Off until you trust the project, for example with `trust-folder` |
+
+On the left, `!` marks a line with an error or a warning. The minibuffer shows the one at the cursor, and
+the number of the others on the line. `‹` and `›` mark a line that continues past the left or the right
+edge. The bars on the right show the differences from the staged version, also for unsaved changes: green
+for added lines, blue for changed lines, and a red mark for deleted lines. An untracked file does not have
 bars.
 
-The last line of the window takes the text for a command and shows the best match behind it:
+The minibuffer at the bottom of the window reads the command and shows the best match behind it:
 
 ```text
-M-x git-commit   C-x v c   Commits what is staged.          1 of 2, TAB shows all
+M-x git-commit   C-x v c   Commits the staged changes.          1 of 2, TAB shows all
 ```
 
-`RET` takes it. `C-n`, `C-p` and the arrows go to the next match and back. `TAB` writes the letters that
-are clear, and when there are none it opens `*Completions*` with every choice, its keys and what it
-does. `M-x` puts the commands that you used last first, also after a restart. Their names are in
-`~/.local/share/text-editor/commands`.
+`RET` runs the match. `C-n`, `C-p` and the arrow keys select the next or the previous one. `TAB` completes
+the common prefix. When there is nothing to complete, it opens `*Completions*`, which lists every match
+with its keys and its description.
+
+`M-x` lists recent commands first. Their names are in `~/.local/share/text-editor/commands`, so the order
+survives a restart. `M-x` also finds a command by its name in Emacs, such as `find-file` or `yank`, and
+shows the name in this editor.
 
 ## Plugins
 
-The editor comes without plugins. When you open a file and there is a plugin for it that is not
-installed, the bottom line offers it. The editor contacts GitHub only after a yes, or when you run one
-of the first two commands with `M-x`:
+The editor does not include plugins. When you open a file whose plugin is not installed, the minibuffer
+offers to install it. The editor contacts GitHub only after you answer yes, or when you run one of the
+first two commands with `M-x`:
 
-| Command | Work |
+| Command | Action |
 |:--|:--|
 | `install-plugin` | Downloads a plugin by its name |
-| `update-plugins` | Looks for new versions and asks about each one |
-| `restore-plugin` | Goes back to the version before |
+| `update-plugins` | Checks for new versions, and asks before each update |
+| `restore-plugin` | Restores the previous version of a plugin |
+| `select-theme` | Shows the installed themes in the window, and keeps one |
 
-The editor compares each download with its SHA-256. Plugins stay on the computer of the window, in
-`~/.local/share/text-editor/plugins`, with their old versions. The window sends them to the host, which
-downloads nothing. The host asks before it runs the programs of a plugin, and again when a new
-version wants another program or another argument. A program has a name and no path, so it never comes
-from the opened project. A no holds until the editor ends.
+The SHA-256 of each download is verified. The window stores plugins and their old versions in
+`~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
 
-`--plugin` uses a package for one session in place of the installed plugin:
+The host asks before it runs a program for a plugin, and asks again when a new version needs another
+program or other arguments. If you refuse, that lasts until you close the editor. Since the manifest names
+the program without a path, it is never a program from the opened project, except the Python interpreter
+of a project that you trust.
+
+`--plugin` loads a package for one session instead of the installed plugin:
 
 ```sh
 cargo xtask plugin pack rust out
 text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 ```
 
-A plugin is a folder in `plugins` with a `plugin.toml` and the licenses of its files. The manifest has
-its `id` and `version`, and as `interface` the versions of the plugin interface that it works with. This
-editor has the interface 1.1.0, and takes the newest release of a plugin that fits. A list in
-`text-editor-window` names each plugin, so that the editor can offer it without the internet.
+Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
+files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
+versions of the plugin interface. This editor has version 1.4.0 of the interface, and installs the newest
+compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
+without an internet connection.
 
-A `[server]` in the manifest names a language server. With `[[server]]` a plugin has several for each
-file. Then `tasks` says what each one does: `errors`, `names` or `format`. A question goes to the first
-server with its task, and the errors come from all of them. When two servers mark the same part of the
-text, the window shows only one of them. `options` are settings that a server gets at its start, each
-`true` or `false`.
+The Go, Python and Rust plugins contain a tree-sitter grammar in WebAssembly and the names of their
+language servers, which you install yourself: `gopls`, `ty` and `ruff`, or `rust-analyzer`. If a server ends
+unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes. `comment` is the line
+comment prefix, and `indent` the indentation unit for files without indented lines, either one tab or 1 to
+8 spaces. A lock file has the version, the URL and the SHA-256 of each file from another project. The tests
+verify the files against it, and `cargo xtask grammars fetch` downloads them again.
 
-With `interpreter = "python"` in the manifest, the servers look into the Python environment of the
-project: one of Pixi, or else `.venv`, in the folder of the project or in one above it in the same
-repository. Without one, they take the Python of the path. `M-x choose-environment` offers all that the
-project has, and takes any other folder too. The choice counts first, also after a restart, and new
-terminals start with its programs. The host keeps it in `environments.json` beside the plugins.
+A plugin has one language server in `[server]`, or up to 4 in a list. The Python plugin has two:
 
-`C-RET` runs code of such a file: the selection, or else the cell between two lines with `# %%`, or else
-the line. When the shell waits in the terminal, the Python of the project starts first. Code for a busy
-Python waits. A line goes to Python as it is, and longer code through a file, so that errors have the
-right lines.
+```toml
+[[server]]
+program = "ty"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "completion", "definition", "hover", "rename"]
+options = { untrustedWorkspace = true }
+roots = ["pyproject.toml", ".git"]
 
-The Rust plugin has a tree-sitter grammar in WebAssembly and names its language server. The Python plugin
-has a grammar, its own rules for the colors in `highlights.scm`, and two servers: `ty` for types and
-names, and `ruff` for its rules and the usual form. Files from other projects have a
-lock with their version, address and SHA-256. The tests compare the files with it, and
-`cargo xtask grammars fetch` downloads them again.
+[[server]]
+program = "ruff"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "format"]
+```
 
-A tag such as `rust-v1.0.0` tests, packs and releases one plugin. Each change of the editor is tested
-with the newest release of each plugin that fits. `tests/released.rs` of the host needs a short text for
-each file extension of a plugin.
+`features` limits what the editor uses from a server. If several servers have a feature, the first one
+handles its requests. The diagnostics of all servers are shown together, but for the same range only those
+of one server. `options` has the `initializationOptions` for the start of the server, each `true` or
+`false`. `roots` has the names of the files that mark the project folder.
+
+A plugin with a grammar can also define test commands. The Go plugin has these:
+
+```toml
+[tests]
+program = "go"
+query = "tests.scm"
+one = ["test", "-v", "-run", "^{name}$"]
+all = ["test"]
+```
+
+The tree-sitter query captures each test as `@test` and its name as `@name`. `one` has the arguments that
+run the test at the cursor, where `{name}` is the test name and `{file}` the file name. `all` has the
+arguments that run every test in the folder of the file.
+
+A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
+the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected
+one while the prompt is open. `RET` keeps it in `~/.config/text-editor/settings.toml`, and `C-g` returns to
+the old one. `plain` is the look without a theme:
+
+```toml
+theme = "adwaita"
+```
+
+In the manifest, `theme` is the name of the theme file, which has the sizes in `[space]` and the colors of
+the two versions in `[dark]` and `[light]`. With `icons = true`, a folder listing has an icon before each
+name, for folders, code, pictures, archives and other files. A theme contains only data, and the editor
+draws it.
+
+A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
+the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file
+extension of a plugin.
+
+## Python
+
+The Python plugin uses `ty` for types, completion, definitions, documentation and rename, and `ruff` for
+lint rules and formatting. `C-RET` runs code in the terminal. All of them use the environment of the
+project, which is the first of these:
+
+1. The environment that you have selected
+2. A Pixi environment in `.pixi/envs`, with `default` before the others
+3. `.venv`
+
+The editor looks for the last two in the project folder, and then in its parent folders up to the one with
+`.git`. Without an environment, it uses the programs in `PATH`. `M-x select-environment` lists the
+environments of the project, and accepts any other folder too. The host stores the selection in
+`~/.local/share/text-editor/environments.json`. A new terminal starts with the programs of the selected
+environment.
+
+`C-RET` runs the selection. Without one, it runs the cell between two `# %%` lines, or else the line at the
+cursor. If only the shell runs in the terminal, the Python of the project starts first. While Python is
+busy, the code waits. A single line is typed at the prompt. Longer code runs from a temporary file, but its
+errors have the line numbers of the open file.
+
+## Trust
+
+A project can contain code that runs without a command from you. A language server can run the build
+scripts and macros of a project, and Git can run its hooks and filters. The Python environment of a project
+is also code. The editor asks once for each project, before the first language server, test, Python code,
+staged file or commit. Until you answer yes, you can read and edit the files, which have colors. A listing
+of a folder and the bars for the differences never run code from a project.
+
+The minibuffer shows the name of the project, and the pane `*trust*` its full path. If you refuse, that
+lasts until you close the editor, or until you run a test or code, stage a file or commit.
+
+A project starts at the nearest folder with a `.git`. Without one, it is the folder with the build file,
+such as `Cargo.toml`, and a yes includes the subfolders. For a file without a project, a yes applies only
+to its folder. The same is true for a repository in your home folder, because a yes would otherwise
+include every download.
+
+`M-x trust-folder` trusts a folder with all of its subfolders, such as the one with all of your projects.
+The host stores the folders in `~/.local/share/text-editor/trusted`. To remove the trust in a folder,
+delete its line and restart the editor.
 
 ## Use
 
-This editor is made for one person. It takes no issues or pull requests. Fork it if you want to use or
+This is a personal project, and it does not accept issues or pull requests. Fork it if you want to use or
 change it.
 
 ## License
 
 Apache License 2.0
+
+The icons are from the [GNOME icon development kit](https://gitlab.gnome.org/Teams/Design/icon-development-kit),
+which has the CC0 1.0 license. `cargo xtask icons` creates the icon font from the SVG files in
+`crates/text-editor/icons`.

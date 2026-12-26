@@ -21,7 +21,8 @@ impl Selection {
         self.anchor == self.head
     }
 
-    /// The same part of the text after a change.
+    /// Returns the selection of the same text after a change, without text that is inserted at its
+    /// start or end.
     pub(crate) fn after(self, change: &Change) -> Self {
         let Range { start, end } = self.range();
         let end_after = change.map(end, Side::Before);
@@ -33,9 +34,23 @@ impl Selection {
             Self { anchor: start_after, head: end_after }
         }
     }
+
+    /// Returns the selection of the same lines after a change, with the text that is inserted at its
+    /// start or end. A cursor moves behind inserted text.
+    pub(crate) fn around(self, change: &Change) -> Self {
+        let Range { start, end } = self.range();
+        let end_after = change.map(end, Side::After);
+        let start = if start == end { end_after } else { change.map(start, Side::Before) };
+        if self.head < self.anchor {
+            Self { anchor: end_after, head: start }
+        } else {
+            Self { anchor: start, head: end_after }
+        }
+    }
 }
 
-/// One or more selections in the order of the text. The primary one is the last that was added.
+/// One or more selections in document order, without overlaps. The primary selection is the last
+/// one that was added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selections {
     list: Vec<Selection>,
@@ -99,8 +114,17 @@ impl Selections {
         Self { list: vec![self.primary()], primary: 0 }
     }
 
-    pub(crate) fn map(&self, move_one: impl FnMut(Selection) -> Selection) -> Self {
+    /// Returns the selections after `move_one` has moved each of them. Those that then overlap are
+    /// merged.
+    #[must_use]
+    pub fn map(&self, move_one: impl FnMut(Selection) -> Selection) -> Self {
         Self::with_primary(self.iter().map(move_one).collect(), self.primary)
+    }
+
+    /// Returns the selections of the same text after a change that the user did not type.
+    #[must_use]
+    pub fn moved(&self, change: &Change) -> Self {
+        self.map(|selection| selection.after(change))
     }
 
     pub(crate) fn after(&self, change: &Change) -> Self {

@@ -1,18 +1,18 @@
 use text_editor_protocol::FileId;
 
-/// What moves on the way to a screen. Each movement has a number of its own, and larger ones are
-/// newer. A key or a click ends all that moved before it.
+/// The animations of a frame. Each number identifies an animation, and a newer animation has a
+/// larger number. A key press or a click ends all earlier animations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moves {
-    /// The text glides from the place where it was.
+    /// The text scrolls smoothly from its previous position.
     pub text: Option<u64>,
     /// The pane below the file slides open or closed.
     pub pane: Option<u64>,
-    /// The names that can go on, or the choices of a prompt, fade in.
+    /// The completions at the cursor or in a prompt fade in.
     pub list: Option<u64>,
 }
 
-/// The parts of a screen that can move to the next one.
+/// The state of a frame that is compared with the next frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Still {
     pub file: Option<FileId>,
@@ -21,7 +21,7 @@ pub struct Still {
     pub has_choices: bool,
 }
 
-/// Compares each screen with the one before.
+/// Compares each frame with the previous one to start the animations.
 #[derive(Debug, Default)]
 pub struct Tracker {
     pub is_on: bool,
@@ -37,7 +37,7 @@ impl Tracker {
         self.glides = false;
     }
 
-    /// Lets the text glide to its place on the next screen.
+    /// Animates the scroll position of the text in the next frame.
     pub const fn glide(&mut self) {
         self.glides = true;
     }
@@ -54,7 +54,7 @@ impl Tracker {
         if slides {
             self.moves.pane = number;
         }
-        // A pane that opens can push the text, and then both move together.
+        // A pane that opens or closes can shift the text, and then both are animated together.
         if old.file != new.file {
             self.moves.text = None;
         } else if glides || slides {

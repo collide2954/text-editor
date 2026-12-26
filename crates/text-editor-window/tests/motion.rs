@@ -79,7 +79,7 @@ fn a_jump_glides_in_its_file_but_not_to_another() {
     assert!(press(&mut session, "M-,").moves.text > there);
 
     let fault = Fault { start: 150, end: 151, is_error: true, message: "bad".into() };
-    session.editor.hear(Event::Faults { file: FILE, server: 0, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults: vec![fault] });
     assert!(press(&mut session, "M-g n").moves.text.is_some());
 
     session.press("M-.");
@@ -147,7 +147,7 @@ fn the_documentation_slides_unless_the_terminal_is_there() {
     let closed = press(&mut session, "q");
     assert!(closed.moves.pane > open);
     let Some(Pane::Documentation(pane)) = closed.leaving else { panic!("{closed:?}") };
-    assert_eq!(pane.lines[0], "fn one() -> u8");
+    assert_eq!(pane.lines()[0], "fn one() -> u8");
 
     press(&mut session, "C-x t");
     session.press("C-x o C-h .");
@@ -193,4 +193,37 @@ fn a_name_that_can_go_on_fades_in_until_the_next_letter() {
     assert!(moves(&mut session).list.is_some());
     let screen = press(&mut session, "u");
     assert!(screen.list.is_some() && screen.moves.list.is_none());
+}
+
+#[test]
+fn a_page_moves_the_text_and_the_way_back_is_the_same() {
+    let mut session = session();
+    session.press("down down");
+    let mut seen = |keys: &str| {
+        let rows = press(&mut session, keys).rows;
+        let cursor = rows.iter().find(|row| row.is_current).unwrap().line;
+        (rows[0].line, cursor)
+    };
+    // A page keeps two lines in sight, and the cursor stays in its row.
+    assert_eq!(seen("C-g"), (1, 3));
+    assert_eq!(seen("C-v"), (19, 21));
+    assert_eq!(seen("C-v"), (37, 39));
+    assert_eq!(seen("M-v"), (19, 21));
+    assert_eq!(seen("M-v"), (1, 3));
+    // Without more lines to show, only the cursor goes to the edge of the text.
+    assert_eq!(seen("M-v"), (1, 1));
+    seen("M->");
+    assert_eq!(seen("up"), (81, 99));
+    assert_eq!(seen("C-v"), (81, 100));
+    assert_eq!(seen("M-v"), (63, 82));
+}
+
+#[test]
+fn a_page_in_a_short_file_goes_to_its_end() {
+    let mut session = Session::with("one\ntwo\nthree");
+    session.editor.set_size(20, 40);
+    screen(&mut session);
+    let place = |screen: Screen| (screen.rows[0].line, screen.mode.place);
+    assert_eq!(place(press(&mut session, "C-v")), (1, Some((3, 1))));
+    assert_eq!(place(press(&mut session, "M-v")), (1, Some((1, 1))));
 }

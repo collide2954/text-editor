@@ -6,7 +6,7 @@ use super::{Editor, Effect, Waiting, explain};
 use crate::diff::smallest;
 use crate::file::{File, Meeting, Saving};
 
-/// The files that one command saves.
+/// The progress of a `save-all` command.
 #[derive(Debug, Default)]
 pub struct Together {
     waiting: Vec<FileId>,
@@ -16,7 +16,7 @@ pub struct Together {
 }
 
 impl Editor {
-    /// Sets whether a file goes through its language server before each save.
+    /// Sets whether the language server formats a file before each save.
     pub const fn set_formats(&mut self, formats: bool) {
         self.formats = formats;
     }
@@ -25,7 +25,7 @@ impl Editor {
         let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
         let without_file = files.iter().find(|file| file.id().is_none());
         let problem = without_file.map_or_default(|file| file.not_saved());
-        // The user is asked about the others one by one.
+        // A file that changed on disk is not counted, because it has its own prompt.
         let waiting = files.iter().filter(|file| !file.changed_on_disk);
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
         let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
@@ -38,10 +38,13 @@ impl Editor {
         files.into_iter().flat_map(|file| self.save(file)).collect()
     }
 
-    /// Saves a file, or asks first if that would undo the work of another program. A second save
-    /// waits for the first one.
+    /// Saves a file. If the last save failed because another program had changed the file, a prompt
+    /// opens before the file is overwritten. A second save waits for the first one.
     pub(super) fn save(&mut self, id: FileId) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        if self.ended.is_some() {
+            return self.write(id, false);
+        }
         let formats = self.formats;
         let file = &mut self.files[index];
         if std::mem::take(&mut file.changed_on_disk) {
@@ -53,22 +56,31 @@ impl Editor {
         }
         match &mut file.saving {
             Some(Saving::Formatting) => return Vec::new(),
-            Some(Saving::Writing { again }) => {
+            Some(Saving::Writing { again, .. }) => {
                 *again = true;
                 return Vec::new();
             }
             None if !formats => return self.write(id, false),
             None => file.saving = Some(Saving::Formatting),
         }
-        let (revision, text) = (file.revision, file.document.text().clone());
-        let limit = Effect::Limit(self.next_call);
-        vec![
-            self.send(Call::Format { file: id }, Waiting::Format { file: id, revision, text }),
-            limit,
-        ]
+        self.ask_for_form(index, id, true, None)
     }
 
-    /// Closes a file as soon as it is saved, unless it changes until then.
+    fn ask_for_form(
+        &mut self,
+        index: usize,
+        id: FileId,
+        imports: bool,
+        step: Option<usize>,
+    ) -> Vec<Effect> {
+        let file = &self.files[index];
+        let (revision, text) = (file.revision, file.document.text().clone());
+        let limit = Effect::Limit(self.next_call);
+        let waiting = Waiting::Format { file: id, revision, text, step };
+        vec![self.send(Call::Format { file: id, imports }, waiting), limit]
+    }
+
+    /// Saves a file and then closes it, unless it was edited during the save.
     pub(super) fn save_and_close(&mut self, id: FileId) -> Vec<Effect> {
         if let Some(index) = self.index(id) {
             self.files[index].closes = true;
@@ -76,9 +88,14 @@ impl Editor {
         self.save(id)
     }
 
-    /// Gives up a call that takes too long, and goes on without its answer.
+    /// Handles the timeout of a call. A file that waits for the formatter is saved without
+    /// formatting, and an editor that waits for the program in the terminal quits.
     pub fn give_up(&mut self, call: u64) -> Vec<Effect> {
         match self.waiting.remove(&call) {
+            Some(Waiting::LastProgram) => {
+                self.waiting.insert(call, Waiting::GivenUp);
+                self.receive_last_program(Ok(Answer::Program(None)))
+            }
             Some(Waiting::Format { file, .. }) => {
                 self.waiting.insert(call, Waiting::GivenUp);
                 self.write(file, false)
@@ -91,41 +108,64 @@ impl Editor {
         }
     }
 
-    /// Puts the file into its usual form, if the answer still fits, and saves it in any case.
+    /// Applies the formatting, unless an edit since the request conflicts with it, and then saves
+    /// the file in any case. After a correction of the imports, this first requests the formatting
+    /// of the new version.
     pub(super) fn receive_format(
         &mut self,
         id: FileId,
         revision: u64,
         text: &Text,
+        step: Option<usize>,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        let has_imports = matches!(result, Ok(Answer::Imports(_)));
         let mut effects = Vec::new();
-        if let Ok(Answer::Change(change)) = result
+        if let Ok(Answer::Change(change) | Answer::Imports(change)) = result
             && let Some(change) = smallest(&change, text, self.files[index].cursor())
             && let Some(change) = self.files[index].today(&change, revision, Meeting::Apart)
         {
-            effects = self.change(index, &change, None);
+            effects = self.change(index, &change, step);
         }
-        effects.extend(self.write(id, false));
+        if has_imports {
+            // One undo step contains both the imports and the formatting.
+            let step = (!effects.is_empty()).then(|| self.files[index].document.step());
+            effects.extend(self.ask_for_form(index, id, false, step));
+        } else {
+            effects.extend(self.write(id, false));
+        }
         effects
     }
 
     pub(super) fn write(&mut self, id: FileId, overwrite: bool) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
+        if overwrite {
+            // The user prefers this text to the one on the disk.
+            self.stop_reload(id);
+        }
         let file = &mut self.files[index];
-        file.document.end_step();
-        file.saving = Some(Saving::Writing { again: false });
-        let waiting = Waiting::Save { file: id, revision: file.revision };
+        if let Some(reason) = &self.ended {
+            file.closes = false;
+            self.message = format!("{reason}, so {}", file.not_saved());
+            return Vec::new();
+        }
+        let step = file.document.seal_step();
+        file.saving = Some(Saving::Writing { step, again: false });
+        let waiting = Waiting::Save { file: id, step };
         vec![self.send(Call::Save { file: id, overwrite }, waiting)]
     }
 
     pub(super) fn receive_save(
         &mut self,
         id: FileId,
-        revision: u64,
+        step: usize,
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
+        // The whole text is already on its way to the host, so another save works.
+        if matches!(result, Err(Problem::OutOfSync { .. })) {
+            return self.write(id, false);
+        }
         let is_saved = result.is_ok();
         let Some(index) = self.index(id) else {
             if let Err(problem) = result {
@@ -135,11 +175,11 @@ impl Editor {
             return Vec::new();
         };
         let file = &mut self.files[index];
-        let again = matches!(file.saving.take(), Some(Saving::Writing { again: true }));
+        let again = matches!(file.saving.take(), Some(Saving::Writing { again: true, .. }));
         file.closes &= is_saved;
         match result {
             Ok(_) => {
-                file.saved = revision;
+                file.document.set_saved(Some(step));
                 if again && file.is_modified() {
                     return self.save(id);
                 }
@@ -148,9 +188,18 @@ impl Editor {
                     self.count(id, is_saved);
                     return self.close(Some(id));
                 }
+                // The host reported this change just before or after it wrote the file.
+                if file.changed_on_disk && !file.is_modified() {
+                    self.count(id, is_saved);
+                    return self.follow_disk(index);
+                }
+            }
+            Err(Problem::ChangedOnDisk) if !file.is_modified() => {
+                self.count(id, is_saved);
+                return self.follow_disk(index);
             }
             Err(Problem::ChangedOnDisk) => {
-                // A question would take the letters that the user types now.
+                // A prompt would capture the keys that the user is typing.
                 file.changed_on_disk = true;
                 self.message =
                     format!("{} changed on disk. Save it again to overwrite it", file.name());
@@ -165,14 +214,15 @@ impl Editor {
         Vec::new()
     }
 
-    /// Quits, but first writes the files that the user has saved already.
+    /// Quits, but first writes the files whose save still waits for the formatter or for another
+    /// save.
     pub(super) fn quit(&mut self) -> Vec<Effect> {
         let files = self.files.iter().filter(|file| file.waits_to_be_written());
         let files: Vec<_> = files.filter_map(File::id).collect();
         if files.is_empty() {
             return vec![Effect::Quit];
         }
-        self.message = "Saving before the end".into();
+        self.message = "Saving files before quitting".into();
         let mut effects = Vec::new();
         for file in files {
             self.last_saves.push(self.next_call);
@@ -181,7 +231,7 @@ impl Editor {
         effects
     }
 
-    /// Quits after the last of the saves that it waits for. One that fails keeps the editor open.
+    /// Quits after the last call in `last_saves` has finished. A failed save keeps the editor open.
     pub(super) fn quit_after(&mut self, call: u64, is_saved: bool) -> Option<Effect> {
         let place = self.last_saves.iter().position(|save| *save == call)?;
         self.last_saves.swap_remove(place);
@@ -191,7 +241,8 @@ impl Editor {
         (is_saved && self.last_saves.is_empty()).then_some(Effect::Quit)
     }
 
-    /// Tells the number of files after the last one of several is saved.
+    /// Counts a finished save of `save-all`, and after the last one shows the number of saved
+    /// files.
     fn count(&mut self, id: FileId, is_saved: bool) {
         let together = &mut self.together;
         let Some(place) = together.waiting.iter().position(|file| *file == id) else { return };

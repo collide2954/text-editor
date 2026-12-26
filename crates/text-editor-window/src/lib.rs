@@ -1,4 +1,4 @@
-//! The window without its drawing: keys, commands, prompts and the open file.
+//! The state of the window, without its rendering: key bindings, commands, prompts and open files.
 
 mod catalog;
 mod colors;
@@ -10,14 +10,19 @@ mod differences;
 mod documentation;
 mod editor;
 mod file;
+mod indent;
 mod key;
+mod link;
+mod listing;
 mod mode;
 mod moves;
+mod path;
 mod plugins;
 mod question;
 mod recent;
 mod releases;
 mod screen;
+mod settings;
 mod shelf;
 mod terminal;
 
@@ -28,13 +33,18 @@ pub use differences::Novelty;
 pub use documentation::DocumentationPane;
 pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
-pub use mode::ModeLine;
+pub use link::Link;
+pub use listing::{Icon, Piece, RowIcon, Tone};
+pub use mode::{ModeLine, ServerMark};
 pub use moves::Moves;
-pub use plugins::{Download, PluginJob, PluginNews, Plugins};
+pub use plugins::{Active, Download, PluginJob, PluginNews, Plugins, Theme};
 pub use recent::Recent;
 pub use releases::Release;
-pub use screen::{Fringe, Hint, Mark, Pane, Part, Row, Screen};
+pub use screen::{Found, Fringe, Hint, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
+pub use settings::Settings;
 pub use terminal::{TerminalPane, rest};
-pub use text_editor_plugin::data_folder;
-pub use text_editor_protocol::{Grid, Hue, Kind, Run};
+pub use text_editor_plugin::{
+    Rgb, ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
+};
+pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

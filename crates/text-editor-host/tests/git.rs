@@ -1,6 +1,8 @@
 //! What a real host tells about files and their repositories.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -8,7 +10,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use tempfile::TempDir;
-use text_editor_protocol::{Call, Difference, Event, FileId, Request};
+use text_editor_protocol::{
+    Answer, Call, Difference, Event, FileId, Problem, Project, Reply, Request,
+};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
@@ -17,14 +21,16 @@ const FILE: FileId = FileId(0);
 
 struct Session {
     folder: TempDir,
+    _data: TempDir,
     connection: Connection,
     news: Receiver<News>,
     next: u64,
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+fn git(folder: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(folder).args(arguments).output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// A repository with one committed file.
@@ -48,8 +54,19 @@ fn repository(text: &str) -> TempDir {
 impl Session {
     /// Opens the file `a.txt` of a folder.
     fn open(folder: TempDir) -> Self {
+        Self::open_with(folder, Command::new(env!("CARGO_BIN_EXE_text-editor-host")))
+    }
+
+    fn open_with(folder: TempDir, host: Command) -> Self {
+        let mut session = Self::without_trust(folder, host);
+        session.send(shared::trust(session.folder.path()));
+        session
+    }
+
+    fn without_trust(folder: TempDir, mut host: Command) -> Self {
         let (sender, news) = channel();
-        let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        let data = tempfile::tempdir().unwrap();
+        host.env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -57,7 +74,7 @@ impl Session {
             },
         );
         let path = folder.path().join("a.txt").to_str().unwrap().into();
-        let mut session = Self { folder, connection, news, next: 1 };
+        let mut session = Self { folder, _data: data, connection, news, next: 1 };
         session.send(Call::Open { path });
         session
     }
@@ -65,6 +82,17 @@ impl Session {
     fn send(&mut self, call: Call) {
         self.connection.send(Request { id: self.next, call });
         self.next += 1;
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Answer, Problem> {
+        self.send(call);
+        loop {
+            if let News::Reply(Reply { id, result }) = self.news.recv_timeout(LONG).unwrap()
+                && id == self.next - 1
+            {
+                return result;
+            }
+        }
     }
 
     /// The next event of a kind.
@@ -205,4 +233,176 @@ fn line_ends_and_missing_rights_are_told() {
     let kept = session.kept();
     fs::set_permissions(&path, old).unwrap();
     assert_eq!(kept, (true, true));
+}
+
+#[test]
+fn a_file_is_staged_alone() {
+    let folder = repository("one\n");
+    // The name of the last one is a pattern that fits the others.
+    for name in ["a.txt", "b.txt", "[ab].txt"] {
+        fs::write(folder.path().join(name), "new\n").unwrap();
+    }
+    let mut session = Session::open(folder);
+    let path = session.folder.path().join("[ab].txt");
+    session.send(Call::Open { path: path.to_str().unwrap().into() });
+    session.branch_of(FileId(1));
+    session.send(Call::Stage { file: FileId(1) });
+    session.branch_of(FileId(1));
+    let mut list = Command::new("git");
+    list.arg("-C").arg(session.folder.path()).args(["diff", "--cached", "--name-only"]);
+    assert_eq!(String::from_utf8(list.output().unwrap().stdout).unwrap(), "[ab].txt\n");
+}
+
+/// Such as the one that Git gives its editor for the message of a commit.
+#[test]
+fn the_index_of_another_repository_stays() {
+    let other = repository("other\n");
+    let index = other.path().join(".git/index");
+    let old = fs::read(&index).unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_INDEX_FILE", &index);
+    let mut session = Session::open_with(repository("one\n"), host);
+    session.insert(0, "x");
+    session.send(Call::Save { file: FILE, overwrite: true });
+    assert_eq!(session.differences(1), [Difference { lines: 0..1, removed: 1 }]);
+    session.send(Call::Stage { file: FILE });
+    assert_eq!(session.differences(1), []);
+    assert!(fs::read(&index).unwrap() == old);
+}
+
+/// In a linked folder of a repository, Git tells its editor the repository and the author too.
+#[test]
+fn a_commit_goes_to_the_repository_of_its_file() {
+    let other = repository("other\n");
+    let own = Command::new("git").arg("--exec-path").output().unwrap().stdout;
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_EXEC_PATH", String::from_utf8(own).unwrap().trim());
+    host.env("GIT_DIR", other.path().join(".git")).env("GIT_AUTHOR_NAME", "Other");
+    let mut session = Session::open_with(repository("one\n"), host);
+    session.insert(0, "x");
+    session.send(Call::Save { file: FILE, overwrite: true });
+    assert_eq!(session.differences(1), [Difference { lines: 0..1, removed: 1 }]);
+    session.send(Call::Stage { file: FILE });
+    assert_eq!(session.differences(1), []);
+    session.ask(Call::Commit { file: FILE, message: "Two".into() }).unwrap();
+    let last = ["log", "-1", "--format=%an %s"];
+    assert_eq!(git(session.folder.path(), &last), "Test Two");
+    assert_eq!(git(other.path(), &last), "Test Start");
+}
+
+/// Adds a filter and a hook, which write to files in the repository.
+fn add_programs(folder: &Path) {
+    fs::write(folder.join(".gitattributes"), "a.txt filter=a\n").unwrap();
+    git(folder, &["config", "filter.a.clean", "echo ran >> filter.txt; cat"]);
+    let hook = folder.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho ran >> hook.txt\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_repository_runs_its_programs_only_with_trust() {
+    let folder = repository("one\n");
+    add_programs(folder.path());
+    fs::create_dir(folder.path().join("sub")).unwrap();
+    fs::write(folder.path().join("a.txt"), "new\n").unwrap();
+    let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let mut session = Session::without_trust(folder, host);
+    let top = dunce::canonicalize(session.folder.path()).unwrap();
+    let ran = ["filter.txt", "hook.txt"].map(|name| top.join(name));
+    let project = Project { folder: top.to_str().unwrap().into(), has_subfolders: true };
+    let refused = Err(Problem::NotTrusted { project: project.clone(), program: "Git".into() });
+    let commit = || Call::Commit { file: FILE, message: "Two".into() };
+    // The trust in a folder of loose files does not include a repository.
+    let loose = Project { has_subfolders: false, ..project.clone() };
+    session.ask(Call::Trust { project: loose }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), refused);
+    assert_eq!(session.ask(commit()), refused);
+    assert!(ran.iter().all(|file| !file.exists()));
+    assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "Start");
+
+    session.ask(Call::Trust { project }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), Ok(Answer::Done));
+    session.ask(commit()).unwrap();
+    assert!(ran.iter().all(|file| file.exists()));
+    assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "Two");
+}
+
+/// Such as a repository with the settings of the user. Its trust does not include a downloaded
+/// folder.
+#[test]
+fn the_trust_in_a_repository_at_home_has_no_subfolders() {
+    let folder = repository("one\n");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    host.env(home, folder.path());
+    let mut session = Session::without_trust(folder, host);
+    let answer = session.ask(Call::Stage { file: FILE });
+    let Err(Problem::NotTrusted { project, .. }) = answer else { panic!("{answer:?}") };
+    assert!(!project.has_subfolders);
+    session.ask(Call::Trust { project }).unwrap();
+    assert_eq!(session.ask(Call::Stage { file: FILE }), Ok(Answer::Done));
+}
+
+#[test]
+fn a_look_starts_no_program_of_the_repository() {
+    let folder = repository("one\n");
+    git(folder.path(), &["config", "core.fsmonitor", "echo ran > ran.txt #"]);
+    let session = Session::open(folder);
+    session.branch();
+    assert!(!session.folder.path().join("ran.txt").exists());
+}
+
+/// Such as Git LFS, which `git lfs install --local` sets for one repository again.
+#[test]
+fn a_look_at_a_folder_runs_the_filters_of_the_user() {
+    let folder = repository("one\n");
+    let path = folder.path().join("a.txt");
+    let settings = folder.path().join("settings");
+    let write = "echo user >> user.txt; cat";
+    fs::write(&settings, format!("[filter \"a\"]\n\tclean = \"{write}\"\n")).unwrap();
+    git(folder.path(), &["config", "filter.a.clean", "echo ran >> ran.txt; cat"]);
+    fs::write(folder.path().join(".gitattributes"), "a.txt filter=a\n").unwrap();
+    // Git compares the contents only if the size is the same.
+    fs::write(path, "two\n").unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    host.env("GIT_CONFIG_GLOBAL", settings);
+    let mut session = Session::open_with(folder, host);
+    let here = session.folder.path().to_str().unwrap().to_owned();
+    session.ask(Call::Standings { folder: here }).unwrap();
+    assert!(session.folder.path().join("user.txt").exists());
+    assert!(!session.folder.path().join("ran.txt").exists());
+}
+
+/// A clone can leave texts out until something needs them.
+#[test]
+fn a_look_asks_no_server_for_a_text() {
+    let folder = repository("one\n");
+    for (name, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", "ssh://example.invalid/a"),
+        ("core.sshCommand", "echo ran > ran.txt #"),
+    ] {
+        git(folder.path(), &["config", name, value]);
+    }
+    // The number of the text "one" and its line end.
+    let text = folder.path().join(".git/objects/56/26abf0f72e58d7a153368ba57db4c673c0e171");
+    let mut session = Session::open({
+        let mut rights = fs::metadata(&text).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "the file goes away")]
+        rights.set_readonly(false);
+        fs::set_permissions(&text, rights).unwrap();
+        fs::remove_file(&text).unwrap();
+        folder
+    });
+    session.branch();
+    session.send(Call::Look);
+    session.branch();
+    assert!(!session.folder.path().join("ran.txt").exists());
 }

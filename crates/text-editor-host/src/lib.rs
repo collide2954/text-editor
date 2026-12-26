@@ -1,11 +1,14 @@
-//! The program beside the files.
+//! The host process, which reads and writes files and runs Git, language servers and shells.
 
 mod allowed;
+mod bin;
 mod code;
 mod compare;
 mod console;
+mod disk;
 mod environment;
 mod files;
+mod folders;
 mod git;
 mod later;
 mod outlet;
@@ -14,8 +17,11 @@ mod painter;
 mod plugin;
 mod plugins;
 mod server;
+mod shell;
 mod terminal;
 mod terminals;
+mod trusted;
+mod work;
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -23,19 +29,25 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use text_editor_protocol::{
-    Answer, Call, FileId, FromHost, Problem, Reply, Request, VERSION, read, write,
+    Answer, Call, FileId, FromHost, Problem, Reply, Request, TerminalId, VERSION, read, write,
 };
+use text_editor_text::{Change, Text};
 
+use bin::Bin;
 use compare::Comparer;
+use disk::Watcher;
 pub use files::Files;
+use files::from_home;
 use git::{Action, Git};
 use later::Later;
 use plugins::Plugins;
 use server::Question;
 use terminal::Size;
 use terminals::Terminals;
+use trusted::Trusted;
+use work::Works;
 
-/// Answers the calls of one window until its connection ends. The folder is for the data of the
+/// Handles the requests of one window until its connection closes. `data` is the data folder of the
 /// host.
 pub fn serve(
     data: &Path,
@@ -57,6 +69,7 @@ pub fn serve(
         let comparer = Comparer::start(tell());
         let mut host = Host {
             files: Files::default(),
+            watcher: Watcher::start(tell()),
             plugins: Plugins::new(data, tell()),
             terminals: Terminals::new(tell()),
             git: Git::new(
@@ -65,8 +78,10 @@ pub fn serve(
                 },
                 tell(),
                 comparer.clone(),
+                Trusted::new(data),
             ),
             comparer,
+            works: Works::new(Bin::of_system()),
             sender: sender.clone(),
             greeted: false,
         };
@@ -81,12 +96,23 @@ pub fn serve(
 
 struct Host {
     files: Files,
+    watcher: Watcher,
     plugins: Plugins,
     terminals: Terminals,
     git: Git,
     comparer: Comparer,
+    works: Works,
     sender: Sender<FromHost>,
     greeted: bool,
+}
+
+fn list(folder: &Path) -> Result<Answer, Problem> {
+    folders::read(folder).map(Answer::Folder).map_err(files::system)
+}
+
+/// Returns the start of a text file, or the contents of a folder.
+fn preview(path: &Path) -> Result<Answer, Problem> {
+    if path.is_dir() { list(path) } else { files::start(path).map(Answer::Text) }
 }
 
 impl Host {
@@ -107,17 +133,31 @@ impl Host {
         Ok(())
     }
 
-    /// Looks at a file that was opened or saved, and at none that was closed.
+    /// Starts to watch a file that was opened, requests the Git state of a file that was opened,
+    /// loaded or saved, and forgets a file that was closed.
     fn look_after(&self, call: &Call, answer: &Answer) {
         match (call, answer) {
             (_, Answer::Opened { file, .. }) => {
                 if let Some(text) = self.files.text(*file) {
                     self.comparer.open(*file, text);
                 }
+                if let Some(disk) = self.files.disk(*file) {
+                    self.watcher.open(*file, disk);
+                }
                 self.look(*file);
+                let new = self.files.new_file(*file).filter(|_| matches!(call, Call::Open { .. }));
+                if let Some(new) = new {
+                    let _ = self.sender.send(FromHost::Event(new));
+                }
             }
-            (Call::Save { file, .. }, _) => self.look(*file),
+            (
+                Call::Save { file, .. }
+                | Call::SaveAs { file: Some(file), .. }
+                | Call::Reload { file },
+                _,
+            ) => self.look(*file),
             (Call::Close { file }, _) => {
+                self.watcher.close(*file);
                 self.git.forget(*file);
                 self.comparer.close(*file);
             }
@@ -125,7 +165,7 @@ impl Host {
         }
     }
 
-    /// Tells how a file is on the disk, and later what Git says about it.
+    /// Sends the line endings of a file and whether it is read-only, and requests its Git state.
     fn look(&self, file: FileId) {
         if let Some(kept) = self.files.kept(file) {
             let _ = self.sender.send(FromHost::Event(kept));
@@ -135,8 +175,8 @@ impl Host {
         }
     }
 
-    /// Does what a call asks. Without an answer, the call needs none, or it comes later from
-    /// another thread.
+    /// Runs a call and returns its answer. `None` means that the call does not need an answer, or
+    /// that another thread sends it later.
     fn run(&mut self, id: u64, call: &Call) -> Result<Option<Answer>, Problem> {
         let answer = match call {
             Call::Hello { version: VERSION } => {
@@ -145,25 +185,45 @@ impl Host {
             }
             Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
             _ if !self.greeted => return Err(Problem::NoHello),
-            Call::Open { path } => self.files.open(path)?,
-            Call::Edit { file, change } => {
-                let answer = self.files.edit(*file, change)?;
-                self.plugins.follow(call.clone(), answer);
-                if let Some(text) = self.files.text(*file) {
-                    self.comparer.edit(*file, text);
-                }
+            Call::Open { path } if !from_home(path).is_dir() => self.files.open(path)?,
+            Call::Open { path } | Call::List { path } => {
+                let path = from_home(path);
+                self.beside(id, move || list(&path));
                 return Ok(None);
             }
+            Call::Reopen { file, path } => self.files.reopen(*file, path)?,
+            Call::Read { path } => {
+                let path = from_home(path);
+                self.beside(id, move || preview(&path));
+                return Ok(None);
+            }
+            Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => {
+                self.work(id, call.clone());
+                return Ok(None);
+            }
+            Call::Standings { folder } => {
+                self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
+                return Ok(None);
+            }
+            Call::Edit { file, change } => return self.edit(*file, change).map(|()| None),
+            Call::Replace { file, text, edits } => self.replace(*file, text, *edits)?,
+            Call::Reload { file } => self.files.reload(*file)?,
             Call::Save { file, overwrite } => self.files.save(*file, *overwrite)?,
+            Call::SaveAs { file, path, text, overwrite } => {
+                self.files.save_as(*file, path, text, *overwrite)?
+            }
             Call::Close { file } => self.files.close(*file)?,
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
             Call::Allow { plugin, programs } => self.plugins.allow(plugin, programs)?,
+            Call::Trust { project } => self.plugins.trust(project)?,
+            Call::Code { file, start, end } => self.plugins.code(*file, *start..*end)?,
             Call::Environments { file } => self.plugins.environments(*file)?,
             Call::UseEnvironment { file, folder } => {
                 self.plugins.use_environment(*file, folder.as_deref())?
             }
             Call::Look => {
+                self.watcher.look();
                 self.files.all().for_each(|file| self.look(file));
                 self.plugins.look();
                 return Ok(None);
@@ -180,54 +240,115 @@ impl Host {
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
                 let size = Size { rows: *rows, cells: *cells };
-                // A project can bring programs of its own, so it needs the word of the user.
                 let environment = file.and_then(|file| self.plugins.chosen_environment(file));
                 let folder = path.as_deref().and_then(Path::parent);
                 self.terminals.start(folder, environment.as_ref(), size)?
             }
-            Call::Type { terminal, bytes } => {
-                self.terminals.get(*terminal)?.type_in(bytes.clone());
-                return Ok(None);
-            }
-            Call::Run { terminal, file, start, end } => {
-                let order = self.plugins.order(*file, *start..*end)?;
-                self.terminals.get_or_last(*terminal)?.run(order);
-                return Ok(None);
-            }
-            Call::Program { terminal } => {
-                let terminal = self.terminals.get(*terminal)?;
-                terminal.name_program(Later::new(id, self.sender.clone()));
-                return Ok(None);
-            }
+            Call::Type { terminal, .. }
+            | Call::Resize { terminal, .. }
+            | Call::Program { terminal }
+            | Call::Scrollback { terminal }
+            | Call::Run { terminal, .. }
+            | Call::RunCode { terminal, .. }
+            | Call::Locate { terminal, .. } => return self.run_in_terminal(id, *terminal, call),
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
-            Call::Complete { file, position } => {
-                return self.ask(id, *file, Question::Complete(*position));
-            }
-            Call::Import { file, list, entry } => {
-                return self.ask(id, *file, Question::Import { list: *list, entry: *entry });
-            }
-            Call::Define { file, position } => {
-                return self.ask(id, *file, Question::Define(*position));
-            }
-            Call::Describe { file, position } => {
-                return self.ask(id, *file, Question::Describe(*position));
-            }
-            Call::Rename { file, position, name } => {
-                return self.ask(id, *file, Question::Rename(*position, name.clone()));
-            }
-            Call::Format { file } => return self.ask(id, *file, Question::Format),
-            Call::Resize { terminal, rows, cells } => {
-                self.terminals.get(*terminal)?.resize(Size { rows: *rows, cells: *cells });
+            Call::Complete { file, .. }
+            | Call::Import { file, .. }
+            | Call::Define { file, .. }
+            | Call::Describe { file, .. }
+            | Call::Rename { file, .. }
+            | Call::Test { file, .. }
+            | Call::Format { file, .. } => {
+                self.files.check_sync(*file)?;
+                self.ask(id, *file, call.clone());
                 return Ok(None);
             }
         };
         Ok(Some(answer))
     }
 
-    /// Asks the language server of a file, which answers later.
-    fn ask(&self, id: u64, file: FileId, question: Question) -> Result<Option<Answer>, Problem> {
-        self.files.path(file)?;
-        self.plugins.ask(file, question, Later::new(id, self.sender.clone()));
+    /// Runs a call on a terminal, with the same result as `run`.
+    fn run_in_terminal(
+        &self,
+        id: u64,
+        terminal: TerminalId,
+        call: &Call,
+    ) -> Result<Option<Answer>, Problem> {
+        let later = || Later::new(id, self.sender.clone()).or(Problem::UnknownTerminal);
+        let terminal = self.terminals.get(terminal)?;
+        match call {
+            Call::Type { bytes, .. } => terminal.type_in(bytes.clone()),
+            Call::Resize { rows, cells, .. } => {
+                terminal.resize(Size { rows: *rows, cells: *cells });
+            }
+            Call::Program { .. } => terminal.name_program(later()),
+            Call::Scrollback { .. } => terminal.send_text(later()),
+            Call::Run { file, words, .. } => {
+                let path = self.files.path(*file)?;
+                let folder = path.parent().unwrap_or(&path).to_owned();
+                terminal.run(folder, words.clone(), later());
+            }
+            Call::RunCode { code, .. } => terminal.run_code(code.clone()),
+            Call::Locate { path, .. } => {
+                let missing = || format!("No file {path} in the folder of the shell");
+                let found = terminal.locate(path).ok_or_else(|| Problem::System(missing()))?;
+                return Ok(Some(Answer::Path(found.to_string_lossy().into_owned())));
+            }
+            _ => {}
+        }
         Ok(None)
+    }
+
+    fn edit(&mut self, file: FileId, change: &Change) -> Result<(), Problem> {
+        let is_loaded = self.files.edit(file, change)?;
+        self.plugins.edit(file, change.clone());
+        if let Some(text) = self.files.text(file) {
+            self.comparer.edit(file, text);
+        }
+        // The document now has a newer version of the disk, which is the same state as after a save.
+        if is_loaded {
+            self.plugins.saved(file);
+            self.look(file);
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, file: FileId, text: &str, edits: u64) -> Result<Answer, Problem> {
+        let answer = self.files.replace(file, text)?;
+        self.comparer.replace(file, Text::from(text), edits);
+        Ok(answer)
+    }
+
+    fn work(&self, id: u64, call: Call) {
+        let works = self.works.clone();
+        match call {
+            Call::Plan { work } => self.beside(id, move || works.plan(&work)),
+            Call::Work { steps } => self.beside(id, move || works.run(&steps)),
+            Call::TakeBack { work } => self.beside(id, move || works.take_back(work)),
+            _ => {}
+        }
+    }
+
+    /// Computes an answer on a separate thread, because a slow disk can take a long time.
+    fn beside(&self, id: u64, find: impl FnOnce() -> Result<Answer, Problem> + Send + 'static) {
+        let later = Later::new(id, self.sender.clone());
+        thread::spawn(move || later.answer(find()));
+    }
+
+    /// Forwards a call to the plugin of a file or to its language server, which answers later.
+    fn ask(&self, id: u64, file: FileId, call: Call) {
+        let later = Later::new(id, self.sender.clone());
+        let question = match call {
+            Call::Complete { position, .. } => Question::Complete(position),
+            Call::Import { list, entry, .. } => Question::Import { list, entry },
+            Call::Define { position, .. } => Question::Define(position),
+            Call::Describe { position, .. } => Question::Describe(position),
+            Call::Rename { position, name, .. } => Question::Rename(position, name),
+            Call::Test { position, .. } => return self.plugins.test(file, position, later),
+            Call::Format { imports: true, .. } => Question::Organize,
+            Call::Format { .. } => Question::Format,
+            _ => return,
+        };
+        self.plugins.ask(file, question, later);
     }
 }

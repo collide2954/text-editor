@@ -1817,7 +1817,7 @@ dependencies = [
  "cosmic-text",
  "iced_debug",
  "iced_graphics",
- "kurbo",
+ "kurbo 0.10.4",
  "log",
  "rustc-hash 2.1.5",
  "softbuffer",
@@ -1903,6 +1903,58 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
+]
 
 [[package]]
 name = "jni"
@@ -2006,6 +2058,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1618d4ebd923e97d67e7cd363d80aef35fe961005cbbbb3d2dad8bdd1bc63440"
 dependencies = [
  "arrayvec",
+ "smallvec",
+]
+
+[[package]]
+name = "kurbo"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "polycool",
  "smallvec",
 ]
 
@@ -2884,6 +2948,15 @@ dependencies = [
  "pin-project-lite",
  "rustix 1.1.7",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "polycool"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
+dependencies = [
+ "arrayvec",
 ]
 
 [[package]]
@@ -3830,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "iced",
  "iced_test",
@@ -3841,15 +3914,18 @@ dependencies = [
  "text-editor-plugin",
  "text-editor-protocol",
  "text-editor-window",
+ "unicode-segmentation",
  "windows 0.62.2",
+ "winresource",
 ]
 
 [[package]]
 name = "text-editor-host"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "alacritty_terminal",
  "dunce",
+ "jiff",
  "portable-pty",
  "proptest",
  "rustix 1.1.7",
@@ -3866,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-plugin"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "flate2",
  "proptest",
@@ -3880,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-protocol"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "postcard",
  "proptest",
@@ -3890,10 +3966,11 @@ dependencies = [
 
 [[package]]
 name = "text-editor-text"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "postcard",
  "proptest",
+ "regex",
  "ropey",
  "serde",
  "unicode-segmentation",
@@ -3901,8 +3978,9 @@ dependencies = [
 
 [[package]]
 name = "text-editor-window"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
+ "jiff",
  "proptest",
  "serde",
  "serde_json",
@@ -5287,6 +5365,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
+name = "write-fonts"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "944049531d52f9002812ea9de23ec8aa4e9577a7bee6869a1d0f297c679817ea"
+dependencies = [
+ "font-types 0.12.7",
+ "indexmap",
+ "kurbo 0.13.2",
+ "log",
+ "read-fonts 0.47.0",
+]
+
+[[package]]
 name = "x11-dl"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5351,13 +5451,15 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
+ "kurbo 0.13.2",
  "serde",
  "sha2",
  "tempfile",
  "text-editor-plugin",
  "toml",
+ "write-fonts",
 ]
 
 [[package]]

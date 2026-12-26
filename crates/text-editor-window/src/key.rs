@@ -50,7 +50,8 @@ impl Key {
         Self { control: false, alt: false, shift: false, name: Name::Character(character) }
     }
 
-    /// What a terminal sends to its program for this key.
+    /// Returns the characters that a terminal sends for this key. `application_arrows` is the
+    /// application cursor mode, which has other codes for the arrow keys, Home and End.
     pub fn code(self, application_arrows: bool) -> String {
         let held = 1 + u8::from(self.shift) + 2 * u8::from(self.alt) + 4 * u8::from(self.control);
         let letter = |letter| match (held, application_arrows) {
@@ -89,7 +90,7 @@ impl Key {
         if self.alt { format!("\u{1b}{code}") } else { code.into() }
     }
 
-    /// The character that the key types, if it types one.
+    /// Returns the character that the key inserts. A key with Ctrl or Alt does not insert one.
     pub const fn typed(self) -> Option<char> {
         match self.name {
             Name::Character(character) if !self.control && !self.alt => Some(character),

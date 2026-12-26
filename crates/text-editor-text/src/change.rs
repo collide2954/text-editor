@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Text;
 
-/// With fewer characters for each edit, it is faster to build the text anew.
+/// Minimum number of characters in the document for each edit of a change. Below it, one rebuild of
+/// the document is faster than separate edits.
 const FEW: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,21 +35,21 @@ impl fmt::Display for ChangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Overlap => "two edits of one change overlap",
-            Self::OutOfBounds => "an edit lies outside the text",
+            Self::OutOfBounds => "an edit is outside the document",
         })
     }
 }
 
 impl std::error::Error for ChangeError {}
 
-/// The side of an insertion on which a position stays.
+/// The side of the inserted text on which a position at the insertion point ends up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Before,
     After,
 }
 
-/// Edits that happen at once. Each range refers to the text before the change.
+/// A set of edits that apply at the same time. Each range refers to the document before the change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Edit>", into = "Vec<Edit>")]
 pub struct Change {
@@ -85,7 +86,7 @@ impl Change {
         self.edits.iter().all(|edit| edit.range.is_empty() && edit.text.is_empty())
     }
 
-    /// Changes the text and returns the change that takes it back.
+    /// Applies the change and returns its inverse, which undoes it.
     pub fn apply(&self, text: &mut Text) -> Result<Self, ChangeError> {
         if self.edits.last().is_some_and(|edit| edit.range.end > text.len()) {
             return Err(ChangeError::OutOfBounds);
@@ -109,7 +110,7 @@ impl Change {
         Ok(Self { edits: inverse })
     }
 
-    /// Where a position of the text before the change is after it.
+    /// Maps a position in the document before the change to the position after it.
     pub fn map(&self, position: usize, side: Side) -> usize {
         let (mut added, mut removed) = (0, 0);
         for edit in &self.edits {

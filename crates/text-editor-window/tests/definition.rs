@@ -24,7 +24,7 @@ fn a_definition_in_the_same_file_and_the_way_back() {
     session.press("home x M-,");
     assert_eq!(head(&session), 13);
     session.press("M-,");
-    assert_eq!(session.editor.message(), "There is no place to go back to");
+    assert_eq!(session.editor.message(), "No earlier position to go back to");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn the_way_back_leaves_out_closed_files() {
     session.press("M-.");
     session.answer(Ok(spots("/a.rs", 3)));
     session.press("C-x b RET C-x k M-,");
-    assert_eq!(session.editor.message(), "There is no place to go back to");
+    assert_eq!(session.editor.message(), "No earlier position to go back to");
 }
 
 #[test]

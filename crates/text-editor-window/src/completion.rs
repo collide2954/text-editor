@@ -5,36 +5,37 @@ use text_editor_text::{Change, Side, Text};
 
 use crate::screen::{cut, length};
 
-/// The most rows that the list takes on the screen.
+/// Maximum number of visible rows in the list.
 const ROWS: usize = 10;
-/// The most cells of a label, and of the detail beside it.
+/// Maximum width of a label, and of the detail beside it, in cells.
 const PART: usize = 40;
-/// How many entries give the list its width, so that it stays the same while the user moves in it.
+/// Number of completions that determine the width of the list. They are always the first ones, so
+/// that the width does not change while the list scrolls.
 const MEASURED: usize = 100;
 
-/// The names that can go on at the cursor.
+/// The completions at the cursor.
 #[derive(Clone, Debug)]
 pub struct List {
-    /// The number of the list on the host.
+    /// The ID of the list on the host.
     pub id: u64,
-    /// Where the letters begin that the user typed.
+    /// The start of the typed prefix.
     pub start: usize,
     entries: Vec<Entry>,
-    /// What the letters are compared with, in small letters. They are made once, not for each key.
+    /// The filter texts of the completions in lowercase, computed once instead of after each key.
     small: Vec<String>,
-    /// The entries that match, with the best one first.
+    /// The indexes of the completions that match, with the best match first.
     matching: Vec<usize>,
     chosen: usize,
     top: usize,
 }
 
-/// The list as the window draws it, in rows and cells of the text.
+/// The visible part of the completion list, with its position in rows and cells of the text area.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPane {
     pub row: usize,
     pub cell: usize,
     pub width: usize,
-    /// The label and the detail of each entry.
+    /// The label and the detail of each visible completion.
     pub entries: Vec<(String, String)>,
     pub chosen: usize,
 }
@@ -53,7 +54,8 @@ impl List {
         }
     }
 
-    /// Keeps the entries that match the letters before the cursor, and says whether there are any.
+    /// Finds and sorts the completions that match the text before the cursor, selects the best one,
+    /// and returns whether there is one.
     pub fn filter(&mut self, text: &Text, cursor: usize) -> bool {
         let mut typed = Typed::default();
         let mut found = Vec::with_capacity(self.entries.len());
@@ -73,13 +75,23 @@ impl List {
         !self.matching.is_empty()
     }
 
-    /// Goes to the next entry or to the one before, and around at the ends.
+    /// Selects the next or the previous completion, and wraps around at the ends.
     pub fn choose(&mut self, forward: bool) {
         let count = self.matching.len().max(1);
         self.chosen = (self.chosen + if forward { 1 } else { count - 1 }) % count;
     }
 
-    /// Stays at the entry that the user went to in an older list.
+    /// Selects the completion in a visible row, and returns whether there is one.
+    pub fn choose_row(&mut self, row: usize) -> bool {
+        let is_there = self.top + row < self.matching.len();
+        if is_there {
+            self.chosen = self.top + row;
+        }
+        is_there
+    }
+
+    /// Selects the completion that was selected in an older list, unless that was its best match.
+    /// Otherwise, or if this list does not contain the completion, the best match stays selected.
     pub fn keep_choice(&mut self, old: &Self) {
         let Some((_, wanted)) = old.chosen().filter(|_| old.chosen > 0) else { return };
         let same = |entry: &Entry| (&entry.label, &entry.detail) == (&wanted.label, &wanted.detail);
@@ -87,13 +99,14 @@ impl List {
         self.chosen = place.unwrap_or_default();
     }
 
-    /// The chosen entry with its number on the host.
+    /// Returns the selected completion and its index in the list on the host.
     pub fn chosen(&self) -> Option<(usize, &Entry)> {
         let index = *self.matching.get(self.chosen)?;
         Some((index, self.entries.get(index)?))
     }
 
-    /// Places the list under the row of the cursor, or above it when there is more room.
+    /// Positions the list below the row of the cursor, or above it if there is more room. Returns
+    /// `None` if nothing matches or no row is free.
     pub fn pane(&mut self, cursor: (usize, usize), rows: usize, cells: usize) -> Option<ListPane> {
         let (above, cell) = cursor;
         let below = rows.saturating_sub(above + 1);
@@ -130,7 +143,7 @@ impl List {
     }
 }
 
-/// The letters that the user typed, ready for the comparison with many names.
+/// The typed prefix, prepared for the comparison with many names.
 #[derive(Default)]
 struct Typed {
     start: Option<usize>,
@@ -143,8 +156,9 @@ impl Typed {
         Self { start: Some(start), small: text.to_lowercase(), text }
     }
 
-    /// How well a name matches: it starts with the letters, it does without their case, or it has
-    /// them in their order.
+    /// Returns the rank of a name, or `None` if it does not match. The rank is 0 if the name starts
+    /// with the typed prefix, 1 if it does so in a different case, and 2 if it contains the typed
+    /// characters in their order, in any case.
     fn rank(&self, name: &str, small: &str) -> Option<u8> {
         if name.starts_with(&self.text) {
             return Some(0);
@@ -157,7 +171,7 @@ impl Typed {
     }
 }
 
-/// The places in an accepted entry that the user fills in.
+/// The tab stops of an accepted completion.
 #[derive(Clone, Debug)]
 pub struct Places {
     list: Vec<Range<usize>>,
@@ -173,7 +187,7 @@ impl Places {
         self.list.get(self.at).cloned().unwrap_or_default()
     }
 
-    /// Goes to the next place or to the one before, and says whether there was one.
+    /// Moves to the next or the previous tab stop, and returns whether there is one.
     pub const fn step(&mut self, forward: bool) -> bool {
         let is_there = if forward { self.at + 1 < self.list.len() } else { self.at > 0 };
         if is_there {
@@ -182,7 +196,8 @@ impl Places {
         is_there
     }
 
-    /// The current place grows with what is typed into it. The others only move.
+    /// Updates the tab stops after a change. The current one grows with the text that is inserted
+    /// at its ends, and the others only move.
     pub fn follow(&mut self, change: &Change) {
         for (index, place) in self.list.iter_mut().enumerate() {
             let (start, end) = if index == self.at {

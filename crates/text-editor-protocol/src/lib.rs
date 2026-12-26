@@ -1,6 +1,6 @@
-//! The messages between the window and the host.
+//! The protocol between the window and the host.
 //!
-//! A message is its length as four bytes, lowest first, and then its fields in the postcard format.
+//! Each message has a length prefix, a little-endian `u32`, and a body in the postcard format.
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 12;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -18,14 +18,29 @@ pub struct FileId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TerminalId(pub u32);
 
+/// A run of a language server. A restarted server has a new ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ServerId(pub u32);
+
+/// A folder with files that can contain code. The host starts a program that can run this code only
+/// after the user has trusted the folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub folder: String,
+    /// Whether the project includes the subfolders. A file without a project has only its own
+    /// folder.
+    pub has_subfolders: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
     pub call: Call,
 }
 
-/// What the window asks for. `Hello` stays the first entry, so that any two versions can compare.
-/// `Edit`, `Type`, `Resize` and `Run` get a reply only when they fail, and `Look` never gets one.
+/// A request from the window. `Hello` stays the first variant, so that any two versions of the
+/// protocol can exchange their version numbers. `Edit`, `Type` and `Resize` get a reply only when
+/// they fail, and `Look` never gets one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {
@@ -34,53 +49,77 @@ pub enum Call {
     Open {
         path: String,
     },
+    /// Reopens a file at its new path after a move. The new file starts with the content that was
+    /// last read from the disk or written to it. If the disk has another version, the next save
+    /// still fails with `ChangedOnDisk`.
+    Reopen {
+        file: FileId,
+        path: String,
+    },
     Edit {
         file: FileId,
         change: Change,
+    },
+    /// Replaces the text of a file after the host refused an edit with `OutOfSync`. `edits` is the
+    /// number of edits that the window has made in the file, and the host continues from it.
+    Replace {
+        file: FileId,
+        text: String,
+        edits: u64,
+    },
+    /// Reads a file from the disk again, and answers with its `Text`. The document does not change,
+    /// because an edit could be on its way. The window applies the difference and sends it as an
+    /// ordinary `Edit`. If this is the next edit, the host accepts the content that it read as the
+    /// known version of the file. Otherwise the next save still fails with `ChangedOnDisk`.
+    Reload {
+        file: FileId,
     },
     Save {
         file: FileId,
         overwrite: bool,
     },
+    /// Writes a document to another path, and opens it there with the line endings of `file`. The host
+    /// creates missing folders. The old file does not change, and stays open until `Close`. If the
+    /// path is the one of `file`, this is an ordinary save, and the answer is `Done`.
+    SaveAs {
+        file: Option<FileId>,
+        path: String,
+        text: String,
+        overwrite: bool,
+    },
     Close {
         file: FileId,
     },
-    /// Names all plugins of the window from now on. It comes before the first file.
+    /// Replaces the list of active plugins. The window sends it before it opens the first file.
     Plugins {
         active: Vec<PluginVersion>,
     },
-    /// Brings a package that the host lacks.
+    /// Sends a plugin package that the host reported as `Lacking`.
     Package {
         bytes: Vec<u8>,
     },
-    /// Lets a plugin run the programs that it asked for.
+    /// Allows a plugin to run programs, each with its arguments.
     Allow {
         plugin: String,
         programs: Vec<String>,
     },
-    /// Asks which environments the project of a file has, such as those of Python.
-    Environments {
-        file: FileId,
+    /// Trusts a folder, so that programs can run the code in its files. The answer has its full path.
+    Trust {
+        project: Project,
     },
-    /// Takes an environment for the project of a file from now on. Without a folder, it is again the
-    /// first one that the project has.
-    UseEnvironment {
-        file: FileId,
-        folder: Option<String>,
-    },
-    /// Looks at the open files and their repositories again. The host does this by itself for a
-    /// file that it opens or saves, and after its own work with Git.
+    /// Checks the state of every open file on the disk and in Git again. The host also does this
+    /// without a request, for a file that it opens or saves and after its own Git operations.
     Look,
-    /// Adds the saved file to the next commit.
+    /// Stages the saved version of a file.
     Stage {
         file: FileId,
     },
-    /// Makes a commit in the repository of a file.
+    /// Commits the staged changes in the repository of a file.
     Commit {
         file: FileId,
         message: String,
     },
-    /// Starts a shell in the folder of a file.
+    /// Starts a shell in the folder of a file, or in the home folder.
     StartTerminal {
         file: Option<FileId>,
         rows: u16,
@@ -95,40 +134,73 @@ pub enum Call {
         rows: u16,
         cells: u16,
     },
-    /// Runs code of a file with Python in a terminal, or in the one that started last: the text between
-    /// two positions, or without any the cell or the line around them.
+    /// Requests the name of the program that the shell of a terminal is running.
+    Program {
+        terminal: TerminalId,
+    },
+    /// Requests the text of the scrollback and the screen of a terminal. The host joins the rows of
+    /// a wrapped line, and removes trailing spaces and the blank lines at the end.
+    Scrollback {
+        terminal: TerminalId,
+    },
+    /// Runs a command in the folder of a file. The host sends the command line to the shell of the
+    /// terminal as input.
     Run {
-        terminal: Option<TerminalId>,
+        terminal: TerminalId,
+        file: FileId,
+        /// The program and its arguments.
+        words: Vec<String>,
+    },
+    /// Requests the code of a file in a range, or without a selection the cell or the line at the
+    /// cursor.
+    Code {
         file: FileId,
         start: usize,
         end: usize,
     },
-    /// Asks for the program that runs in a terminal besides the shell.
-    Program {
+    /// Runs code with the interpreter in a terminal, and starts the interpreter first if only the
+    /// shell runs.
+    RunCode {
         terminal: TerminalId,
+        code: Code,
     },
-    /// Ends the shell of a terminal and what runs in it. `Ended` tells when it is done.
+    /// Requests the environments that the project of a file can use, such as those of Python.
+    Environments {
+        file: FileId,
+    },
+    /// Selects the environment for the project of a file. Without a folder, the project uses the
+    /// first one that it has. The answer has the environments in their new order.
+    UseEnvironment {
+        file: FileId,
+        folder: Option<String>,
+    },
+    /// Resolves a file path in the output of a terminal to the full path.
+    Locate {
+        terminal: TerminalId,
+        path: String,
+    },
+    /// Ends the shell of a terminal and the programs in it. The host sends `Ended` afterwards.
     EndTerminal {
         terminal: TerminalId,
     },
-    /// Asks how the name before a position can go on.
+    /// Requests the completions of the name before a position.
     Complete {
         file: FileId,
         position: usize,
     },
-    /// Asks for the changes that an entry of a list needs elsewhere in the file, such as an import.
-    /// The window sends this before the edit that puts the entry into the text.
+    /// Requests the additional edits of a completion elsewhere in the file, such as an import. The
+    /// window sends this before the edit that inserts the completion.
     Import {
         file: FileId,
         list: u64,
         entry: usize,
     },
-    /// Asks where the name at a position is defined.
+    /// Requests the definitions of the name at a position.
     Define {
         file: FileId,
         position: usize,
     },
-    /// Asks what the name at a position is.
+    /// Requests the type and the documentation of the name at a position.
     Describe {
         file: FileId,
         position: usize,
@@ -138,10 +210,79 @@ pub enum Call {
         position: usize,
         name: String,
     },
-    /// Asks for the changes that put a file into its usual form.
+    /// Requests the command that runs the test at a position. Without a position, the command runs
+    /// every test in the folder of the file.
+    Test {
+        file: FileId,
+        position: Option<usize>,
+    },
+    /// Requests the edits that format a file. With `imports`, the answer can be `Imports`, with
+    /// the edits that correct the imports. The window applies them and then requests formatting
+    /// without `imports`.
     Format {
         file: FileId,
+        imports: bool,
     },
+    /// Requests the contents of a folder. `Open` does the same for the path of a folder.
+    List {
+        path: String,
+    },
+    /// Requests the start of a text file, or the contents of a folder, for a preview. The host does
+    /// not open the file, so no language server receives it.
+    Read {
+        path: String,
+    },
+    /// Requests the Git status of the files in a folder and its subfolders.
+    Standings {
+        folder: String,
+    },
+    /// Requests the steps of a file operation, or the error that prevents it. This changes nothing.
+    Plan {
+        work: Work,
+    },
+    /// Runs the steps of a plan. The host handles other requests in the meantime.
+    Work {
+        steps: Vec<Step>,
+    },
+    /// Undoes a whole file operation by its number.
+    TakeBack {
+        work: u64,
+    },
+}
+
+/// An operation on files and folders. It never overwrites an existing file, and never deletes one
+/// permanently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Work {
+    /// Copies the paths into an existing folder, or copies a single path to a new name.
+    Copy {
+        paths: Vec<String>,
+        to: String,
+    },
+    Move {
+        paths: Vec<String>,
+        to: String,
+    },
+    /// Renames each path within its folder. Two paths can swap their names.
+    Rename {
+        names: Vec<(String, String)>,
+    },
+    /// Moves the paths to the recycle bin.
+    Delete {
+        paths: Vec<String>,
+    },
+    MakeFolder {
+        path: String,
+    },
+}
+
+/// One step of a file operation, with full paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Copy { from: String, to: String },
+    Move { from: String, to: String },
+    Delete { path: String },
+    MakeFolder { path: String },
 }
 
 /// One version of a plugin, with the SHA-256 of its package.
@@ -152,18 +293,19 @@ pub struct PluginVersion {
     pub sha256: [u8; 32],
 }
 
-/// All that the host sends. `Reply` stays the first entry, so that any two versions can compare.
+/// A message from the host. `Reply` stays the first variant, so that any two versions of the
+/// protocol can exchange their version numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FromHost {
     Reply(Reply),
     Event(Event),
 }
 
-/// What the host tells without a call for it.
+/// A message that the host sends without a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    /// The colors of the lines from `first` on, in place of the `removed` lines that were there.
-    /// They belong to the text after this many edits.
+    /// The highlighting of the lines from `first` on, which replaces that of `removed` old lines.
+    /// It belongs to the document after `edits` edits.
     Colors {
         file: FileId,
         edits: u64,
@@ -171,118 +313,247 @@ pub enum Event {
         removed: usize,
         lines: Vec<Vec<Span>>,
     },
-    /// What one of the language servers of a file finds wrong in the text after this many edits. It
-    /// takes the place of what the same server told before.
+    /// The errors and warnings of one language server in the document after `edits` edits.
     Faults {
         file: FileId,
-        /// The place of the server in the list of its plugin.
-        server: usize,
+        /// The index of the server in the manifest of the plugin.
+        index: usize,
         edits: u64,
         faults: Vec<Fault>,
     },
-    /// How an open file is on the disk.
+    /// The state of an open file on the disk.
     Kept {
         file: FileId,
         has_windows_line_ends: bool,
         is_read_only: bool,
     },
-    /// The branch of the repository of a file, or the short name of a commit without a branch.
+    /// Another program has changed or deleted an open file. The host sends this once for each
+    /// change that differs from the content that was last read or written.
+    DiskChanged {
+        file: FileId,
+        is_gone: bool,
+    },
+    /// An opened file does not exist yet. `folder` is the path of its folder if that is missing too,
+    /// in which case the first save creates it.
+    New {
+        file: FileId,
+        folder: Option<String>,
+    },
+    /// The current branch in the repository of a file, or the abbreviated commit hash if `HEAD` is
+    /// detached.
     Branch {
         file: FileId,
         branch: Option<String>,
     },
-    /// How the text after this many edits differs from the staged one, in the order of the lines.
-    /// Without a staged text, nothing differs.
+    /// The differences between the staged version and the document after `edits` edits, in line
+    /// order. Without a staged version, the list is empty.
     Differences {
         file: FileId,
         edits: u64,
         differences: Vec<Difference>,
     },
-    /// What the plugin that takes a file tells about its language.
+    /// The language of a file, or `None` if no plugin supports the file.
     Language {
         file: FileId,
         language: Option<Language>,
     },
-    /// A plugin wants to run programs on the host for the first time.
+    /// The program of a language server for a file, and the server or the reason why it is off. The
+    /// host sends this for each language server of the plugin.
+    Service {
+        file: FileId,
+        /// The index of the server in the manifest of the plugin.
+        index: usize,
+        program: String,
+        service: Service,
+    },
+    /// The state of a language server after each change. A new server is starting.
+    ServerState {
+        server: ServerId,
+        state: ServerState,
+    },
+    /// The language servers of a plugin cannot start until the user allows their programs.
     Asks {
         plugin: String,
-        /// What the user calls the plugin.
+        /// The display name of the plugin.
         name: String,
-        /// Each program as the user reads it.
+        /// The programs with their arguments.
         programs: Vec<String>,
+    },
+    /// A language server cannot start until the user trusts its project.
+    AsksTrust {
+        project: Project,
+        program: String,
     },
     Terminal {
         terminal: TerminalId,
         grid: Grid,
     },
-    /// The shell of a terminal has ended.
+    /// The shell of a terminal has exited.
     Ended {
         terminal: TerminalId,
     },
     Notice(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Language {
-    pub name: String,
-    /// Whether the plugin runs code of the file.
-    pub runs_code: bool,
+/// The language server for a file, or the reason why it is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Service {
+    Server(ServerId),
+    /// The user has not allowed the program.
+    NotAllowed,
+    /// The user does not trust the project.
+    NotTrusted,
+    /// The server ended too often and stays off.
+    Off,
 }
 
-/// Lines that are in the place of others. Without old lines they are new. Without new ones, the old
-/// lines were deleted before the line at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServerState {
+    /// The server has not responded to `initialize` yet.
+    Starting,
+    /// The server is reading the project, so its results are incomplete.
+    Loading,
+    Ready,
+    /// The program is missing, or ended unexpectedly.
+    Ended,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    pub name: String,
+    /// The line comment prefix, such as `//`.
+    pub comment: Option<String>,
+    /// The indentation unit, which is a tab or some spaces.
+    pub indent: Option<String>,
+}
+
+/// Code from a file, with the data that the host needs to run it in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code {
+    pub text: String,
+    /// The number of lines before the code in its file.
+    pub line: usize,
+    /// The path of the file, for the error messages.
+    pub path: String,
+    /// The path or the name of the interpreter.
+    pub interpreter: String,
+}
+
+/// A hunk of a diff. If `removed` is 0, the lines were added. If `lines` is empty, the old lines
+/// were deleted before the line `lines.start`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Difference {
     pub lines: Range<usize>,
-    /// The number of old lines.
+    /// The number of old lines that the hunk replaces.
     pub removed: usize,
 }
 
-/// One way to go on with a name.
+/// A completion.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub label: String,
-    /// The type or the module, for the eye only.
+    /// The type or the module, only for display.
     pub detail: String,
-    /// What the typed letters are compared with.
+    /// The string that the input is matched against.
     pub filter: String,
-    /// The part of the text that the entry replaces.
+    /// The range of the document that `text` replaces.
     pub range: Range<usize>,
     pub text: String,
-    /// The places in the new text that the user fills in, in their order, from its start. The last
-    /// one is where the cursor ends.
+    /// The tab stops in the order of `TAB`, as character offsets in `text`. The last one is the
+    /// final position of the cursor.
     pub stops: Vec<Range<usize>>,
 }
 
-/// A position in a file, which can be one that is not open.
+/// A position in a file, which does not have to be open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spot {
-    /// The path as `Opened` gives it.
+    /// The path, in the same form as in `Opened`.
     pub path: String,
     pub position: usize,
 }
 
-/// A change of a file, which can be one that is not open.
+/// A change to a file, which does not have to be open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
-    /// The path as `Opened` gives it.
+    /// The path, in the same form as in `Opened`.
     pub path: String,
     pub change: Change,
 }
 
-/// What a terminal shows.
+/// A folder and its contents, in no particular order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// The full path, with all symbolic links resolved.
+    pub path: String,
+    pub items: Vec<Item>,
+}
+
+/// A file or a folder in a listing, with the columns of `ls -l`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub name: String,
+    pub kind: ItemKind,
+    /// The type and the permissions, such as `-rw-r--r--`.
+    pub mode: String,
+    pub links: u64,
+    /// On Windows, the owner and the group are empty.
+    pub owner: String,
+    pub group: String,
+    /// The size in bytes.
+    pub size: u64,
+    /// The modification time, in seconds since the Unix epoch.
+    pub changed: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemKind {
+    File,
+    Folder,
+    Link {
+        target: String,
+        is_folder: bool,
+    },
+    /// Another file type, such as a device.
+    Other,
+}
+
+/// The Git status of a file, or of a folder with all its contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The path relative to the listed folder, with `/` as the separator. It is empty for the
+    /// folder itself.
+    pub path: String,
+    /// The two status codes of `git status --short`, for the index and for the working tree. `??`
+    /// is an untracked file, and `!!` is an ignored one.
+    pub signs: [char; 2],
+}
+
+/// The state of the lines above the screen of a terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scrollback {
+    #[default]
+    Empty,
+    HasLines,
+    /// The program uses the alternate screen, as `vim` and `less` do. It has only the lines of the
+    /// screen.
+    AlternateScreen,
+}
+
+/// The screen of a terminal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
     pub rows: Vec<Vec<Run>>,
-    /// The row and the cell of the cursor.
+    /// The row and the column of the cursor, or `None` if the cursor is hidden.
     pub cursor: Option<(u16, u16)>,
-    /// The program wants the other codes for the arrow keys.
+    /// Whether the program turned on application cursor mode, which changes the codes of the arrow
+    /// keys.
     pub has_application_arrows: bool,
-    /// The program wants marks around a pasted text.
+    /// Whether the program turned on bracketed paste.
     pub has_bracketed_paste: bool,
+    pub scrollback: Scrollback,
 }
 
-/// Letters next to each other that look the same.
+/// Adjacent characters with the same style.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub cell: u16,
@@ -293,18 +564,18 @@ pub struct Run {
     pub is_bold: bool,
 }
 
-/// A color of a terminal.
+/// A color in a terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hue {
-    /// The color of plain text.
+    /// The default foreground color.
     Text,
-    /// The color behind plain text.
+    /// The default background color.
     Page,
     Index(u8),
     Rgb(u8, u8, u8),
 }
 
-/// An error or a warning, from one position to before another.
+/// An error or a warning in the range `start..end` of the document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fault {
     pub start: usize,
@@ -313,7 +584,7 @@ pub struct Fault {
     pub message: String,
 }
 
-/// A part of a line with one color, from one column to before another.
+/// A highlighted part of a line, in the columns `start..end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub start: u32,
@@ -321,7 +592,7 @@ pub struct Span {
     pub kind: Kind,
 }
 
-/// What a part of a program is.
+/// The syntax category of a span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Keyword,
@@ -339,8 +610,8 @@ pub struct Reply {
     pub result: Result<Answer, Problem>,
 }
 
-/// Positions in an answer belong to the text at the time of the call. In a file that is not open they
-/// belong to the text on the disk.
+/// The result of a successful request. Its positions refer to the document at the time of the
+/// request, or to the content on the disk if the file is not open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
     Hello {
@@ -351,7 +622,7 @@ pub enum Answer {
         path: String,
         text: String,
     },
-    /// The packages that the host does not have, by their SHA-256.
+    /// The SHA-256 of each active package that the host does not have.
     Lacking(Vec<[u8; 32]>),
     Committed {
         summary: String,
@@ -359,26 +630,49 @@ pub enum Answer {
     Terminal {
         terminal: TerminalId,
     },
-    /// The name of the program in a terminal, if one runs.
+    /// The name of the program that runs in a terminal, or `None` if only the shell runs.
     Program(Option<String>),
     Entries {
         list: u64,
         entries: Vec<Entry>,
     },
     Spots(Vec<Spot>),
-    /// The line with the name and its type, and the full documentation.
+    /// The line with the name and its type as the title, and the full documentation.
     Description {
         title: String,
         text: String,
     },
     Change(Change),
+    /// The edits that correct the imports of a file.
+    Imports(Change),
     Changes(Vec<FileChange>),
-    /// The environments for a project, with the one that counts first. Without any, the programs of
-    /// the path count.
+    Folder(Folder),
+    /// The current branch, and the files that differ from the last commit, including untracked and
+    /// ignored ones. Without a repository, both are empty.
+    Standings {
+        branch: Option<String>,
+        standings: Vec<Standing>,
+    },
+    /// The start of a text file for a preview, the whole content for `Reload`, or the text of a
+    /// terminal.
+    Text(String),
+    Plan(Vec<Step>),
+    /// The number of a finished file operation. With a `problem`, only some of its steps are done.
+    Worked {
+        work: u64,
+        problem: Option<String>,
+    },
+    /// The path, in the same form as in `Opened`.
+    Path(String),
+    /// A program and its arguments.
+    Command(Vec<String>),
+    Code(Code),
+    /// The environments of a project, in order of priority. Without any, the project uses the
+    /// programs in `PATH`.
     Environments {
-        /// Each from the folder of the project, if it is in there.
+        /// The folders, relative to the folder of the project if they are in it.
         folders: Vec<String>,
-        /// Whether the user has chosen the first one.
+        /// Whether the user has selected the first one.
         is_chosen: bool,
     },
     Done,
@@ -393,23 +687,42 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
-    /// No plugin runs code, so there are no environments.
+    /// The user has not allowed the program of the plugin yet.
+    NotAllowed {
+        plugin: String,
+        /// The display name of the plugin.
+        name: String,
+        program: String,
+    },
+    /// The user has not trusted the project yet, and the program can run its code.
+    NotTrusted {
+        project: Project,
+        program: String,
+    },
+    /// No plugin with an interpreter supports the file.
     NoInterpreter,
-    /// There is nothing to run at the cursor or in the selection.
+    /// The selection, the cell or the line does not contain code.
     NoCode,
-    /// The line is the start of a block.
+    /// The line only starts a block, such as `if a:`.
     PartOfCode,
-    /// The folder has no environment.
+    /// The folder is not an environment.
     NoEnvironment {
         folder: String,
     },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
-    /// The text changed before the language server had an answer.
+    /// The document changed before the language server answered, or the answer took too long.
     Outdated,
     NotText,
     BadChange,
+    /// The host refused an edit of this file, so its text differs from the one in the window. It also
+    /// refuses to save the file until the window sends `Replace`.
+    OutOfSync {
+        file: FileId,
+    },
     ChangedOnDisk,
+    /// The path of a `SaveAs` without `overwrite` already exists.
+    Exists,
     System(String),
 }
 
@@ -422,7 +735,7 @@ pub fn write(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()
     writer.flush()
 }
 
-/// Reads one message. The end of the connection between two messages is `None`.
+/// Reads one message. Returns `None` if the connection closes between two messages.
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>> {
     let mut length = [0; 4];
     let first = loop {

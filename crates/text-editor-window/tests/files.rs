@@ -78,7 +78,7 @@ fn a_single_file_has_no_other_one() {
 fn what_the_host_tells_goes_to_its_file() {
     let mut session = two_files();
     let fault = Fault { start: 0, end: 3, is_error: true, message: "bad".into() };
-    session.editor.hear(Event::Faults { file: A, server: 0, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: A, index: 0, edits: 0, faults: vec![fault] });
     let lines = vec![vec![Span { start: 0, end: 3, kind: Kind::Keyword }]];
     session.editor.hear(Event::Colors { file: A, edits: 0, first: 0, removed: 0, lines });
     assert_eq!(session.editor.screen(9, 40).mode.errors, 0);
@@ -141,7 +141,7 @@ fn a_file_with_unsaved_changes_stays_or_drops_them() {
     let mut session = two_files();
     session.press("x C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    let question = "b.rs is not saved. Save it (s), drop the changes (d) or stay (n)? ";
+    let question = "b.rs is not saved. Save it (s), discard the changes (d) or cancel (n)? ";
     assert_eq!(label, question);
     session.press("y x n");
     assert_eq!((session.text().as_str(), session.editor.prompt()), ("xthree", None));
@@ -306,7 +306,7 @@ fn a_text_without_a_file_has_a_label_and_can_be_closed() {
     assert_eq!(session.text(), "x");
     session.press("C-x k");
     let label = &session.editor.prompt().unwrap().label;
-    assert_eq!(label, "*scratch* is not saved. Drop it (d) or stay (n)? ");
+    assert_eq!(label, "*scratch* is not saved. Discard it (d) or cancel (n)? ");
     session.calls.clear();
     session.press("s d");
     assert_eq!((session.editor.name(), session.calls.len()), ("b.rs", 0));
@@ -334,4 +334,36 @@ fn tab_keeps_a_file_that_was_found_by_its_path() {
     let mut session = two_files();
     session.press("C-x b RET C-x b s r c TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "b.rs");
+}
+
+#[test]
+fn the_prompt_for_a_file_starts_in_the_folder_of_the_file() {
+    let mut session = two_files();
+    let typed = |session: &mut Session, keys: &str| {
+        session.calls.clear();
+        session.press("C-x C-f");
+        assert_eq!(session.editor.prompt().unwrap().input, "/src/");
+        session.press(keys);
+        session.calls.last().map(|request| request.call.clone())
+    };
+    let open = |path: &str| Some(Call::Open { path: path.into() });
+    assert_eq!(typed(&mut session, "c RET"), open("/src/c"));
+    assert_eq!(typed(&mut session, "/ c RET"), open("/c"));
+    assert_eq!(typed(&mut session, "~ / c RET"), open("~/c"));
+    assert_eq!(typed(&mut session, "C-a C-k c RET"), open("/src/c"));
+    assert_eq!(typed(&mut session, "C-a C-k RET"), None);
+}
+
+#[test]
+fn a_new_file_says_so() {
+    let mut session = two_files();
+    let new = |file, folder: Option<&str>| Event::New { file, folder: folder.map(str::to_owned) };
+    session.editor.hear(new(B, None));
+    assert_eq!(session.editor.message(), "New file");
+    session.press("C-g");
+    session.editor.hear(new(B, Some("/src/new")));
+    assert_eq!(session.editor.message(), "New file. A save creates the folder /src/new");
+    session.press("C-g");
+    session.editor.hear(new(FileId(0), None));
+    assert_eq!(session.editor.message(), "");
 }

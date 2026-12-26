@@ -37,6 +37,16 @@ fn cursors_that_meet_become_one() {
 }
 
 #[test]
+fn a_cursor_takes_its_word_beside_a_selection() {
+    let mut document = document("one two three", &[(1, 1), (5, 6), (7, 7)]);
+    document.delete_word_backward();
+    assert_eq!(document.text().to_string(), "ne  three");
+    assert_eq!(heads(&document), [0, 3]);
+    document.undo();
+    assert_eq!(document.text().to_string(), "one two three");
+}
+
+#[test]
 fn a_burst_of_typing_is_one_step_of_undo() {
     let mut document = document("", &[(0, 0)]);
     document.insert("a");
@@ -51,6 +61,97 @@ fn a_burst_of_typing_is_one_step_of_undo() {
     document.redo();
     assert_eq!(document.text().to_string(), "abc");
     assert_eq!(document.redo(), Vec::new());
+}
+
+/// Undoes everything and returns the text after each undo.
+fn undone(document: &mut Document) -> Vec<String> {
+    std::iter::from_fn(|| (!document.undo().is_empty()).then(|| document.text().to_string()))
+        .collect()
+}
+
+fn write(document: &mut Document, text: &str) {
+    for character in text.chars() {
+        document.insert(character.encode_utf8(&mut [0; 4]));
+    }
+}
+
+#[test]
+fn each_typed_word_and_line_is_one_step_of_undo() {
+    let mut document = document("", &[(0, 0)]);
+    write(&mut document, "one  two, 3\n\n  four");
+    let texts =
+        ["one  two, 3\n\n  ", "one  two, 3\n\n", "one  two, 3\n", "one  two, ", "one  ", ""];
+    assert_eq!(undone(&mut document), texts);
+}
+
+#[test]
+fn each_word_of_a_run_of_deletions_is_one_step_of_undo() {
+    let mut backward = document("one two  3", &[(10, 10)]);
+    for _ in 0..10 {
+        backward.delete_backward();
+    }
+    assert_eq!(undone(&mut backward), ["one", "one two", "one two  3"]);
+    let mut forward = document("one two\n3", &[(0, 0)]);
+    for _ in 0..9 {
+        forward.delete_forward();
+    }
+    assert_eq!(undone(&mut forward), ["3", "two\n3", "one two\n3"]);
+    let mut words = document("one two 3", &[(9, 9)]);
+    words.delete_word_backward();
+    words.delete_word_backward();
+    assert_eq!(undone(&mut words), ["one two ", "one two 3"]);
+}
+
+#[test]
+fn a_change_from_typing_to_deletion_starts_a_step() {
+    let mut document = document("", &[(0, 0)]);
+    write(&mut document, "abc");
+    document.delete_backward();
+    document.delete_backward();
+    write(&mut document, "de");
+    assert_eq!(undone(&mut document), ["a", "abc", ""]);
+}
+
+#[test]
+fn a_deleted_selection_is_one_step_of_undo() {
+    let mut document = document("one two", &[(4, 7)]);
+    document.delete_backward();
+    document.delete_backward();
+    assert_eq!(undone(&mut document), ["one ", "one two"]);
+}
+
+#[test]
+fn the_text_of_a_saved_step_counts_as_saved() {
+    let mut document = document("a", &[(1, 1)]);
+    assert!(document.is_saved());
+    document.insert("b");
+    assert!(!document.is_saved());
+    let step = document.seal_step();
+    document.insert("c");
+    document.set_saved(Some(step));
+    assert!(!document.is_saved());
+    document.undo();
+    assert!(document.is_saved());
+    document.undo();
+    assert!(!document.is_saved());
+    document.insert("b");
+    assert!(!document.is_saved(), "another step can have the same text");
+    document.undo();
+    document.redo_branch(0);
+    assert!(document.is_saved());
+    document.set_saved(None);
+    assert!(!document.is_saved());
+}
+
+#[test]
+fn no_change_joins_a_sealed_step() {
+    let mut document = document("", &[(0, 0)]);
+    document.insert("a");
+    let step = document.seal_step();
+    let change = Change::new(vec![Edit::new(0..0, "b")]).unwrap();
+    document.change(&change, Some(step));
+    assert_ne!(document.step(), step);
+    assert_eq!(undone(&mut document), ["a", ""]);
 }
 
 #[test]
@@ -95,6 +196,15 @@ fn up_and_down_remember_the_column() {
     assert_eq!(heads(&document), [20]);
     document.move_to(Motion::Up, true);
     assert_eq!(document.selections().primary(), Selection { anchor: 20, head: 12 });
+}
+
+#[test]
+fn up_and_down_stop_at_no_part_of_a_character() {
+    let mut document = document("abc\nx👩‍🚀y\nabc", &[(2, 2)]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [5]);
+    document.move_to(Motion::Down, false);
+    assert_eq!(heads(&document), [12]);
 }
 
 #[test]
@@ -285,7 +395,7 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
         let cursors = [(first, first), (second, second), (third, third)];
         for cursors in [&cursors[1..2], &cursors[..]] {
             let mut document = document("one\ntwo\nthree", cursors);
-            document.set_lock(Lock::Lines);
+            document.set_lock(Lock::Lines { from: 0 });
             assert!(edit(&mut document).is_empty());
             assert_eq!(document.text().to_string(), "one\ntwo\nthree");
         }
@@ -294,7 +404,7 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
 
 #[test]
 fn a_refused_cut_or_kill_returns_no_text() {
-    for lock in [Lock::Lines, Lock::All] {
+    for lock in [Lock::Lines { from: 0 }, Lock::All] {
         let mut document = document("one\ntwo", &[(3, 3)]);
         document.set_lock(lock);
         assert_eq!(document.cut(), (String::new(), Change::default()));
@@ -305,13 +415,24 @@ fn a_refused_cut_or_kill_returns_no_text() {
 #[test]
 fn locked_lines_can_change_and_undo() {
     let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
-    document.set_lock(Lock::Lines);
+    document.set_lock(Lock::Lines { from: 0 });
     document.insert("!");
     assert_eq!(document.text().to_string(), "one!\ntwo!");
     document.undo();
     assert_eq!(document.text().to_string(), "one\ntwo");
     document.redo();
     assert_eq!(document.text().to_string(), "one!\ntwo!");
+}
+
+#[test]
+fn lines_before_the_first_free_one_stay() {
+    let mut document = document("one\ntwo", &[(1, 1)]);
+    document.set_lock(Lock::Lines { from: 1 });
+    assert!(document.insert("x").is_empty());
+    document.select(&Selections::new(vec![Selection::cursor(4)]));
+    assert!(document.delete_backward().is_empty());
+    assert!(!document.insert("x").is_empty());
+    assert_eq!(document.text().to_string(), "one\nxtwo");
 }
 
 proptest! {
@@ -323,7 +444,7 @@ proptest! {
         ),
     ) {
         let mut document = document("one\ntwo\n\nthree", &[(0, 0)]);
-        document.set_lock(Lock::Lines);
+        document.set_lock(Lock::Lines { from: 0 });
         for (edit, text, selections) in steps {
             let list = selections.into_iter().map(|(anchor, head)| Selection { anchor, head });
             document.select(&Selections::new(list.collect()));

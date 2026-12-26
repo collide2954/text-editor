@@ -12,7 +12,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, Entry, Event, FileId, Problem, Reply, Request, Spot};
+use text_editor_protocol::{
+    Answer, Call, Entry, Event, FileId, Problem, Reply, Request, ServerId, ServerState, Service,
+    Spot,
+};
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
 
@@ -133,6 +136,8 @@ impl Session {
             self.ask(Call::Allow { plugin: "rust".into(), programs: vec!["rust-analyzer".into()] }),
             Ok(Answer::Done)
         );
+        let folder = self.path("");
+        assert_eq!(self.ask(shared::trust(self.folder.path())), Ok(Answer::Path(folder)));
     }
 }
 
@@ -168,6 +173,28 @@ fn a_server_has_to_run_before_it_answers() {
     session.ask_until(&describe, |answer| is_titled(answer, "fn main()"));
     let unknown = Call::Describe { file: FileId(9), position: 0 };
     assert_eq!(session.ask(unknown), Err(Problem::UnknownFile));
+}
+
+#[test]
+fn the_window_knows_when_the_server_has_read_the_project() {
+    let Some(mut session) = Session::open(&[("src/main.rs", "fn main() {}\n")]) else { return };
+    let program = || "rust-analyzer".to_owned();
+    let wait = |session: &Session, wanted: &Event| loop {
+        match session.news.recv_timeout(LONG).unwrap() {
+            News::Event(event) if event == *wanted => break,
+            News::Closed(reason) => panic!("{reason}"),
+            _ => {}
+        }
+    };
+    let service = |service| Event::Service { file: MAIN, index: 0, program: program(), service };
+    let state = |state| Event::ServerState { server: ServerId(1), state };
+    session.send(Call::Allow { plugin: "rust".into(), programs: vec![program()] });
+    wait(&session, &service(Service::NotTrusted));
+    session.send(shared::trust(session.folder.path()));
+    wait(&session, &service(Service::Server(ServerId(1))));
+    for expected in [ServerState::Ready, ServerState::Loading, ServerState::Ready] {
+        wait(&session, &state(expected));
+    }
 }
 
 #[test]
@@ -234,7 +261,7 @@ fn a_file_gets_its_usual_form_unless_it_has_an_error() {
     session.allow();
     let is_change =
         |answer: &Answer| matches!(answer, Answer::Change(change) if !change.is_empty());
-    let format = Call::Format { file: MAIN };
+    let format = Call::Format { file: MAIN, imports: true };
     let Answer::Change(change) = session.ask_until(&format, is_change) else { panic!("no change") };
     let mut text = Text::from(text);
     change.apply(&mut text).unwrap();
@@ -279,7 +306,7 @@ fn a_rename_changes_each_file_that_has_the_name() {
     let Err(Problem::System(reason)) = session.ask(rename("mod o", "new")) else {
         panic!("a file was renamed")
     };
-    assert!(reason.contains("belongs to a file"), "{reason}");
+    assert!(reason.contains("needs a file operation"), "{reason}");
 }
 
 #[test]

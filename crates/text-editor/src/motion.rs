@@ -7,17 +7,18 @@ use crate::page::float;
 
 pub const GLIDE: Duration = Duration::from_millis(120);
 const FADE: Duration = Duration::from_millis(80);
-/// The time between two frames while something moves. Most of it is free for the keys.
+/// Interval between two frames of an animation. Most of it is free for handling keys.
 ///
-/// The first frame is already this far on the way, so that a scroll shows at once.
+/// An animation starts at the previous frame, but at most this long before its own first frame, so
+/// that the first frame already shows movement.
 pub const FRAME: Duration = Duration::from_millis(8);
 
-/// The part of the way after a part of the time. It slows down at the end.
+/// Cubic ease-out curve: maps elapsed time to progress, both from 0 to 1.
 fn ease(part: f32) -> f32 {
     1.0 - (1.0 - part).powi(3)
 }
 
-/// The way of a value from one place to another.
+/// The animation of a value from one position to another.
 #[derive(Clone, Copy, Debug)]
 struct Glide {
     from: f32,
@@ -27,7 +28,7 @@ struct Glide {
 }
 
 impl Glide {
-    /// The value at a time, or nothing when it has arrived.
+    /// Returns the value at a time, or `None` after the end of the animation.
     fn at(&self, now: Instant) -> Option<f32> {
         let passed = now.saturating_duration_since(self.start);
         let is_there = passed >= self.time || self.from.total_cmp(&self.to).is_eq();
@@ -37,7 +38,8 @@ impl Glide {
     }
 }
 
-/// A value that glides when it gets a new number, and else is where it should be.
+/// A value that starts an animation when its number changes. Without an animation, it is at its
+/// target.
 #[derive(Clone, Copy, Debug, Default)]
 struct Moving {
     number: Option<u64>,
@@ -46,7 +48,7 @@ struct Moving {
 }
 
 impl Moving {
-    /// Says whether the value still moves.
+    /// Updates the value for a frame, and returns whether the animation continues.
     fn follow(&mut self, number: Option<u64>, glide: Glide, now: Instant) -> bool {
         if number != self.number {
             self.number = number;
@@ -59,7 +61,7 @@ impl Moving {
     }
 }
 
-/// How far the movements of the window are.
+/// The progress of the animations in the window.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Motion {
     top: usize,
@@ -70,8 +72,8 @@ pub struct Motion {
 }
 
 impl Motion {
-    /// Goes on to the time of a frame in a window with some rows, and says whether another one has
-    /// to follow.
+    /// Advances the animations to the time of a frame, and returns whether they need another frame.
+    /// `rows` is the number of rows in the window.
     pub fn follow(&mut self, screen: &Screen, rows: usize, now: Instant) -> bool {
         let early = now.checked_sub(FRAME).unwrap_or(now);
         let start = self.last.replace(now).map_or(early, |last| last.max(early));
@@ -82,7 +84,8 @@ impl Motion {
         let pane = glide(self.pane.shown, if has_pane { 1.0 } else { 0.0 }, GLIDE);
         let pane = self.pane.follow(moves.pane, pane, now);
 
-        // A glide is never longer than the rows of the file, but a pane can push the text further.
+        // The text moves by at most the visible rows of the file, or by all rows of the window
+        // while a pane opens or closes.
         let longest = float(if has_pane && !pane { rest(rows) } else { rows });
         let top = screen.rows.first().map_or(0, |row| row.line);
         let old = mem::replace(&mut self.top, top);
@@ -95,22 +98,23 @@ impl Motion {
         text || pane || list
     }
 
-    /// The rows from the place of the text to where it is now, below zero on the way down.
+    /// Returns the offset of the text from its final position, in rows. It is negative while the
+    /// view scrolls down.
     pub const fn text(&self) -> f32 {
         self.text.shown
     }
 
-    /// The part of the pane that is open.
+    /// Returns the visible fraction of the pane, from 0 to 1.
     pub const fn pane(&self) -> f32 {
         self.pane.shown
     }
 
-    /// How much of the list is there, between nothing and one.
+    /// Returns the opacity of the completion list and the hint, from 0 to 1.
     pub const fn list(&self) -> f32 {
         self.list.shown
     }
 
-    /// Whether the text or its lower end is on the way.
+    /// Returns whether the text or its lower edge is moving.
     pub const fn moves_text(&self) -> bool {
         self.text.glide.is_some() || self.pane.glide.is_some()
     }
@@ -137,7 +141,7 @@ pub mod tests {
     }
 
     fn pane() -> TerminalPane {
-        TerminalPane { grid: Grid::default(), height: 3, is_active: true }
+        TerminalPane { grid: Grid::default(), links: Vec::new(), height: 3, is_active: true }
     }
 
     /// The motion between two screens after some milliseconds.

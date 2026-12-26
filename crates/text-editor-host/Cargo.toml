@@ -25,6 +25,7 @@ tree-sitter.workspace = true
 sysinfo.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+jiff.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
