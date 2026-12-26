@@ -216,18 +216,25 @@ impl PluginView {
         let mut items: Vec<_> = self.lines.iter().skip(line).filter_map(|line| line.item).collect();
         items.dedup();
         let end = items.first().and_then(|item| self.end_of(*item));
-        LineMark { line, items, distance: end.map_or(0, |end| end.saturating_sub(line)) }
+        let is_inside = self.item(line).is_some();
+        LineMark { line, items, is_inside, distance: end.map_or(0, |end| end.saturating_sub(line)) }
     }
 
     /// Returns the line of a mark. This is the line with the same distance from the end of its item,
-    /// or of the next item that is left. Without one, it is the line with the same number.
+    /// or of the next item that is left. A line of an item stays in it, also if the item is shorter
+    /// now. Without an item, it is the line with the same number.
     pub fn find(&self, mark: &LineMark) -> usize {
-        let mut ends = HashMap::new();
+        let mut places = HashMap::<u64, (usize, usize)>::new();
         for (line, item) in self.lines.iter().enumerate() {
-            ends.extend(item.item.map(|item| (item, line)));
+            if let Some(item) = item.item {
+                places.entry(item).or_insert((line, line)).1 = line;
+            }
         }
-        let end = mark.items.iter().find_map(|item| ends.get(item));
-        end.map_or(mark.line, |end| end.saturating_sub(mark.distance))
+        let place = mark.items.iter().find_map(|item| places.get(item));
+        place.map_or(mark.line, |(first, last)| {
+            let line = last.saturating_sub(mark.distance);
+            if mark.is_inside { line.max(*first) } else { line }
+        })
     }
 
     /// Returns the last line of an item.
@@ -241,6 +248,8 @@ impl PluginView {
 pub struct LineMark {
     line: usize,
     items: Vec<u64>,
+    /// Whether the line belongs to the first item.
+    is_inside: bool,
     /// The number of lines to the last line of the first item.
     distance: usize,
 }
@@ -412,6 +421,15 @@ mod tests {
         // Without item 2, the next one takes its place.
         view.change(7..8, Vec::new());
         assert_eq!(found(&view)[4], 8);
+    }
+
+    #[test]
+    fn a_line_stays_in_an_item_that_gets_shorter() {
+        let lines = |items: &[u64]| items.iter().map(|item| line(Some(*item), &[])).collect();
+        let mut view = view(lines(&[1, 2, 2, 2, 2]), false);
+        let marks = [1, 2, 4].map(|line| view.mark(line));
+        view.change(2..5, lines(&[2]));
+        assert_eq!(marks.map(|mark| view.find(&mark)), [1, 1, 2]);
     }
 
     #[test]

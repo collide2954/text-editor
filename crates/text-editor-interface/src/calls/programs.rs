@@ -46,6 +46,11 @@ impl RunningProgram<'_> {
         self.printed.recv().await
     }
 
+    /// Ends the program. The rest of its output and its exit code follow as usual.
+    pub fn stop(&self) {
+        self.calls.send(Call::Stop { request: self.request });
+    }
+
     /// Waits for the end of the program, and returns its exit code.
     pub async fn end(mut self) -> Result<Option<i32>, String> {
         match (&mut self.outcome).await? {

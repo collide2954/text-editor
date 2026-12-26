@@ -19,6 +19,8 @@ speed = ["dep:iced_wgpu", "dep:text-editor-protocol"]
 iced.workspace = true
 iced_wgpu = { workspace = true, optional = true }
 text-editor-protocol = { workspace = true, optional = true }
+tempfile.workspace = true
+text-editor-interface.workspace = true
 text-editor-window.workspace = true
 unicode-segmentation.workspace = true
 
@@ -34,8 +36,6 @@ winresource.workspace = true
 [dev-dependencies]
 iced_test.workspace = true
 png.workspace = true
-tempfile.workspace = true
 text-editor-plugin.workspace = true
 text-editor-protocol.workspace = true
-text-editor-interface.workspace = true
 proptest.workspace = true

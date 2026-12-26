@@ -286,6 +286,22 @@ pub enum FromPlugin {
         view: ViewId,
         strips: Vec<(u32, Strip)>,
     },
+    /// Opens a page in the browser of the user, with at most [`LARGEST_PAGE`] bytes. The editor stores
+    /// it in a file, which goes away with the window, so the page cannot refer to other files. This
+    /// needs the right `browser`, and works only after a command or an answer.
+    OpenPage {
+        format: PageFormat,
+        content: Vec<u8>,
+    },
+}
+
+/// The maximum size of a page for the browser in bytes.
+pub const LARGEST_PAGE: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageFormat {
+    Html,
+    Pdf,
 }
 
 /// The kind of answer that a question needs.
@@ -308,6 +324,11 @@ pub enum Form {
     },
     /// One of the choices that the plugin sends each time the user types.
     Search,
+    /// A text like that of [`Form::Text`]. The keys for up and down replace it with one of the earlier
+    /// texts, which are in ascending order of their time.
+    Recall {
+        earlier: Vec<String>,
+    },
 }
 
 /// A row of a list in a prompt. The names of a list differ.

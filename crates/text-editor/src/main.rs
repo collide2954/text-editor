@@ -31,6 +31,7 @@ use text_editor_window::{
 };
 
 use alarm::Alarms;
+use browser::Pages;
 use desktop::Setting;
 use options::{Options, USAGE};
 use page::{Draw, FONT, Input, Look, Page};
@@ -134,6 +135,14 @@ enum Message {
     Unfocused,
 }
 
+/// Opens a page in the browser, by its URL or its path.
+fn browse(page: String) -> Task<Message> {
+    Task::future(browser::open(page)).then(|reason| {
+        let reason = reason.ok().flatten().map(Message::NotBrowsed);
+        reason.map_or_else(Task::none, Task::done)
+    })
+}
+
 struct App {
     editor: Editor,
     connection: Connection,
@@ -147,6 +156,7 @@ struct App {
     mode: Mode,
     look: Look,
     scale: f32,
+    pages: Pages,
 }
 
 impl App {
@@ -186,6 +196,7 @@ impl App {
             mode,
             look: Look::new(theme.as_ref(), mode_line.as_ref(), mode),
             scale: 1.0,
+            pages: Pages::default(),
         };
         app.editor.set_formats(!options.no_format);
         app.editor.set_theme(theme);
@@ -330,11 +341,18 @@ impl App {
             Effect::Copy(text) => clipboard::write(text),
             Effect::Paste => clipboard::read().map(Message::Pasted),
             Effect::OfferSelection(text) => clipboard::write_primary(text),
-            Effect::Browse(path) => Task::future(browser::open(path)).then(|reason| {
-                let reason = reason.ok().flatten().map(Message::NotBrowsed);
-                reason.map_or_else(Task::none, Task::done)
-            }),
-            Effect::Quit => iced::exit(),
+            Effect::Browse(path) => browse(path),
+            Effect::OpenPage(format, content) => match self.pages.store(format, &content) {
+                Ok(path) => browse(path),
+                Err(error) => {
+                    let reason = format!("Could not store the page for the browser: {error}");
+                    Task::done(Message::NotBrowsed(reason))
+                }
+            },
+            Effect::Quit => {
+                self.pages = Pages::default();
+                iced::exit()
+            }
             Effect::Limit(call) => {
                 self.alarms.set(LIMIT, Message::Limit(call));
                 Task::none()

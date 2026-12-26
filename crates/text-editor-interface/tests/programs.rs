@@ -58,6 +58,20 @@ async fn a_program_ends_with_its_caller() {
 }
 
 #[tokio::test]
+async fn a_stopped_program_still_has_its_output_and_its_end() {
+    let (sender, mut messages) = unbounded_channel();
+    let calls = Calls::new(sender);
+    let mut running = calls.start(program(), Vec::new());
+    running.stop();
+    assert_eq!(last(&mut messages), Some(Call::Stop { request: ID }));
+    print(&calls, Stream::Output, b"late");
+    end(&calls, Ok(Outcome::Exited { code: Some(143) }));
+    assert_eq!(running.next().await, Some((Stream::Output, b"late".to_vec())));
+    assert_eq!(running.next().await, None);
+    assert_eq!(running.end().await, Ok(Some(143)));
+}
+
+#[tokio::test]
 async fn a_program_runs_until_its_end() {
     let (sender, mut messages) = unbounded_channel();
     let calls = Calls::new(sender);

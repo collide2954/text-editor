@@ -520,7 +520,7 @@ project = true
 A command with `project = true` waits until you trust the project. The plugin can then read the files of the
 project, but not a file outside it, also not through a link.
 
-The plugin can also run the programs in `programs` there, after you allow each one by its name. They get the
+The plugin can also run the programs in `programs` there, after you allow them by their names. They get the
 environment of the project, and run in the terminal or without one. A program without a terminal ends with
 the plugin and with the host, also after a crash. On Linux, a process that starts its own session with
 `setsid` continues. A program can do everything that you can do, so allow only what you know.
@@ -542,6 +542,7 @@ and the first command of the plugin waits until you allow it. A new version with
 | `downloads` | New files in the downloads folder |
 | `sound` | The speakers and the microphone |
 | `incoming` | Connections from other computers, and UDP together with `network` or `local` |
+| `browser` | Its own pages in the browser, which can connect to other computers |
 
 The host opens the connections of a plugin and encrypts them with TLS. It accepts the certificates that the
 system trusts, and one other for each connection if you allow it in the plugin.
@@ -553,6 +554,10 @@ always connect to the plugin.
 In the downloads folder, a plugin can use only the files and folders that it has created. A file that you
 add to such a folder stays when the plugin deletes the folder. The host changes names that are not safe,
 does not follow links, and keeps the last 500 MB of the disk free. A download never opens by itself.
+
+A plugin with `browser` can open an HTML page or a PDF file of up to 16 MB, but only after you run one of its
+commands or answer it. The editor stores the last 20 pages in a folder that only you can read, and removes
+them when the window closes.
 
 A plugin can also read a file that you select in one of its prompts, and the open files with an extension
 that its manifest names. It can store up to 1024 files of 4 MB, and 256 MB together, in `plugin-data/ID` next
@@ -576,7 +581,7 @@ keys = ["C-c C-c"]
 The pane `*trust*` lists each extension like a right, such as `.md files`. After your answer, the plugin
 gets the text of these files while they are open, with each change. It cannot change the text. The keys of
 such a command start with `C-c`, so they do not hide the keys of the editor. With `project = true`, the
-command also gets the project of the file.
+command also gets the project of the file. In a view of the plugin, it runs without the project.
 
 A plugin can add blocks of lines and pictures below the lines of a file. A block moves with its line, and
 does not become a part of the text. A block that is out of date has pale colors, and a folded one shows

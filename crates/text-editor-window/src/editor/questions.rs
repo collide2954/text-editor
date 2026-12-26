@@ -36,8 +36,8 @@ impl Editor {
     /// Shows the question of a refusal and keeps the action, or shows the error.
     pub(super) fn receive_refusal(&mut self, problem: Problem, action: Blocked) {
         match problem {
-            Problem::NotAllowed { plugin, name, program } => {
-                self.block(Question::Run { plugin, name, programs: vec![program] }, action);
+            Problem::NotAllowed { plugin, name, programs } => {
+                self.block(Question::Run { plugin, name, programs }, action);
             }
             Problem::RightsMissing { plugin, name, rights } => {
                 self.block(Question::Rights { plugin, name, rights }, action);

@@ -6,8 +6,8 @@ use std::ops::Range;
 use jiff::tz::TimeZone;
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
-    Answer, Call as PluginCall, Form, FromPlugin, Line, Outcome, Place, Program, Project,
-    QuestionId, RequestId, ToPlugin, View, ViewId, decode, encode,
+    Answer, Call as PluginCall, Form, FromPlugin, LARGEST_PAGE, Line, Outcome, PageFormat, Place,
+    Program, Project, QuestionId, RequestId, ToPlugin, View, ViewId, decode, encode,
 };
 use text_editor_plugin::{CodeCommand, GUIDE, Right};
 use text_editor_protocol::{Answer as HostAnswer, Call, PluginVersion, Problem, Request};
@@ -123,6 +123,11 @@ impl PluginCode {
     /// Returns the commands of all active plugins.
     pub fn commands(&self) -> impl Iterator<Item = &CodeCommand> {
         self.active.iter().flat_map(|code| &code.commands)
+    }
+
+    fn has_right(&self, plugin: &str, right: Right) -> bool {
+        let code = self.active.iter().find(|code| code.id == plugin);
+        code.is_some_and(|code| code.rights.contains(&right))
     }
 
     /// Returns the name of the command that shows a plugin from anywhere.
@@ -546,6 +551,9 @@ impl Editor {
             FromPlugin::Withdraw { question } => self.withdraw(plugin, Some(question)),
             FromPlugin::Count(count) => running.count = count,
             FromPlugin::Browse(page) => return self.browse_for_plugin(plugin, page),
+            FromPlugin::OpenPage { format, content } => {
+                return self.open_page_for_plugin(plugin, format, content);
+            }
             FromPlugin::Picture { picture, width, height, pixels } => {
                 match Picture::new(width, height, pixels) {
                     Some(pixels) => {
@@ -776,7 +784,11 @@ impl Editor {
         let input = match &form {
             Form::Text { initial } => plain_name(initial),
             Form::File => "~/".into(),
-            Form::Hidden | Form::Confirmation | Form::Choice { .. } | Form::Search => String::new(),
+            Form::Hidden
+            | Form::Confirmation
+            | Form::Choice { .. }
+            | Form::Search
+            | Form::Recall { .. } => String::new(),
         };
         let Some(purpose) = Choices::purpose(plugin, question, form) else {
             return self.end_wrong_plugin(plugin);
@@ -864,14 +876,37 @@ impl Editor {
     /// Opens a web page for a plugin. The address could carry something to its server, so this needs
     /// the right to use the network.
     fn browse_for_plugin(&mut self, plugin: &str, page: String) -> Vec<Effect> {
-        let code = self.code.active.iter().find(|code| code.id == plugin);
-        let is_allowed = code.is_some_and(|code| code.rights.contains(&Right::Network));
         let is_page = ["https://", "http://"].iter().any(|start| page.starts_with(start));
-        if is_allowed && is_page && !page.contains(char::is_control) {
+        if self.code.has_right(plugin, Right::Network)
+            && is_page
+            && !page.contains(char::is_control)
+        {
             return vec![Effect::Browse(page)];
         }
         let name = self.name_of_plugin(plugin);
         self.message = format!("{name} is not allowed to open this page");
+        Vec::new()
+    }
+
+    /// Opens a page that a plugin has made. It can connect to other computers, so this needs a right,
+    /// and it opens only while the user waits for it.
+    fn open_page_for_plugin(
+        &mut self,
+        plugin: &str,
+        format: PageFormat,
+        content: Vec<u8>,
+    ) -> Vec<Effect> {
+        if content.len() > LARGEST_PAGE {
+            return self.end_wrong_plugin(plugin);
+        }
+        let name = self.name_of_plugin(plugin);
+        if !self.code.has_right(plugin, Right::Browser) {
+            self.message = format!("{name} is not allowed to open this page");
+        } else if self.code.expected.as_deref() != Some(plugin) {
+            self.message = format!("A page of {name} did not open, because you pressed a key");
+        } else {
+            return vec![Effect::OpenPage(format, content)];
+        }
         Vec::new()
     }
 

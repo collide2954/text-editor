@@ -65,7 +65,8 @@ fn code_waits_for_a_yes_to_the_interpreter_and_to_the_project() {
     let mut session = Session::with("a");
     session.press("C-RET");
     let (plugin, name, program) = ("python".to_owned(), "Python".into(), "python".to_owned());
-    let refused = Problem::NotAllowed { plugin: plugin.clone(), name, program: program.clone() };
+    let programs = vec![program.clone()];
+    let refused = Problem::NotAllowed { plugin: plugin.clone(), name, programs: programs.clone() };
     session.answer(Err(refused));
     let bottom = session.editor.screen(20, 100).bottom;
     assert_eq!(bottom, "Allow the Python plugin to run python? C-c y for yes, C-c n for no");
@@ -75,7 +76,7 @@ fn code_waits_for_a_yes_to_the_interpreter_and_to_the_project() {
         session.calls.iter().map(|request| request.call.clone()).collect()
     };
     let again = Call::Code { file: FILE, start: 0, end: 0 };
-    let allow = Call::Allow { plugin, programs: vec![program.clone()] };
+    let allow = Call::Allow { plugin, programs };
     assert_eq!(calls(&session), [allow, again.clone()]);
     let project = Project { folder: "/work".into(), has_subfolders: true };
     session.answer(Err(Problem::NotTrusted { project: project.clone(), program }));

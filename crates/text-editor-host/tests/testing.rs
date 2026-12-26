@@ -241,8 +241,11 @@ fn the_program_for_tests_needs_a_yes_of_its_own() {
     let data = tempfile::tempdir().unwrap();
     let mut calls = bring(&go()).to_vec();
     calls.extend([open(data.path(), "a_test.go", TEXT), allow("sh")]);
-    let not_allowed =
-        Err(Problem::NotAllowed { plugin: "go".into(), name: "Go".into(), program: "go".into() });
+    let not_allowed = Err(Problem::NotAllowed {
+        plugin: "go".into(),
+        name: "Go".into(),
+        programs: vec!["go".into()],
+    });
     let answers = ask(data.path(), calls.clone(), &[None, Some(after(TEXT, "TestO"))]);
     assert_eq!(answers, [not_allowed.clone(), not_allowed]);
     calls.extend([allow("go"), trust(data.path())]);

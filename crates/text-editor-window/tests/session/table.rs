@@ -52,7 +52,7 @@ after = ["goals"]
 [mode.prompt]
 tag = "[P]"
 counts = true
-keys = ["goals", "base"]
+keys = ["choices", "goals", "base"]
 
 [mode.prompt-write]
 tag = "[W]"
@@ -69,6 +69,10 @@ keys = ["prompt-write"]
 "g g" = "go text-start"
 "g e" = "go text-end"
 "f CHAR" = "go find"
+
+[set.choices]
+"j" = "down"
+"k" = "up"
 
 [set.objects]
 "i w" = "select inside-word"

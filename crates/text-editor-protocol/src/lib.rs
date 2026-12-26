@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -868,12 +868,12 @@ pub enum Problem {
     UnknownFile,
     UnknownPlugin,
     UnknownTerminal,
-    /// The user has not allowed the program of the plugin yet.
+    /// The user has not allowed these programs of the plugin yet.
     NotAllowed {
         plugin: String,
         /// The display name of the plugin.
         name: String,
-        program: String,
+        programs: Vec<String>,
     },
     /// The user has not allowed the code of the plugin to use these parts of the system yet.
     RightsMissing {

@@ -6,8 +6,9 @@ mod session;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Answer, Call as PluginCall, Choice, Form, FromPlugin, Input, Line, Outcome, PictureId, Piece,
-    Place, Program, Project, QuestionId, RequestId, Strip, ToPlugin, Tone, View, ViewId, encode,
+    Answer, Call as PluginCall, Choice, Form, FromPlugin, Input, LARGEST_PAGE, Line, Outcome,
+    PageFormat, PictureId, Piece, Place, Program, Project, QuestionId, RequestId, Strip, ToPlugin,
+    Tone, View, ViewId, encode,
 };
 use text_editor_plugin::{CodeCommand, Right};
 use text_editor_protocol::{
@@ -465,6 +466,16 @@ fn the_user_answers_the_questions_of_the_plugin() {
         plugin.session.press(key);
         assert_eq!(plugin.told(), [answered(3, answer)]);
     }
+    let earlier = ["one", "two"].map(String::from).to_vec();
+    plugin.tell(&ask(5, "Python: ", Form::Recall { earlier }));
+    let texts =
+        [("up", "two"), ("up", "one"), ("up", "one"), ("down", "two"), ("down", ""), ("up", "two")];
+    for (key, text) in texts {
+        plugin.session.press(key);
+        assert_eq!(plugin.bottom(), format!("Python: {text}"));
+    }
+    plugin.session.press("s RET");
+    assert_eq!(plugin.told(), [answered(5, Some(Answer::Text("twos".into())))]);
     plugin.tell(&ask(4, "File: ", Form::File));
     plugin.session.write("a.png");
     plugin.session.press("RET");
@@ -501,6 +512,19 @@ fn a_question_does_not_take_the_keys_for_a_file() {
     assert_eq!(plugin.bottom(), "Switch to: list");
     plugin.session.press("RET");
     assert_eq!(plugin.bottom(), "Password: ", "the view of the plugin is open");
+}
+
+#[test]
+fn the_keys_of_a_mode_show_earlier_answers() {
+    let mut plugin = Plugin::started();
+    plugin.session.editor.set_key_table(Some(read(TABLE).unwrap()));
+    let earlier = ["one", "two"].map(String::from).to_vec();
+    let (question, label, form) = (QuestionId(1), "Python: ".into(), Form::Recall { earlier });
+    plugin.tell(&FromPlugin::Ask { question, label, form });
+    for (keys, text) in [("up", "two"), ("ESC k", "one"), ("j", "two"), ("j", "")] {
+        plugin.session.press(keys);
+        assert_eq!(plugin.bottom(), format!("Python: {text}"), "{keys}");
+    }
 }
 
 /// A key of a mode that waits for the clipboard or for a target is completed first.
@@ -666,6 +690,29 @@ fn a_page_opens_only_with_the_right_to_use_the_network() {
     plugin.session.editor.hear_plugins(PluginNews::Contents(contents));
     plugin.tell(&FromPlugin::Browse(page));
     assert!(!plugin.session.effects.iter().any(|effect| matches!(effect, Effect::Browse(_))));
+}
+
+#[test]
+fn a_page_of_a_plugin_opens_only_after_a_command_and_with_a_right() {
+    let mut plugin = Plugin::started();
+    let page = |size| FromPlugin::OpenPage { format: PageFormat::Html, content: vec![b'a'; size] };
+    let is_page = |effect: &Effect| matches!(effect, Effect::OpenPage(..));
+    plugin.tell(&page(1));
+    assert_eq!(plugin.message(), "Chat is not allowed to open this page");
+    let code = Code { rights: vec![Right::Browser], ..code() };
+    let contents = Contents { code: vec![code], ..Contents::default() };
+    plugin.session.editor.hear_plugins(PluginNews::Contents(contents));
+    plugin.session.press("C-g");
+    plugin.tell(&page(1));
+    assert_eq!(plugin.message(), "A page of Chat did not open, because you pressed a key");
+    assert!(!plugin.session.effects.iter().any(is_page));
+    plugin.command("chat");
+    plugin.tell(&page(1));
+    plugin.tell(&page(2));
+    let opened = Effect::OpenPage(PageFormat::Html, b"aa".to_vec());
+    assert_eq!(plugin.session.effects.pop(), Some(opened));
+    plugin.tell(&page(LARGEST_PAGE + 1));
+    assert_eq!(plugin.message(), "Chat has stopped, because it sent a wrong message");
 }
 
 #[test]
@@ -840,14 +887,14 @@ fn a_command_for_a_project_asks_for_the_trust_and_then_for_the_program() {
     plugin.session.answer(Ok(found()));
     assert!(matches!(last(&plugin), Call::StartPlugin { .. }));
     let (id, name) = ("chat".to_owned(), "Chat".to_owned());
-    let program = "tool".to_owned();
-    let problem = Problem::NotAllowed { plugin: id, name, program: program.clone() };
+    let programs = ["tool", "other"].map(str::to_owned).to_vec();
+    let problem = Problem::NotAllowed { plugin: id, name, programs: programs.clone() };
     plugin.session.answer(Err(problem));
-    let question = "Allow the Chat plugin to run tool? C-c y for yes, C-c n for no";
+    let question = "Allow the Chat plugin to run tool and other? C-c y for yes, C-c n for no";
     assert_eq!(plugin.session.editor.screen(12, 80).bottom, question);
     plugin.session.calls.clear();
     plugin.session.press("C-c y");
-    let allow = Call::Allow { plugin: "chat".into(), programs: vec![program] };
+    let allow = Call::Allow { plugin: "chat".into(), programs };
     assert_eq!(plugin.session.calls[0].call, allow);
     plugin.session.answer(Ok(found()));
     plugin.session.answer(Ok(HostAnswer::Done));

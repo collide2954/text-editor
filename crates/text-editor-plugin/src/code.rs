@@ -68,11 +68,20 @@ pub enum Right {
     /// Connections that other computers open, and with [`Right::Network`] also messages without a
     /// connection.
     Incoming,
+    /// Pages of the plugin in the browser. Such a page can connect to other computers.
+    Browser,
 }
 
 impl Right {
-    pub const ALL: [Self; 6] =
-        [Self::Network, Self::Local, Self::Keyring, Self::Downloads, Self::Sound, Self::Incoming];
+    pub const ALL: [Self; 7] = [
+        Self::Network,
+        Self::Local,
+        Self::Keyring,
+        Self::Downloads,
+        Self::Sound,
+        Self::Incoming,
+        Self::Browser,
+    ];
 
     /// Returns the name in the manifest and in the file with the answers of the user.
     pub const fn name(self) -> &'static str {
@@ -83,6 +92,7 @@ impl Right {
             Self::Downloads => "downloads",
             Self::Sound => "sound",
             Self::Incoming => "incoming",
+            Self::Browser => "browser",
         }
     }
 
@@ -95,6 +105,7 @@ impl Right {
             Self::Downloads => "New files in the downloads folder",
             Self::Sound => "The speakers and the microphone",
             Self::Incoming => "Connections from other computers",
+            Self::Browser => "Its own pages in the browser, which can connect to other computers",
         }
     }
 }
@@ -117,7 +128,8 @@ pub struct CodeCommand {
     /// The keys in these views and files, such as `C-c C-a`. In a file, they start with `C-c`.
     #[serde(default)]
     pub keys: Vec<String>,
-    /// Whether the command works in the project of the current file. The user must trust it first.
+    /// Whether the command works in the project of the current file. The user must trust it first. In
+    /// the views of a command for files, the command runs without the project.
     #[serde(default)]
     pub project: bool,
 }
@@ -169,7 +181,7 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
         if *is_for_files && !keys.iter().all(|keys| keys.starts_with("C-c ")) {
             return Err(format!("the keys of {name} must start with C-c in a file"));
         }
-        if *project && !views.is_empty() {
+        if *project && !views.is_empty() && !is_for_files {
             return Err(format!("{name} is a command for a project, so it cannot have a view"));
         }
         if keys.len() > MOST_KEYS || !keys.iter().all(|keys| is_plain(keys)) {
@@ -239,6 +251,9 @@ mod tests {
         assert!(!with_command("name = 'chat'").unwrap().commands[0].project);
         let error = with_command("name = 'chat'\nproject = true\nviews = ['room']").unwrap_err();
         assert_eq!(error, "chat is a command for a project, so it cannot have a view");
+        let files = format!("{CODE}files = ['md']\n");
+        let command = "[[command]]\nname = 'chat'\nhelp = 'Run it'\nfiles = true\nproject = true\n";
+        assert!(read(&format!("{files}{command}views = ['room']")).is_ok());
     }
 
     #[test]

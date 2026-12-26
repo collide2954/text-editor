@@ -156,21 +156,22 @@ fn a_plugin_reads_only_the_project_of_its_command() {
 fn a_plugin_runs_only_the_programs_that_the_user_has_allowed() {
     let data = tempfile::tempdir().unwrap();
     let window = Window::open(data.path(), &package("1.0.0", "programs = ['git', 'tool']"));
-    let refused = |program: &str| {
+    let refused = |programs: &[&str]| {
         let (plugin, name) = (PLUGIN.into(), "Fixture".into());
-        Err(Problem::NotAllowed { plugin, name, program: program.into() })
+        let programs = programs.iter().map(|&program| program.into()).collect();
+        Err(Problem::NotAllowed { plugin, name, programs })
     };
     let allow = |program: &str| {
         let programs = vec![program.to_owned()];
         window.call(Call::Allow { plugin: PLUGIN.into(), programs });
     };
     window.start();
-    assert_eq!(window.next(), refused("git"));
+    assert_eq!(window.next(), refused(&["git", "tool"]));
     allow("sh");
     assert_eq!(window.next(), Err(Problem::UnknownPlugin), "the manifest does not have this one");
     allow("git");
     window.start();
-    assert_eq!(window.next(), refused("tool"));
+    assert_eq!(window.next(), refused(&["tool"]));
     allow("tool");
     window.start();
     window.say();
@@ -179,7 +180,7 @@ fn a_plugin_runs_only_the_programs_that_the_user_has_allowed() {
     let own = shared::bring_file(&package("1.0.1", "programs = ['git', 'tool']"));
     let window = Window::with(data.path(), own, &[]);
     window.start();
-    assert_eq!(window.next(), refused("git"));
+    assert_eq!(window.next(), refused(&["git", "tool"]));
     window.close();
 
     let place = Place::new("git");

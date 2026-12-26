@@ -261,13 +261,12 @@ impl Plugins {
         if !rights.is_empty() {
             return Err(Problem::RightsMissing { plugin: id, name, rights });
         }
-        let mut programs = code.programs.iter();
-        match programs.find(|program| !self.allowed.has(&plugin.holder, program)) {
-            Some(program) => {
-                Err(Problem::NotAllowed { plugin: id, name, program: program.clone() })
-            }
-            None => Ok((plugin.hash, plugin.holder.clone())),
+        let mut programs = code.programs.clone();
+        programs.retain(|program| !self.allowed.has(&plugin.holder, program));
+        if !programs.is_empty() {
+            return Err(Problem::NotAllowed { plugin: id, name, programs });
         }
+        Ok((plugin.hash, plugin.holder.clone()))
     }
 
     /// Allows the code of a plugin to use parts of the system. A new version of the plugin can need
@@ -544,7 +543,7 @@ impl Plugins {
         let (plugin, key) = self.plugin(file).ok_or(Problem::UnknownPlugin)?;
         if !self.allowed.has(&plugin.holder, program) {
             let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
-            return Err(Problem::NotAllowed { plugin, name, program: program.to_owned() });
+            return Err(Problem::NotAllowed { plugin, name, programs: vec![program.to_owned()] });
         }
         // The servers of a library file can belong to another project.
         self.check_trust(&(plugin.id.clone(), root(&file.path, plugin.roots())), program)?;

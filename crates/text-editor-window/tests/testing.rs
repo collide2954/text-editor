@@ -13,7 +13,7 @@ fn words() -> Vec<String> {
 }
 
 fn not_allowed() -> Result<Answer, Problem> {
-    Err(Problem::NotAllowed { plugin: "go".into(), name: "Go".into(), program: "go".into() })
+    Err(Problem::NotAllowed { plugin: "go".into(), name: "Go".into(), programs: vec!["go".into()] })
 }
 
 /// The calls since the last look.

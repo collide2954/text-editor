@@ -171,11 +171,23 @@ pub struct Prompt {
     pub(super) names: Option<Names>,
     /// The input before a selected name replaced its end.
     typed: Option<String>,
+    /// The place of the input in the earlier texts, counted from 1 at the last one, or 0 for a new one.
+    recalled: usize,
 }
 
 impl Prompt {
     pub(super) const fn new(label: String, input: String, purpose: Purpose) -> Self {
-        Self { label, input, after: 0, purpose, chosen: 0, top: None, names: None, typed: None }
+        Self {
+            label,
+            input,
+            after: 0,
+            purpose,
+            chosen: 0,
+            top: None,
+            names: None,
+            typed: None,
+            recalled: 0,
+        }
     }
 
     /// Opens the prompt with its completions in the `*Completions*` pane.
@@ -239,6 +251,21 @@ impl Prompt {
     /// Returns the visible form of the input, or of the part before the cursor.
     pub(super) fn visible(&self, input: &str) -> String {
         if self.is_hidden() { "*".repeat(input.chars().count()) } else { input.to_owned() }
+    }
+
+    /// Replaces the input with an earlier text, or with a later one, and returns whether the prompt has
+    /// such texts.
+    fn recall(&mut self, is_older: bool) -> bool {
+        let Purpose::Plugin { form: Form::Recall { earlier }, .. } = &self.purpose else {
+            return false;
+        };
+        let place = self.recalled;
+        self.recalled =
+            if is_older { (place + 1).min(earlier.len()) } else { place.saturating_sub(1) };
+        let text = earlier.iter().rev().nth(self.recalled.wrapping_sub(1));
+        self.input = text.map_or_default(|text| plain_name(text));
+        self.after = 0;
+        true
     }
 
     fn insert(&mut self, text: &str) {
@@ -903,12 +930,18 @@ impl Editor {
         Vec::new()
     }
 
+    /// Shows an earlier or a later text in a prompt that keeps its texts.
+    fn recall(&mut self, is_older: bool) -> bool {
+        self.prompt.as_mut().is_some_and(|prompt| prompt.recall(is_older))
+    }
+
     /// Runs a command in the prompt, where some of them have another meaning.
     pub(super) fn run_in_line(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::Cancel => return self.cancel_prompt(),
             Command::NewLine => return self.finish_prompt(),
             Command::Indent | Command::Outdent => self.complete_prompt(),
+            Command::Down | Command::Up if self.recall(command == Command::Up) => {}
             Command::Down => self.choose(true),
             Command::Up => self.choose(false),
             Command::Paste => return vec![Effect::Paste],

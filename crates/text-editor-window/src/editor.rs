@@ -42,6 +42,7 @@ mod work;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
+use text_editor_interface::PageFormat;
 use text_editor_protocol::{
     ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
     ServerState, Service, Signature, Step, TerminalId,
@@ -60,7 +61,7 @@ use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
-use crate::question::Question;
+use crate::question::{Question, list};
 use crate::screen::{Pane, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
@@ -102,6 +103,8 @@ pub enum Effect {
     Plugins(PluginJob),
     /// Opens a page in the browser, by its URL or its path on this computer.
     Browse(String),
+    /// Stores the page of a plugin until the window closes, and opens it in the browser.
+    OpenPage(PageFormat, Vec<u8>),
     /// Stores the name of the last `M-x` command, so that the next session lists it first.
     Remember(String),
 }
@@ -1744,8 +1747,8 @@ fn explain(problem: &Problem) -> String {
         Problem::NoCode => "No code at the cursor".into(),
         Problem::PartOfCode => "The line starts a block. Select the whole block to run it".into(),
         Problem::NoEnvironment { folder } => format!("{folder} is not an environment"),
-        Problem::NotAllowed { name, program, .. } => {
-            format!("The {name} plugin is not allowed to run {program}")
+        Problem::NotAllowed { name, programs, .. } => {
+            format!("The {name} plugin is not allowed to run {}", list(programs, "or"))
         }
         Problem::RightsMissing { name, .. } => format!("{name} does not have all of its rights"),
         Problem::NotTrusted { project, .. } => {
