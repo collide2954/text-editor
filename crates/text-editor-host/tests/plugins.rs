@@ -133,7 +133,7 @@ fn a_new_version_tells_its_comment_sign_for_the_open_files() {
     let said = talk(data.path(), calls);
     let rust = |sign: Option<&str>| {
         let (name, comment) = ("Rust".into(), sign.map(Into::into));
-        Some(Language { name, comment, indent: None })
+        Some(Language { name, comment, ..Language::default() })
     };
     assert_eq!(languages(&said), [rust(None), rust(Some("//")), None]);
 }
@@ -147,7 +147,7 @@ fn a_go_file_has_its_language_and_asks_for_gopls() {
     calls.push(Call::Open { path: path.to_str().unwrap().into() });
     let said = talk(data.path(), calls);
     let (name, comment, indent) = ("Go".into(), Some("//".into()), Some("\t".into()));
-    let language = Language { name, comment, indent };
+    let language = Language { name, comment, indent, block: None };
     assert_eq!(languages(&said), [Some(language)]);
     assert_eq!(questions(&said), ["gopls"]);
 }
@@ -170,7 +170,7 @@ fn a_new_version_with_another_program_asks_again() {
 }
 
 #[test]
-fn one_question_names_both_servers_of_python() {
+fn a_python_file_has_its_language_and_one_question_for_both_servers() {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("a.py");
     fs::write(&path, "").unwrap();
@@ -180,6 +180,9 @@ fn one_question_names_both_servers_of_python() {
     let is_question = |message: &&FromHost| matches!(message, FromHost::Event(Event::Asks { .. }));
     assert_eq!(said.iter().filter(is_question).count(), 1);
     assert_eq!(questions(&said), ["ty server", "ruff server"]);
+    let (name, comment, indent) = ("Python".into(), Some("#".into()), Some("    ".into()));
+    let language = Language { name, comment, indent, block: Some(':') };
+    assert_eq!(languages(&said), [Some(language)]);
 }
 
 #[test]

@@ -425,6 +425,9 @@ pub struct Language {
     pub comment: Option<String>,
     /// The indentation unit, which is a tab or some spaces.
     pub indent: Option<String>,
+    /// The last character of a line before an indented block, if the language does not have brackets
+    /// around its blocks.
+    pub block: Option<char>,
 }
 
 /// Code from a file, with the data that the host needs to run it in a terminal.

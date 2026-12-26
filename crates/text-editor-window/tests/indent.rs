@@ -11,7 +11,8 @@ const FILE: FileId = FileId(0);
 /// A file in a language, with a unit from its plugin.
 fn code(text: &str, indent: Option<&str>) -> Session {
     let mut session = Session::with(text);
-    let language = Language { name: "A".into(), comment: None, indent: indent.map(Into::into) };
+    let indent = indent.map(Into::into);
+    let language = Language { name: "A".into(), indent, ..Language::default() };
     session.editor.hear(Event::Language { file: FILE, language: Some(language) });
     session
 }
@@ -137,6 +138,19 @@ fn a_tab_indents_code_and_shift_with_a_tab_goes_back() {
     assert_eq!(session.editor.document().selections().primary().range(), 0..9);
     session.press("S-TAB");
     assert_eq!(session.text(), "a {\nb");
+}
+
+#[test]
+fn a_tab_keeps_the_blocks_of_a_language_without_brackets_around_them() {
+    let mut session = Session::with("");
+    let language = Language { name: "A".into(), block: Some(':'), ..Language::default() };
+    session.editor.hear(Event::Language { file: FILE, language: Some(language) });
+    session.press("a : RET b : RET c RET S-TAB d");
+    assert_eq!(session.text(), "a:\n    b:\n        c\n    d");
+    session.press("C-x h TAB");
+    assert_eq!(session.text(), "    a:\n        b:\n            c\n        d");
+    session.press("S-TAB");
+    assert_eq!(session.text(), "a:\n    b:\n        c\n    d");
 }
 
 #[test]

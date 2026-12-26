@@ -64,6 +64,9 @@ pub struct Manifest {
     pub comment: Option<String>,
     /// The indentation unit, which is a tab or 1 to 8 spaces.
     pub indent: Option<String>,
+    /// The last character of a line before an indented block, such as `:`. A language with brackets
+    /// around its blocks does not have it.
+    pub block: Option<char>,
     pub grammar: Option<GrammarFiles>,
     /// The language servers, in order of priority. A manifest has one `[server]` or a list of
     /// `[[server]]`.
@@ -181,6 +184,9 @@ impl Manifest {
         }
         if manifest.indent.as_ref().is_some_and(|unit| !is_indent(unit)) {
             return Err("its indentation must be one tab or 1 to 8 spaces".into());
+        }
+        if manifest.block.is_some_and(|sign| !sign.is_ascii_punctuation()) {
+            return Err("the start of its blocks must be an ASCII punctuation character".into());
         }
         if manifest.grammar.as_ref().is_some_and(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar name is not a valid identifier".into());
@@ -424,6 +430,17 @@ mod tests {
         }
         assert_eq!(with("--").unwrap().comment.as_deref(), Some("--"));
         assert_eq!(Manifest::read(&RUST.replace("comment", "# ")).unwrap().comment, None);
+    }
+
+    #[test]
+    fn a_block_starts_after_one_character() {
+        let with = |sign: &str| Manifest::read(&format!("block = \"{sign}\"\n{RUST}"));
+        assert_eq!(with(":").unwrap().block, Some(':'));
+        for sign in ["a", " ", "\\n", "é"] {
+            let error = with(sign).unwrap_err();
+            assert_eq!(error, "the start of its blocks must be an ASCII punctuation character");
+        }
+        assert!(with("").is_err() && with("::").is_err());
     }
 
     #[test]

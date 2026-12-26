@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::history::History;
-use crate::{Change, Edit, Place, Selection, Selections, Side, Syntax, Text, comment, indent};
+use crate::{
+    Blocks, Change, Edit, Place, Selection, Selections, Side, Syntax, Text, comment, indent,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -180,15 +182,15 @@ impl Document {
     /// Breaks the line at each cursor and indents the new line by the brackets of the code. A pair of
     /// brackets around the cursor gets an indented line between them. `unit` is the indentation
     /// unit. `syntax` returns the syntax at a place, where the end of a line stands for its line
-    /// break. Unless `is_code` is set, an empty line is followed by another empty line.
+    /// break.
     pub fn new_line(
         &mut self,
         unit: &str,
-        is_code: bool,
+        blocks: Blocks,
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let ranges = self.selections.iter().map(Selection::range);
-        let new_line = |range| indent::new_line(&self.text, &syntax, &range, unit, is_code);
+        let new_line = |range| indent::new_line(&self.text, &syntax, &range, unit, blocks);
         let edits = ranges.map(new_line);
         let edits = without_overlap(edits.collect());
         let Ok(change) = Change::new(edits) else { return Change::default() };

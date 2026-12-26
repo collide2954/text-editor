@@ -1,7 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use proptest::prelude::*;
-use text_editor_text::{Change, Document, Place, Selection, Selections, Syntax, Text, indent_unit};
+use text_editor_text::{
+    Blocks, Change, Document, Place, Selection, Selections, Syntax, Text, indent_unit,
+};
 
 const UNIT: &str = "    ";
 
@@ -80,11 +82,15 @@ fn after(text: &str, edit: impl Fn(&mut Document, &dyn Fn(Place) -> Syntax) -> C
 }
 
 fn enter(text: &str) -> String {
-    after(text, |document, syntax| document.new_line(UNIT, false, syntax))
+    after(text, |document, syntax| document.new_line(UNIT, Blocks::None, syntax))
 }
 
 fn enter_in_code(text: &str) -> String {
-    after(text, |document, syntax| document.new_line(UNIT, true, syntax))
+    after(text, |document, syntax| document.new_line(UNIT, Blocks::Brackets, syntax))
+}
+
+fn enter_after_colon(text: &str) -> String {
+    after(text, |document, syntax| document.new_line(UNIT, Blocks::After(':'), syntax))
 }
 
 fn close(text: &str, bracket: char) -> String {
@@ -118,6 +124,23 @@ fn a_new_line_keeps_the_indentation() {
     assert_eq!(enter("\ta|b"), "\ta\n\t|b");
     assert_eq!(enter("a|"), "a\n|");
     assert_eq!(enter("    a  <b c>  d"), "    a\n    |d");
+}
+
+#[test]
+fn a_new_line_after_the_start_of_an_indented_block_is_deeper() {
+    assert_eq!(enter_after_colon("  if a:|"), "  if a:\n      |");
+    assert_eq!(enter_after_colon("if a:  # why|"), "if a:  # why\n    |");
+    assert_eq!(enter_after_colon("a = f(|)"), "a = f(\n    |\n)");
+    assert_eq!(enter_after_colon("a: b|"), "a: b\n|");
+    assert_eq!(enter_after_colon("a \":\"|"), "a \":\"\n|");
+    assert_eq!(enter_after_colon("a # b:|"), "a # b:\n|");
+    assert_eq!(enter_in_code("  a:|"), "  a:\n  |");
+}
+
+#[test]
+fn an_indented_block_ends_where_the_user_ends_it() {
+    assert_eq!(enter_after_colon("if a:\n    b\n    |"), "if a:\n    b\n\n    |");
+    assert_eq!(enter_after_colon("if a:\n    b\n|"), "if a:\n    b\n\n|");
 }
 
 #[test]
@@ -262,6 +285,7 @@ proptest! {
         text in "([ \t]{0,3}[a{}()\"#]{0,3}\n?){0,8}",
         places in prop::collection::vec((0..40_usize, 0..40_usize), 1..4),
         which in 0..5,
+        blocks in prop::sample::select(vec![Blocks::None, Blocks::Brackets, Blocks::After('a')]),
     ) {
         let mut document = Document::new(Text::from(text.as_str()));
         let list = places.into_iter().map(|(anchor, head)| Selection { anchor, head }).collect();
@@ -272,7 +296,7 @@ proptest! {
             0 => document.indent(UNIT, &syntax),
             1 => document.add_indent(UNIT),
             2 => document.remove_indent(UNIT),
-            3 => document.new_line(UNIT, text.len() % 2 == 0, &syntax),
+            3 => document.new_line(UNIT, blocks, &syntax),
             _ => document.insert_closing('}', &syntax),
         };
         let mut copy = before.text().clone();

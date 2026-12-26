@@ -520,6 +520,7 @@ impl Plugins {
             name: plugin.name.clone(),
             comment: plugin.comment.clone(),
             indent: plugin.indent.clone(),
+            block: plugin.block,
         });
         (self.tell)(Event::Language { file: id, language });
     }

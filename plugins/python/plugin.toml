@@ -5,6 +5,7 @@ interface = "^1.4"
 extensions = ["py", "pyi"]
 comment = "#"
 indent = "    "
+block = ":"
 interpreter = "python"
 
 [grammar]

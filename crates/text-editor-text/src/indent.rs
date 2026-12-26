@@ -20,6 +20,17 @@ pub enum Syntax {
     Literal,
 }
 
+/// The syntax of the blocks in a language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocks {
+    /// The text is not code.
+    None,
+    Brackets,
+    /// Indentation, which starts after a line with this last character, such as `:` in Python. Only
+    /// the user can end such a block.
+    After(char),
+}
+
 /// Returns the indentation unit that a document uses, or `None` if its lines do not show one. It is
 /// a tab if most of the indented lines start with a tab. Otherwise it is the most frequent number
 /// of spaces that a line has more than the line above.
@@ -49,16 +60,16 @@ pub fn indent_unit(text: &Text) -> Option<String> {
 }
 
 /// Returns the edit that replaces a range with a line break. The new line starts with the
-/// indentation of the line, and with one more unit after an opening bracket. The matching closing
-/// bracket directly after the range moves to a line of its own. The edit also removes the
-/// whitespace around the range. In code, an empty line counts with the indentation from
-/// `indent`.
+/// indentation of the line, and with one more unit after an opening bracket or another start of a
+/// block. The matching closing bracket directly after the range moves to a line of its own. The edit
+/// also removes the whitespace around the range. In code with brackets, an empty line counts with
+/// the indentation from `indent`.
 pub fn new_line(
     text: &Text,
     syntax: &impl Fn(Place) -> Syntax,
     range: &Range<usize>,
     unit: &str,
-    is_code: bool,
+    blocks: Blocks,
 ) -> Edit {
     let line = text.place(range.start).line;
     let before = text.slice(text.line_start(line)..range.start);
@@ -67,12 +78,13 @@ pub fn new_line(
     let end = range.end + (length(&after) - length(after.trim_start()));
 
     let is_empty = before.is_empty() && after.is_empty();
-    let own = if is_code && is_empty && !starts_in_prose(text, syntax, line) {
+    let has_brackets = blocks == Blocks::Brackets;
+    let own = if has_brackets && is_empty && !starts_in_prose(text, syntax, line) {
         wanted(text, syntax, line, unit, &BTreeMap::new())
     } else {
         indentation(text, line)
     };
-    let opening = last_opening(text, syntax, range.start);
+    let opening = last_opening(text, syntax, range.start, blocks);
     let closing =
         after.trim_start().chars().next().filter(|character| opening_of(*character).is_some());
     let inserted = match (opening, closing) {
@@ -152,8 +164,9 @@ fn wanted(
         return own(opening);
     }
     let mut above = (0..line).rev().filter(|line| !text.is_blank(*line)).peekable();
-    let opens =
-        above.peek().is_some_and(|line| last_opening(text, syntax, text.line_end(*line)).is_some());
+    let opens = above.peek().is_some_and(|line| {
+        last_opening(text, syntax, text.line_end(*line), Blocks::Brackets).is_some()
+    });
     let base = above.find(|line| !starts_in_prose(text, syntax, *line)).map_or_default(own);
     let base = if opens { base + unit } else { base };
     if closing.is_some() { base[outdent(&base, unit)..].to_owned() } else { base }
@@ -189,9 +202,14 @@ pub fn starts_in_prose(text: &Text, syntax: &impl Fn(Place) -> Syntax, line: usi
     above.is_some_and(|end| syntax(end) == Syntax::Literal)
 }
 
-/// Returns the opening bracket at the end of the code before a position in its line, if there is
-/// one. Whitespace and comments after the bracket are ignored.
-fn last_opening(text: &Text, syntax: &impl Fn(Place) -> Syntax, position: usize) -> Option<char> {
+/// Returns the opening bracket or the start of an indented block at the end of the code before a
+/// position in its line, if there is one. Whitespace and comments after it are ignored.
+fn last_opening(
+    text: &Text,
+    syntax: &impl Fn(Place) -> Syntax,
+    position: usize,
+    blocks: Blocks,
+) -> Option<char> {
     let Place { line, column } = text.place(position);
     let before = text.slice(position - column..position);
     let mut before = (0..column).rev().zip(before.chars().rev());
@@ -199,7 +217,8 @@ fn last_opening(text: &Text, syntax: &impl Fn(Place) -> Syntax, position: usize)
         !character.is_whitespace() && syntax(Place { line, column: *column }) != Syntax::Comment
     })?;
     let is_code = syntax(Place { line, column }) == Syntax::Code;
-    (is_code && matches!(last, '{' | '(' | '[')).then_some(last)
+    let is_start = matches!(last, '{' | '(' | '[') || blocks == Blocks::After(last);
+    (is_code && is_start).then_some(last)
 }
 
 /// Returns the line of the opening bracket that matches a closing bracket at a position.

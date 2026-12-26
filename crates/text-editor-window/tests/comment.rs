@@ -9,7 +9,8 @@ const FILE: FileId = FileId(0);
 
 fn with_sign(text: &str, comment: Option<&str>) -> Session {
     let mut session = Session::with(text);
-    let language = Language { name: "A".into(), comment: comment.map(Into::into), indent: None };
+    let language =
+        Language { name: "A".into(), comment: comment.map(Into::into), ..Language::default() };
     session.editor.hear(Event::Language { file: FILE, language: Some(language) });
     session
 }
