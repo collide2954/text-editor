@@ -910,6 +910,45 @@ time, the editor asks once for each project.
 The list of packages starts with those that the manifest names. The environments are the same as in
 `M-x select-environment`, and the one in use is the first in each prompt.
 
+## EndNote
+
+`M-x install-plugin` installs the plugin `endnote`. It cites the references of an EndNote library in `qmd`
+and `md` files. It reads the library without EndNote, and never changes it.
+
+The first command needs the folder with the library, such as `Papers.enl` and `Papers.Data`. The plugin can
+read this folder from then on, until you remove the plugin. `M-x endnote-library` selects another one. The
+plugin reads libraries with an SQLite database, which newer versions of EndNote create. For an older one,
+export the references as XML or RIS into a folder and select that folder.
+
+`M-x endnote` lists the references:
+
+| Key | Action |
+|:--|:--|
+| `RET` | Show all fields of the reference |
+| `o` | Open its PDF in the browser |
+| `/` | Filter by author, year, title or journal |
+| `s` | Sort by the next column |
+| `g` | Read the library again |
+
+`C-c [` cites a reference at the cursor. Inside a citation, the new key joins it, as in
+`[@garcia2019growth; @osei2011dunes]`. The entry goes into the `.bib` file in the header of the document, or
+in `_quarto.yml`:
+
+```yaml
+---
+bibliography: references.bib
+---
+```
+
+The `.bib` file opens behind the document, and you save it yourself. This needs your trust in the project.
+A reference keeps its key. It comes from the `.bib` file or the label field of the library, or else from
+the author, the year and a word of the title.
+
+`M-x endnote-check` lists references with the same DOI or with similar titles in the same year, and those
+without a necessary field for their type.
+
+EndNote can be open at the same time. The list says when the newest changes can be missing.
+
 ## GitHub
 
 `M-x install-plugin` installs the plugin `github`. It shows the pull requests, the issues and the CI runs of

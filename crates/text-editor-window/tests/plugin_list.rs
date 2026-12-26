@@ -126,6 +126,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Bevel                           theme             not installed",
             "  BitTorrent                      torrent client    not installed",
             "  Chat                  0.2.0                       installed from chat.wasm",
+            "  EndNote                         citations         not installed",
             "  GitHub                          code hosting      not installed",
             "  Go                              language          not installed",
             "  HTML                            language          not installed",

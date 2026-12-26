@@ -1,0 +1,59 @@
+id = "endnote"
+name = "EndNote"
+version = "1.0.0"
+interface = "^1.23"
+
+[code]
+wasm = "endnote.wasm"
+rights = ["browser"]
+files = ["qmd", "md", "bib"]
+edits = true
+
+[[command]]
+name = "endnote"
+help = "Lists the references of your EndNote library."
+
+[[command]]
+name = "endnote-cite"
+help = "Cites a reference at the cursor, and adds it to the .bib file of the document."
+files = true
+project = true
+keys = ["C-c ["]
+
+[[command]]
+name = "endnote-check"
+help = "Lists duplicates and references with missing details."
+
+[[command]]
+name = "endnote-library"
+help = "Selects another EndNote library."
+
+[[command]]
+name = "endnote-show"
+help = "Shows all fields of the reference at the cursor."
+views = ["endnote", "endnote-check"]
+keys = ["RET"]
+
+[[command]]
+name = "endnote-open"
+help = "Opens the PDF of the reference at the cursor in the browser."
+views = ["endnote", "endnote-check"]
+keys = ["o"]
+
+[[command]]
+name = "endnote-filter"
+help = "Shows only the references with some words."
+views = ["endnote"]
+keys = ["/"]
+
+[[command]]
+name = "endnote-sort"
+help = "Sorts the references by the next column."
+views = ["endnote"]
+keys = ["s"]
+
+[[command]]
+name = "endnote-refresh"
+help = "Reads the library again."
+views = ["endnote", "endnote-check"]
+keys = ["g"]

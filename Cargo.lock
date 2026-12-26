@@ -6446,6 +6446,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-plugin-endnote"
+version = "2026.12.3"
+dependencies = [
+ "proptest",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-editor-interface",
+ "text-editor-plugin",
+ "text-editor-protocol",
+ "text-editor-window",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "wasm-plugin-github"
 version = "2026.12.3"
 dependencies = [
