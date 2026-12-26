@@ -20,7 +20,8 @@ references, symbols, documentation, rename and formatting. Split panes, settings
 | `text-editor-interface` | The messages between the editor and the code of a plugin |
 
 Each plugin has a folder in `plugins`. A plugin with code has its crate in `code`, such as
-`plugins/telegram/code`. The editor and the host do not depend on these crates.
+`plugins/telegram/code`, with the name `wasm-plugin-telegram`. The editor and the host do not depend on
+these crates.
 
 ## Build
 
