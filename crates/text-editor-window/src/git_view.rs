@@ -7,7 +7,7 @@ mod status;
 
 use std::ops::Range;
 
-pub use lines::DiffPane;
+pub use lines::{DiffPane, shown_name};
 pub use message::Message;
 pub use status::{Status, Target, Toggled};
 use text_editor_text::Document;

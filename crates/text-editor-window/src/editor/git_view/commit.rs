@@ -57,9 +57,7 @@ impl Editor {
     /// Offers a commit of all changes in tracked files, because no change is staged.
     fn ask_to_commit_all(&mut self) {
         let files = self.status().map_or(&[][..], |status| &status.repository().files);
-        let own = |area: Area| {
-            files.iter().filter(move |file| file.area == area).map(|file| file.path.as_str())
-        };
+        let own = |area: Area| files.iter().filter(move |file| file.area == area);
         let (changed, new) = (own(Area::Unstaged).count(), own(Area::Untracked).count());
         if changed == 0 {
             self.message = if new == 0 {

@@ -33,9 +33,15 @@ pub fn pieces(words: &[(String, Tone)], shown: &Range<usize>) -> Vec<Piece> {
     words.iter().filter_map(piece).collect()
 }
 
+/// Returns the path of a change without control characters. A folder ends with a slash.
+pub fn shown_name(file: &ChangedFile) -> String {
+    let end = if file.state == ChangeState::NewFolder { "/" } else { "" };
+    plain_name(&file.path) + end
+}
+
 /// Returns the line with the state and the name of a file.
 pub fn of_file(file: &ChangedFile) -> Words {
-    let name = plain_name(&file.path);
+    let name = shown_name(file);
     let (state, tone) = match &file.state {
         ChangeState::New | ChangeState::NewFolder => ("new file", Tone::New),
         ChangeState::Modified => ("modified", Tone::Changed),
@@ -47,7 +53,6 @@ pub fn of_file(file: &ChangedFile) -> Words {
     };
     let name = match &file.state {
         ChangeState::Renamed { from } => format!("{} -> {name}", plain_name(from)),
-        ChangeState::NewFolder => format!("{name}/"),
         _ => name,
     };
     vec![(format!("{state:<STATE$}"), tone), (name, Tone::Plain)]

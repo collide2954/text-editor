@@ -5,9 +5,10 @@ mod commit;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
+use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChosenPart, CommitContent, Draft, Problem, Repository,
-    StageAct,
+    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, Problem,
+    Repository, StageAct,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
@@ -17,7 +18,7 @@ use super::questions::Blocked;
 use super::{Editor, Effect, Opening, Waiting, bindings, explain};
 use crate::command::{Command, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS};
 use crate::file::File;
-use crate::git_view::{GitBuffer, Status, Target, Toggled};
+use crate::git_view::{GitBuffer, Status, Target, Toggled, shown_name};
 use crate::key::Key;
 use crate::path;
 use crate::question::list;
@@ -302,9 +303,10 @@ impl Editor {
         });
         let question = match (act, marked) {
             (StageAct::Discard, _) => Some(format!("{}? (y/n) ", question(status, &parts))),
-            (_, Some(part)) => {
-                Some(format!("{} still has conflict marks. Stage it? (y/n) ", part.path))
-            }
+            (_, Some(part)) => Some(format!(
+                "{} still has conflict marks. Stage it? (y/n) ",
+                plain_name(&part.path)
+            )),
             _ => None,
         };
         let is_changed = |part: &&ChosenPart| {
@@ -312,7 +314,7 @@ impl Editor {
             act != StageAct::Unstage && index.is_some_and(|index| self.files[index].is_modified())
         };
         if let Some(part) = parts.iter().find(is_changed) {
-            self.message = format!("Save {} first", part.path);
+            self.message = format!("Save {} first", plain_name(&part.path));
             return Vec::new();
         }
         let own = Arrangement { folder, act, parts, about };
@@ -409,7 +411,7 @@ impl Editor {
                 Vec::new()
             }
             Some(Target::Gone { path }) => {
-                self.message = format!("{path} is deleted");
+                self.message = format!("{} is deleted", plain_name(&path));
                 Vec::new()
             }
             Some(Target::Folder { path }) => {
@@ -472,8 +474,8 @@ fn fitting(act: StageAct, mut parts: Vec<ChosenPart>) -> Result<Vec<ChosenPart>,
 
 /// Returns the names of some files for a sentence. The minibuffer has one line, so only the first
 /// ones have a name.
-fn names<'a>(paths: impl Iterator<Item = &'a str>) -> String {
-    let mut names: Vec<String> = paths.map(str::to_owned).collect();
+fn names<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> String {
+    let mut names: Vec<String> = files.map(shown_name).collect();
     if names.len() > 3 {
         let more = names.len() - 2;
         names.truncate(2);
@@ -482,17 +484,28 @@ fn names<'a>(paths: impl Iterator<Item = &'a str>) -> String {
     list(&names, "and")
 }
 
+/// Returns the changed files of some parts, in the same order.
+fn files_of<'a>(
+    status: &'a Status,
+    parts: &'a [ChosenPart],
+) -> impl Iterator<Item = &'a ChangedFile> {
+    parts.iter().filter_map(|part| status.find_file(part.area, &part.path))
+}
+
 /// Returns the number of lines in a part of a file with its name, if this is the only part.
 fn lines_of(status: &Status, parts: &[ChosenPart]) -> Option<String> {
     let [part] = parts else { return None };
     let count = status.count(part)?;
-    Some(format!("{count} {} in {}", if count == 1 { "line" } else { "lines" }, part.path))
+    Some(format!(
+        "{count} {} in {}",
+        if count == 1 { "line" } else { "lines" },
+        plain_name(&part.path)
+    ))
 }
 
 /// Returns the message after an act.
 fn describe(status: &Status, act: StageAct, parts: &[ChosenPart]) -> String {
-    let what = lines_of(status, parts)
-        .unwrap_or_else(|| names(parts.iter().map(|part| part.path.as_str())));
+    let what = lines_of(status, parts).unwrap_or_else(|| names(files_of(status, parts)));
     match act {
         StageAct::Stage => format!("Staged {what}"),
         StageAct::Unstage => format!("Unstaged {what}"),
@@ -505,20 +518,18 @@ fn question(status: &Status, parts: &[ChosenPart]) -> String {
     if let Some(lines) = lines_of(status, parts) {
         return format!("Discard {lines}");
     }
-    let state =
-        |part: &&ChosenPart| status.find_file(part.area, &part.path).map(|file| file.state.clone());
-    let named = |wanted: &dyn Fn(&ChosenPart) -> bool| {
-        let own = parts.iter().filter(|part| wanted(part)).map(|part| part.path.as_str());
-        let own: Vec<_> = own.collect();
+    let named = |wanted: &dyn Fn(&ChangeState, bool) -> bool| {
+        let own = files_of(status, parts).zip(parts);
+        let own = own.filter(|(file, part)| wanted(&file.state, part.lines.is_none()));
+        let own: Vec<_> = own.map(|(file, _)| file).collect();
         (!own.is_empty()).then(|| names(own.into_iter()))
     };
-    let is_new = |part: &ChosenPart| {
-        part.lines.is_none()
-            && matches!(state(&part), Some(ChangeState::New | ChangeState::NewFolder))
+    let is_new = |state: &ChangeState, is_whole: bool| {
+        is_whole && matches!(state, ChangeState::New | ChangeState::NewFolder)
     };
-    let is_deleted = |part: &ChosenPart| state(&part) == Some(ChangeState::Deleted);
+    let is_deleted = |state: &ChangeState, _: bool| *state == ChangeState::Deleted;
     let clauses = [
-        named(&|part| !is_new(part) && !is_deleted(part))
+        named(&|state, is_whole| !is_new(state, is_whole) && !is_deleted(state, is_whole))
             .map(|names| format!("discard the changes in {names}")),
         named(&is_deleted).map(|names| format!("restore {names}")),
         named(&is_new).map(|names| format!("move {names} to the recycle bin")),

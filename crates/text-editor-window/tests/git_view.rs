@@ -437,6 +437,18 @@ fn the_message_of_a_discard_stays_when_the_file_is_gone() {
 }
 
 #[test]
+fn a_question_has_one_line_and_shows_a_folder_with_a_slash() {
+    let new = |path: &str, state| change(Untracked, path, state, 1);
+    let folder = new("data", ChangeState::NewFolder);
+    let mut session = status(vec![folder, new("a\nb\u{202e}", ChangeState::New)]);
+    session.press("M-< down down down k");
+    let label = session.editor.prompt().unwrap().label.clone();
+    let shown = line(&session.editor.screen(40, 80).rows[5]);
+    assert!(!shown.contains(['\n', '\u{202e}']), "{shown:?}");
+    assert_eq!(label, format!("Move data/ and {shown} to the recycle bin? (y/n) "));
+}
+
+#[test]
 fn a_file_with_unsaved_text_has_to_be_saved_first() {
     let mut session = status(files());
     session.press("C-x b RET x C-x b RET");
