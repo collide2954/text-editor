@@ -83,12 +83,12 @@ jobs:
           fi
       - run: cargo test --locked --package wasm-plugin-pixi --test pixi -- --ignored
       # The lock file has the version and the hash of Python and of each package.
-      - run: pixi/pixi install --locked --manifest-path plugins/studio/code/tests/python
+      - run: pixi/pixi install --locked --manifest-path plugins/tools/studio/code/tests/python
       - env:
-          TEXT_EDITOR_PYTHON: ${{ github.workspace }}/plugins/studio/code/tests/python/.pixi/envs/default
+          TEXT_EDITOR_PYTHON: ${{ github.workspace }}/plugins/tools/studio/code/tests/python/.pixi/envs/default
         # Python finds the libraries of its packages on Windows only in an active environment.
         run: >-
-          pixi/pixi run --locked --manifest-path plugins/studio/code/tests/python
+          pixi/pixi run --locked --manifest-path plugins/tools/studio/code/tests/python
           cargo test --locked --package wasm-plugin-studio --lib --test python -- --ignored
 
   plugins:
@@ -100,7 +100,7 @@ jobs:
       - run: |
           mkdir packages
           gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' > tags
-          for folder in plugins/*/; do
+          for folder in plugins/*/*/; do
             id="$(basename "$folder")"
             own="$(grep --extended-regexp "^$id-v[0-9]" tags | sort --version-sort --reverse || true)"
             if [ -z "$own" ]; then

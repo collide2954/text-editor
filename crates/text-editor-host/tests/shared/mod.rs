@@ -6,24 +6,22 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::{env, fs};
 
-use text_editor_plugin::{INTERFACE, Package, pack, pack_folder, sha256};
+use text_editor_plugin::{INTERFACE, Package, pack, pack_folder, plugin_folder, sha256};
 use text_editor_protocol::{Call, FromHost, PluginVersion, Project, Request, VERSION, read, write};
-
-const FOLDER: &str = "../../plugins/rust";
 
 /// The package of the Rust plugin of this repository.
 pub fn rust() -> Vec<u8> {
-    pack_folder(Path::new(FOLDER)).unwrap().1
+    plugin("rust")
 }
 
 /// The package of the Go plugin of this repository.
 pub fn go() -> Vec<u8> {
-    pack_folder(Path::new("../../plugins/go")).unwrap().1
+    plugin("go")
 }
 
 /// The package of the Python plugin of this repository.
 pub fn python() -> Vec<u8> {
-    pack_folder(Path::new("../../plugins/python")).unwrap().1
+    plugin("python")
 }
 
 /// A Python plugin whose manifest only names its interpreter, as in version 1.0.0.
@@ -35,7 +33,7 @@ pub fn old_python() -> Vec<u8> {
 
 /// The package of a plugin of this repository.
 pub fn plugin(id: &str) -> Vec<u8> {
-    pack_folder(&Path::new("../../plugins").join(id)).unwrap().1
+    pack_folder(&plugin_folder(Path::new("../../plugins"), id).unwrap()).unwrap().1
 }
 
 /// A Rust plugin with another version, program and rules for its colors.
@@ -45,7 +43,7 @@ pub fn variant(version: &str, program: &str, highlights: &str) -> Vec<u8> {
          [grammar]\nname = 'rust'\nwasm = 'a.wasm'\nhighlights = 'a.scm'\n\
          [server]\nprogram = '{program}'\nlanguage = 'rust'\nroots = []\n"
     );
-    let wasm = fs::read(format!("{FOLDER}/grammar/tree-sitter-rust.wasm")).unwrap();
+    let wasm = fs::read("../../plugins/languages/rust/grammar/tree-sitter-rust.wasm").unwrap();
     let files =
         [("plugin.toml", manifest.into_bytes()), ("a.wasm", wasm), ("a.scm", highlights.into())];
     let files: BTreeMap<_, _> = files.map(|(name, file)| (name.to_owned(), file)).into();

@@ -375,7 +375,7 @@ fn colors_in_html_after_changes_equal_those_of_the_finished_text() {
 
 #[test]
 fn the_plugins_share_the_same_rules() {
-    let read = |name: &str| fs::read_to_string(format!("../../plugins/{name}")).unwrap();
+    let read = |name: &str| fs::read_to_string(format!("../../plugins/languages/{name}")).unwrap();
     let script = read("javascript/highlights.scm");
     assert_eq!(read("typescript/javascript.scm"), script);
     assert_eq!(read("html/javascript.scm"), script);

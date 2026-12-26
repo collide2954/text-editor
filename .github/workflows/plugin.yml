@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       id:
-        description: The folder of the plugin in plugins
+        description: The ID of the plugin
         required: true
   push:
     tags: ["*-v[0-9]*", "!v[0-9]*"]
@@ -25,16 +25,18 @@ jobs:
       - run: |
           id="${INPUT:-${GITHUB_REF_NAME%-v*}}"
           [[ "$id" =~ ^[a-z][a-z0-9-]*$ ]]
-          grep --quiet --fixed-strings --line-regexp "id = \"$id\"" "plugins/$id/plugin.toml"
+          folder="$(dirname plugins/*/"$id"/plugin.toml)"
+          grep --quiet --fixed-strings --line-regexp "id = \"$id\"" "$folder/plugin.toml"
           echo "ID=$id" >> "$GITHUB_ENV"
+          echo "PLUGIN=$folder" >> "$GITHUB_ENV"
       - if: github.event_name == 'push'
         run: |
           version="${GITHUB_REF_NAME#"$ID-v"}"
-          grep --quiet --fixed-strings --line-regexp "version = \"$version\"" "plugins/$ID/plugin.toml"
+          grep --quiet --fixed-strings --line-regexp "version = \"$version\"" "$PLUGIN/plugin.toml"
       - run: cargo test --locked --package text-editor-plugin --package text-editor-host --package xtask
       # A plugin with code has the licenses of its dependencies in its package.
       - run: |
-          if [ -d "plugins/$ID/code" ]; then
+          if [ -d "$PLUGIN/code" ]; then
             cargo install cargo-about --locked --version "$CARGO_ABOUT" --features cli
           fi
           cargo xtask plugin pack "$ID" out

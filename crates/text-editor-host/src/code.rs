@@ -108,7 +108,8 @@ mod tests {
         let end = text.rfind('|').unwrap().saturating_sub(1).max(start);
         let text = text.replace('|', "");
         let count = |end: usize| text[..end].chars().count();
-        let plugin = Manifest::read(include_str!("../../../plugins/python/plugin.toml")).unwrap();
+        let plugin =
+            Manifest::read(include_str!("../../../plugins/languages/python/plugin.toml")).unwrap();
         let syntax = Syntax {
             comment: plugin.comment.as_deref(),
             block: plugin.block,

@@ -20,9 +20,18 @@ references, symbols, documentation, rename and formatting. Split panes, settings
 | `text-editor-host` | The host process, which reads, writes, copies and moves files, and runs Git, language servers and shells |
 | `text-editor-interface` | The messages between the editor and the code of a plugin |
 
-Each plugin has a folder in `plugins`. A plugin with code has its crate in `code`, such as
-`plugins/telegram/code`, with the name `wasm-plugin-telegram`. The editor and the host do not depend on
-these crates.
+Each plugin has a folder named after its ID, in the folder of its type in `plugins`:
+
+| Folder | Plugins |
+|:--|:--|
+| `languages` | Colors, indentation, language servers and tests for a programming language |
+| `themes` | The look of the window and of its mode lines |
+| `keys` | Key bindings, and hints for the keys |
+| `clients` | Clients for network services, such as Telegram |
+| `tools` | Commands for the files and packages of a project, such as Pixi |
+
+A plugin with code has its crate in `code`, such as `plugins/clients/telegram/code`, with the name
+`wasm-plugin-telegram`. The editor and the host do not depend on these crates.
 
 ## Build
 
@@ -45,8 +54,8 @@ The tests with a real kernel use the Python in `TEXT_EDITOR_PYTHON`, the folder 
 creates one with all packages that they need:
 
 ```sh
-export TEXT_EDITOR_PYTHON="$PWD/plugins/studio/code/tests/python/.pixi/envs/default"
-pixi run --locked --manifest-path plugins/studio/code/tests/python \
+export TEXT_EDITOR_PYTHON="$PWD/plugins/tools/studio/code/tests/python/.pixi/envs/default"
+pixi run --locked --manifest-path plugins/tools/studio/code/tests/python \
     cargo test --package wasm-plugin-studio --lib --test python -- --ignored
 ```
 
@@ -637,7 +646,7 @@ plugin. It keeps the result, so each later start takes less than a second.
 
 The crate `text-editor-interface` has the messages of the interface. The editor draws the buffers and
 handles their keys, the cursor and the undo steps, so a plugin sends only text and pictures. `cargo xtask
-plugin pack telegram out` builds the crate in `plugins/telegram/code`, and adds the licenses of its
+plugin pack telegram out` builds the crate in `plugins/clients/telegram/code`, and adds the licenses of its
 dependencies. The package does not contain the source. This requires `cargo install cargo-about --features
 cli`.
 

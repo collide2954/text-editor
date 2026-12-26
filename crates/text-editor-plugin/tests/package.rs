@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -9,7 +10,8 @@ use flate2::write::GzEncoder;
 use proptest::prelude::*;
 use tar::{Builder, EntryType, Header};
 use text_editor_plugin::{
-    Manifest, Package, TagSyntax, files_in, hex, pack, pack_code, sha256, unhex,
+    Manifest, Package, TagSyntax, files_in, hex, pack, pack_code, plugin_folder, plugin_folders,
+    sha256, unhex,
 };
 
 const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
@@ -61,8 +63,7 @@ fn a_package_gives_its_files_back() {
 
 #[test]
 fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
-    for folder in Path::new("../../plugins").read_dir().unwrap() {
-        let folder = folder.unwrap().path();
+    for folder in plugin_folders(Path::new("../../plugins")).unwrap() {
         let mut files = files_in(&folder).unwrap();
         let manifest = Manifest::read(str::from_utf8(&files["plugin.toml"]).unwrap()).unwrap();
         assert!(!files.keys().any(|name| name.starts_with("code/")), "{:?}", files.keys());
@@ -75,6 +76,26 @@ fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
         assert_eq!(*package.manifest.id, *folder.file_name().unwrap());
         assert_eq!(pack(&files).unwrap().1, bytes);
         assert_eq!(bytes[4..8], [0; 4], "a time is in the package");
+    }
+}
+
+#[test]
+fn a_plugin_is_found_in_the_folder_of_its_type() {
+    let plugins = tempfile::tempdir().unwrap();
+    let path = |name: &str| plugins.path().join(name);
+    for folder in ["themes/c", "languages/b", "languages/a", "languages/empty"] {
+        fs::create_dir_all(path(folder)).unwrap();
+    }
+    for file in ["themes/c/plugin.toml", "languages/b/plugin.toml", "languages/a/plugin.toml"] {
+        fs::write(path(file), "").unwrap();
+    }
+    fs::write(path("note"), "").unwrap();
+    let folders = ["languages/a", "languages/b", "themes/c"].map(path);
+    assert_eq!(plugin_folders(plugins.path()).unwrap(), folders);
+    assert_eq!(plugin_folder(plugins.path(), "c").unwrap(), path("themes/c"));
+    for id in ["themes", "empty", "themes/c", ""] {
+        let error = plugin_folder(plugins.path(), id).unwrap_err();
+        assert!(error.starts_with(&format!("the plugin {id} is not in ")), "{error}");
     }
 }
 
@@ -125,8 +146,8 @@ fn a_built_file_is_packed_with_the_nearest_manifest() {
     let folder = tempfile::tempdir().unwrap();
     let write = |name: &str, content: &str| {
         let path = folder.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, content).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
         path
     };
     let built = write("own/target/release/own.wasm", "\0asm new");
@@ -278,7 +299,7 @@ proptest! {
 
 #[test]
 fn each_mode_line_of_this_repository_has_all_fields() {
-    let files = files_in(Path::new("../../plugins/adwaita-mode-line")).unwrap();
+    let files = files_in(Path::new("../../plugins/themes/adwaita-mode-line")).unwrap();
     let (package, _) = pack(&files).unwrap();
     let mode_lines = package.mode_lines().unwrap();
     assert_eq!(mode_lines.len(), 3);

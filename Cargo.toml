@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "crates/text-editor-host/tests/fixture", "plugins/*/code", "xtask"]
+members = ["crates/*", "crates/text-editor-host/tests/fixture", "plugins/*/*/code", "xtask"]
 resolver = "3"
 
 [workspace.package]

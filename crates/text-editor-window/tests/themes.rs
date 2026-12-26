@@ -10,7 +10,7 @@ use text_editor_window::{
 };
 
 fn theme(id: &str, gap: u8) -> Theme {
-    let text = include_str!("../../../plugins/adwaita/theme.toml");
+    let text = include_str!("../../../plugins/themes/adwaita/theme.toml");
     let mut file = ThemeFile::read(text).unwrap();
     file.space.gap = gap;
     Theme { id: id.into(), name: id.to_uppercase(), file }

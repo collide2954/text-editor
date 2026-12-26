@@ -1640,7 +1640,7 @@ pub mod tests {
 
     /// The dark and the light version of the theme in this repository.
     fn adwaita() -> [Look; 2] {
-        let text = include_str!("../../../plugins/adwaita/theme.toml");
+        let text = include_str!("../../../plugins/themes/adwaita/theme.toml");
         let file = ThemeFile::read(text).unwrap();
         let theme = WindowTheme { id: "adwaita".into(), name: "Adwaita".into(), file };
         [Mode::Dark, Mode::Light].map(|mode| Look::new(Some(&theme), None, mode))
@@ -2387,7 +2387,7 @@ pub mod tests {
     #[test]
     fn the_mode_lines_of_the_plugin_look_as_they_did() {
         let [dark, light] = &adwaita();
-        let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/adwaita-mode-line");
+        let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/themes/adwaita-mode-line");
         let with = |look: &Look, name: &str| {
             let text = std::fs::read_to_string(format!("{plugin}/{name}.toml")).unwrap();
             look.clone().with_mode_line(Arc::new(ModeLineFile::read(&text).unwrap()))

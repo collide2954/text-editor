@@ -1,11 +1,14 @@
 //! Pictures of the views of a plugin, with fictional people, and of the list of plugins.
 
+use std::fs;
+use std::path::Path;
+
 use text_editor_interface::chat::{Reaction, Talk};
 use text_editor_interface::{
     Block, BlockId, Choice, DocumentId, Form, FromPlugin, Input, Line, PictureId, Piece,
     QuestionId, Strip, Tone, View, ViewId, encode,
 };
-use text_editor_plugin::Manifest;
+use text_editor_plugin::{Manifest, plugin_folder};
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Reply};
 use text_editor_window::{Code, CodeCommand, Contents, Editor, Effect, PluginNews};
 
@@ -214,7 +217,7 @@ impl Session {
 /// each pixel.
 fn screenshot(name: &str) -> ([u32; 2], Vec<u8>) {
     let file = format!("{}/tests/{name}-tiny-skia.png", env!("CARGO_MANIFEST_DIR"));
-    let file = std::io::BufReader::new(std::fs::File::open(file).unwrap());
+    let file = std::io::BufReader::new(fs::File::open(file).unwrap());
     let mut reader = png::Decoder::new(file).read_info().unwrap();
     let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut pixels).unwrap();
@@ -276,8 +279,9 @@ fn a_chat_with_replies_and_reactions_looks_as_it_did() {
 
 /// The manifest of a plugin of this repository.
 fn manifest(id: &str) -> Manifest {
-    let file = format!("{}/../../plugins/{id}/plugin.toml", env!("CARGO_MANIFEST_DIR"));
-    Manifest::read(&std::fs::read_to_string(file).unwrap()).unwrap()
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let file = plugin_folder(&plugins, id).unwrap().join("plugin.toml");
+    Manifest::read(&fs::read_to_string(file).unwrap()).unwrap()
 }
 
 #[test]

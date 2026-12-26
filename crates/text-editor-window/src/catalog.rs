@@ -61,16 +61,17 @@ pub fn name(id: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
-    use text_editor_plugin::Manifest;
+    use text_editor_plugin::{Manifest, plugin_folders};
 
     use super::*;
 
     #[test]
     fn the_catalog_has_each_plugin_of_this_repository() {
         let mut folders = 0;
-        for folder in fs::read_dir("../../plugins").unwrap() {
-            let text = fs::read_to_string(folder.unwrap().path().join("plugin.toml")).unwrap();
+        for folder in plugin_folders(Path::new("../../plugins")).unwrap() {
+            let text = fs::read_to_string(folder.join("plugin.toml")).unwrap();
             let manifest = Manifest::read(&text).unwrap();
             let known = ALL.iter().find(|known| known.id == manifest.id).unwrap();
             assert_eq!(

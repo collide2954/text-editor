@@ -155,7 +155,8 @@ pub mod tests {
     }
 
     fn read(id: &str) -> Plugin {
-        let (package, packed) = pack_folder(&Path::new("../../plugins").join(id)).unwrap();
+        let (package, packed) =
+            pack_folder(&Path::new("../../plugins/languages").join(id)).unwrap();
         let id = package.manifest.id;
         Plugin::read(&packed, &PluginVersion { id, ..PluginVersion::default() }).unwrap()
     }

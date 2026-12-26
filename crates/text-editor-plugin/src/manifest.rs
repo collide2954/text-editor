@@ -380,7 +380,7 @@ pub fn is_plain(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    const RUST: &str = include_str!("../../../plugins/rust/plugin.toml");
+    const RUST: &str = include_str!("../../../plugins/languages/rust/plugin.toml");
 
     #[test]
     fn a_manifest_is_read() {

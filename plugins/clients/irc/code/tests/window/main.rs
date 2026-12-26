@@ -5,5 +5,5 @@ mod chats;
 mod irc;
 mod networks;
 mod robust;
-#[path = "../../../../../crates/text-editor-window/tests/session/mod.rs"]
+#[path = "../../../../../../crates/text-editor-window/tests/session/mod.rs"]
 mod session;

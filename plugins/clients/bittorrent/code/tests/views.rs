@@ -3,7 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 mod local;
-#[path = "../../../../crates/text-editor-window/tests/session/mod.rs"]
+#[path = "../../../../../crates/text-editor-window/tests/session/mod.rs"]
 mod session;
 mod shared;
 

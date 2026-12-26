@@ -96,7 +96,8 @@ impl Project {
     fn start(&self, file: &str) -> Session {
         let data = tempfile::tempdir().unwrap();
         let package = data.path().join("rust.tar.gz");
-        fs::write(&package, pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap();
+        fs::write(&package, pack_folder(Path::new("../../plugins/languages/rust")).unwrap().1)
+            .unwrap();
         let options = Options { host: Some(host()), ..Options::default() };
         let (sender, news) = channel();
         let own_sender = sender.clone();

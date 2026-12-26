@@ -2,4 +2,4 @@
 *.ttf binary
 *.wasm binary
 *.png binary
-plugins/*/grammar/* -text
+plugins/*/*/grammar/* -text

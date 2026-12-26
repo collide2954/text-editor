@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::bufread::GzDecoder;
 use flate2::{Compression, GzBuilder};
@@ -196,6 +196,31 @@ fn collect(
         }
     }
     Ok(())
+}
+
+/// Returns the folders of all plugins in the folder `plugins` of a repository, in the order of their
+/// paths. It has a folder for each type of plugin, such as `languages`.
+pub fn plugin_folders(plugins: &Path) -> Result<Vec<PathBuf>> {
+    let inside = |folder: &Path| -> Result<Vec<PathBuf>> {
+        let entries = fs::read_dir(folder).and_then(|entries| {
+            entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<_>>()
+        });
+        entries.map_err(|error| format!("{}: {error}", folder.display()))
+    };
+    let mut folders = Vec::new();
+    for folder in inside(plugins)?.iter().filter(|folder| folder.is_dir()) {
+        folders.extend(inside(folder)?.into_iter().filter(|path| path.join(MANIFEST).is_file()));
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+/// Returns the folder of a plugin in the folder `plugins` of a repository.
+pub fn plugin_folder(plugins: &Path, id: &str) -> Result<PathBuf> {
+    let mut folders = plugin_folders(plugins)?.into_iter();
+    folders
+        .find(|folder| folder.file_name().is_some_and(|name| name == id))
+        .ok_or_else(|| format!("the plugin {id} is not in {}", plugins.display()))
 }
 
 /// Returns the file name of a package.

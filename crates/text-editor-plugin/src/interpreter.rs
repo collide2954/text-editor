@@ -109,7 +109,7 @@ mod tests {
         struct Own {
             interpreter: Interpreter,
         }
-        let manifest = include_str!("../../../plugins/python/plugin.toml");
+        let manifest = include_str!("../../../plugins/languages/python/plugin.toml");
         toml::from_str::<Own>(manifest).unwrap().interpreter
     }
 

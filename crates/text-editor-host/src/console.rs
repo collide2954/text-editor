@@ -271,7 +271,7 @@ pub mod tests {
     }
 
     pub fn python() -> Arc<Runner> {
-        runner(include_str!("../../../plugins/python/plugin.toml"))
+        runner(include_str!("../../../plugins/languages/python/plugin.toml"))
     }
 
     fn r() -> Arc<Runner> {

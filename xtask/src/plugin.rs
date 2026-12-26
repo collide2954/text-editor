@@ -2,7 +2,9 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
-use text_editor_plugin::{Head, Manifest, SOURCE, file_name, files_in, hex, pack, sha256};
+use text_editor_plugin::{
+    Head, Manifest, SOURCE, file_name, files_in, hex, pack, plugin_folder, sha256,
+};
 
 use crate::grammar::{self, Result};
 
@@ -15,7 +17,7 @@ const LICENSES: &str = "LICENSES";
 /// is the crate `wasm-plugin-ID` in its folder.
 pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     grammar::check_all(plugins)?;
-    let folder = plugins.join(id);
+    let folder = plugin_folder(plugins, id)?;
     let mut files = files_in(&folder)?;
     let manifest = fs::read(folder.join("plugin.toml"))?;
     let Manifest { id: own, version, code, .. } = Manifest::read(str::from_utf8(&manifest)?)?;
@@ -25,7 +27,7 @@ pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     if let Some(code) = code {
         let root = plugins.parent().unwrap_or(plugins);
         files.insert(code.wasm, build(root, id)?);
-        files.insert(LICENSES.into(), licenses(root, id)?);
+        files.insert(LICENSES.into(), licenses(root, &folder, id)?);
     }
     let (_, bytes) = pack(&files)?;
     let name = file_name(id, &version);
@@ -52,11 +54,11 @@ fn build(root: &Path, id: &str) -> Result<Vec<u8>> {
 }
 
 /// Returns the licenses of all crates in the code of a plugin.
-fn licenses(root: &Path, id: &str) -> Result<Vec<u8>> {
-    let manifest = format!("plugins/{id}/{SOURCE}/Cargo.toml");
+fn licenses(root: &Path, folder: &Path, id: &str) -> Result<Vec<u8>> {
+    let manifest = folder.join(SOURCE).join("Cargo.toml");
     let mut about = Command::new("cargo-about");
     about.args(["generate", "--locked", "--fail", "--target", TARGET, "--manifest-path"]);
-    let output = about.args([&manifest, "about.hbs"]).current_dir(root).output();
+    let output = about.arg(manifest).arg("about.hbs").current_dir(root).output();
     let output = output.map_err(|error| format!("cargo-about cannot run: {error}"))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
@@ -110,7 +112,7 @@ mod tests {
     fn a_plugin_for_another_interface_does_not_fit() {
         let out = tempfile::tempdir().unwrap();
         let file = out.path().join("plugin.toml");
-        let text = fs::read_to_string(plugins().join("rust/plugin.toml")).unwrap();
+        let text = fs::read_to_string(plugins().join("languages/rust/plugin.toml")).unwrap();
         fs::write(&file, &text).unwrap();
         assert!(fits(&file).is_ok());
         fs::write(&file, text.replace("^1.2", "^9.0")).unwrap();

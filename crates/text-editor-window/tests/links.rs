@@ -141,7 +141,8 @@ fn a_plugin_has_the_positions_in_the_errors_of_its_language() {
     show(&mut session, &[ERROR]);
     session.press("M-g l");
     assert_eq!(session.editor.message(), "No file and line in the terminal output");
-    let python = Manifest::read(include_str!("../../../plugins/python/plugin.toml")).unwrap();
+    let python =
+        Manifest::read(include_str!("../../../plugins/languages/python/plugin.toml")).unwrap();
     let contents = Contents { manifests: vec![python], ..Contents::default() };
     let _ = session.editor.hear_plugins(PluginNews::Contents(contents));
     session.press("M-g l");

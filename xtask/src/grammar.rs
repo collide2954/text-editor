@@ -4,6 +4,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use text_editor_plugin::plugin_folders;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -67,8 +68,8 @@ fn fetch(plugins: &Path, download: impl Fn(&str) -> Result<Vec<u8>>) -> Result<u
 /// folder `grammar`. A plugin with grammars from several repositories has one of each per repository.
 fn locks(plugins: &Path) -> Result<Vec<(PathBuf, Lock)>> {
     let mut locks = Vec::new();
-    for plugin in fs::read_dir(plugins)? {
-        for file in fs::read_dir(plugin?.path())? {
+    for plugin in plugin_folders(plugins)? {
+        for file in fs::read_dir(plugin)? {
             let path = file?.path();
             let folder = path.to_str().and_then(|path| path.strip_suffix(".lock.toml"));
             let Some(folder) = folder else { continue };
@@ -115,8 +116,10 @@ mod tests {
 
     /// Adds a plugin with one file, which has the URL `https://{name}`.
     fn add(plugins: &Path, name: &str, content: &str, locked: &str) {
-        let grammar = plugins.join(name).join("grammar");
+        let plugin = plugins.join("languages").join(name);
+        let grammar = plugin.join("grammar");
         fs::create_dir_all(&grammar).unwrap();
+        fs::write(plugin.join("plugin.toml"), "").unwrap();
         fs::write(grammar.join("a.wasm"), content).unwrap();
         let sha256 = format!("{:x}", Sha256::digest(locked));
         let lock = format!(
@@ -124,7 +127,7 @@ mod tests {
              [[file]]\nname = 'a.wasm'\nurl = 'https://{name}'\nsize = {}\nsha256 = '{sha256}'\n",
             locked.len()
         );
-        fs::write(plugins.join(name).join("grammar.lock.toml"), lock).unwrap();
+        fs::write(plugin.join("grammar.lock.toml"), lock).unwrap();
     }
 
     #[test]
@@ -142,7 +145,7 @@ mod tests {
     #[test]
     fn a_file_outside_the_lock_is_found() {
         let plugins = plugin("same", "same");
-        fs::write(plugins.path().join("any/grammar/b.wasm"), "b").unwrap();
+        fs::write(plugins.path().join("languages/any/grammar/b.wasm"), "b").unwrap();
         assert!(check_all(plugins.path()).is_err());
     }
 
@@ -153,7 +156,8 @@ mod tests {
             add(plugins.path(), name, "old", "new");
         }
         let content = |name: &str| {
-            fs::read_to_string(plugins.path().join(name).join("grammar/a.wasm")).unwrap()
+            let plugin = plugins.path().join("languages").join(name);
+            fs::read_to_string(plugin.join("grammar/a.wasm")).unwrap()
         };
         for wrong in ["https://one", "https://two", "https://three"] {
             let fetched = fetch(plugins.path(), |url| {

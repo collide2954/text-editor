@@ -3,7 +3,7 @@
 
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
-#[path = "../../../../crates/text-editor-window/tests/session/mod.rs"]
+#[path = "../../../../../crates/text-editor-window/tests/session/mod.rs"]
 mod session;
 
 use std::fs;

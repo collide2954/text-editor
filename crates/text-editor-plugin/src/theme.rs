@@ -110,7 +110,7 @@ impl ThemeFile {
 mod tests {
     use super::*;
 
-    const ADWAITA: &str = include_str!("../../../plugins/adwaita/theme.toml");
+    const ADWAITA: &str = include_str!("../../../plugins/themes/adwaita/theme.toml");
 
     #[test]
     fn a_theme_is_read() {

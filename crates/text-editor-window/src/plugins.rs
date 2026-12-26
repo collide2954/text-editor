@@ -962,7 +962,7 @@ mod tests {
     }
 
     fn themed(id: &str) -> (Package, Vec<u8>) {
-        let file = include_bytes!("../../../plugins/adwaita/theme.toml");
+        let file = include_bytes!("../../../plugins/themes/adwaita/theme.toml");
         let manifest = format!(
             "id = '{id}'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\ntheme = 'theme.toml'\n"
         );

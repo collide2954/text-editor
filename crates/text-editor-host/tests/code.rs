@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use text_editor_interface::{Binding, FromPlugin, Pending, ToPlugin, decode, encode};
-use text_editor_plugin::{GUIDE, Manifest, pack};
+use text_editor_plugin::{GUIDE, Manifest, pack, plugin_folders};
 use text_editor_protocol::{Answer, Call, Event, Problem, Reply, Request};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
@@ -202,8 +202,8 @@ fn the_last_window_has_the_plugin() {
 #[test]
 fn a_plugin_lists_the_keys_that_can_follow() {
     let mut count = 0;
-    for folder in fs::read_dir(root().join("plugins")).unwrap() {
-        let text = fs::read_to_string(folder.unwrap().path().join("plugin.toml")).unwrap();
+    for folder in plugin_folders(&root().join("plugins")).unwrap() {
+        let text = fs::read_to_string(folder.join("plugin.toml")).unwrap();
         let Manifest { id, code, commands, .. } = Manifest::read(&text).unwrap();
         if !commands.iter().any(|command| command.views.iter().any(|view| view == GUIDE)) {
             continue;
