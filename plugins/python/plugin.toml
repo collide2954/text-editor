@@ -35,3 +35,10 @@ program = "ruff"
 arguments = ["server"]
 language = "python"
 features = ["diagnostics", "format"]
+
+[tests]
+program = "pytest"
+query = "tests.scm"
+one = ["-v", "{file}::{name}"]
+separator = "::"
+all = ["."]

@@ -5,7 +5,7 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bring, go, rust, talk, trust};
+use shared::{bring, environment, go, python, rust, talk, trust};
 use text_editor_protocol::{Answer, Call, FileId, FromHost, Problem, Project, Reply};
 use text_editor_text::{Change, Edit};
 
@@ -41,7 +41,11 @@ fn open(folder: &Path, name: &str, text: &str) -> Call {
 }
 
 fn allow(program: &str) -> Call {
-    Call::Allow { plugin: "go".into(), programs: vec![program.into()] }
+    allow_for("go", program)
+}
+
+fn allow_for(plugin: &str, program: &str) -> Call {
+    Call::Allow { plugin: plugin.into(), programs: vec![program.into()] }
 }
 
 /// The position after the first place with a text.
@@ -110,6 +114,104 @@ fn a_go_test_is_found_around_the_cursor() {
     for ((part, expected), answer) in places.iter().zip(&answers) {
         assert_eq!(answer, expected, "{part:?}");
     }
+}
+
+const CODE: &str = "\
+def test_one():
+    def test_inner():
+        pass
+
+    assert 1  # é
+
+
+@fixture
+def one():
+    pass
+
+
+@mark
+async def test_two(a):
+    pass
+
+
+class TestA:
+    size = 1
+
+    def test_first(self):
+        pass
+
+    @staticmethod
+    def test_second():
+        pass
+
+    def other(self):
+        pass
+
+    class TestB:
+        def test_deep(self):
+            pass
+
+
+class Plain(unittest.TestCase):
+    def test_plain(self):
+        pass
+
+
+class TestBoth(TestCase):
+    pass
+
+
+class Other:
+    def test_no(self):
+        pass
+";
+
+fn with_python(folder: &Path) -> Vec<Call> {
+    let mut calls = bring(&python()).to_vec();
+    calls.extend([open(folder, "test_a.py", CODE), allow_for("python", "pytest"), trust(folder)]);
+    calls
+}
+
+#[test]
+fn a_python_test_is_found_with_its_classes() {
+    let data = tempfile::tempdir().unwrap();
+    let places = [
+        ("def test_o", Some("test_one")),
+        ("def test_in", Some("test_one")),
+        ("assert 1", Some("test_one")),
+        ("@fix", None),
+        ("def on", None),
+        ("@ma", Some("test_two")),
+        ("test_two(a):\n    pa", Some("test_two")),
+        ("size", Some("TestA")),
+        ("test_first(self)", Some("TestA::test_first")),
+        ("@static", Some("TestA::test_second")),
+        ("def oth", Some("TestA")),
+        ("class TestB", Some("TestA::TestB")),
+        ("def test_de", Some("TestA::TestB::test_deep")),
+        ("class Pl", Some("Plain")),
+        ("def test_pl", Some("Plain::test_plain")),
+        ("class TestBo", Some("TestBoth")),
+        ("class Oth", None),
+        ("def test_no", None),
+    ];
+    let positions: Vec<_> = places.iter().map(|(part, _)| Some(after(CODE, part))).collect();
+    let answers = ask(data.path(), with_python(data.path()), &positions);
+    for ((part, name), answer) in places.iter().zip(&answers) {
+        let run = |name| command(&["pytest", "-v", &format!("test_a.py::{name}")]);
+        assert_eq!(*answer, name.map(run).ok_or_else(no_test), "{part:?}");
+    }
+}
+
+#[test]
+fn the_tests_run_in_the_environment_of_the_project() {
+    let data = tempfile::tempdir().unwrap();
+    let programs = environment(&dunce::canonicalize(data.path()).unwrap().join(".venv"));
+    let all = |program: &str| [Ok(command(&[program, "."]))];
+    assert_eq!(ask(data.path(), with_python(data.path()), &[None]), all("pytest"));
+    let own = programs.join(if cfg!(windows) { "pytest.exe" } else { "pytest" });
+    fs::write(&own, "").unwrap();
+    assert_eq!(ask(data.path(), with_python(data.path()), &[None]), all(own.to_str().unwrap()));
 }
 
 #[test]

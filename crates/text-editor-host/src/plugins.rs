@@ -458,25 +458,30 @@ impl Plugins {
     /// Replies with the command that runs the test at a position, or all tests in the folder.
     pub fn test(&self, id: FileId, at: Option<usize>, later: Later) {
         let tested = self.files.get(&id).and_then(|file| {
-            let (plugin, _) = self.plugin(file)?;
-            Some((file, plugin.tests.clone()?))
+            let (plugin, key) = self.plugin(file)?;
+            Some((file, key, plugin.tests.clone()?))
         });
-        let Some((file, tests)) = tested else {
+        let Some((file, key, tests)) = tested else {
             let none = "No plugin defines a test command for this file";
             return later.answer(Err(Problem::System(none.into())));
         };
-        let program = tests.program;
-        if let Err(problem) = self.check(file, &program) {
+        if let Err(problem) = self.check(file, &tests.program) {
             return later.answer(Err(problem));
         }
+        let program = Environment::resolve(self.environment(key).as_ref(), &tests.program);
+        let program = program.display().to_string();
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
         let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
         let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let found = Box::new(move |test: Result<&str, String>| {
-            later.answer(test.map_err(Problem::System).map(|test| {
-                let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+        let found = Box::new(move |names: Result<&[&str], String>| {
+            later.answer(names.map_err(Problem::System).map(|names| {
+                let test = match &tests.separator {
+                    Some(separator) => names.join(separator),
+                    None => names.last().copied().unwrap_or_default().to_owned(),
+                };
+                let put = |word: &String| word.replace("{file}", &name).replace("{name}", &test);
                 command(tests.one.iter().map(put).collect())
             }));
         });

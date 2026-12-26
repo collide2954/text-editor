@@ -156,6 +156,9 @@ pub struct TestCommands {
     /// The file with the tree-sitter query, which captures each test as `@test` and its name as
     /// `@name`.
     pub query: String,
+    /// The text between the names of nested tests, from the outermost to the innermost one. Without
+    /// it, `{name}` is only the name of the innermost test.
+    pub separator: Option<String>,
     /// The arguments that run one test. `{name}` is replaced by the name of the test, and `{file}`
     /// by the name of its file.
     pub one: Vec<String>,
@@ -202,8 +205,10 @@ impl Manifest {
         if tests.is_some() && manifest.grammar.is_none() {
             return Err("its test commands need a grammar".into());
         }
-        if tests.is_some_and(|tests| tests.one.iter().chain(&tests.all).any(|word| !is_plain(word)))
-        {
+        let is_wrong = |tests: &TestCommands| {
+            tests.one.iter().chain(&tests.all).chain(&tests.separator).any(|word| !is_plain(word))
+        };
+        if tests.is_some_and(is_wrong) {
             return Err("a test argument is empty or has special characters".into());
         }
         Ok(manifest)
@@ -397,7 +402,11 @@ mod tests {
         for word in ["", "a\\nb", "\\u001b", "\\u202E"] {
             let error = read(&tests.replace("{name}", word)).unwrap_err();
             assert_eq!(error, "a test argument is empty or has special characters", "{word}");
+            let error = read(&format!("{tests}separator = \"{word}\"\n")).unwrap_err();
+            assert_eq!(error, "a test argument is empty or has special characters", "{word}");
         }
+        let nested = read(&format!("{tests}separator = \"::\"\n")).unwrap().tests.unwrap();
+        assert_eq!(nested.separator.as_deref(), Some("::"));
         let bare =
             "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\ninterface = \"1\"\nextensions = []\n";
         let error = Manifest::read(&format!("{bare}{tests}")).unwrap_err();

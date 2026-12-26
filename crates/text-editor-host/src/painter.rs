@@ -29,12 +29,13 @@ pub enum Job {
     Edit(FileId, Change),
     /// Removes the highlights of a file.
     Close(FileId),
-    /// Calls the function with the name of the test at a position.
+    /// Calls the function with the names of the tests at a position.
     Test(FileId, usize, Found),
 }
 
-/// A function that receives the name of a test, or the reason why there is none.
-pub type Found = Box<dyn FnOnce(Result<&str, String>) + Send>;
+/// A function that receives the names of nested tests from the outermost to the innermost one, or the
+/// reason why there are none.
+pub type Found = Box<dyn FnOnce(Result<&[&str], String>) + Send>;
 
 /// The highlighter thread for the files of one grammar.
 pub struct Painter {
@@ -135,22 +136,21 @@ impl Brush {
         Ok(Self { parser, query, kinds, tests, limit: LONGEST_READ })
     }
 
-    /// Returns the name of the innermost test that contains a position.
-    fn test(&self, file: &Painted, position: usize) -> Option<String> {
-        let (tests, tree) = (self.tests.as_ref()?, file.tree.as_ref()?);
+    /// Returns the names of the tests that contain a position, from the outermost to the innermost one.
+    fn tests(&self, file: &Painted, position: usize) -> Vec<String> {
+        let (Some(tests), Some(tree)) = (&self.tests, &file.tree) else { return Vec::new() };
         let (text, byte) = (file.text.to_string(), file.text.byte(position));
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(&tests.query, tree.root_node(), text.as_bytes());
-        let mut best: Option<(usize, Range<usize>)> = None;
+        let mut names = BTreeMap::new();
         while let Some(found) = matches.next() {
             let part = |index| Some(found.nodes_for_capture_index(index).next()?.byte_range());
             let (Some(whole), Some(name)) = (part(tests.test), part(tests.name)) else { continue };
-            let is_around = (whole.start..=whole.end).contains(&byte);
-            if is_around && best.as_ref().is_none_or(|(length, _)| whole.len() < *length) {
-                best = Some((whole.len(), name));
+            if (whole.start..=whole.end).contains(&byte) {
+                names.insert((Reverse(whole.len()), whole.start), text[name].to_owned());
             }
         }
-        best.map(|(_, name)| text[name].to_owned())
+        names.into_values().collect()
     }
 
     /// Parses a file. Returns `None` if the grammar fails or takes too long.
@@ -318,13 +318,16 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
             tell(event);
         }
         if let Some((id, position, found)) = wanted {
-            let name = match files.get(&id) {
-                Some(None) => Err(format!("{failure}, so the tests of this file are unknown")),
-                Some(Some(file)) => Ok(brush.test(file, position)),
-                None => Ok(None),
+            let names = match files.get(&id) {
+                Some(None) => {
+                    found(Err(format!("{failure}, so the tests of this file are unknown")));
+                    continue;
+                }
+                Some(Some(file)) => brush.tests(file, position),
+                None => Vec::new(),
             };
-            let name = name.and_then(|name| name.ok_or_else(|| "No test at the cursor".into()));
-            found(name.as_deref().map_err(Clone::clone));
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            found(if names.is_empty() { Err("No test at the cursor".into()) } else { Ok(&names) });
         }
     }
     Ok(())
@@ -435,8 +438,8 @@ mod tests {
         painter.send(Job::Open(FileId(0), Text::from(START), 0));
         let change = Change::new(vec![Edit::new(0..0, "//\n")]).unwrap();
         painter.send(Job::Edit(FileId(0), change));
-        let found = move |name: Result<&str, String>| {
-            answer.send(name.map(str::to_owned)).unwrap();
+        let found = move |names: Result<&[&str], String>| {
+            answer.send(names.map(|names| names.join(" "))).unwrap();
         };
         painter.send(Job::Test(FileId(0), 0, Box::new(found)));
         let answer = answers.recv().unwrap();
