@@ -12,8 +12,8 @@ const EXCLUDED: [&str; 2] = [":(exclude,glob)**/.git*", ":(exclude,glob)**/.git*
 pub fn pack(root: &Path, out: &Path) -> Result<String> {
     let folder = format!("text-editor-{}", env!("CARGO_PKG_VERSION"));
     let prefix = format!("--prefix={folder}/");
-    // For a commit, but not for its tree, Git writes the hash of the commit into the zip file. For a
-    // tree, it gives all files the current time, so the same commit would not give the same file.
+    // For a commit, but not for its tree, Git writes the hash of the commit into the zip file. The files
+    // of a tree get the current time, so two archives of the same commit would differ.
     let time = git(root, &["log", "-1", "--format=--mtime=@%ct"])?;
     let time = String::from_utf8_lossy(&time);
     let archive = ["archive", "--format=zip", time.trim(), &prefix, "HEAD^{tree}", "--", "."];

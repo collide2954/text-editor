@@ -303,10 +303,11 @@ only programs of the editor, and `xtask/tests/programs.rs` fails if the workspac
 A language plugin contains a tree-sitter grammar in WebAssembly. The Go, Python and Rust plugins also have
 the names of their language servers, which you install yourself: `gopls`, `ty` and `ruff`, or
 `rust-analyzer`. The HTML, JavaScript and TypeScript plugins have no language server. If a server ends
-unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes. `comment` is the line
-comment prefix, or the start of a block comment that ends with `comment_end`. `indent` is the indentation
-unit for files without indented lines, either one tab or 1 to 8 spaces. `block` is the last character of a
-line before an indented block, for a language without brackets around its blocks.
+unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes.
+
+`comment` is the line comment prefix, or the start of a block comment that ends with `comment_end`.
+`indent` is the indentation unit for files without indented lines, either one tab or 1 to 8 spaces. `block`
+is the last character of a line before an indented block, for a language without brackets around its blocks.
 
 `[grammar]` can be a list. Then `extensions` has the files that each grammar is for, and an empty list
 stands for code inside another language. The query in `injections` finds such code, for example the scripts
@@ -336,10 +337,11 @@ features = ["diagnostics", "format"]
 `features` limits what the editor uses from a server. If two servers have a feature, the first one
 handles its requests. The diagnostics of all servers are shown together, but for the same range only those
 of one server. `C-c a` lists the code actions of every server with `diagnostics`. The signature of a call is
-part of `completion`. The references, symbols and syntax nodes are part of `definition`. `options` has the
-`initializationOptions` for the start of the server, each `true` or `false`. The one above prevents that `ty`
-runs `uv`, which you have not allowed. `roots` has the names of the files and folders that mark the project
-folder.
+part of `completion`. The references, symbols and syntax nodes are part of `definition`.
+
+`options` has the `initializationOptions` for the start of the server, each `true` or `false`. The one above
+prevents that `ty` runs `uv`, which you have not allowed. `roots` has the names of the files and folders that
+mark the project folder.
 
 A plugin with a grammar can also define test commands. The Go plugin has these:
 
