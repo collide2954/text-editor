@@ -48,6 +48,7 @@ mod work;
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::time::Instant;
 
 use text_editor_interface::{PageFormat, RequestId};
 use text_editor_plugin::PositionFormat;
@@ -423,6 +424,8 @@ pub struct Editor {
     pressed: Option<Link>,
     /// The completed file operations, with the latest at the end.
     past: Vec<Past>,
+    /// The end of the last action that can delete files.
+    last_work: Option<Instant>,
     /// Whether the pane below the file has the keyboard focus.
     in_pane: bool,
     look: Look,
@@ -518,6 +521,7 @@ impl Default for Editor {
             cover: None,
             pressed: None,
             past: Vec::new(),
+            last_work: None,
             in_pane: false,
             look: Look::Done,
             ended: None,
@@ -1123,7 +1127,9 @@ impl Editor {
     }
 
     fn receive_one(&mut self, reply: Reply) -> Vec<Effect> {
-        match (self.waiting.remove(&reply.id), reply.result) {
+        let waiting = self.waiting.remove(&reply.id);
+        self.note_end(waiting.as_ref());
+        match (waiting, reply.result) {
             (Some(Waiting::Lookup(lookup)), result) => return self.receive_lookup(lookup, result),
             (Some(Waiting::Entries { revision }), result) => {
                 return self.receive_entries(reply.id, revision, result);
@@ -1591,7 +1597,7 @@ impl Editor {
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.in_documentation() => return self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),
-            Command::CloseFile if self.is_modified() => self.ask_to_close(),
+            Command::CloseFile if self.file().is_unsaved() => self.ask_to_close(),
             Command::CloseFile => return self.close(self.file().id()),
             Command::RunCommand => self.ask("M-x ".into(), Purpose::RunCommand),
             Command::Save => {

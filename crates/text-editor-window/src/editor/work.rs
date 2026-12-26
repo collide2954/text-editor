@@ -2,6 +2,7 @@
 
 use text_editor_protocol::{Answer, Call, FileId, Problem, Step, Work};
 
+use super::git_view::GitCall;
 use super::prompts::Purpose;
 use super::{Editor, Effect, Opening, Waiting, explain};
 use crate::command::Command;
@@ -84,6 +85,21 @@ impl Task {
 impl Waiting {
     pub(super) const fn is_work(&self) -> bool {
         matches!(self, Self::Work { .. } | Self::TakeBack { .. })
+    }
+
+    /// Whether the host changes files for this request. A deleted file can come back after each of them.
+    pub(super) const fn changes_files(&self) -> bool {
+        let is_in_git = matches!(
+            self,
+            Self::Git(
+                GitCall::Arrange(_)
+                    | GitCall::Undo(_)
+                    | GitCall::Server(_)
+                    | GitCall::Join(_)
+                    | GitCall::Local(_)
+            )
+        );
+        is_in_git || self.is_work()
     }
 }
 

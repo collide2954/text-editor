@@ -103,6 +103,8 @@ pub struct File {
     pub saving: Option<Saving>,
     /// Whether another program has changed the file, and the changes here are not saved.
     pub changed_on_disk: bool,
+    /// Whether another program has deleted the file, so that only the buffer has the text.
+    pub is_deleted: bool,
     /// The ID of the last call that replaced the whole text on the host.
     pub replaced: u64,
     /// Whether the file closes after the current save.
@@ -217,7 +219,7 @@ impl File {
         self.standings.clear();
         self.show_blocks();
         self.changes.clear();
-        (self.revision, self.saving) = (0, None);
+        (self.revision, self.saving, self.is_deleted) = (0, None, false);
         let change = difference(self.colors.text(), now, self.cursor());
         if change.is_empty() {
             let step = self.document.seal_step();
@@ -290,9 +292,16 @@ impl File {
         if self.is_scratch() { "*scratch*" } else { self.name() }
     }
 
+    /// Returns what a close of the buffer would lose, as the start of a question.
     pub fn not_saved(&self) -> String {
         match self.host {
+            Some(_) if self.is_deleted && !self.is_modified() => {
+                format!("{} was deleted on disk", self.name())
+            }
             Some(_) => format!("{} is not saved", self.name()),
+            None if self.has_new_names() => {
+                format!("The new names in {} are not used", self.name())
+            }
             None if self.git.is_some() => format!("{} is without a commit", self.name()),
             None if self.is_scratch() => "*scratch* is not saved".into(),
             None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
@@ -316,6 +325,16 @@ impl File {
             _ => false,
         };
         !self.is_listing() && (is_overwritten || !self.document.is_saved())
+    }
+
+    /// Whether a close of the buffer would lose something of the user.
+    pub fn is_unsaved(&self) -> bool {
+        self.is_modified() || self.is_deleted || self.has_new_names()
+    }
+
+    /// Whether the listing has edited names.
+    fn has_new_names(&self) -> bool {
+        self.listing.as_ref().is_some_and(|listing| !listing.new_names().is_empty())
     }
 
     /// Whether a save was requested and is not sent to the host yet.
@@ -542,7 +561,7 @@ impl File {
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
         if let Some(listing) = &self.listing {
-            let is_changed = !listing.new_names().is_empty();
+            let is_changed = self.has_new_names();
             return ModeLine {
                 signs: mode::signs(false, !listing.is_typed(), is_changed),
                 state: FileState { is_changed, ..FileState::default() },
@@ -576,7 +595,7 @@ impl File {
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
         let language = self.language.as_ref().map_or("Text", |language| &language.name);
-        let is_changed = self.is_modified();
+        let is_changed = self.is_unsaved();
         let language: Vec<_> = iter::once(language).chain(self.standing(0)).collect();
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, is_changed),

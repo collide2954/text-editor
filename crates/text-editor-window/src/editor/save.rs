@@ -24,8 +24,10 @@ impl Editor {
 
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
         let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
-        let without_file = files.iter().find(|file| file.id().is_none());
-        let problem = without_file.map_or_default(|file| file.not_saved());
+        // A deleted file can be missing for a reason, so only a save of its own creates it again.
+        let is_other =
+            |file: &&File| file.is_unsaved() && (file.id().is_none() || !file.is_modified());
+        let problem = self.files.iter().find(is_other).map_or_default(File::not_saved);
         // A file that changed on disk is not counted, because it has its own prompt.
         let waiting = files.iter().filter(|file| !file.changed_on_disk);
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
@@ -181,6 +183,7 @@ impl Editor {
         match result {
             Ok(_) => {
                 file.document.set_saved(Some(step));
+                file.is_deleted = false;
                 // The disk can have space again.
                 file.not_stored = None;
                 if again && file.is_modified() {

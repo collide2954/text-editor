@@ -1,15 +1,23 @@
 //! Changes of the open files by other programs, and edits that the host refused.
 
+use std::time::{Duration, Instant};
+
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 use text_editor_text::{Change, Selection, Selections, Side, Text};
 
 use super::prompts::Purpose;
 use super::{Editor, Effect, Opening, Waiting, explain};
 
+/// The longest time in which the host reports a deleted file. It checks the files twice in a second.
+const REPORT: Duration = Duration::from_secs(2);
+
 impl Editor {
-    /// Handles a change of an open file on the disk. A file without unsaved changes follows it.
+    /// Handles a change of an open file on the disk. A file without unsaved changes follows it. A file
+    /// that the editor itself has deleted is in the recycle bin or in Git.
     pub(super) fn hear_disk(&mut self, id: FileId, is_gone: bool) -> Vec<Effect> {
+        let is_own = self.is_changing_files();
         let Some(index) = self.index(id) else { return Vec::new() };
+        self.files[index].is_deleted = is_gone && !is_own;
         if !is_gone {
             return self.follow_disk(index);
         }
@@ -19,6 +27,19 @@ impl Editor {
             self.tell_of_disk(format!("{} was deleted on disk", self.files[index].name()));
         }
         Vec::new()
+    }
+
+    /// Notes the end of an action that can delete files, because the host reports them a bit later.
+    pub(super) fn note_end(&mut self, waiting: Option<&Waiting>) {
+        if waiting.is_some_and(Waiting::changes_files) {
+            self.last_work = Some(Instant::now());
+        }
+    }
+
+    /// Whether the editor itself is deleting files, or has just done so.
+    fn is_changing_files(&self) -> bool {
+        self.last_work.is_some_and(|end| end.elapsed() < REPORT)
+            || self.waiting.values().any(Waiting::changes_files)
     }
 
     /// Whether the editor itself is moving or deleting files, or reopens this file after a move.
@@ -97,7 +118,7 @@ impl Editor {
         file.document.select(&selections);
         let step = file.document.seal_step();
         file.document.set_saved(Some(step));
-        file.changed_on_disk = false;
+        (file.changed_on_disk, file.is_deleted) = (false, false);
         let text = format!("Reloaded {}", self.files[index].name());
         if reverts {
             self.message = text;

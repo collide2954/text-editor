@@ -5,7 +5,7 @@ mod session;
 
 use session::Session;
 use session::listing::{file, folder, here, lines, listed, listing, names, show};
-use text_editor_protocol::{Answer, Call, FileId, Problem, Step, Work};
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Step, Work};
 use text_editor_window::{Effect, Tone};
 
 const HOME: &str = "/home/work/";
@@ -405,6 +405,47 @@ fn rename() -> Session {
     session.press("C-n C-a");
     session.write("y");
     session
+}
+
+#[test]
+fn new_names_are_not_lost_without_a_question() {
+    let mut session = rename();
+    session.press("C-x C-c");
+    assert_eq!(bottom(&mut session), "The new names in work are not used. Quit anyway? (y/n) ");
+    session.press("n C-x k");
+    let question = "The new names in work are not used. Discard them (d) or cancel (n)? ";
+    assert_eq!(bottom(&mut session), question);
+    session.press("n");
+    assert_eq!(names(&mut session)[1], "xa.rs");
+    session.press("C-x s");
+    assert_eq!(session.editor.message(), "The new names in work are not used");
+    session.press("C-c C-k C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
+}
+
+/// The recycle bin has the file.
+#[test]
+fn a_file_from_the_own_deletion_closes_without_a_question() {
+    for is_early in [true, false] {
+        let mut session = listing();
+        session.press("n");
+        session.open(FileId(5), "/home/work/a.rs", "text");
+        session.press("C-x b RET");
+        assert_eq!(here(&session), "a.rs");
+        let gone = Event::DiskChanged { file: FileId(5), is_gone: true };
+        session.press("D");
+        plan(&mut session, Ok(vec![delete("a.rs")]));
+        session.press("y");
+        if is_early {
+            session.editor.hear(gone.clone());
+        }
+        finish(&mut session, Ok(worked(0)));
+        if !is_early {
+            session.editor.hear(gone);
+        }
+        session.press("C-x C-c");
+        assert!(session.effects.contains(&Effect::Quit), "{is_early}");
+    }
 }
 
 #[test]

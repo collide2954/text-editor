@@ -232,9 +232,10 @@ impl Editor {
 
     /// Returns the warning about unsaved changes for the quit prompt, if there are any.
     pub(super) fn unsaved(&self) -> Option<String> {
-        let unsaved: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
+        let unsaved: Vec<_> = self.files.iter().filter(|file| file.is_unsaved()).collect();
         // Without a host, this does not discard the changes.
-        let is_kept = self.ended.is_some() && unsaved.iter().all(|file| file.is_stored());
+        let is_kept = |file: &&File| file.is_modified() && file.is_stored();
+        let is_kept = self.ended.is_some() && unsaved.iter().all(is_kept);
         let (warning, them) = match &unsaved[..] {
             [] => return None,
             [file] => (file.not_saved(), "it"),

@@ -22,15 +22,18 @@ impl Editor {
     pub(super) fn ask_to_close(&mut self) {
         let (file, unsaved) = (self.file().id(), self.file().not_saved());
         let label = match file {
+            Some(_) if !self.is_modified() => "Save it (s), close it (d) or cancel (n)?",
             Some(_) => "Save it (s), discard the changes (d) or cancel (n)?",
+            None if self.file().listing.is_some() => "Discard them (d) or cancel (n)?",
             None => "Discard it (d) or cancel (n)?",
         };
         self.ask(format!("{unsaved}. {label} "), Purpose::CloseChanged { file });
     }
 
-    /// Saves the file if it has changed, and quits after that.
+    /// Saves the file if it has changed or is deleted, and quits after that.
     pub(super) fn save_and_quit(&mut self) -> Vec<Effect> {
-        let mut effects = if self.is_modified() { self.run(Command::Save) } else { Vec::new() };
+        let is_changed = self.is_modified() || self.file().is_deleted;
+        let mut effects = if is_changed { self.run(Command::Save) } else { Vec::new() };
         if self.prompt.is_none() && self.is_saved_for(Blocked::Command(Command::Quit)) {
             effects.extend(self.ask_to_quit());
         }

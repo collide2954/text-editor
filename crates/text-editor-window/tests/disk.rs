@@ -6,6 +6,7 @@ mod session;
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Problem};
 use text_editor_text::Text;
+use text_editor_window::Effect;
 
 const A: FileId = FileId(0);
 const B: FileId = FileId(1);
@@ -174,6 +175,53 @@ fn a_deleted_file_keeps_its_text_and_comes_back_with_a_save() {
     calls(&mut session);
     session.press("C-x C-s");
     assert_eq!(calls(&mut session), [Call::Save { file: A, overwrite: false }]);
+}
+
+fn delete(session: &mut Session) {
+    let effects = session.editor.hear(Event::DiskChanged { file: A, is_gone: true });
+    session.take(effects);
+}
+
+fn bottom(session: &mut Session) -> String {
+    session.editor.screen(20, 80).bottom
+}
+
+/// The buffer has the only copy of the text.
+#[test]
+fn a_deleted_file_is_not_closed_without_a_question() {
+    let mut session = with("one");
+    delete(&mut session);
+    session.press("C-x C-c");
+    assert_eq!(bottom(&mut session), "a.rs was deleted on disk. Quit anyway? (y/n) ");
+    session.press("n C-x k");
+    let question = "a.rs was deleted on disk. Save it (s), close it (d) or cancel (n)? ";
+    assert_eq!(bottom(&mut session), question);
+    session.press("n");
+    calls(&mut session);
+    session.press("C-x s");
+    assert_eq!(session.editor.message(), "a.rs was deleted on disk");
+    assert_eq!(calls(&mut session), [], "only a save of the file itself creates it again");
+    assert_eq!(session.editor.screen(20, 80).mode.to_string().get(..5), Some("U:**-"));
+    session.press("C-x k s");
+    assert_eq!(calls(&mut session), [Call::Save { file: A, overwrite: false }]);
+}
+
+#[test]
+fn a_file_that_is_back_is_closed_without_a_question() {
+    let mut session = with("one");
+    delete(&mut session);
+    session.press("C-x C-s");
+    session.answer(Ok(Answer::Done));
+    session.press("C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
+
+    let mut session = with("one");
+    delete(&mut session);
+    change(&mut session, A);
+    assert_eq!(session.calls.last().unwrap().call, RELOAD);
+    session.answer(Ok(text("two")));
+    session.press("C-x C-c");
+    assert_eq!(session.effects, [Effect::Quit]);
 }
 
 #[test]

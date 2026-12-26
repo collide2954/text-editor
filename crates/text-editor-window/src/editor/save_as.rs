@@ -110,7 +110,7 @@ impl Editor {
                 if let Some(index) = index {
                     let file = &mut self.files[index];
                     file.document.set_saved(Some(step));
-                    file.changed_on_disk = false;
+                    (file.changed_on_disk, file.is_deleted) = (false, false);
                     self.message = format!("Saved {}", file.path());
                 }
             }
