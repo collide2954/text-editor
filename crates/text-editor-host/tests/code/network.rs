@@ -8,9 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
-use rcgen::{BasicConstraints, IsCa};
-use rcgen::{CertificateParams, Issuer, KeyPair, date_time_ymd};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, date_time_ymd};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -245,6 +243,15 @@ impl Identity {
         Self { certificate, key: PrivateKeyDer::try_from(key.serialize_der()).unwrap() }
     }
 
+    /// A certificate that can issue others.
+    fn of_issuer(name: &str) -> Self {
+        let mut wanted = CertificateParams::new(vec![name.to_owned()]).unwrap();
+        wanted.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let certificate = wanted.self_signed(&key).unwrap().der().clone();
+        Self { certificate, key: PrivateKeyDer::try_from(key.serialize_der()).unwrap() }
+    }
+
     /// Returns the SHA-256 in the form of the test plugin.
     fn hash(&self) -> String {
         format!("{:?}", sha256(&self.certificate))
@@ -291,6 +298,16 @@ fn a_certificate_that_the_system_does_not_trust_needs_its_fingerprint() {
         let reason = said.strip_prefix(&hash).unwrap();
         assert_eq!(reason, " The system does not know the issuer of the certificate");
     }
+    assert_eq!(window.ask(&format!("{dial} {hash}")), DONE);
+    talk(&window);
+
+    // `openssl` makes such a certificate if nobody issues it.
+    let own = Identity::of_issuer("localhost");
+    let hash = own.hash();
+    let dial = format!("dial 1 localhost {} tls", own.serve());
+    let said = window.ask(&dial);
+    let reason = said.strip_prefix(&hash).unwrap();
+    assert_eq!(reason, " The certificate is not made for a server");
     assert_eq!(window.ask(&format!("{dial} {hash}")), DONE);
     talk(&window);
 

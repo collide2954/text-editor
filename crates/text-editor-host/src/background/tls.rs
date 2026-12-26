@@ -134,6 +134,9 @@ fn reason(error: &rustls::Error) -> String {
             "The certificate is for another server"
         }
         CertificateError::Revoked => "The certificate was revoked",
+        // The text of these errors has only names from the code. The usual one is a certificate that
+        // `openssl` has made without an issuer.
+        CertificateError::Other(_) => "The certificate is not made for a server",
         _ => return format!("The certificate is not valid: {error}"),
     }
     .into()
