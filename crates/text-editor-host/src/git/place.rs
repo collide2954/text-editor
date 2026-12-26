@@ -1,0 +1,112 @@
+//! The files that another version brings into the working tree.
+//!
+//! Git overwrites ignored files without a message, and it lists the files in the way only in many lines.
+//! So a pull and a switch look for them before they start.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::fs;
+
+use text_editor_protocol::{Area, Problem};
+
+use super::look::{Entry, Look};
+use super::{list_of, refuse};
+
+/// Paths in a repository. `Readme` and `README` are the same file on most disks of Windows and macOS, and
+/// `core.ignorecase` is true there.
+struct Paths {
+    ignores_case: bool,
+    paths: BTreeSet<String>,
+}
+
+impl Paths {
+    fn new<'a>(ignores_case: bool, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut own = Self { ignores_case, paths: BTreeSet::new() };
+        own.paths = paths.into_iter().map(|path| own.folded(path).into_owned()).collect();
+        own
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        self.paths.contains(&*self.folded(path))
+    }
+
+    fn folded<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        if self.ignores_case { path.to_lowercase().into() } else { path.into() }
+    }
+}
+
+/// The files that differ between two versions.
+pub struct Coming {
+    ignores_case: bool,
+    changes: Vec<Change>,
+}
+
+struct Change {
+    path: String,
+    is_deleted: bool,
+}
+
+impl Coming {
+    /// Compares two versions. `None` is the state before the first commit.
+    pub fn new(look: &Look, base: Option<&str>, other: &str) -> Result<Self, Problem> {
+        let base = match base {
+            Some(base) => base.to_owned(),
+            None => look.git(&["hash-object", "-t", "tree", "--stdin"]).map_err(Problem::System)?,
+        };
+        let options = ["-r", "-z", "--name-status", "--no-renames"];
+        let arguments = [&["diff-tree"], &options[..], &[base.trim_end(), other, "--"]].concat();
+        let list = look.git(&arguments).map_err(Problem::System)?;
+        let mut parts = list.split_terminator('\0');
+        let mut changes = Vec::new();
+        while let (Some(sign), Some(path)) = (parts.next(), parts.next()) {
+            changes.push(Change { path: path.to_owned(), is_deleted: sign == "D" });
+        }
+        let ignores_case = look.git(&["config", "--type=bool", "--get", "core.ignorecase"]);
+        let ignores_case = ignores_case.is_ok_and(|value| value.trim_end() == "true");
+        Ok(Self { ignores_case, changes })
+    }
+
+    /// Returns the files with changes of the user that the other version changes too.
+    pub fn changed(&self, entries: &[Entry]) -> Vec<String> {
+        let paths = Paths::new(self.ignores_case, self.changes.iter().map(|own| own.path.as_str()));
+        let is_changed = |entry: &&Entry| {
+            entry.area != Area::Untracked && entry.paths().any(|path| paths.contains(path))
+        };
+        let own: BTreeSet<_> = entries.iter().filter(is_changed).map(|own| &own.path).collect();
+        own.into_iter().cloned().collect()
+    }
+
+    /// Checks that no file outside of Git is in the place of a new one. `what` is the subject of the
+    /// error message.
+    pub fn check(&self, look: &Look, what: &str) -> Result<(), Problem> {
+        let tracked = look.git(&["ls-files", "-z"]).map_err(Problem::System)?;
+        let tracked = Paths::new(self.ignores_case, tracked.split_terminator('\0'));
+        let coming = self.changes.iter().filter(|own| !own.is_deleted);
+        let in_way: BTreeSet<_> =
+            coming.filter_map(|own| in_way(look, &own.path, &tracked)).collect();
+        if in_way.is_empty() {
+            return Ok(());
+        }
+        let it = if in_way.len() == 1 { "it" } else { "them" };
+        let names = list_of(&in_way);
+        refuse(format!("{what} would overwrite the untracked {names}. Move {it} away first"))
+    }
+}
+
+/// Returns what is in the place of a new file and not in Git.
+fn in_way(look: &Look, path: &str, tracked: &Paths) -> Option<String> {
+    let ends = path.match_indices('/').map(|(at, _)| at).chain([path.len()]);
+    for end in ends {
+        let part = &path[..end];
+        let place = look.top.join(part);
+        let kind = fs::symlink_metadata(&place).ok()?.file_type();
+        if !kind.is_dir() {
+            return (!tracked.contains(part)).then(|| part.to_owned());
+        }
+    }
+    // A folder has the name of the new file.
+    let case = if tracked.ignores_case { ",icase" } else { "" };
+    let path = format!(":(literal{case}){path}");
+    let files = look.git(&["ls-files", "-z", "--others", "--", &path]);
+    files.unwrap_or_default().split_terminator('\0').next().map(str::to_owned)
+}

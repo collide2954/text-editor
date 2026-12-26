@@ -1,11 +1,14 @@
 mod arrange;
+mod branches;
 mod combine;
 mod commit;
 mod discarded;
 mod look;
 mod network;
 mod patch;
+mod place;
 mod remotes;
+mod stash;
 mod undo;
 
 use std::collections::BTreeMap;
@@ -217,6 +220,17 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 GitStep::Push(_) | GitStep::Fetch { .. } | GitStep::FetchBranch(_) => {
                     Err(Problem::BadChange)
+                }
+                GitStep::Branches => {
+                    let branches = branches::list(&Look::new(Path::new(folder))?);
+                    branches.map(|own| Answer::Branches(Box::new(own))).map_err(Problem::System)
+                }
+                GitStep::Switch(_)
+                | GitStep::CreateBranch { .. }
+                | GitStep::RenameBranch { .. }
+                | GitStep::DeleteBranch { .. }
+                | GitStep::RestoreBranch(_) => {
+                    branches::change(&look(folder)?, step).map(Answer::Branched)
                 }
             },
             Call::Draft { folder, content } => {
@@ -464,6 +478,36 @@ fn reason(what: &str, output: &str) -> String {
         |line| format!(": {}", line.trim_end_matches(':')),
     );
     format!("{what}. A hook or Git stopped it{cause}")
+}
+
+/// Runs a command with the hooks and filters of the repository, but without an editor. An error message
+/// starts with `what`.
+fn act(look: &Look, what: &str, arguments: &[&str]) -> Result<(), Problem> {
+    let mut git = command(&look.top);
+    git.args(arguments).envs([("GIT_EDITOR", ":"), ("GIT_SEQUENCE_EDITOR", ":")]);
+    let output = git.output();
+    let output =
+        output.map_err(|error| Problem::System(format!("Could not start Git: {error}")))?;
+    if output.status.success() { Ok(()) } else { Err(not_done(what, &output)) }
+}
+
+fn refuse<T>(reason: impl Into<String>) -> Result<T, Problem> {
+    Err(Problem::System(reason.into()))
+}
+
+fn list_of(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    list(&names.into_iter().map(|name| name.as_ref().to_owned()).collect::<Vec<_>>())
+}
+
+/// Returns up to three names in words.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, other] => format!("{one} and {other}"),
+        [one, two, three] => format!("{one}, {two} and {three}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} other files", rest.len()),
+    }
 }
 
 /// Creates a Git command in a folder. It runs without input and never waits for an answer.

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::branches::{DeletedBranch, Start, Switch};
+
 /// The branch of a repository and its changes since the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
@@ -162,6 +164,26 @@ pub enum GitStep {
     /// Gets the new commits of one branch on a server. `Combine` then adds them to the current branch.
     FetchBranch(RemoteBranch),
     Combine(Combination),
+    /// Finds the local branches and the ones on servers.
+    Branches,
+    Switch(Switch),
+    /// Creates a branch and stays on the current one.
+    CreateBranch {
+        name: String,
+        start: Start,
+    },
+    RenameBranch {
+        from: String,
+        to: String,
+    },
+    DeleteBranch {
+        name: String,
+        /// Its last commit in the answer that the window shows.
+        commit: String,
+        /// Whether the user knows that the branch has commits that no other branch has.
+        is_sure: bool,
+    },
+    RestoreBranch(DeletedBranch),
 }
 
 impl GitStep {

@@ -98,7 +98,7 @@ fn followed(look: &Look, branch: &str) -> Option<RemoteBranch> {
 }
 
 /// Splits a name such as `origin/main`. The name of a remote can also contain a slash.
-fn split(remotes: &[String], name: &str) -> Option<RemoteBranch> {
+pub fn split(remotes: &[String], name: &str) -> Option<RemoteBranch> {
     let own = remotes.iter().filter_map(|remote| {
         let branch = name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
         Some(RemoteBranch { remote: remote.clone(), branch: branch.to_owned() })

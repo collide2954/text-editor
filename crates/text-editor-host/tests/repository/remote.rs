@@ -34,7 +34,7 @@ fn reason(result: Result<Answer, Problem>) -> String {
 }
 
 impl Session {
-    fn step(&mut self, step: GitStep) -> Result<Answer, Problem> {
+    pub fn step(&mut self, step: GitStep) -> Result<Answer, Problem> {
         self.ask(Call::Git { folder: self.folder(), step })
     }
 
@@ -44,7 +44,7 @@ impl Session {
         *remotes
     }
 
-    fn id(&self, name: &str) -> String {
+    pub fn id(&self, name: &str) -> String {
         self.git(&["rev-parse", name]).trim().to_owned()
     }
 
@@ -69,7 +69,7 @@ impl Session {
         }
     }
 
-    fn commit_file(&self, name: &str, text: &str) {
+    pub fn commit_file(&self, name: &str, text: &str) {
         self.write(name, text);
         self.git(&["add", "--force", name]);
         self.git(&["commit", "--quiet", "-m", &format!("Change {name}")]);

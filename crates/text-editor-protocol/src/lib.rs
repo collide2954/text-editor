@@ -2,6 +2,7 @@
 //!
 //! Each message has a length prefix, a little-endian `u32`, and a body in the postcard format.
 
+mod branches;
 mod repository;
 
 use std::io::{self, ErrorKind, Read, Write};
@@ -11,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
+pub use branches::{Branch, Branched, Branches, DeletedBranch, Start, Switch};
 pub use repository::{
     Area, ChangeState, ChangedFile, ChosenPart, Combination, Combine, Combined, CommitContent,
     Diff, Discard, Draft, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Push, RemoteBranch,
@@ -961,6 +963,8 @@ pub enum Answer {
         output: String,
     },
     Combined(Combined),
+    Branches(Box<Branches>),
+    Branched(Branched),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
