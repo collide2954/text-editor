@@ -69,13 +69,13 @@ impl Space {
         let (start, width) = (gap + pad, size.width - 2.0 * gap);
         let row = |y| Rectangle { x: gap, y, width, height: bar };
         let rows = |y, end| Rectangle { x: start, y, width: width - 2.0 * pad, height: end - y };
-        let bottom = size.height - bar;
-        let pane_mode = row(bottom - gap - bar + hidden);
-        let mode = row(bottom - gap - bar - (open - hidden));
+        let bottom = size.height - gap - bar;
+        let pane_mode = row(bottom - bar + hidden);
+        let mode = row(bottom - bar - (open - hidden));
         Areas {
             file: rows(start, mode.y),
             pane: rows(mode.y + bar + start, pane_mode.y),
-            bottom: rows(bottom, size.height),
+            bottom: rows(bottom, bottom + bar),
             mode,
             pane_mode,
         }
@@ -119,7 +119,7 @@ impl Look {
 /// The colors of the window: grays, and colors for the selection, diagnostics and code.
 #[derive(Clone, Copy, Debug)]
 pub struct Grays {
-    /// The background between the panes and of the minibuffer.
+    /// The background between the panes.
     pub window: Color,
     pub page: Color,
     pub text: Color,
@@ -877,7 +877,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             self.draw_rows(&mut brush);
             self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
-        self.draw_mode(&mut brush, areas.mode, &self.screen.mode);
+        self.draw_mode(&mut brush, areas.mode, &self.screen.mode, areas.bottom.y);
         if hidden == 0.0 || hidden < height {
             self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
             self.draw_pane(&mut brush, &areas);
@@ -1240,10 +1240,15 @@ impl Page<'_> {
         brush.fill_round(area, space.corner, grays.page);
     }
 
-    /// Draws a mode line in its area, dimmed if its pane is not active. Panes without a gap have a
-    /// divider between them.
-    fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, area: Rectangle, mode: &ModeLine)
-    where
+    /// Draws a mode line in its area, dimmed if its pane is not active. The minibuffer starts at
+    /// `end`. A divider separates the mode line from the minibuffer or from a pane without a gap.
+    fn draw_mode<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        area: Rectangle,
+        mode: &ModeLine,
+        end: f32,
+    ) where
         Renderer: Draw,
     {
         let Look { grays, space } = self.look;
@@ -1251,8 +1256,11 @@ impl Page<'_> {
             if mode.is_active { (grays.bar, grays.text) } else { (grays.idle_bar, grays.quiet) };
         brush.area = area;
         let Rectangle { width, height, .. } = area;
-        brush.fill_round(Rectangle { x: 0.0, y: 0.0, ..area }, border::bottom(space.corner), bar);
-        if space.gap == 0.0 {
+        // The corners become round while an opening pane moves the mode line up.
+        let below = (end - area.y - height).max(0.0);
+        let corners = border::bottom(space.corner.min(below));
+        brush.fill_round(Rectangle { x: 0.0, y: 0.0, ..area }, corners, bar);
+        if space.gap == 0.0 || below == 0.0 {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
         let servers = mode.servers.iter().map(|ServerMark { text: mark, is_off }| {
@@ -1306,7 +1314,7 @@ impl Page<'_> {
                 brush.write(sign, EDGE, y, color);
                 brush.write(text, EDGE + float(cells(sign)) * advance, y, color);
             }
-            self.draw_mode(brush, areas.pane_mode, mode);
+            self.draw_mode(brush, areas.pane_mode, mode, areas.bottom.y);
             let pad = self.look.space.pad;
             let room = text_cells(brush.area.width - 2.0 * pad, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
@@ -1338,22 +1346,27 @@ impl Page<'_> {
                 let color = if has_keys { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, line, color);
             }
-            self.draw_mode(brush, areas.pane_mode, &pane.mode());
+            self.draw_mode(brush, areas.pane_mode, &pane.mode(), areas.bottom.y);
         }
     }
 
-    /// Draws the minibuffer. `hint_alpha` is the opacity of the hint, which can fade in.
+    /// Draws the minibuffer as the last row of the lowest pane. `hint_alpha` is the opacity of the
+    /// hint, which can fade in.
     fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
     where
         Renderer: Draw,
     {
-        let (screen, grays, advance) = (self.screen, &self.look.grays, brush.advance);
-        let (line_height, y) = (self.look.space.line, self.look.space.inset());
+        let (screen, Look { grays, space }) = (self.screen, self.look);
+        let (advance, line_height, y) = (brush.advance, space.line, space.inset());
         // An opening or closing pane extends behind the minibuffer, so the minibuffer needs its own
         // layer.
         let Rectangle { x, width, height, .. } = brush.area;
-        brush.renderer.start_layer(brush.place(-x, 0.0, brush.window.width, height));
-        brush.fill(-x, 0.0, brush.window.width, height, grays.window);
+        let whole =
+            Rectangle { x: -x, y: 0.0, width: brush.window.width, height: height + space.gap };
+        brush.renderer.start_layer(brush.place(whole.x, whole.y, whole.width, whole.height));
+        brush.fill(whole.x, whole.y, whole.width, whole.height, grays.window);
+        let page = Rectangle { x: -space.pad, y: 0.0, width: width + 2.0 * space.pad, height };
+        brush.fill_round(page, border::bottom(space.corner), grays.page);
         let room = text_cells(width, advance);
         let (line, cursor) = self.bottom(room);
         let parts = self.emphasized(room);
@@ -2184,8 +2197,8 @@ pub mod tests {
         assert_eq!(click(in_text, start + 0.5 * line), text(0));
         assert_eq!(click(in_text, start + 1.5 * line), text(1));
         assert_eq!(click(in_text, 1.0), text(0));
-        // From below: the minibuffer, the gap, the mode line of the pane, and its rows.
-        let end = 260.0 - bar - gap - bar;
+        // From below: the gap, the minibuffer, the mode line of the pane, and its rows.
+        let end = 260.0 - gap - bar - bar;
         assert_eq!(click(start, end + 1.0), [Input::ClickPane(None)]);
         assert_eq!(click(start, end - 1.0), [Input::ClickPane(Some((2, 0)))]);
         let top = end - 3.0 * line;

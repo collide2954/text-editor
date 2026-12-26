@@ -38,9 +38,9 @@ pub struct ThemeSpace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ThemeColors {
-    /// The background between the panes and of the minibuffer.
+    /// The background between the panes.
     pub window: Rgb,
-    /// The background of a pane.
+    /// The background of a pane and of the minibuffer.
     pub page: Rgb,
     pub text: Rgb,
     /// Secondary text, such as line numbers.
