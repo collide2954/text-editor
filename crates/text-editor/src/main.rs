@@ -4,6 +4,8 @@
 mod alarm;
 mod browser;
 mod desktop;
+#[cfg(test)]
+mod git_view;
 mod keyboard;
 mod motion;
 mod options;
