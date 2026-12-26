@@ -12,10 +12,11 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Text, Widget, mouse};
 use iced::border::{self, Radius};
 use iced::font::Weight;
+use iced::gradient::Linear;
 use iced::theme::Mode;
 use iced::{
-    Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, color,
-    keyboard, window,
+    Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Shadow, Size,
+    Theme, Vector, color, keyboard, window,
 };
 use text_editor_window::{
     Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
@@ -65,9 +66,17 @@ pub struct Space {
     bar: f32,
     /// Height of a mode line.
     mode: f32,
+    /// Width of the shadow around the completion list.
+    shadow: f32,
 }
 
 impl Space {
+    /// Returns the space between the frame of the completion list and its rows. The corners of the
+    /// frame and of the selected row have the same center.
+    const fn rim(&self) -> f32 {
+        if self.round > 0.0 { 4.0 } else { 0.0 }
+    }
+
     /// Returns the space above and below the text in a mode line.
     fn inset(&self) -> f32 {
         (self.bar - self.line) / 2.0
@@ -171,6 +180,8 @@ pub struct Grays {
     /// The background of the completion list.
     list: Color,
     divider: Color,
+    /// The light in the minibuffer while a question waits for an answer.
+    glow: Option<Color>,
     error: Color,
     warning: Color,
     /// The icon of a folder.
@@ -212,6 +223,7 @@ impl From<&ThemeColors> for Grays {
             idle_bar: color(colors.idle_bar),
             list: color(colors.list),
             divider: color(colors.divider),
+            glow: colors.glow.map(color),
             error: color(colors.error),
             warning: color(colors.warning),
             accent: color(colors.accent),
@@ -226,10 +238,10 @@ impl From<&ThemeColors> for Grays {
 }
 
 impl From<ThemeSpace> for Space {
-    fn from(ThemeSpace { gap, pad, corner, round, line, bar }: ThemeSpace) -> Self {
-        let [gap, pad, corner, round, line, bar] =
-            [gap, pad, corner, round, line, bar].map(f32::from);
-        Self { gap, pad, corner, round, line, bar, mode: bar }
+    fn from(ThemeSpace { gap, pad, corner, round, line, bar, shadow }: ThemeSpace) -> Self {
+        let [gap, pad, corner, round, line, bar, shadow] =
+            [gap, pad, corner, round, line, bar, shadow].map(f32::from);
+        Self { gap, pad, corner, round, line, bar, mode: bar, shadow }
     }
 }
 
@@ -291,8 +303,16 @@ pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN, mode_line: None
 pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN, mode_line: None };
 
 /// The sizes without a theme, where the panes fill the window.
-const PLAIN: Space =
-    Space { gap: 0.0, pad: 0.0, corner: 0.0, round: 0.0, line: 20.0, bar: 24.0, mode: 24.0 };
+const PLAIN: Space = Space {
+    gap: 0.0,
+    pad: 0.0,
+    corner: 0.0,
+    round: 0.0,
+    line: 20.0,
+    bar: 24.0,
+    mode: 24.0,
+    shadow: 0.0,
+};
 
 const DARK_GRAYS: Grays = Grays {
     window: color!(0x1d_1d_20),
@@ -307,6 +327,7 @@ const DARK_GRAYS: Grays = Grays {
     idle_bar: color!(0x26_26_29),
     list: color!(0x26_26_29),
     divider: color!(0x3f_3f_41),
+    glow: None,
     error: color!(0xff_6b_5e),
     warning: color!(0xe5_a5_0a),
     accent: color!(0x81_d0_ff),
@@ -331,6 +352,7 @@ const LIGHT_GRAYS: Grays = Grays {
     idle_bar: color!(0xf7_f7_f7),
     list: color!(0xf7_f7_f7),
     divider: color!(0xd9_d9_da),
+    glow: None,
     error: color!(0xc0_1c_28),
     warning: color!(0x90_54_00),
     accent: color!(0x04_61_be),
@@ -555,11 +577,12 @@ impl<'a> Page<'a> {
     /// Returns the area of the completion list without its scroll animation, relative to the rows
     /// of the file.
     fn list_area(&self, advance: f32) -> Option<Rectangle> {
-        let ListPane { row, cell, width, entries, .. } = self.screen.list.as_ref()?;
-        let x = gutter(advance) + float(*cell) * advance - PAD;
-        let line = self.look.space.line;
-        let (width, height) = (float(*width) * advance + 2.0 * PAD, float(entries.len()) * line);
-        Some(Rectangle { x, y: float(*row) * line, width, height })
+        let ListPane { row, is_above, cell, width, entries, .. } = self.screen.list.as_ref()?;
+        let (line, rim) = (self.look.space.line, self.look.space.rim());
+        let (pad, height) = (PAD + rim, float(entries.len()) * line + 2.0 * rim);
+        let x = gutter(advance) + float(*cell) * advance - pad;
+        let y = float(*row) * line - if *is_above { 2.0 * rim } else { 0.0 };
+        Some(Rectangle { x, y, width: float(*width) * advance + 2.0 * pad, height })
     }
 
     /// Returns the input for a click with the left button. Without a pane, the mode line and the
@@ -571,7 +594,7 @@ impl<'a> Page<'a> {
         let in_file = within(at, areas.file);
         let list = self.list_area(state.advance).filter(|area| area.contains(in_file));
         if let Some(area) = list {
-            Some(Input::ClickList(whole((in_file.y - area.y) / line)))
+            Some(Input::ClickList(whole((in_file.y - area.y - self.look.space.rim()) / line)))
         } else if at.y <= areas.mode.y {
             let (row, cell) = state.cell_at(in_file, self.row_start(state.advance), line);
             Some(Input::Click { row, cell, extend: state.shift })
@@ -927,15 +950,19 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             self.draw_list(&mut brush, motion.list(), shift, end);
         } else {
             self.draw_rows(&mut brush);
-            self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
         self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
         if hidden == 0.0 || hidden < height {
             self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
             self.draw_pane(&mut brush, &areas);
         }
+        if !motion.moves_text() {
+            // The frame of a list that ends in the last row is in front of the mode line.
+            brush.area = areas.file;
+            self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
+        }
         brush.area = areas.bottom;
-        self.draw_bottom(&mut brush, motion.list());
+        self.draw_bottom(&mut brush, motion);
     }
 }
 
@@ -970,6 +997,16 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         let bounds = self.place(area.x, area.y, area.width, area.height);
         let quad = Quad { bounds, border: border::rounded(radius), ..Quad::default() };
         self.renderer.fill_quad(quad, color.scale_alpha(self.alpha));
+    }
+
+    /// Lights an area from its lower edge.
+    fn glow(&mut self, area: Rectangle, corner: f32, color: Color) {
+        let bounds = self.place(area.x, area.y, area.width, area.height);
+        let quad =
+            Quad { bounds, border: border::rounded(border::bottom(corner)), ..Quad::default() };
+        let clear = Color { a: 0.0, ..color };
+        let light = Linear::new(Radians::PI).add_stop(0.0, clear).add_stop(1.0, color);
+        self.renderer.fill_quad(quad, light);
     }
 
     fn write(&mut self, content: &str, x: f32, y: f32, color: Color) {
@@ -1081,6 +1118,8 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
 const GIT: f32 = 3.0;
 /// Width of the mark for deleted lines.
 const DELETED: f32 = 8.0;
+/// The opacity of the light at the bottom of the minibuffer.
+const GLOW: f32 = 0.22;
 /// Padding on the left and the right of the completion list.
 const PAD: f32 = 6.0;
 
@@ -1346,35 +1385,48 @@ impl Page<'_> {
         };
         let Rectangle { x, y, width, height } = Rectangle { y: area.y - shift, ..area };
         let bounds = brush.place(x, y, width, height);
-        let text_area = brush.place(0.0, 0.0, brush.area.width, end);
-        let Some(area) = bounds.intersection(&text_area) else { return };
+        let Space { round, shadow, .. } = self.look.space;
+        let window = Rectangle { height: brush.place(0.0, end, 0.0, 0.0).y, ..brush.window };
+        let Some(area) = bounds.expand(2.0 * shadow).intersection(&window) else { return };
         brush.renderer.start_layer(area);
         brush.alpha = alpha;
-        let round = self.look.space.round;
+        let rim = self.look.space.rim();
         if brush.alpha < 1.0 || round > 0.0 {
             // One rectangle with a border, because a separate rectangle for the border would be
             // visible through the transparent list.
             let color = if round > 0.0 { grays.divider } else { grays.quiet };
             let color = color.scale_alpha(brush.alpha);
-            let border = Border { color, width: 1.0, radius: round.into() };
-            let frame = Quad { bounds, border, ..Quad::default() };
+            let border = Border { color, width: 1.0, radius: (round + rim).into() };
+            let alpha = brush.alpha * if grays.is_light() { 0.14 } else { 0.4 };
+            let shadow = Shadow {
+                color: if shadow > 0.0 {
+                    Color::BLACK.scale_alpha(alpha)
+                } else {
+                    Color::TRANSPARENT
+                },
+                offset: Vector::new(0.0, shadow / 6.0),
+                blur_radius: shadow,
+            };
+            let frame = Quad { bounds, border, shadow, ..Quad::default() };
             brush.renderer.fill_quad(frame, grays.list.scale_alpha(brush.alpha));
         } else {
             brush.fill(x, y, width, height, grays.quiet);
             brush.fill(x + 1.0, y + 1.0, width - 2.0, height - 2.0, grays.list);
         }
         for (index, (label, detail)) in entries.iter().enumerate() {
-            let y = y + float(index) * line;
+            let y = y + rim + float(index) * line;
             let is_chosen = index == *chosen;
             if is_chosen {
-                let area =
-                    Rectangle { x: x + 1.0, y: y + 1.0, width: width - 2.0, height: line - 2.0 };
+                // Without a rim, the row leaves out the lines of the frame.
+                let edge = rim.max(1.0);
+                let (top, width) = (if rim > 0.0 { 0.0 } else { 1.0 }, width - 2.0 * edge);
+                let area = Rectangle { x: x + edge, y: y + top, width, height: line - 2.0 * top };
                 brush.fill_round(area, round, grays.selection);
             }
-            brush.write(label, x + PAD, y, grays.text);
+            brush.write(label, x + rim + PAD, y, grays.text);
             let detail_width = float(cells(detail)) * advance;
             let color = if is_chosen { grays.text } else { grays.quiet };
-            brush.write(detail, x + width - PAD - detail_width, y, color);
+            brush.write(detail, x + width - rim - PAD - detail_width, y, color);
         }
         brush.alpha = 1.0;
         brush.renderer.end_layer();
@@ -1517,7 +1569,7 @@ impl Page<'_> {
 
     /// Draws the list of the next keys and the minibuffer as the last rows of the lowest pane.
     /// `hint_alpha` is the opacity of the hint, which can fade in.
-    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
+    fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, motion: &Motion)
     where
         Renderer: Draw,
     {
@@ -1533,6 +1585,10 @@ impl Page<'_> {
         brush.fill(whole.x, whole.y, whole.width, whole.height, grays.window);
         let page = Rectangle { x: -space.pad, y: 0.0, width: width + 2.0 * space.pad, height };
         brush.fill_round(page, border::bottom(space.corner), grays.page);
+        if let Some(glow) = grays.glow.filter(|_| screen.has_question) {
+            let area = Rectangle { y: height - space.bar, height: space.bar, ..page };
+            brush.glow(area, space.corner, glow.scale_alpha(GLOW * motion.glow()));
+        }
         for (index, row) in screen.guide.iter().enumerate() {
             self.draw_text(brush, row, EDGE, float(index) * line_height, false);
         }
@@ -1550,7 +1606,7 @@ impl Page<'_> {
             self.draw_cursor(brush, &[(0, &line)], (EDGE, cursor, y), screen.cursor, grays.text);
         }
         brush.write_right(&self.note(room), EDGE, y, grays.quiet);
-        brush.alpha = hint_alpha;
+        brush.alpha = motion.list();
         for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
             brush.write(&part, EDGE + float(cell + at) * advance, y, grays.quiet);
         }
@@ -2077,7 +2133,14 @@ pub mod tests {
             ("pull", "module"),
         ];
         let entries = entries.map(|(label, detail)| (label.to_owned(), detail.to_owned()));
-        let list = ListPane { row: 2, cell: 11, width: 46, entries: entries.to_vec(), chosen: 1 };
+        let list = ListPane {
+            row: 2,
+            is_above: false,
+            cell: 11,
+            width: 46,
+            entries: entries.to_vec(),
+            chosen: 1,
+        };
         Screen { list: Some(list), ..screen }
     }
 
@@ -2304,7 +2367,7 @@ pub mod tests {
 
     /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
     /// them with those of the tests.
-    pub fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
+    pub fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<&Motion>) {
         assert_picture_in([DARK, LIGHT], name, screen, size, moment);
     }
 
@@ -2313,10 +2376,10 @@ pub mod tests {
         name: &str,
         screen: &Screen,
         size: (f32, f32),
-        moment: Option<Motion>,
+        moment: Option<&Motion>,
     ) {
         for (tone, look) in ["dark", "light"].into_iter().zip(looks) {
-            let page = Page { moment, ..Page::new(screen, look, 2.0) };
+            let page = Page { moment: moment.copied(), ..Page::new(screen, look, 2.0) };
             let mut window = simulator_of(page, Size::from(size));
             let picture = window.snapshot(&theme(look)).unwrap();
             let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
@@ -2378,12 +2441,52 @@ pub mod tests {
             ("adwaita-completions", with_completions(), 480.0, 260.0),
             ("adwaita-dired", with_icons(), 480.0, 260.0),
             ("adwaita-guide", with_guide(screen()), 600.0, 240.0),
+            ("adwaita-question", with_question(), 600.0, 240.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
         let [old, new] = after_an_opening();
-        let moment = Some(between(&old, &new, 25));
-        assert_picture_in([dark, light], "adwaita-opening", &new, (480.0, 260.0), moment);
+        let moment = between(&old, &new, 25);
+        assert_picture_in([dark, light], "adwaita-opening", &new, (480.0, 260.0), Some(&moment));
+    }
+
+    fn with_question() -> Screen {
+        let bottom = "Trust ~/work and start rust-analyzer? C-c y for yes, C-c n for no".into();
+        Screen { bottom, bottom_cursor: None, has_question: true, ..screen() }
+    }
+
+    #[test]
+    fn a_question_can_be_read_on_its_light() {
+        for Look { grays, .. } in adwaita() {
+            let Color { r, g, b, .. } = grays.glow.unwrap();
+            let mix = |page: f32, glow: f32| page + (glow - page) * GLOW;
+            let Color { r: red, g: green, b: blue, .. } = grays.page;
+            let back = Color::from_rgb(mix(red, r), mix(green, g), mix(blue, b));
+            assert!(grays.text.relative_contrast(back) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_list_of_a_theme_reaches_the_row_below_the_mouse() {
+        let [look, _] = &adwaita();
+        let Space { gap, pad, line, .. } = look.space;
+        let rim = look.space.rim();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let click = |screen: &Screen, y| {
+            let mut window = simulator(screen, look, Size::new(600.0, 300.0));
+            window.point_at(Point::new(gap + pad + gutter(8.4) + 8.4 * 12.0, gap + pad + y));
+            window.simulate([press.clone()]);
+            window.into_messages().collect::<Vec<_>>()
+        };
+        let mut screen = with_list();
+        for (y, row) in [(0.0, 0), (rim + line - 1.0, 0), (rim + line + 1.0, 1)] {
+            assert_eq!(click(&screen, 2.0 * line + y), [Input::ClickList(row)]);
+        }
+        assert!(matches!(click(&screen, 2.0 * line - 1.0)[..], [Input::Click { row: 1, .. }]));
+        // A list above the cursor ends where its row starts.
+        screen.list.as_mut().unwrap().is_above = true;
+        assert_eq!(click(&screen, 6.0 * line - rim - 1.0), [Input::ClickList(3)]);
+        assert!(matches!(click(&screen, 6.0 * line + 1.0)[..], [Input::Click { row: 6, .. }]));
     }
 
     /// A changed file above its documentation, with a value in each field that is not always
@@ -2631,7 +2734,7 @@ pub mod tests {
             ("fading-list", fading(with_list()), 17, 600.0, 200.0),
             ("fading-choices", fading(screen()), 17, 480.0, 200.0),
         ] {
-            assert_picture(name, &new, (width, height), Some(between(&old, &new, time)));
+            assert_picture(name, &new, (width, height), Some(&between(&old, &new, time)));
         }
     }
 

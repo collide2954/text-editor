@@ -143,6 +143,8 @@ pub struct Screen {
     /// The bytes of `bottom` that are drawn in bold, such as the current parameter of a call. They
     /// stay visible when a long line is truncated.
     pub bottom_strong: Range<usize>,
+    /// Whether a question in the minibuffer waits for an answer.
+    pub has_question: bool,
     /// The text at the right end of the minibuffer, such as the number of matches of a search.
     pub note: String,
     /// The list above the minibuffer with the keys that can follow. The rows of the pane above it, or

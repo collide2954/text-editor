@@ -10,6 +10,8 @@ pub struct Moves {
     pub pane: Option<u64>,
     /// The completions at the cursor or in a prompt fade in.
     pub list: Option<u64>,
+    /// The light of the minibuffer appears, because a question waits.
+    pub glow: Option<u64>,
 }
 
 /// The state of a frame that is compared with the next frame.
@@ -17,8 +19,9 @@ pub struct Moves {
 pub struct Still {
     pub file: Option<FileId>,
     pub has_pane: bool,
-    pub has_names: bool,
-    pub has_choices: bool,
+    /// Whether there are completions at the cursor, and in a prompt.
+    pub has_lists: [bool; 2],
+    pub has_question: bool,
 }
 
 /// Compares each frame with the previous one to start the animations.
@@ -60,8 +63,11 @@ impl Tracker {
         } else if glides || slides {
             self.moves.text = number;
         }
-        if new.has_names && !old.has_names || new.has_choices && !old.has_choices {
+        if new.has_lists.iter().zip(old.has_lists).any(|(new, old)| *new && !old) {
             self.moves.list = number;
+        }
+        if new.has_question && !old.has_question {
+            self.moves.glow = number;
         }
         self.moves
     }

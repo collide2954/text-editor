@@ -13,7 +13,7 @@ use crate::interpreter::{Interpreter, PositionFormat};
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 17, 0);
+pub const INTERFACE: Version = Version::new(1, 18, 0);
 
 /// The parts of version 1.0.0 of the Python plugin that its manifest does not have.
 const PYTHON: &str = include_str!("python.toml");

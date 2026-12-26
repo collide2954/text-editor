@@ -32,6 +32,9 @@ pub struct ThemeSpace {
     pub line: u8,
     /// Height of a mode line and of the minibuffer.
     pub bar: u8,
+    /// Width of the soft shadow around the completion list.
+    #[serde(default)]
+    pub shadow: u8,
 }
 
 /// The colors of the dark or of the light version of a theme.
@@ -57,6 +60,9 @@ pub struct ThemeColors {
     /// The background of the completion list.
     pub list: Rgb,
     pub divider: Rgb,
+    /// The light at the bottom of the minibuffer while a question there waits for an answer.
+    #[serde(default)]
+    pub glow: Option<Rgb>,
     pub error: Rgb,
     pub warning: Rgb,
     /// The icon of a folder.
@@ -90,9 +96,11 @@ impl<'de> Deserialize<'de> for Rgb {
 impl ThemeFile {
     pub fn read(text: &str) -> Result<Self, String> {
         let theme: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
-        let ThemeSpace { gap, pad, corner, round, line, bar } = theme.space;
-        if [gap, pad, corner, round].into_iter().any(|size| size > WIDEST) {
-            return Err(format!("a gap, pad, corner or round of its theme is over {WIDEST}"));
+        let ThemeSpace { gap, pad, corner, round, line, bar, shadow } = theme.space;
+        if [gap, pad, corner, round, shadow].into_iter().any(|size| size > WIDEST) {
+            return Err(format!(
+                "a gap, pad, corner, round or shadow of its theme is over {WIDEST}"
+            ));
         }
         if !(16..=40).contains(&line) || bar < line {
             return Err("a line of its theme must be 16 to 40 high, and a bar not lower".into());
@@ -118,6 +126,17 @@ mod tests {
         assert!(theme.icons && theme.space.gap > 0);
         assert_eq!(theme.light.page, Rgb(255, 255, 255));
         assert_ne!(theme.dark, theme.light);
+    }
+
+    #[test]
+    fn a_theme_can_be_without_a_shadow_and_a_glow() {
+        let is_old = |line: &&str| !line.starts_with("shadow") && !line.starts_with("glow");
+        let old = ADWAITA.lines().filter(is_old).collect::<Vec<_>>().join("\n");
+        let (theme, new) = (ThemeFile::read(&old).unwrap(), ThemeFile::read(ADWAITA).unwrap());
+        assert_eq!((theme.space.shadow, theme.dark.glow, theme.light.glow), (0, None, None));
+        assert!(new.space.shadow > 0 && new.dark.glow.is_some() && new.light.glow.is_some());
+        let wide = ADWAITA.replace("shadow = 1", "shadow = 25 # ");
+        assert!(ThemeFile::read(&wide).unwrap_err().contains("over 24"));
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct List {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPane {
     pub row: usize,
+    /// Whether the list is above the row of the cursor.
+    pub is_above: bool,
     pub cell: usize,
     pub width: usize,
     /// The label and the detail of each visible completion.
@@ -111,10 +113,11 @@ impl List {
         let (above, cell) = cursor;
         let below = rows.saturating_sub(above + 1);
         let wanted = self.matching.len().min(ROWS);
-        let (row, count) = if below >= wanted || below >= above {
-            (above + 1, wanted.min(below))
-        } else {
+        let is_above = below < wanted && below < above;
+        let (row, count) = if is_above {
             (above - wanted.min(above), wanted.min(above))
+        } else {
+            (above + 1, wanted.min(below))
         };
         if count == 0 {
             return None;
@@ -135,6 +138,7 @@ impl List {
         });
         Some(ListPane {
             row,
+            is_above,
             cell: cell.min(cells - width),
             width,
             entries: entries.collect(),

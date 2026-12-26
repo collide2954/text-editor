@@ -7,6 +7,8 @@ use crate::page::float;
 
 pub const GLIDE: Duration = Duration::from_millis(120);
 const FADE: Duration = Duration::from_millis(80);
+/// The light of the minibuffer appears slowly, because it is only at the edge of the view.
+const GLOW: Duration = Duration::from_millis(240);
 /// Interval between two frames of an animation. Most of it is free for handling keys.
 ///
 /// An animation starts at the previous frame, but at most this long before its own first frame, so
@@ -69,6 +71,7 @@ pub struct Motion {
     text: Moving,
     pane: Moving,
     list: Moving,
+    glow: Moving,
 }
 
 impl Motion {
@@ -96,7 +99,8 @@ impl Motion {
         let text = self.text.follow(moves.text, text, now);
 
         let list = self.list.follow(moves.list, glide(0.0, 1.0, FADE), now);
-        text || pane || list
+        let glow = self.glow.follow(moves.glow, glide(0.0, 1.0, GLOW), now);
+        text || pane || list || glow
     }
 
     /// Returns the offset of the text from its final position, in rows. It is negative while the
@@ -113,6 +117,11 @@ impl Motion {
     /// Returns the opacity of the completion list and the hint, from 0 to 1.
     pub const fn list(&self) -> f32 {
         self.list.shown
+    }
+
+    /// Returns the strength of the light in the minibuffer, from 0 to 1.
+    pub const fn glow(&self) -> f32 {
+        self.glow.shown
     }
 
     /// Returns whether the text or its lower edge is moving.
@@ -195,10 +204,10 @@ pub mod tests {
 
     #[test]
     fn a_pane_that_opens_pushes_the_text_from_its_place() {
-        let mut open = Screen { terminal: Some(pane()), ..at(31, Some(1)) };
+        let mut open = Screen { terminal: Some(pane()), ..at(39, Some(1)) };
         open.moves.pane = Some(1);
-        assert!(rest(ROWS, pane().height) < 30);
-        assert_near(between(&at(1, None), &open, 0).text(), -30.0);
+        assert!(rest(ROWS, pane().height) < 38);
+        assert_near(between(&at(1, None), &open, 0).text(), -38.0);
     }
 
     #[test]

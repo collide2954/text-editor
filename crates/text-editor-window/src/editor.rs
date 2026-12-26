@@ -626,13 +626,7 @@ impl Editor {
             }
             _ => pane,
         });
-        let terminal = self.terminal.as_ref().filter(|_| documentation.is_none());
-        let terminal = terminal.map(|terminal| TerminalPane {
-            grid: terminal.grid.clone(),
-            links: terminal.links.clone(),
-            height,
-            is_active,
-        });
+        let terminal = self.terminal_pane(height).filter(|_| documentation.is_none());
         let terminal = terminal.map(|pane| pane.cover(guide.len()));
         let all = rows;
         // The list of keys takes its rows from the pane.
@@ -645,12 +639,14 @@ impl Editor {
         self.file_mut().cover(if has_pane { 0 } else { guide.len() });
         let list = self.list_pane();
         let question = self.shown_question();
+        let is_asking = self.prompt.as_ref().is_some_and(Prompt::is_question);
+        let has_question = question.is_some() || is_asking;
         let hint = self.hint();
         let moves = self.tracker.compare(Still {
             file: self.file().id(),
             has_pane,
-            has_names: list.is_some(),
-            has_choices: hint.is_some(),
+            has_lists: [list.is_some(), hint.is_some()],
+            has_question,
         });
         let wants_key = match &self.prompt {
             Some(prompt) => prompt.is_question() || !self.types(),
@@ -688,6 +684,7 @@ impl Editor {
             bottom,
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             bottom_strong,
+            has_question,
             note,
             guide,
             hint,
@@ -810,6 +807,12 @@ impl Editor {
         self.close_list();
         self.in_pane = self.has_pane();
         self.note_terminal();
+    }
+
+    fn terminal_pane(&self, height: usize) -> Option<TerminalPane> {
+        let Terminal { grid, links, .. } = self.terminal.as_ref()?;
+        let (grid, links) = (grid.clone(), links.clone());
+        Some(TerminalPane { grid, links, height, is_active: self.in_pane })
     }
 
     /// Returns the height of the file above the pane that is open.

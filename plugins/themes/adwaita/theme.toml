@@ -10,6 +10,7 @@ corner = 12
 round = 6
 line = 22
 bar = 30
+shadow = 14
 
 [dark]
 window = "#2e2e32"
@@ -24,6 +25,7 @@ bar = "#28282c"
 idle-bar = "#1d1d20"
 list = "#36363a"
 divider = "#3f3f41"
+glow = "#3584e4"
 error = "#ff6b5e"
 warning = "#e5a50a"
 accent = "#81d0ff"
@@ -47,6 +49,7 @@ bar = "#f3f3f5"
 idle-bar = "#ffffff"
 list = "#ffffff"
 divider = "#d9d9da"
+glow = "#3584e4"
 error = "#c01c28"
 warning = "#905400"
 accent = "#0461be"
