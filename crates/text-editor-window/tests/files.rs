@@ -16,6 +16,58 @@ fn two_files() -> Session {
     session
 }
 
+fn opened(file: FileId, path: &str, text: &str) -> Result<Answer, Problem> {
+    Ok(Answer::Opened { file, path: path.into(), text: text.into() })
+}
+
+/// The keys after a request for a file are for that file, however long the host reads it.
+#[test]
+fn keys_wait_for_a_file_that_opens() {
+    let mut session = Session::with("one");
+    session.press("C-x C-f b RET");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("x y");
+    let bottom = session.editor.screen(20, 60).bottom;
+    assert_eq!(
+        (session.text().as_str(), bottom.as_str()),
+        ("one", "Opening the file. C-g cancels")
+    );
+    session.reply(open, opened(B, "/b.rs", "two"));
+    assert_eq!((session.editor.name(), session.text().as_str()), ("b.rs", "xytwo"));
+    session.press("C-x b RET");
+    assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "one"));
+}
+
+#[test]
+fn a_cancel_keeps_the_file_that_is_visible() {
+    let mut session = Session::with("one");
+    session.press("C-x C-f b RET");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("x C-g y");
+    assert_eq!(session.text(), "yone");
+    session.reply(open, opened(B, "/b.rs", "two"));
+    assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "yone"));
+    assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
+}
+
+#[test]
+fn keys_for_a_file_that_does_not_open_are_dropped() {
+    let mut session = Session::with("one");
+    session.press("C-x C-f b RET");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("x y");
+    session.reply(open, Err(Problem::System("no".into())));
+    assert_eq!((session.text().as_str(), session.editor.message()), ("one", "no"));
+    session.press("z");
+    assert_eq!(session.text(), "zone");
+
+    // The host can end before it answers.
+    session.press("C-x C-f b RET x y");
+    session.editor.disconnect("The host has ended");
+    session.press("C-/");
+    assert_eq!(session.text(), "one");
+}
+
 #[test]
 fn each_file_keeps_its_text_its_cursor_and_its_undo() {
     let mut session = Session::with("one\ntwo");
@@ -106,8 +158,8 @@ fn an_overwrite_belongs_to_its_file_when_another_one_shows() {
     let mut session = two_files();
     session.press("x C-x C-s");
     session.answer(Err(Problem::ChangedOnDisk));
-    session.press("C-x C-f c RET C-x C-s");
-    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("C-x C-s");
+    let open = session.request("/c.rs");
     let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
     session.reply(open, Ok(opened));
     session.press("y");
@@ -240,8 +292,8 @@ fn an_answer_closes_the_file_of_the_question() {
 #[test]
 fn an_opened_file_waits_for_the_end_of_a_question() {
     let mut session = two_files();
-    session.press("x C-x C-f c RET C-x k");
-    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("x C-x k");
+    let open = session.request("/c.rs");
     let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
     session.reply(open, Ok(opened));
     assert_eq!(session.editor.name(), "b.rs");
@@ -252,8 +304,8 @@ fn an_opened_file_waits_for_the_end_of_a_question() {
 #[test]
 fn a_commit_belongs_to_the_file_of_its_question() {
     let mut session = two_files();
-    session.press("C-x C-f c RET C-x v c o k");
-    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("C-x v c o k");
+    let open = session.request("/c.rs");
     let opened = Answer::Opened { file: FileId(2), path: "/c.rs".into(), text: String::new() };
     session.reply(open, Ok(opened));
     session.press("RET");
@@ -341,7 +393,7 @@ fn the_prompt_for_a_file_starts_in_the_folder_of_the_file() {
     let mut session = two_files();
     let typed = |session: &mut Session, keys: &str| {
         session.calls.clear();
-        session.press("C-x C-f");
+        session.press("C-g C-x C-f");
         assert_eq!(session.editor.prompt().unwrap().input, "/src/");
         session.press(keys);
         let mut calls = session.calls.iter().map(|request| &request.call);

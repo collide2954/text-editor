@@ -1,5 +1,6 @@
-use text_editor_protocol::{Call, FileId};
+use text_editor_protocol::{Answer, Call, FileId, Problem};
 
+use super::dired::Reading;
 use super::prompts::Purpose;
 use super::{Cover, Editor, Effect, Opening, Waiting};
 use crate::file::File;
@@ -17,6 +18,17 @@ pub enum Buffer {
     View(u64),
 }
 
+impl Waiting {
+    /// Whether the answer replaces the visible file.
+    pub(super) const fn shows_file(&self) -> bool {
+        matches!(
+            self,
+            Self::Open(Opening::Show | Opening::Definition { .. } | Opening::Link(_))
+                | Self::Folder(Reading::Show { .. })
+        )
+    }
+}
+
 impl Editor {
     pub(super) fn index(&self, id: FileId) -> Option<usize> {
         self.files.iter().position(|file| file.id() == Some(id))
@@ -32,6 +44,36 @@ impl Editor {
             return self.refresh();
         }
         vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
+    }
+
+    /// Whether a file or a folder is about to replace the visible one. If a prompt, a search or a key
+    /// sequence is open, it gets its keys first, and the file shows at its end.
+    pub(super) fn is_opening(&self) -> bool {
+        let is_busy = self.prompt.is_some() || self.is_in_command();
+        !is_busy && self.waiting.values().any(Waiting::shows_file)
+    }
+
+    /// Keeps the visible file, whatever is about to replace it.
+    pub(super) fn cancel_opening(&mut self) {
+        if !self.is_opening() {
+            return;
+        }
+        for waiting in self.waiting.values_mut().filter(|waiting| waiting.shows_file()) {
+            *waiting = match waiting {
+                Waiting::Open(_) => Waiting::Open(Opening::Canceled),
+                _ => Waiting::GivenUp,
+            };
+        }
+    }
+
+    /// Closes a file on the host that has opened after its cancel.
+    pub(super) fn close_canceled(&mut self, result: &Result<Answer, Problem>) -> Vec<Effect> {
+        match result {
+            Ok(Answer::Opened { file, .. }) if self.index(*file).is_none() => {
+                vec![self.send(Call::Close { file: *file }, Waiting::Nothing)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Reports that an opened file does not exist yet. `folder` is the missing folder around it.

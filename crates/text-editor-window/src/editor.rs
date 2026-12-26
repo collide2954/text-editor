@@ -160,6 +160,8 @@ enum Opening {
     Moved {
         file: FileId,
     },
+    /// The user no longer wants the file.
+    Canceled,
 }
 
 impl Opening {
@@ -757,6 +759,9 @@ impl Editor {
                 (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
             }
             _ if self.is_waiting() => (format!("{}-", self.pending()), 0..0),
+            _ if !self.queue.is_empty() && self.is_opening() => {
+                ("Opening the file. C-g cancels".into(), 0..0)
+            }
             _ if !self.message.is_empty() => (self.message.clone(), 0..0),
             (None, Some(question)) => (question, 0..0),
             (None, None) => match self.macros.text() {
@@ -888,11 +893,12 @@ impl Editor {
     }
 
     /// Handles a key. While a step waits for the clipboard, the later keys wait too, so that they
-    /// keep their order.
+    /// keep their order. They also wait for a file that opens, because they are for that file.
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         if key == CANCEL {
             self.late_texts += usize::from(self.putting.take().is_some());
             self.drop_keys();
+            self.cancel_opening();
         }
         self.queue.push_back(key);
         self.run_queue()
@@ -901,6 +907,7 @@ impl Editor {
     fn run_queue(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         while self.putting.is_none()
+            && !self.is_opening()
             && let Some(key) = self.next_key()
         {
             effects.extend(self.press_next(key));
@@ -1123,12 +1130,18 @@ impl Editor {
     pub fn receive(&mut self, reply: Reply) -> Vec<Effect> {
         let mut effects = self.receive_one(reply);
         effects.extend(self.look_after_panes());
+        if !self.queue.is_empty() {
+            effects.extend(self.run_queue());
+        }
         effects
     }
 
     fn receive_one(&mut self, reply: Reply) -> Vec<Effect> {
         let waiting = self.waiting.remove(&reply.id);
         self.note_end(waiting.as_ref());
+        if reply.result.is_err() && waiting.as_ref().is_some_and(Waiting::shows_file) {
+            self.drop_keys();
+        }
         match (waiting, reply.result) {
             (Some(Waiting::Lookup(lookup)), result) => return self.receive_lookup(lookup, result),
             (Some(Waiting::Entries { revision }), result) => {
@@ -1141,6 +1154,9 @@ impl Editor {
                 Some(Waiting::Open(Opening::Moved { file: old })),
                 Ok(Answer::Opened { file, path, text }),
             ) => return self.receive_moved(old, file, path, &text),
+            (Some(Waiting::Open(Opening::Canceled)), result) => {
+                return self.close_canceled(&result);
+            }
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 return self.receive_opened(opening, file, path, &text);
             }
@@ -1294,7 +1310,7 @@ impl Editor {
             Opening::Followed { plugin, request } => {
                 effects.extend(self.report_document(&plugin, request, index));
             }
-            Opening::Moved { .. } => {}
+            Opening::Moved { .. } | Opening::Canceled => {}
         }
         effects
     }
@@ -1537,7 +1553,8 @@ impl Editor {
             file.saving = None;
         }
         self.ended = Some(reason.to_owned());
-        self.waiting.retain(|_, waiting| !waiting.is_work());
+        self.waiting.retain(|_, waiting| !waiting.is_work() && !waiting.shows_file());
+        self.drop_keys();
         self.lose_step();
         self.prompt.take_if(|prompt| prompt.purpose.waits());
         self.lose_all_plugins(reason);

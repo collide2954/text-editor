@@ -48,6 +48,13 @@ impl Session {
         self.calls.remove(0);
     }
 
+    /// Requests a file without a prompt, and returns the number of the call.
+    pub fn request(&mut self, path: &str) -> u64 {
+        let effects = self.editor.open(path);
+        self.take(effects);
+        self.last(|call| matches!(call, Call::Open { .. }))
+    }
+
     pub fn take(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {

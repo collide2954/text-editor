@@ -418,7 +418,7 @@ fn a_table_has_short_names_for_commands() {
     assert_eq!(marked(&session), "one\ntwo\n|six");
     session.press(": e SPC b / c . t x t RET");
     session.last(|call| matches!(call, Call::Open { path, .. } if path.ends_with("b/c.txt")));
-    session.press(": q u i t RET");
+    session.press("C-g : q u i t RET");
     assert_eq!(session.effects, [Effect::Quit]);
     session.press(": w");
     assert_eq!(session.editor.offers()[0].0, "save");

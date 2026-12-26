@@ -116,7 +116,7 @@ fn a_folder_opens_in_place() {
     session.press("n n RET");
     let path = "/home/work/src/lib.rs".into();
     assert_eq!(session.calls.last().unwrap().call, Call::Open { path });
-    session.press("p p i");
+    session.press("C-g p p i");
     assert_eq!(names(&mut session), ["src", "a.rs", "b9.rs", "b10.rs"]);
     session.press("n i");
     assert_eq!(session.editor.message(), "a.rs is not a folder");
@@ -329,10 +329,9 @@ fn a_listing_is_a_buffer() {
 #[test]
 fn a_listing_that_comes_during_a_prompt_waits() {
     let mut session = Session::with("text");
-    let effects = session.editor.open("/home/work");
-    session.take(effects);
     session.press("M-x");
-    session.answer(Ok(listed("/home/work", items())));
+    let open = session.request("/home/work");
+    session.reply(open, Ok(listed("/home/work", items())));
     assert_eq!(session.text(), "text");
     session.press("C-g");
     assert_eq!(session.editor.name(), "work");

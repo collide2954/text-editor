@@ -653,7 +653,7 @@ fn enter_lists_a_folder_and_misses_a_deleted_file() {
     assert_eq!(session.editor.message(), "RET lists this folder");
     session.press("RET");
     assert_eq!(session.calls.last().unwrap().call, Call::List { path: "/work/notes".into() });
-    session.press("n RET");
+    session.press("C-g n RET");
     assert_eq!(session.editor.message(), "gone is deleted");
 }
 

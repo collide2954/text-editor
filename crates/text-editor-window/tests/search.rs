@@ -374,9 +374,8 @@ fn a_search_ends_with_its_file() {
 fn a_file_that_opens_during_a_search_waits_for_its_end() {
     let start = || {
         let mut session = session("one two");
-        session.press("C-x C-f b RET");
-        let open = session.calls.last().unwrap().id;
         session.press("C-s t");
+        let open = session.request("/b.rs");
         let path = "/b.rs".into();
         session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
         assert_eq!(session.editor.name(), "a.rs");
@@ -501,10 +500,9 @@ fn a_file_that_waited_for_a_search_appears_after_a_click_beside_the_text_or_a_ne
         let mut session = session("one two");
         session.press("C-h .");
         session.answer(Ok(Answer::Description { title: "one".into(), text: Vec::new() }));
-        session.press("C-x o C-x C-f b RET");
-        let open = session.calls.last().unwrap().id;
         // Only a search in the pane ends with the width.
-        session.press(if way == "the width" { "C-x o C-s n" } else { "C-s t" });
+        session.press(if way == "the width" { "C-s n" } else { "C-x o C-s t" });
+        let open = session.request("/b.rs");
         let path = "/b.rs".into();
         session.reply(open, Ok(Answer::Opened { file: FileId(1), path, text: "b".into() }));
         assert_eq!((note(&mut session).as_str(), session.editor.name()), ("1 of 1", "a.rs"));
@@ -614,20 +612,18 @@ fn a_match_that_moves_with_a_change_stays_the_current_one() {
 
 #[test]
 fn a_canceled_search_in_a_listing_returns_to_its_file() {
-    for refresh in ["g", "C-x d RET"] {
-        let mut session = listing();
-        session.press("C-n C-n");
-        assert_eq!(here(&session), "b9.rs");
-        session.press(refresh);
-        let list = session.last(|call| matches!(call, Call::List { .. }));
-        session.press("C-s r s C-s");
-        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("3 of 3", "b10.rs"));
-        let new = items().into_iter().chain([file("a-long-name.rs", 1, 1)]).collect();
-        session.reply(list, Ok(listed("/home/work", new)));
-        assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("4 of 4", "b10.rs"));
-        session.press("C-g");
-        assert_eq!(here(&session), "b9.rs", "{refresh}");
-    }
+    let mut session = listing();
+    session.press("C-n C-n");
+    assert_eq!(here(&session), "b9.rs");
+    session.press("g");
+    let list = session.last(|call| matches!(call, Call::List { .. }));
+    session.press("C-s r s C-s");
+    assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("3 of 3", "b10.rs"));
+    let new = items().into_iter().chain([file("a-long-name.rs", 1, 1)]).collect();
+    session.reply(list, Ok(listed("/home/work", new)));
+    assert_eq!((note(&mut session).as_str(), here(&session).as_str()), ("4 of 4", "b10.rs"));
+    session.press("C-g");
+    assert_eq!(here(&session), "b9.rs");
 }
 
 #[test]
