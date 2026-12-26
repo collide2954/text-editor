@@ -27,6 +27,27 @@ impl Query {
             || wanted.all(|letter| letter.to_lowercase().all(|one| rest.any(|other| other == one)))
     }
 
+    /// Reads the input of the prompt. Returns `None` if it has not changed, and otherwise whether it
+    /// needs a search. A blank input gets no results.
+    pub fn read(&mut self, input: &str) -> Option<bool> {
+        if self.text == input {
+            return None;
+        }
+        let is_pending = !input.trim().is_empty();
+        *self = Self { text: input.to_owned(), is_pending, ..Self::default() };
+        Some(is_pending)
+    }
+
+    /// Reads the end of the search for an input. Returns `None` if the input has changed since then, and
+    /// otherwise whether `RET` was pressed before.
+    pub fn receive(&mut self, text: &str, problem: String) -> Option<bool> {
+        if self.text != text {
+            return None;
+        }
+        (self.is_pending, self.problem) = (false, problem);
+        Some(std::mem::take(&mut self.is_accepted))
+    }
+
     /// Whether the search has a result for the input, even an empty one.
     pub const fn is_done(&self) -> bool {
         !self.is_pending && !self.text.is_empty()
@@ -90,23 +111,23 @@ impl Editor {
         self.ask("Symbol in project: ".into(), Purpose::Visit(places));
     }
 
-    /// Requests the symbols for the input of the prompt, if the input has changed.
+    /// Requests the symbols or the choices for the input of the prompt, if the input has changed.
     pub(super) fn ask_for_matches(&mut self) -> Vec<Effect> {
+        if let Some(effect) = self.ask_for_choices() {
+            return vec![effect];
+        }
         let Some((places, input)) = self.prompt.as_mut().and_then(Prompt::searched) else {
             return Vec::new();
         };
         let Places { here, list, query: Some(query), .. } = places else { return Vec::new() };
-        if query.text == *input {
-            return Vec::new();
-        }
         let (file, text) = (here.file, input.clone());
-        let is_pending = !text.trim().is_empty();
-        if !is_pending {
-            list.clear();
-        }
-        *query = Query { text: text.clone(), is_pending, ..Query::default() };
-        if !is_pending {
-            return Vec::new();
+        match query.read(input) {
+            Some(true) => {}
+            Some(false) => {
+                list.clear();
+                return Vec::new();
+            }
+            None => return Vec::new(),
         }
         let call = Call::ProjectSymbols { file, query: text.clone() };
         let lookup = Lookup::ProjectSymbols { query: text, revisions: self.revisions() };
@@ -126,12 +147,8 @@ impl Editor {
         let Some((places, _)) = self.prompt.as_mut().and_then(Prompt::searched) else {
             return Vec::new();
         };
-        let Some(query) = places.query.as_mut().filter(|query| query.text == text) else {
-            return Vec::new();
-        };
-        query.is_pending = false;
-        places.revisions = revisions;
-        places.list = match result {
+        let mut problem = String::new();
+        let list = match result {
             Ok(Answer::Symbols { root, symbols }) => {
                 let place = |symbol: Symbol| Place {
                     detail: about(&symbol),
@@ -142,12 +159,16 @@ impl Editor {
                 symbols.into_iter().map(place).collect()
             }
             Ok(_) => Vec::new(),
-            Err(problem) => {
-                query.problem = explain(&problem);
+            Err(reason) => {
+                problem = explain(&reason);
                 Vec::new()
             }
         };
-        let is_accepted = std::mem::take(&mut query.is_accepted);
+        let query = places.query.as_mut();
+        let Some(is_accepted) = query.and_then(|query| query.receive(text, problem)) else {
+            return Vec::new();
+        };
+        (places.revisions, places.list) = (revisions, list);
         let same = places.list.iter().position(|place| Some(&place.spot) == chosen.as_ref());
         self.choose_at(same.unwrap_or(0));
         if is_accepted { self.with_completions(Self::finish_prompt) } else { Vec::new() }
@@ -156,9 +177,8 @@ impl Editor {
     /// Whether `RET` has to wait, because the response for the input is missing and no earlier
     /// result fits. The prompt then closes with the response, unless the input changes first.
     pub(super) fn waits_for_matches(&mut self) -> bool {
-        let has_none = self.chosen_spot().is_none();
-        let places = self.prompt.as_mut().and_then(Prompt::searched);
-        let query = places.and_then(|(places, _)| places.query.as_mut());
+        let has_none = !self.has_choice();
+        let query = self.prompt.as_mut().and_then(Prompt::query_mut);
         let Some(query) = query.filter(|query| query.is_pending && has_none) else { return false };
         query.is_accepted = true;
         true

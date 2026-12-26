@@ -12,7 +12,6 @@ mod symbols;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::env;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -244,13 +243,8 @@ fn run(
 ) -> Result<(), End> {
     let mut command = Command::new(&start.program);
     command.args(&start.server.arguments).current_dir(&start.root);
-    let path = env::var_os("PATH").unwrap_or_default();
-    let activation = start.environment.iter().flat_map(|own| own.activation(&path));
-    for (name, value) in activation {
-        match value {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
-        };
+    if let Some(environment) = &start.environment {
+        environment.activate(&mut command);
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = quiet(&mut command).spawn()?;
@@ -1192,6 +1186,8 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use text_editor_plugin::Manifest;
     use text_editor_protocol::{ActionKind, FromHost, Reply, Signature};
 

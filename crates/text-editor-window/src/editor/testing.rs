@@ -5,6 +5,7 @@ use text_editor_protocol::{Answer, Call, FileId, Problem};
 use super::questions::Blocked;
 use super::{Editor, Effect, Waiting};
 use crate::command::Command;
+use crate::path;
 use crate::terminal::Input;
 
 impl Editor {
@@ -31,7 +32,9 @@ impl Editor {
     ) -> Vec<Effect> {
         match result {
             Ok(Answer::Command(words)) => {
-                return self.run_in_terminal(Input::Command { file, words });
+                let folder = self.index(file).and_then(|at| path::folder(self.files[at].path()));
+                let Some(folder) = folder.map(str::to_owned) else { return Vec::new() };
+                return self.run_in_terminal(Input::Command { folder, words });
             }
             Ok(_) => {}
             Err(problem) => self.receive_refusal(problem, Blocked::Command(command)),
@@ -60,7 +63,7 @@ impl Editor {
 
     /// Runs a command or code in the terminal below the file, without moving the keyboard focus to
     /// it.
-    fn run_in_terminal(&mut self, input: Input) -> Vec<Effect> {
+    pub(super) fn run_in_terminal(&mut self, input: Input) -> Vec<Effect> {
         if self.in_documentation() {
             self.end_search();
             self.in_pane = false;

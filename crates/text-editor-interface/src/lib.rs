@@ -19,6 +19,8 @@ mod frame;
 mod guest;
 mod mirror;
 pub mod picture;
+#[cfg(feature = "tokio")]
+mod questions;
 mod secret;
 mod service;
 pub mod text;
@@ -27,7 +29,7 @@ mod view;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "tokio")]
-pub use calls::{Calls, NewFile, SelectedFile};
+pub use calls::{Calls, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, SelectedFile};
 #[cfg(feature = "tokio")]
 pub use exchange::exchange;
 #[cfg(feature = "tokio")]
@@ -36,10 +38,12 @@ pub use frame::{decode, encode};
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 pub use guest::{connect, run};
 pub use mirror::Mirror;
+#[cfg(feature = "tokio")]
+pub use questions::Questions;
 pub use secret::Secret;
 pub use service::{
     Call, ConnectionId, FileId, LARGEST_FILE, MOST_CONNECTIONS, MOST_WAITING, Opened, Outcome,
-    Problem, RATE, RequestId, Security, ServiceEvent,
+    Problem, Program, Project, RATE, RequestId, Security, ServiceEvent, Stream,
 };
 pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, difference};
 #[cfg(target_os = "wasi")]
@@ -103,6 +107,16 @@ pub enum ToPlugin {
         result: Result<Outcome, Problem>,
     },
     Service(ServiceEvent),
+    /// The user runs a command that needs a project, outside the views of the plugin.
+    RunIn {
+        command: String,
+        project: Project,
+    },
+    /// The text in the prompt of a [`Form::Search`] has changed.
+    Typed {
+        question: QuestionId,
+        text: String,
+    },
 }
 
 /// A message from a plugin to the editor.
@@ -183,6 +197,14 @@ pub enum FromPlugin {
         request: RequestId,
         call: Call,
     },
+    /// The choices for a [`ToPlugin::Typed`] with this text. They are ignored if the text has changed
+    /// since then. `problem` is the reason why there are none, or an empty string.
+    Found {
+        question: QuestionId,
+        text: String,
+        choices: Vec<Choice>,
+        problem: String,
+    },
 }
 
 /// The kind of answer that a question needs.
@@ -198,6 +220,23 @@ pub enum Form {
     Confirmation,
     /// The path of a file. The plugin gets access to this file and to no other.
     File,
+    /// One of these choices. The user types a part of its name to find it. The answer is
+    /// [`Answer::Text`] with the name.
+    Choice {
+        choices: Vec<Choice>,
+    },
+    /// One of the choices that the plugin sends each time the user types.
+    Search,
+}
+
+/// A row of a list in a prompt. The names of a list differ.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub name: String,
+    /// The text in the second column, such as a version.
+    pub detail: String,
+    /// The text in the third column.
+    pub help: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

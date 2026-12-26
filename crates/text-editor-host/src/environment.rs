@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use tempfile::NamedTempFile;
 
@@ -12,7 +13,7 @@ use tempfile::NamedTempFile;
 const VARIABLES: [&str; 3] = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"];
 
 /// The files and folders that mark a project with an environment, for a file without a plugin.
-pub const MARKS: [&str; 4] = ["pixi.lock", "pixi.toml", ".venv", ".git"];
+pub const MARKS: [&str; 5] = ["pixi.lock", "pixi.toml", ".venv", "pyproject.toml", ".git"];
 
 /// A folder with packages and programs. An environment of Pixi or Conda can be without Python.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +56,7 @@ impl Environment {
     /// Returns the path of a program in the environment, or `None` if the environment does not have
     /// it.
     pub fn program(&self, name: &str) -> Option<PathBuf> {
-        let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+        let file = file_name(name);
         self.folders().iter().map(|folder| folder.join(&file)).find(|path| path.is_file())
     }
 
@@ -63,6 +64,17 @@ impl Environment {
     /// returns the name, which the system finds in `PATH`.
     pub fn resolve(own: Option<&Self>, name: &str) -> PathBuf {
         own.and_then(|own| own.program(name)).unwrap_or_else(|| name.into())
+    }
+
+    /// Returns the path of a program for a project, or `None` if neither the environment nor `PATH` has
+    /// it.
+    pub fn find(own: Option<&Self>, name: &str) -> Option<PathBuf> {
+        own.and_then(|own| own.program(name)).or_else(|| {
+            let path = env::var_os("PATH")?;
+            // A relative folder would be one of the project.
+            let folders = env::split_paths(&path).filter(|folder| folder.is_absolute());
+            folders.map(|folder| folder.join(file_name(name))).find(|path| is_program(path))
+        })
     }
 
     /// Returns the folders with programs, which activation adds to `PATH`.
@@ -91,6 +103,33 @@ impl Environment {
         let path = env::join_paths(folders).ok().map(|path| ("PATH", Some(path)));
         own.chain(path).collect()
     }
+
+    /// Activates the environment for a program that this process starts.
+    pub fn activate(&self, command: &mut Command) {
+        for (name, value) in self.activation(&env::var_os("PATH").unwrap_or_default()) {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+    }
+}
+
+/// Returns the file name of a program.
+fn file_name(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+}
+
+/// Whether the system can run a file. `PATH` can have a folder with other files.
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    let can_run = |data: &fs::Metadata| {
+        use std::os::unix::fs::PermissionsExt;
+        data.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(windows)]
+    let can_run = |_: &fs::Metadata| true;
+    fs::metadata(path).is_ok_and(|data| data.is_file() && can_run(&data))
 }
 
 /// Returns the folders of the Pixi environments in a folder with a manifest or a lock file of Pixi,

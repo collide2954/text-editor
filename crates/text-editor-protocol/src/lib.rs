@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -143,11 +143,11 @@ pub enum Call {
     Scrollback {
         terminal: TerminalId,
     },
-    /// Runs a command in the folder of a file. The host sends the command line to the shell of the
-    /// terminal as input.
+    /// Runs a command in a folder. The host sends the command line to the shell of the terminal as
+    /// input.
     Run {
         terminal: TerminalId,
-        file: FileId,
+        folder: String,
         /// The program and its arguments.
         words: Vec<String>,
     },
@@ -311,6 +311,11 @@ pub enum Call {
     /// Ends the code of a plugin and its connections.
     StopPlugin {
         plugin: String,
+    },
+    /// Requests the project of a file or folder for the code of a plugin.
+    ProjectFor {
+        plugin: String,
+        path: String,
     },
 }
 
@@ -835,6 +840,15 @@ pub enum Answer {
         is_chosen: bool,
     },
     Done,
+    /// The project of a file or folder. The user trusts it.
+    Project {
+        /// The top folder.
+        folder: String,
+        /// The full path of the file or folder.
+        path: String,
+        /// The folder of the environment in use.
+        environment: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

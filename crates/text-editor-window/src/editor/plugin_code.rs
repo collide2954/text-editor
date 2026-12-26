@@ -5,11 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::tz::TimeZone;
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
-    Answer, Form, FromPlugin, Place, QuestionId, ToPlugin, View, ViewId, decode, encode,
+    Answer, Call as PluginCall, Form, FromPlugin, Outcome, Place, Program, Project, QuestionId,
+    RequestId, ToPlugin, View, ViewId, decode, encode,
 };
 use text_editor_plugin::{CodeCommand, Right};
 use text_editor_protocol::{Answer as HostAnswer, Call, PluginVersion, Problem, Request};
 
+use super::choices::Choices;
 use super::prompts::{Prompt, Purpose};
 use super::questions::Blocked;
 use super::{CANCEL, Editor, Effect, UNANSWERED, Waiting, explain};
@@ -20,7 +22,7 @@ use crate::path;
 use crate::picture::Picture;
 use crate::plugin_view::{Pictures, PluginView};
 use crate::plugins::Code;
-use crate::terminal::rest;
+use crate::terminal::{Input, rest};
 
 /// The keys of the plugin commands in one kind of view.
 type Keys = HashMap<Vec<Key>, String>;
@@ -218,13 +220,57 @@ impl Editor {
             return Vec::new();
         }
         let place = own.filter(|view| !view.has_ended).map(|view| self.place_in(view));
-        let mut effects = Vec::new();
-        if !self.code.running.contains_key(&plugin) {
-            effects.push(self.start_plugin(&plugin, Some(name)));
+        if command.project && place.is_none() {
+            return self.ask_for_project(plugin, name);
         }
-        self.code.expected = Some(plugin.clone());
         let command = name.to_owned();
-        effects.extend(self.tell_plugin(&plugin, ToPlugin::Run { command, place }));
+        self.send_command(&plugin, name, ToPlugin::Run { command, place })
+    }
+
+    /// Requests the project of the current file or folder for a command.
+    fn ask_for_project(&mut self, plugin: String, command: &str) -> Vec<Effect> {
+        let path = self.file().path().to_owned();
+        if path.is_empty() {
+            self.message = "This command needs a file or folder".into();
+            return Vec::new();
+        }
+        if self.is_modified() {
+            self.message = format!("Save {} first", self.name());
+            return Vec::new();
+        }
+        let waiting = Waiting::ProjectFor { plugin: plugin.clone(), command: command.to_owned() };
+        vec![self.send(Call::ProjectFor { plugin, path }, waiting)]
+    }
+
+    /// Runs a command of a plugin in a project.
+    pub(super) fn receive_project(
+        &mut self,
+        plugin: &str,
+        command: String,
+        result: Result<HostAnswer, Problem>,
+    ) -> Vec<Effect> {
+        match result {
+            Ok(HostAnswer::Project { folder, path, environment }) => {
+                let project = Project { folder, path, environment };
+                let name = command.clone();
+                self.send_command(plugin, &name, ToPlugin::RunIn { command, project })
+            }
+            Ok(_) => Vec::new(),
+            Err(problem) => {
+                self.receive_refusal(problem, Blocked::PluginCommand(command));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Sends a command to a plugin, and starts the plugin first if it is not running.
+    fn send_command(&mut self, plugin: &str, name: &str, message: ToPlugin) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if !self.code.running.contains_key(plugin) {
+            effects.push(self.start_plugin(plugin, Some(name)));
+        }
+        self.code.expected = Some(plugin.to_owned());
+        effects.extend(self.tell_plugin(plugin, message));
         effects
     }
 
@@ -294,7 +340,7 @@ impl Editor {
     }
 
     /// Sends a message to a plugin, or keeps it until the plugin has started.
-    fn tell_plugin(&mut self, plugin: &str, message: ToPlugin) -> Option<Effect> {
+    pub(super) fn tell_plugin(&mut self, plugin: &str, message: ToPlugin) -> Option<Effect> {
         let running = self.code.running.get_mut(plugin)?;
         if let Some(waiting) = &mut running.waiting {
             waiting.push(message);
@@ -370,7 +416,10 @@ impl Editor {
             }
             FromPlugin::Say(text) => self.message = plain_name(&text),
             FromPlugin::Ask { question, label, form } => {
-                self.ask_for_plugin(plugin, question, &label, form);
+                return self.ask_for_plugin(plugin, question, &label, form);
+            }
+            FromPlugin::Found { question, text, choices, problem } => {
+                return self.receive_choices(plugin, question, &text, choices, &problem);
             }
             FromPlugin::Withdraw { question } => self.withdraw(plugin, Some(question)),
             FromPlugin::Count(count) => running.count = count,
@@ -385,14 +434,17 @@ impl Editor {
             FromPlugin::Unfinished(reason) => {
                 running.unfinished = reason.map(|reason| plain_name(&reason));
             }
-            // The host answers the calls.
+            FromPlugin::Call { request, call: PluginCall::RunInTerminal(program) } => {
+                return self.run_for_plugin(plugin, request, program);
+            }
+            // The host answers the other calls.
             FromPlugin::Call { .. } => {}
         }
         Vec::new()
     }
 
     /// Stops a plugin that has sent a message without a meaning.
-    fn end_wrong_plugin(&mut self, plugin: &str) -> Vec<Effect> {
+    pub(super) fn end_wrong_plugin(&mut self, plugin: &str) -> Vec<Effect> {
         let name = self.name_of_plugin(plugin);
         self.lose_plugin(plugin, &format!("{name} has stopped, because it sent a wrong message"));
         vec![to_host(Call::StopPlugin { plugin: plugin.to_owned() })]
@@ -492,16 +544,24 @@ impl Editor {
     }
 
     /// Adds a question of a plugin, which opens in the minibuffer when it is due.
-    fn ask_for_plugin(&mut self, plugin: &str, question: QuestionId, label: &str, form: Form) {
+    fn ask_for_plugin(
+        &mut self,
+        plugin: &str,
+        question: QuestionId,
+        label: &str,
+        form: Form,
+    ) -> Vec<Effect> {
         self.withdraw(plugin, Some(question));
         let end = if form == Form::Confirmation { " (y/n) " } else { "" };
         let label = format!("{}{end}", plain_name(label));
         let input = match &form {
             Form::Text { initial } => plain_name(initial),
             Form::File => "~/".into(),
-            Form::Hidden | Form::Confirmation => String::new(),
+            Form::Hidden | Form::Confirmation | Form::Choice { .. } | Form::Search => String::new(),
         };
-        let purpose = Purpose::Plugin { plugin: plugin.to_owned(), question, form };
+        let Some(purpose) = Choices::purpose(plugin, question, form) else {
+            return self.end_wrong_plugin(plugin);
+        };
         let prompt = Prompt::new(label, input, purpose);
         if !self.is_due(&prompt) {
             let name = self.name_of_plugin(plugin);
@@ -513,12 +573,27 @@ impl Editor {
         if self.pending.is_empty() {
             self.ask_next();
         }
+        Vec::new()
+    }
+
+    /// Runs a program for a plugin in the terminal.
+    fn run_for_plugin(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        Program { name, arguments, folder }: Program,
+    ) -> Vec<Effect> {
+        let words = std::iter::once(name).chain(arguments).collect();
+        let mut effects = self.run_in_terminal(Input::Command { folder, words });
+        let done = ToPlugin::Replied { request, result: Ok(Outcome::Done) };
+        effects.extend(self.tell_plugin(plugin, done));
+        effects
     }
 
     /// Whether a prompt can open now. A question of a plugin waits while the user works elsewhere, so
     /// that it never gets the keys for a file.
     pub(super) fn is_due(&self, prompt: &Prompt) -> bool {
-        let Purpose::Plugin { plugin, .. } = &prompt.purpose else { return true };
+        let Some((plugin, _)) = prompt.purpose.of_plugin() else { return true };
         let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane);
         view.is_some_and(|view| view.plugin == *plugin)
             || self.code.expected.as_ref() == Some(plugin)
@@ -526,11 +601,9 @@ impl Editor {
 
     /// Removes a question of a plugin, or all of them.
     fn withdraw(&mut self, plugin: &str, question: Option<QuestionId>) {
-        let is_old = |prompt: &Prompt| match &prompt.purpose {
-            Purpose::Plugin { plugin: own, question: id, .. } => {
-                own == plugin && question.is_none_or(|question| question == *id)
-            }
-            _ => false,
+        let is_old = |prompt: &Prompt| {
+            let asked = prompt.purpose.of_plugin();
+            asked.is_some_and(|(own, id)| own == plugin && question.is_none_or(|one| one == id))
         };
         self.questions.retain(|prompt| !is_old(prompt));
         self.prompt.take_if(|prompt| is_old(prompt));

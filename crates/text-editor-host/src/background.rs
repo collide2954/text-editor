@@ -3,6 +3,8 @@
 
 mod files;
 mod network;
+mod programs;
+mod projects;
 mod runner;
 mod secrets;
 mod services;
@@ -10,6 +12,7 @@ mod sound;
 mod tls;
 
 use std::collections::BTreeMap;
+use std::env::current_exe;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +62,8 @@ struct Running {
 
 struct Background {
     data: PathBuf,
+    /// The path of this program.
+    host: PathBuf,
     packages: Packages,
     allowed: Allowed,
     runner: Runner,
@@ -87,6 +92,7 @@ pub fn run(data: &Path) -> io::Result<()> {
     thread::spawn(move || accept(&listener, &own));
     let mut background = Background {
         data: data.to_owned(),
+        host: current_exe()?,
         packages: Packages::new(data),
         allowed: Allowed::new(data),
         runner: Runner::new(Some(&data.join("compiled"))).map_err(io::Error::other)?,
@@ -271,6 +277,9 @@ impl Background {
         if !code.rights.iter().all(|right| self.allowed.has_right(holder, *right)) {
             return Err(format!("{name} does not have all of its rights"));
         }
+        if let Some(program) = code.programs.iter().find(|name| !self.allowed.has(holder, name)) {
+            return Err(format!("{name} is not allowed to run {program}"));
+        }
         self.runs += 1;
         let run = self.runs;
         let program = Program {
@@ -279,6 +288,9 @@ impl Background {
             folder: self.data.join("plugin-data").join(id),
             wasm: package.file(&code.wasm)?.to_vec(),
             rights: code.rights.iter().copied().collect(),
+            data: self.data.clone(),
+            host: self.host.clone(),
+            programs: code.programs.clone(),
         };
         let (input, orders) = unbounded_channel();
         let (events, id, runner) = (self.events.clone(), id.clone(), self.runner.clone());

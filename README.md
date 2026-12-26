@@ -267,7 +267,8 @@ of a project that you trust.
 
 `load-plugin` takes a package or a WebAssembly file. The nearest `plugin.toml` in the folder of a WebAssembly
 file or above it is its manifest. After a new build, `load-plugin` replaces the running code. With the
-cursor on the plugin in `*plugins*`, the prompt already has its file.
+cursor on the plugin in `*plugins*`, the prompt already has its file. A plugin from a file uses the stored
+files and secrets of the installed one, but needs its own approvals.
 
 The plugin replaces the installed one until you close the editor or run `remove-plugin`. The approvals of
 the installed plugin do not count for it, and it asks again after each change.
@@ -281,7 +282,7 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.6.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.7.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
@@ -382,6 +383,27 @@ keys = ["C-c C-a"]
 The name of a command is the ID of the plugin, or starts with it and a hyphen. `views` has the kinds of
 buffers with the command and its keys. A command without `views` is available everywhere.
 
+Another plugin works in the project of the current file, such as the one for Pixi:
+
+```toml
+[code]
+wasm = "pixi.wasm"
+programs = ["pixi"]
+
+[[command]]
+name = "pixi-run"
+help = "Runs a task of the project in the terminal."
+project = true
+```
+
+A command with `project = true` waits until you trust the project. The plugin can then read the files of the
+project, but not a file outside it, also not through a link.
+
+The plugin can also run the programs in `programs` there, after you allow each one by its name. They get the
+environment of the project, and run in the terminal or without one. A program without a terminal ends with
+the plugin and with the host, also after a crash. On Linux, a process that starts its own session with
+`setsid` continues. A program can do everything that you can do, so allow only what you know.
+
 The code cannot use anything of the system except what `rights` lists. The pane `*trust*` shows the list,
 and the first command of the plugin waits until you allow it. A new version with more rights asks again.
 
@@ -449,11 +471,11 @@ numbers of the open file. `M-g l` or a click opens a line of a traceback.
 
 ## Trust
 
-A project can contain code that runs without a command from you. A language server can run the build
-scripts and macros of a project, and Git can run its hooks and filters. The environment of a project is
-also code. The editor asks once for each project, before the first language server, test, Python code,
-staged file or commit. Until you answer yes, you can read and edit the files, which have colors. A listing
-of a folder and the bars for the differences never run code from a project.
+A project can contain code that runs without a command from you. A language server can run the build scripts
+and macros of a project, and Git can run its hooks and filters. The environment of a project is also code.
+The editor asks once for each project, before the first language server, test, Python code, staged file,
+commit or command of a plugin that works in a project. Until you answer yes, you can read and edit the files,
+which have colors. A listing of a folder and the bars for the differences never run code from a project.
 
 The minibuffer shows the name of the project, and the pane `*trust*` its full path. If you refuse, that
 lasts until you close the editor, or until you run a test or code, stage a file or commit.

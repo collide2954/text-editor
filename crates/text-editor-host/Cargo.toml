@@ -26,7 +26,7 @@ text-editor-interface = { workspace = true, features = ["tokio"] }
 text-editor-plugin.workspace = true
 text-editor-protocol.workspace = true
 text-editor-text.workspace = true
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 tokio-rustls.workspace = true
 tree-sitter.workspace = true
 wasmtime.workspace = true

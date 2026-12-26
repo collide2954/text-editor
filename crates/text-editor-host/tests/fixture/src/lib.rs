@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use text_editor_interface::{
-    Answer, Call, ConnectionId, Form, FromPlugin, Outcome, Problem, QuestionId, RequestId,
+    Answer, Call, ConnectionId, Form, FromPlugin, Outcome, Problem, Program, QuestionId, RequestId,
     Security, ServiceEvent, ToPlugin, connect, decode, receive, send,
 };
 use tokio::net::TcpStream;
@@ -71,6 +71,17 @@ async fn serve() -> io::Result<()> {
                 }
                 _ => FromPlugin::Say(format!("{windows} {command}")),
             },
+            ToPlugin::RunIn { command, project } => match in_project(&command, &project.folder) {
+                Some(call) => FromPlugin::Call { request: PROGRAM, call },
+                None => FromPlugin::Say(format!("{command} {project:?}")),
+            },
+            ToPlugin::Service(ServiceEvent::Printed { stream, text, .. }) => {
+                let text = String::from_utf8_lossy(&text);
+                FromPlugin::Say(format!("{stream:?} {text}"))
+            }
+            ToPlugin::Replied { result: Ok(Outcome::Names(names)), .. } => {
+                FromPlugin::Say(names.join(" "))
+            }
             ToPlugin::Answered { answer: Some(Answer::File(file)), .. } => {
                 let call = Call::Read { file: file.file, start: 1, length: 3 };
                 FromPlugin::Call { request: RequestId(2), call }
@@ -126,6 +137,30 @@ fn service(command: &str) -> Option<Call> {
         "hang" => Call::Disconnect { connection },
         "load" => Call::Load { name: first.into() },
         "save" => Call::Save { name: first.into(), content: words.next()?.into() },
+        _ => return None,
+    })
+}
+
+/// The request of each call in a project.
+const PROGRAM: RequestId = RequestId(10);
+
+/// Returns the call of a command, such as `read /a/b` or `start tool one two`.
+fn in_project(command: &str, folder: &str) -> Option<Call> {
+    let (name, rest) = command.split_once(' ')?;
+    let program = || {
+        let mut words = rest.split(' ').map(str::to_owned);
+        let name = words.next().unwrap_or_default();
+        Program { name, arguments: words.collect(), folder: folder.into() }
+    };
+    Some(match name {
+        "read" => Call::ReadFile { path: rest.into() },
+        "list" => Call::ListFolder { path: rest.into() },
+        "start" => {
+            let variables = vec![("FIXTURE".to_owned(), "set".to_owned())];
+            Call::Start { program: program(), variables }
+        }
+        "stop" => Call::Stop { request: PROGRAM },
+        "terminal" => Call::RunInTerminal(program()),
         _ => return None,
     })
 }

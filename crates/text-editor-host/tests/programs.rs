@@ -5,7 +5,9 @@ mod shared;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -423,8 +425,14 @@ fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     assert_eq!(session.ask(Call::Program { terminal }), Err(Problem::UnknownTerminal));
 }
 
+/// Returns the call that runs a command in the first terminal.
+fn run(folder: &Path, words: &[&str]) -> Call {
+    let words = words.iter().map(|&word| word.to_owned()).collect();
+    Call::Run { terminal: TerminalId(0), folder: folder.to_str().unwrap().into(), words }
+}
+
 #[test]
-fn a_command_runs_in_the_folder_of_the_file() {
+fn a_command_runs_in_its_folder() {
     let folder = tempfile::tempdir().unwrap();
     let (first, second) = (folder.path().join("a b"), folder.path().join("it's & c"));
     for (folder, text) in [(&first, "one\n"), (&second, "two\n")] {
@@ -437,22 +445,20 @@ fn a_command_runs_in_the_folder_of_the_file() {
     session.ask(open).unwrap();
     let terminal = TerminalId(0);
     session.ask(Call::StartTerminal { file: None, rows: 20, cells: 100 }).unwrap();
-    let run = |file: u32| {
-        let words = ["git", "hash-object", "d e.txt"].map(str::to_owned).to_vec();
-        Call::Run { terminal, file: FileId(file), words }
-    };
-    assert_eq!(session.ask(run(0)), Ok(Answer::Done));
+    let run = |folder: &Path| run(folder, &["git", "hash-object", "d e.txt"]);
+    assert_eq!(session.ask(run(&first)), Ok(Answer::Done));
     session.wait_for(&hash(&first));
     session.wait_for_program(terminal, None);
     session.send(Call::Type { terminal, bytes: "not complete".into() });
-    assert_eq!(session.ask(run(1)), Ok(Answer::Done));
+    assert_eq!(session.ask(run(&second)), Ok(Answer::Done));
     session.wait_for(&hash(&second));
 }
 
 #[test]
 fn a_new_shell_shows_its_first_command_once() {
     let folder = tempfile::tempdir().unwrap();
-    shows_its_first_command_once(Session::open(&folder.path().join("new.txt")));
+    let session = Session::open(&folder.path().join("new.txt"));
+    shows_its_first_command_once(folder.path(), session);
 }
 
 /// Writes a shell that needs some seconds before it reads keys, such as one that loads a version
@@ -473,15 +479,14 @@ fn slow_shell(folder: &Path, seconds: u32) -> PathBuf {
 fn a_slow_or_a_simple_shell_shows_its_first_command_once() {
     let folder = tempfile::tempdir().unwrap();
     for shell in [slow_shell(folder.path(), 3), "/bin/sh".into()] {
-        shows_its_first_command_once(Session::with_shell(&folder.path().join("new.txt"), &shell));
+        let session = Session::with_shell(&folder.path().join("new.txt"), &shell);
+        shows_its_first_command_once(folder.path(), session);
     }
 }
 
-fn shows_its_first_command_once(mut session: Session) {
-    let terminal = TerminalId(0);
+fn shows_its_first_command_once(folder: &Path, mut session: Session) {
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
-    let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
-    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
+    assert_eq!(session.ask(run(folder, &["git", "--exec-path"])), Ok(Answer::Done));
     session.wait_for("git-core");
     assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
 }
@@ -501,8 +506,7 @@ fn keys_typed_while_a_new_shell_starts_do_not_change_its_first_command() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = with_slow_shell(folder.path());
     let terminal = TerminalId(0);
-    let words = ["git", "--exec-path"].map(str::to_owned).to_vec();
-    session.send(Call::Run { terminal, file: FILE, words });
+    session.send(run(folder.path(), &["git", "--exec-path"]));
     session.send(Call::Type { terminal, bytes: "x".into() });
     // The shell shows the folder of Git, or that it has not found the command.
     while !["git-core", "found"].iter().any(|text| shown(&session.shown).contains(text)) {
@@ -516,10 +520,7 @@ fn keys_typed_while_a_new_shell_starts_do_not_change_its_first_command() {
 fn a_new_shell_refuses_a_second_command_until_it_runs_the_first() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = with_slow_shell(folder.path());
-    let run = |words: &[&str]| {
-        let words = words.iter().map(|&word| word.to_owned()).collect();
-        Call::Run { terminal: TerminalId(0), file: FILE, words }
-    };
+    let run = |words: &[&str]| run(folder.path(), words);
     session.send(run(&["git", "--exec-path"]));
     let starting = Problem::System("The terminal is still starting".into());
     assert_eq!(session.ask(run(&["cat"])), Err(starting));
@@ -538,10 +539,7 @@ fn a_command_waits_for_no_other_program() {
         if cfg!(windows) { ("ping -n 100 127.0.0.1\r", "ping") } else { ("sleep 100\r", "sleep") };
     session.send(Call::Type { terminal, bytes: line.into() });
     session.wait_for_program(terminal, Some(name));
-    let run = |words: &[&str]| {
-        let words = words.iter().map(|&word| word.to_owned()).collect();
-        Call::Run { terminal, file: FILE, words }
-    };
+    let run = |words: &[&str]| run(folder.path(), words);
     let Err(Problem::System(text)) = session.ask(run(&["git"])) else { panic!("it runs") };
     assert_eq!(text.to_lowercase(), format!("{name} is running in the terminal"));
 }
@@ -601,7 +599,8 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
     };
     let terminal = TerminalId(0);
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 30, cells: 120 }).unwrap();
-    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Ok(Answer::Done));
+    let own = folder.path().to_str().unwrap().to_owned();
+    assert_eq!(session.ask(Call::Run { terminal, folder: own, words }), Ok(Answer::Done));
     session.wait_for("a_test.go:8:");
     assert!(!shown(&session.shown).contains("TestOther"));
     let place = session.ask(Call::Locate { terminal, path: "a_test.go".into() });
@@ -613,11 +612,9 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
 fn a_command_cannot_type_keys() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    let terminal = TerminalId(0);
     session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
-    let words = vec!["git".to_owned(), "a\rb".to_owned()];
     let expected = Problem::System("Could not run the command: \"a\\rb\" cannot be quoted".into());
-    assert_eq!(session.ask(Call::Run { terminal, file: FILE, words }), Err(expected));
+    assert_eq!(session.ask(run(folder.path(), &["git", "a\rb"])), Err(expected));
 }
 
 #[test]

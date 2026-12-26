@@ -233,6 +233,7 @@ impl Plugins {
         let has_server = programs.iter().any(|program| known.contains(program));
         known.extend(plugin.tests.iter().map(|tests| tests.program.clone()));
         known.extend(plugin.interpreter.map(|interpreter| interpreter.name().to_owned()));
+        known.extend(plugin.code.iter().flat_map(|code| code.programs.iter().cloned()));
         // A new version of the plugin can need other programs than those that the user has approved.
         if !programs.iter().all(|program| known.contains(program)) {
             return Err(Problem::UnknownPlugin);
@@ -249,17 +250,24 @@ impl Plugins {
     }
 
     /// Returns the package with the code of a plugin and the name for its approvals, if the user has
-    /// allowed all its rights.
+    /// allowed all its rights and programs.
     pub fn code_of(&self, id: &str) -> Result<([u8; 32], String), Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
         let code = plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?;
         let has = |right: Right| self.allowed.has_right(&plugin.holder, right);
         let missing = code.rights.iter().filter(|right| !has(**right));
         let rights: Vec<_> = missing.map(|right| right.name().to_owned()).collect();
-        if rights.is_empty() {
-            return Ok((plugin.hash, plugin.holder.clone()));
+        let (id, name) = (id.to_owned(), plugin.name.clone());
+        if !rights.is_empty() {
+            return Err(Problem::RightsMissing { plugin: id, name, rights });
         }
-        Err(Problem::RightsMissing { plugin: id.to_owned(), name: plugin.name.clone(), rights })
+        let mut programs = code.programs.iter();
+        match programs.find(|program| !self.allowed.has(&plugin.holder, program)) {
+            Some(program) => {
+                Err(Problem::NotAllowed { plugin: id, name, program: program.clone() })
+            }
+            None => Ok((plugin.hash, plugin.holder.clone())),
+        }
     }
 
     /// Allows the code of a plugin to use parts of the system. A new version of the plugin can need
@@ -400,20 +408,48 @@ impl Plugins {
     /// language has them too.
     fn scope(&self, file: FileId) -> Result<Scope, Problem> {
         let File { path, key, .. } = self.files.get(&file).ok_or(Problem::UnknownFile)?;
-        let own = key.as_ref().map(|key| self.scope_of(key));
+        Ok(self.scope_at(path.parent().unwrap_or(path), key.as_ref()))
+    }
+
+    /// Returns where to look for the environments of the files in a folder. `key` is the plugin of a
+    /// file with its root folder.
+    fn scope_at(&self, folder: &Path, key: Option<&Key>) -> Scope {
+        let own = key.map(|key| self.scope_of(key));
         if let Some(own) = own.filter(|own| own.interpreter.is_some()) {
-            return Ok(own);
+            return own;
         }
         // The files of all languages in a project have the same environments.
         let other = self.all.values().find(|plugin| plugin.interpreter.is_some());
-        let plugins = other.into_iter().chain(key.as_ref().map(|(plugin, _)| &self.all[plugin]));
+        let plugins = other.into_iter().chain(key.map(|(plugin, _)| &self.all[plugin]));
         let names: Vec<String> = plugins
             .flat_map(|plugin| plugin.roots().iter().cloned())
             .chain(environment::MARKS.map(str::to_owned))
             .collect();
-        let root = root(path, &names);
+        let root = root_of(folder, &names);
         let project = project(&root, &names);
-        Ok(Scope { root, project, interpreter: None })
+        Scope { root, project, interpreter: None }
+    }
+
+    /// Returns the project of a file or folder for the code of a plugin. The user must trust it first,
+    /// because the plugin can then read all of its files and run programs in it.
+    pub fn project_for(&self, plugin: &str, path: &str) -> Result<Answer, Problem> {
+        let name = &self.all.get(plugin).ok_or(Problem::UnknownPlugin)?.name;
+        let path = dunce::canonicalize(from_home(path)).map_err(system)?;
+        let scope = if path.is_dir() {
+            self.scope_at(&path, None)
+        } else {
+            let owner = self.owner(&path);
+            let key = owner.map(|owner| (root(&path, self.all[&owner].roots()), owner));
+            self.scope_at(path.parent().unwrap_or(&path), key.map(|(root, id)| (id, root)).as_ref())
+        };
+        self.check_project(scope.project.clone(), name)?;
+        let text = |path: &Path| {
+            let text = path.to_str().map(str::to_owned);
+            text.ok_or_else(|| Problem::System(format!("{} is not Unicode", path.display())))
+        };
+        let environment = self.environments_of(&scope).0.into_iter().next();
+        let environment = environment.map(|own| text(&own.folder)).transpose()?;
+        Ok(Answer::Project { folder: scope.project.folder, path: text(&path)?, environment })
     }
 
     /// Returns the code of a file in a range, or without a selection the code at the cursor. The user
@@ -845,7 +881,11 @@ impl Plugins {
 /// An earlier name takes precedence over a nearer folder. The home folder is only the root of the
 /// files directly in it, because a yes for one of them would otherwise include every download.
 fn root(path: &Path, names: &[String]) -> PathBuf {
-    let folder = path.parent().unwrap_or(path);
+    root_of(path.parent().unwrap_or(path), names)
+}
+
+/// Returns the root of the files in a folder.
+fn root_of(folder: &Path, names: &[String]) -> PathBuf {
     let nearest = |name: &String| {
         let found = folder.ancestors().find(|folder| folder.join(name).exists());
         found.filter(|folder| !has_home(folder))

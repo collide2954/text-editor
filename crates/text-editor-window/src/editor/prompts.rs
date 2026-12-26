@@ -1,8 +1,10 @@
+use text_editor_interface::text::plain_name;
 use text_editor_interface::{Answer, Form, QuestionId};
 use text_editor_plugin::{CodeCommand, is_id};
 use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Spot};
 use text_editor_text::{Document, Selection, Selections, Text};
 
+use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
 use super::names::Names;
@@ -109,9 +111,20 @@ pub enum Purpose {
         question: QuestionId,
         form: Form,
     },
+    /// A question of a plugin with choices.
+    Choose(Choices),
 }
 
 impl Purpose {
+    /// Returns the plugin that has asked, and the ID of the question.
+    pub(super) const fn of_plugin(&self) -> Option<(&String, QuestionId)> {
+        match self {
+            Self::Plugin { plugin, question, .. }
+            | Self::Choose(Choices { plugin, question, .. }) => Some((plugin, *question)),
+            _ => None,
+        }
+    }
+
     const fn is_question(&self) -> bool {
         matches!(
             self,
@@ -282,7 +295,19 @@ impl Prompt {
     }
 
     const fn query(&self) -> Option<&Query> {
-        if let Purpose::Visit(places) = &self.purpose { places.query.as_ref() } else { None }
+        match &self.purpose {
+            Purpose::Visit(places) => places.query.as_ref(),
+            Purpose::Choose(choices) => choices.query.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn query_mut(&mut self) -> Option<&mut Query> {
+        match &mut self.purpose {
+            Purpose::Visit(places) => places.query.as_mut(),
+            Purpose::Choose(choices) => choices.query.as_mut(),
+            _ => None,
+        }
     }
 
     /// Whether the prompt accepts only one of its completions. The ID of a plugin that is not in
@@ -295,6 +320,7 @@ impl Prompt {
             | Purpose::RemovePlugin
             | Purpose::SelectTheme
             | Purpose::Visit(_)
+            | Purpose::Choose(_)
             | Purpose::Act { .. } => true,
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
@@ -324,6 +350,8 @@ enum Goal {
     Action(Here, ActionId),
     /// The index of a place.
     Place(usize),
+    /// The index of a choice of a plugin.
+    Choice(usize),
 }
 
 /// A completion in a prompt.
@@ -477,6 +505,19 @@ impl Editor {
                 let fits = |action: &&Action| has_words(&action.title, input);
                 actions.iter().filter(fits).map(choice).collect()
             }
+            Purpose::Choose(Choices { list, query, .. }) => {
+                let choices = list.iter().enumerate().map(|(index, choice)| Choice {
+                    name: plain_name(&choice.name),
+                    detail: choice.detail.clone(),
+                    help: choice.help.clone(),
+                    goal: Goal::Choice(index),
+                });
+                let fits = |Choice { name, detail, .. }: &Choice| match query {
+                    Some(query) => query.fits(name),
+                    None => has_words(&format!("{name} {detail}"), input),
+                };
+                choices.filter(fits).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -528,6 +569,20 @@ impl Editor {
             count: choices.len(),
             has_pane,
         })
+    }
+
+    /// Whether the prompt has a completion that `RET` accepts.
+    pub(super) fn has_choice(&self) -> bool {
+        let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
+        chosen < self.offered().len()
+    }
+
+    /// Returns the index of the choice of a plugin that `RET` accepts.
+    pub(super) fn chosen_index(&self) -> Option<usize> {
+        match self.offered().get(self.prompt.as_ref()?.chosen)?.goal {
+            Goal::Choice(index) => Some(index),
+            _ => None,
+        }
     }
 
     /// Returns the position of the place that `RET` accepts.
@@ -710,7 +765,8 @@ impl Editor {
             | Goal::Environment(..)
             | Goal::Theme(_)
             | Goal::Action(..)
-            | Goal::Place(_) => String::new(),
+            | Goal::Place(_)
+            | Goal::Choice(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -791,8 +847,8 @@ impl Editor {
         let Some(prompt) = &mut self.prompt else { return Vec::new() };
         if key == CANCEL || key.name == Name::Escape {
             let purpose = self.prompt.take().map(|prompt| prompt.purpose);
-            if let Some(Purpose::Plugin { plugin, question, .. }) = &purpose {
-                return self.answer_plugin(plugin, *question, None);
+            if let Some((plugin, question)) = purpose.as_ref().and_then(Purpose::of_plugin) {
+                return self.answer_plugin(plugin, question, None);
             }
             self.stay(purpose.as_ref());
             return Vec::new();
@@ -929,6 +985,8 @@ impl Editor {
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
+            (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
+            (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
             (purpose, Some(Goal::Action(here, action))) => {
                 let outcomes = match purpose {
                     Purpose::Act { outcomes, .. } => outcomes,

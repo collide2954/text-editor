@@ -1,5 +1,7 @@
 //! The calls of a plugin to the editor.
 
+mod programs;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -11,6 +13,8 @@ use tokio::sync::oneshot;
 use crate::{
     Call, FileId, FromPlugin, Opened, Outcome, Problem, RequestId, ServiceEvent, ToPlugin,
 };
+use programs::Part;
+pub use programs::{LARGEST_OUTPUT, ProgramOutput, RunningProgram};
 
 const WRONG: &str = "The editor sent a wrong response";
 
@@ -22,6 +26,8 @@ pub struct Calls {
     waiting: RefCell<HashMap<RequestId, oneshot::Sender<Result<Outcome, Problem>>>>,
     /// The receivers of the samples. The first one belongs to the recording that is running.
     recordings: RefCell<VecDeque<(RequestId, UnboundedSender<Vec<i16>>)>>,
+    /// The receivers of the output of each program.
+    programs: RefCell<HashMap<RequestId, UnboundedSender<Part>>>,
 }
 
 impl Calls {
@@ -32,6 +38,7 @@ impl Calls {
             next: Cell::new(1),
             waiting: RefCell::default(),
             recordings: RefCell::default(),
+            programs: RefCell::default(),
         }
     }
 
@@ -69,6 +76,7 @@ impl Calls {
         match message {
             ToPlugin::Replied { request, result } => {
                 self.recordings.borrow_mut().retain(|(recording, _)| *recording != request);
+                self.programs.borrow_mut().remove(&request);
                 let waiting = self.waiting.borrow_mut().remove(&request);
                 let unused = waiting.map(|sender| sender.send(result));
                 // The caller did not wait for its new file.
@@ -80,6 +88,12 @@ impl Calls {
             ToPlugin::Service(ServiceEvent::Recorded(samples)) => {
                 if let Some((_, sender)) = self.recordings.borrow().front() {
                     let _ = sender.send(samples);
+                }
+                None
+            }
+            ToPlugin::Service(ServiceEvent::Printed { request, stream, text }) => {
+                if let Some(sender) = self.programs.borrow().get(&request) {
+                    let _ = sender.send((stream, text));
                 }
                 None
             }

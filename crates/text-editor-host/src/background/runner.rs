@@ -57,6 +57,12 @@ pub struct Program {
     pub folder: PathBuf,
     pub wasm: Vec<u8>,
     pub rights: BTreeSet<Right>,
+    /// The data folder of the host.
+    pub data: PathBuf,
+    /// The path of this program.
+    pub host: PathBuf,
+    /// The programs that the plugin can run.
+    pub programs: Vec<String>,
 }
 
 impl Program {
@@ -194,15 +200,18 @@ async fn talk(
     };
     let tell = Arc::new(Mutex::new(tell));
     let (reply, mut replies) = unbounded_channel();
-    let (network, mut arrivals) = channel(MOST_PARTS);
-    let services = Services::new(program, reply, network, Arc::clone(&tell));
+    let (events, mut arrivals) = channel(MOST_PARTS);
+    let services = Services::new(program, reply, events, Arc::clone(&tell));
     let writing = async {
         loop {
             let message = select! {
                 biased;
                 Some(message) = replies.recv() => message,
                 order = orders.recv() => match order {
-                    Some(Order::Tell(message)) => message,
+                    Some(Order::Tell(message)) => {
+                        services.notice(&message);
+                        message
+                    }
                     Some(Order::Select { question, path }) => {
                         services.select(question, path);
                         continue;
@@ -221,10 +230,13 @@ async fn talk(
     let reading = async {
         let mut reader = BufReader::new(reader);
         while let Ok(Some(body)) = receive(&mut reader).await {
-            match decode(&body) {
+            let is_for_window = match decode(&body) {
                 Ok(FromPlugin::Call { request, call }) => services.run(request, call),
-                Ok(_) => tell.lock().unwrap_or_else(PoisonError::into_inner)(body),
+                Ok(_) => true,
                 Err(_) => break,
+            };
+            if is_for_window {
+                tell.lock().unwrap_or_else(PoisonError::into_inner)(body);
             }
         }
     };

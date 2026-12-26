@@ -250,7 +250,7 @@ impl Place {
             rest /= 36;
         }
         let end = self.path.extension().map(std::ffi::OsStr::to_string_lossy);
-        let end = end.map(|end| format!(".{end}")).unwrap_or_default();
+        let end = end.map_or_default(|end| format!(".{end}"));
         (self.bin.join(format!("$R{name}{end}")), self.bin.join(format!("$I{name}{end}")))
     }
 

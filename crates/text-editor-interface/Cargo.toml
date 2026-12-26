@@ -30,5 +30,13 @@ tokio.workspace = true
 name = "messages"
 required-features = ["tokio"]
 
+[[test]]
+name = "programs"
+required-features = ["tokio"]
+
+[[test]]
+name = "questions"
+required-features = ["tokio"]
+
 [target.'cfg(target_os = "wasi")'.dependencies]
 wasip2.workspace = true

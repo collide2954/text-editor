@@ -34,8 +34,8 @@ const LAST: Duration = Duration::from_secs(5);
 /// The size of one part of the received data.
 const PART: usize = 16 * 1024;
 
-/// The number of parts that wait for the plugin. The next part stays in the system until there is
-/// room, so a slow plugin stops the server.
+/// The number of parts that wait for the plugin, from connections and from programs. The next part stays
+/// in the system until there is room, so a slow plugin stops the server or the program.
 pub const MOST_PARTS: usize = 64;
 
 /// The rights of a plugin that concern connections.

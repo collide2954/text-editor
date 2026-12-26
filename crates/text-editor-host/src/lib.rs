@@ -12,6 +12,7 @@ mod files;
 mod folders;
 mod gathering;
 mod git;
+mod guard;
 mod later;
 mod link;
 mod linked;
@@ -44,6 +45,7 @@ use disk::Watcher;
 pub use files::Files;
 use files::from_home;
 use git::{Action, Git};
+pub use guard::run as guard;
 use later::Later;
 use link::ToBackground;
 use linked::Linked;
@@ -215,7 +217,8 @@ impl Host {
             | Call::AllowRights { .. }
             | Call::ToPlugin { .. }
             | Call::OpenForPlugin { .. }
-            | Call::StopPlugin { .. } => return self.run_for_plugin(call),
+            | Call::StopPlugin { .. }
+            | Call::ProjectFor { .. } => return self.run_for_plugin(call),
             Call::Standings { folder } => {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
                 return Ok(None);
@@ -302,6 +305,9 @@ impl Host {
             Call::AllowRights { plugin, rights } => {
                 return self.plugins.allow_rights(plugin, rights).map(Some);
             }
+            Call::ProjectFor { plugin, path } => {
+                return self.plugins.project_for(plugin, path).map(Some);
+            }
             Call::ToPlugin { plugin, message } => {
                 ToBackground::Message { plugin: plugin.clone(), body: message.clone() }
             }
@@ -332,10 +338,8 @@ impl Host {
             }
             Call::Program { .. } => terminal.name_program(later()),
             Call::Scrollback { .. } => terminal.send_text(later()),
-            Call::Run { file, words, .. } => {
-                let path = self.files.path(*file)?;
-                let folder = path.parent().unwrap_or(&path).to_owned();
-                terminal.run(folder, words.clone(), later());
+            Call::Run { folder, words, .. } => {
+                terminal.run(folder.into(), words.clone(), later());
             }
             Call::RunCode { code, .. } => terminal.run_code(code.clone()),
             Call::Locate { path, .. } => {

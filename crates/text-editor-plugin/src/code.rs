@@ -19,6 +19,10 @@ pub struct CodeFile {
     pub stays: bool,
     #[serde(default)]
     pub rights: Vec<Right>,
+    /// The programs that the code can run in a trusted project, after the user has allowed each one by
+    /// its name. A program can start others and do what they can.
+    #[serde(default)]
+    pub programs: Vec<String>,
 }
 
 /// Something outside the plugin that its code can use after the user has allowed it.
@@ -78,6 +82,9 @@ pub struct CodeCommand {
     /// The keys in these views, such as `C-c C-a`.
     #[serde(default)]
     pub keys: Vec<String>,
+    /// Whether the command works in the project of the current file. The user must trust it first.
+    #[serde(default)]
+    pub project: bool,
 }
 
 /// Returns an error message if the code of a manifest is not valid.
@@ -85,16 +92,17 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
     if code.is_none() && !commands.is_empty() {
         return Err("its commands need code".into());
     }
-    if let Some(code) = code
-        && (1..code.rights.len()).any(|place| code.rights[..place].contains(&code.rights[place]))
-    {
+    if code.is_some_and(|code| has_twice(&code.rights)) {
         return Err("it names a right twice".into());
+    }
+    if code.is_some_and(|code| has_twice(&code.programs)) {
+        return Err("it names a program twice".into());
     }
     if commands.len() > MOST_COMMANDS {
         return Err(format!("it has more than {MOST_COMMANDS} commands"));
     }
     for (place, command) in commands.iter().enumerate() {
-        let CodeCommand { name, help, views, keys } = command;
+        let CodeCommand { name, help, views, keys, project } = command;
         let rest = name.strip_prefix(id);
         if !is_id(name) || !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-')) {
             return Err(format!("the command {name:?} must be {id}, or start with {id}-"));
@@ -111,11 +119,18 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
         if !keys.is_empty() && views.is_empty() {
             return Err(format!("the keys of {name} need a view"));
         }
+        if *project && !views.is_empty() {
+            return Err(format!("{name} is a command for a project, so it cannot have a view"));
+        }
         if keys.len() > MOST_KEYS || !keys.iter().all(|keys| is_plain(keys)) {
             return Err(format!("the command {name} has invalid keys"));
         }
     }
     Ok(())
+}
+
+fn has_twice<T: PartialEq>(list: &[T]) -> bool {
+    list.iter().enumerate().any(|(place, own)| list[..place].contains(own))
 }
 
 #[cfg(test)]
@@ -154,6 +169,26 @@ mod tests {
         assert!(read(&format!("{CODE}rights = ['files']")).unwrap_err().contains("files"));
         let error = read(&format!("{CODE}rights = ['sound', 'network', 'sound']")).unwrap_err();
         assert_eq!(error, "it names a right twice");
+    }
+
+    #[test]
+    fn code_names_its_programs_without_a_path() {
+        let programs = |list: &str| read(&format!("{CODE}programs = [{list}]"));
+        let code = programs("'pixi', 'clang-format'").unwrap().code.unwrap();
+        assert_eq!(code.programs, ["pixi", "clang-format"]);
+        assert_eq!(read(CODE).unwrap().code.unwrap().programs.len(), 0);
+        assert_eq!(programs("'a', 'b', 'a'").unwrap_err(), "it names a program twice");
+        for name in ["", "/bin/sh", "../tool", "C:tool", "tool\\\\x", "\u{202e}"] {
+            assert!(programs(&format!("\"{name}\"")).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_command_for_a_project_has_no_view() {
+        assert!(with_command("name = 'chat'\nproject = true").unwrap().commands[0].project);
+        assert!(!with_command("name = 'chat'").unwrap().commands[0].project);
+        let error = with_command("name = 'chat'\nproject = true\nviews = ['room']").unwrap_err();
+        assert_eq!(error, "chat is a command for a project, so it cannot have a view");
     }
 
     #[test]

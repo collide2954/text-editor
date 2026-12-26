@@ -1,4 +1,5 @@
 mod actions;
+mod choices;
 mod completion;
 mod definition;
 mod description;
@@ -266,6 +267,11 @@ enum Waiting {
     StartPlugin {
         plugin: String,
         command: Option<String>,
+    },
+    /// The project for a command of a plugin.
+    ProjectFor {
+        plugin: String,
+        command: String,
     },
     Trust {
         has_subfolders: bool,
@@ -936,6 +942,9 @@ impl Editor {
             (Some(Waiting::StartPlugin { plugin, command }), result) => {
                 return self.receive_start(&plugin, command, result);
             }
+            (Some(Waiting::ProjectFor { plugin, command }), result) => {
+                return self.receive_project(&plugin, command, result);
+            }
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { file, name }), result) => {
                 self.receive_stage(file, name, result);
@@ -946,9 +955,7 @@ impl Editor {
             (Some(Waiting::Commit { file, message }), result) => {
                 self.receive_commit(file, message, result);
             }
-            (Some(Waiting::Terminal), Ok(Answer::Terminal { terminal })) => {
-                return self.receive_terminal(terminal);
-            }
+            (Some(Waiting::Terminal), result) => return self.receive_terminal(&result),
             (Some(Waiting::Program), result) => return self.receive_program(result),
             (Some(Waiting::LastProgram), result) => return self.receive_last_program(result),
             (Some(Waiting::Output), result) => self.receive_output(result),
@@ -956,10 +963,6 @@ impl Editor {
                 return self.receive_test(file, command, result);
             }
             (Some(Waiting::Code), result) => return self.receive_code(result),
-            (Some(Waiting::Terminal), Err(problem)) => {
-                self.close_terminal();
-                self.message = explain(&problem);
-            }
             // Only an edit gets this response without a waiting call.
             (None, Err(Problem::OutOfSync { file })) => return self.replace_text(reply.id, file),
             (_, Err(problem)) => self.message = explain(&problem),
@@ -1121,7 +1124,12 @@ impl Editor {
     }
 
     /// Sends the new terminal its size, and the input that has waited for its start.
-    fn receive_terminal(&mut self, id: TerminalId) -> Vec<Effect> {
+    fn receive_terminal(&mut self, result: &Result<Answer, Problem>) -> Vec<Effect> {
+        if let Err(problem) = result {
+            self.close_terminal();
+            self.message = explain(problem);
+        }
+        let Ok(Answer::Terminal { terminal: id }) = *result else { return Vec::new() };
         let Some(terminal) = &mut self.terminal else { return Vec::new() };
         terminal.id = Some(id);
         let has_early = !terminal.early.is_empty();

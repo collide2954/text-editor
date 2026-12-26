@@ -1,7 +1,7 @@
 //! The calls of one plugin. The files and the keyring have their own threads, because both can wait
 //! for a slow disk or for the user.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +15,8 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 
 use super::files::PluginFiles;
 use super::network::Network;
+use super::programs::Programs;
+use super::projects::Projects;
 use super::runner::Program;
 use super::secrets::Secrets;
 use super::sound::Sound;
@@ -31,24 +33,34 @@ pub struct Services {
     secrets: Sender<(RequestId, Call)>,
     sound: RefCell<Sound>,
     network: Network,
+    projects: Arc<Projects>,
+    programs: Programs,
+    has_window: Cell<bool>,
 }
 
 impl Services {
-    /// `arrivals` gets the messages about connections, and `tell` the messages for the user.
+    /// `arrivals` gets the messages about connections and the output of programs, and `tell` the messages
+    /// for the user.
     pub fn new(
         program: &Program,
         reply: UnboundedSender<ToPlugin>,
         arrivals: mpsc::Sender<ToPlugin>,
         tell: Arc<Mutex<impl Fn(Vec<u8>) + Send + 'static>>,
     ) -> Self {
+        let projects = Arc::new(Projects::new(&program.data));
         let (files, jobs) = channel();
         let (answer, folder) = (reply.clone(), program.folder.clone());
+        let own = Arc::clone(&projects);
         thread::spawn(move || {
             let mut files = PluginFiles::new(folder);
             for job in jobs {
                 let message = match job {
                     FileJob::Call(request, call) => {
-                        ToPlugin::Replied { request, result: files.answer(call) }
+                        let result = match call {
+                            Call::ReadFile { .. } | Call::ListFolder { .. } => own.answer(&call),
+                            call => files.answer(call),
+                        };
+                        ToPlugin::Replied { request, result }
                     }
                     FileJob::Select(question, path) => {
                         let file = files.select(&path).inspect_err(|error| {
@@ -69,15 +81,42 @@ impl Services {
             }
         });
         let sound = RefCell::new(Sound::new(reply.clone()));
-        let network = Network::new(program.reach(), arrivals);
-        Self { rights: program.rights.clone(), reply, files, secrets, sound, network }
+        let network = Network::new(program.reach(), arrivals.clone());
+        let names = program.programs.clone();
+        let programs = Programs::new(program.host.clone(), names, Arc::clone(&projects), arrivals);
+        Self {
+            rights: program.rights.clone(),
+            reply,
+            files,
+            secrets,
+            sound,
+            network,
+            projects,
+            programs,
+            has_window: Cell::new(false),
+        }
     }
 
     pub fn select(&self, question: QuestionId, path: String) {
         let _ = self.files.send(FileJob::Select(question, path));
     }
 
-    pub fn run(&self, request: RequestId, call: Call) {
+    /// Reads what the calls depend on from a message to the plugin.
+    pub fn notice(&self, message: &ToPlugin) {
+        match message {
+            ToPlugin::RunIn { project, .. } => self.projects.add(project.clone()),
+            ToPlugin::Attached { .. } => self.has_window.set(true),
+            ToPlugin::Detached => self.has_window.set(false),
+            _ => {}
+        }
+    }
+
+    fn refuse(&self, request: RequestId, problem: Problem) {
+        let _ = self.reply.send(ToPlugin::Replied { request, result: Err(problem) });
+    }
+
+    /// Runs a call. Returns `true` if the window must do that instead.
+    pub fn run(&self, request: RequestId, call: Call) -> bool {
         let right = match call {
             Call::LoadSecret { .. } | Call::SaveSecret { .. } | Call::DeleteSecret { .. } => {
                 Some(Right::Keyring)
@@ -89,25 +128,45 @@ impl Services {
             // The network checks each address.
             Call::Connect { .. } | Call::Send { .. } | Call::Disconnect { .. } => {
                 self.network.run(request, call);
-                return;
+                return false;
             }
-            // The user has selected the file, or it is one of the plugin itself.
+            Call::Start { program, variables } => {
+                if let Err(problem) = self.programs.start(request, &program, variables) {
+                    self.refuse(request, problem);
+                }
+                return false;
+            }
+            Call::Stop { request } => {
+                self.programs.stop(request);
+                return false;
+            }
+            Call::RunInTerminal(program) => {
+                let window = || Problem::Failed("No window is open".into());
+                let result = self.programs.check(&program).map(drop);
+                let result =
+                    result.and_then(|()| self.has_window.get().then_some(()).ok_or_else(window));
+                let result = result.map_err(|problem| self.refuse(request, problem));
+                return result.is_ok();
+            }
+            // The user has selected the file or trusts its project, or it is one of the plugin itself.
             Call::Read { .. }
             | Call::Append { .. }
             | Call::Finish { .. }
             | Call::Load { .. }
-            | Call::Save { .. } => None,
+            | Call::Save { .. }
+            | Call::ReadFile { .. }
+            | Call::ListFolder { .. } => None,
         };
         if right.is_some_and(|right| !self.rights.contains(&right)) {
-            let result = Err(Problem::NotAllowed);
-            let _ = self.reply.send(ToPlugin::Replied { request, result });
-            return;
+            self.refuse(request, Problem::NotAllowed);
+            return false;
         }
         match right {
             Some(Right::Keyring) => drop(self.secrets.send((request, call))),
             Some(Right::Sound) => self.sound.borrow_mut().run(request, call),
             _ => drop(self.files.send(FileJob::Call(request, call))),
         }
+        false
     }
 }
 

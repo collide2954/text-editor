@@ -110,6 +110,7 @@ impl Session {
             help: "Lists the chats.".into(),
             views: Vec::new(),
             keys: Vec::new(),
+            project: false,
         };
         let code = Code {
             id: "chat".into(),

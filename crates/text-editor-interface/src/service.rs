@@ -22,7 +22,7 @@ pub const MOST_CONNECTIONS: usize = 51;
 /// The maximum number of bytes that wait for a server on one connection.
 pub const MOST_WAITING: usize = 1024 * 1024;
 
-/// The maximum size in bytes of a file in the folder of a plugin.
+/// The maximum size in bytes of a file in the folder of a plugin, and of one in a project.
 pub const LARGEST_FILE: usize = 4 * 1024 * 1024;
 
 /// The ID of a connection, which the plugin chooses. Another connection can use it after the end of
@@ -105,6 +105,28 @@ pub enum Call {
         name: String,
         content: Vec<u8>,
     },
+    /// Reads a file of a [`Project`]. No link in its path can lead out of the project, and its size
+    /// is at most [`LARGEST_FILE`].
+    ReadFile {
+        path: String,
+    },
+    /// Returns the names of the files and folders in a folder of a [`Project`].
+    ListFolder {
+        path: String,
+    },
+    /// Runs a program without a terminal and without input. It gets the environment of its project, and
+    /// then `variables`. The output arrives as [`ServiceEvent::Printed`], and the outcome after it. The
+    /// program does not continue without the plugin.
+    Start {
+        program: Program,
+        variables: Vec<(String, String)>,
+    },
+    /// Ends the program of a [`Call::Start`]. Its outcome follows.
+    Stop {
+        request: RequestId,
+    },
+    /// Runs a program in the terminal of the window, where the user sees its output and can stop it.
+    RunInTerminal(Program),
 }
 
 /// The protection of a connection.
@@ -137,6 +159,11 @@ impl fmt::Debug for Call {
             Self::Disconnect { .. } => "Disconnect",
             Self::Load { .. } => "Load",
             Self::Save { .. } => "Save",
+            Self::ReadFile { .. } => "ReadFile",
+            Self::ListFolder { .. } => "ListFolder",
+            Self::Start { .. } => "Start",
+            Self::Stop { .. } => "Stop",
+            Self::RunInTerminal(_) => "RunInTerminal",
         })
     }
 }
@@ -157,6 +184,13 @@ pub enum Outcome {
     },
     /// The content of a file in the folder of the plugin, or `None` if there is no such file.
     Loaded(Option<Vec<u8>>),
+    /// The names in a folder, in alphabetical order.
+    Names(Vec<String>),
+    /// The exit code of a program, or `None` if it is not known. After a signal, it is 128 and the
+    /// number of the signal.
+    Exited {
+        code: Option<i32>,
+    },
 }
 
 impl fmt::Debug for Outcome {
@@ -169,6 +203,8 @@ impl fmt::Debug for Outcome {
             Self::Created { file } => write!(f, "Created({})", file.0),
             Self::Finished { path } => write!(f, "Finished({path:?})"),
             Self::Loaded(content) => write!(f, "Loaded({:?})", content.as_ref().map(Vec::len)),
+            Self::Names(names) => write!(f, "Names({})", names.len()),
+            Self::Exited { code } => write!(f, "Exited({code:?})"),
         }
     }
 }
@@ -210,6 +246,12 @@ pub enum ServiceEvent {
         connection: ConnectionId,
         reason: Option<String>,
     },
+    /// A part of the output of a [`Call::Start`]. It can end in the middle of a character.
+    Printed {
+        request: RequestId,
+        stream: Stream,
+        text: Vec<u8>,
+    },
 }
 
 impl fmt::Debug for ServiceEvent {
@@ -223,8 +265,43 @@ impl fmt::Debug for ServiceEvent {
             Self::Disconnected { connection, reason } => {
                 write!(f, "Disconnected({}, {reason:?})", connection.0)
             }
+            Self::Printed { request, stream, text } => {
+                write!(f, "Printed({}, {stream:?}, {})", request.0, text.len())
+            }
         }
     }
+}
+
+/// An output of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stream {
+    /// The standard output.
+    Output,
+    /// The standard error.
+    Errors,
+}
+
+/// A program in a folder of a [`Project`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// One of the programs that the manifest names. The environment of the project takes precedence
+    /// over `PATH`.
+    pub name: String,
+    pub arguments: Vec<String>,
+    /// The folder where it starts.
+    pub folder: String,
+}
+
+/// The project of the current file. The user trusts it, so that the plugin can read its files and run
+/// programs in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    /// The top folder.
+    pub folder: String,
+    /// The current file, or the folder in a listing.
+    pub path: String,
+    /// The folder of the environment that the editor uses, such as `.venv`.
+    pub environment: Option<String>,
 }
 
 /// A file that the user has selected for the plugin.

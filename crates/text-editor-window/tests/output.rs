@@ -357,7 +357,7 @@ fn a_new_command_in_the_terminal_shows_the_shell() {
     let mut session = reading("text");
     session.press("C-x o C-c t");
     session.answer(Ok(Answer::Command(vec!["go".into()])));
-    let run = Call::Run { terminal: TERMINAL, file: FileId(0), words: vec!["go".into()] };
+    let run = Call::Run { terminal: TERMINAL, folder: "/".into(), words: vec!["go".into()] };
     assert_eq!(calls(&session).last(), Some(&run));
     assert!(screen(&mut session).terminal.is_some());
 }

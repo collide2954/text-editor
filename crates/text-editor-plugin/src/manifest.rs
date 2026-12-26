@@ -10,7 +10,7 @@ use crate::code::{self, CodeCommand, CodeFile};
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, and a change that breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 6, 0);
+pub const INTERFACE: Version = Version::new(1, 7, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
@@ -203,7 +203,9 @@ impl Manifest {
         }
         let tests = manifest.tests.as_ref();
         let programs = servers.iter().map(|server| &server.program);
-        if programs.chain(tests.map(|tests| &tests.program)).any(|own| !is_program(own)) {
+        let of_code = manifest.code.iter().flat_map(|code| &code.programs);
+        let mut programs = programs.chain(tests.map(|tests| &tests.program)).chain(of_code);
+        if programs.any(|own| !is_program(own)) {
             return Err("its program must be a short name, not a path".into());
         }
         let is_short = |arguments: &[String]| {
@@ -386,7 +388,7 @@ mod tests {
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
         let newer = format!("future = 1\n{}", RUST.replace("^1.2", "^2.3"));
-        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.6.0";
+        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.7.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));

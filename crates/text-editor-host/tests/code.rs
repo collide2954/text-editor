@@ -3,6 +3,8 @@
 
 #[path = "code/network.rs"]
 mod network;
+#[path = "code/projects.rs"]
+mod projects;
 mod shared;
 
 use std::fs::{self, File};
@@ -57,7 +59,6 @@ impl Window {
         Self::with(data, shared::bring(package), &[])
     }
 
-    /// Opens a window with a plugin and with variables for its host.
     fn with(data: &Path, plugin: [Call; 2], variables: &[(&str, &Path)]) -> Self {
         let (sender, news) = channel();
         let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));

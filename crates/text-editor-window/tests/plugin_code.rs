@@ -6,11 +6,14 @@ mod session;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Answer, Form, FromPlugin, Input, Line, PictureId, Piece, Place, QuestionId, Strip, ToPlugin,
-    Tone, View, ViewId, decode, encode,
+    Answer, Call as PluginCall, Choice, Form, FromPlugin, Input, Line, Outcome, PictureId, Piece,
+    Place, Program, Project, QuestionId, RequestId, Strip, ToPlugin, Tone, View, ViewId, decode,
+    encode,
 };
 use text_editor_plugin::{CodeCommand, Right};
-use text_editor_protocol::{Answer as HostAnswer, Call, Event, PluginVersion, Problem};
+use text_editor_protocol::{
+    Answer as HostAnswer, Call, Event, PluginVersion, Problem, Project as Trust, TerminalId,
+};
 use text_editor_window::{Code, Contents, Effect, PluginNews, Row};
 
 use session::Session;
@@ -20,7 +23,13 @@ const ROOM: ViewId = ViewId(2);
 
 fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
     let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
-    CodeCommand { name: name.into(), help: "Helps.".into(), views: own(views), keys: own(keys) }
+    CodeCommand {
+        name: name.into(),
+        help: "Helps.".into(),
+        views: own(views),
+        keys: own(keys),
+        project: false,
+    }
 }
 
 fn code() -> Code {
@@ -32,6 +41,7 @@ fn code() -> Code {
             command("chat-open", &["list", "room"], &["RET"]),
             command("chat-reply", &["room"], &["C-c C-r", "C-x C-r"]),
             command("chat", &[], &[]),
+            CodeCommand { project: true, ..command("chat-files", &[], &[]) },
         ],
     }
 }
@@ -766,5 +776,215 @@ proptest! {
             }
         }
         prop_assert!(!plugin.message().contains("wrong message"));
+    }
+}
+
+const FILES: &str = "chat-files";
+
+fn project() -> Project {
+    Project { folder: "/".into(), path: "/a.rs".into(), environment: Some("/.venv".into()) }
+}
+
+fn found() -> HostAnswer {
+    let Project { folder, path, environment } = project();
+    HostAnswer::Project { folder, path, environment }
+}
+
+#[test]
+fn a_command_for_a_project_asks_for_the_trust_and_then_for_the_program() {
+    let mut plugin = Plugin::installed();
+    plugin.command(FILES);
+    let ask = Call::ProjectFor { plugin: "chat".into(), path: "/a.rs".into() };
+    let last = |plugin: &Plugin| plugin.session.calls.last().unwrap().call.clone();
+    assert_eq!(last(&plugin), ask, "the code does not start before the answer");
+    let trust = Trust { folder: "/home/work".into(), has_subfolders: true };
+    let problem = Problem::NotTrusted { project: trust.clone(), program: "Chat".into() };
+    plugin.session.answer(Err(problem));
+    assert_eq!(
+        plugin.session.editor.screen(12, 80).bottom,
+        "Trust the project work? C-c y for yes, C-c n for no"
+    );
+    plugin.session.calls.clear();
+    plugin.session.press("C-c y");
+    assert!(matches!(&plugin.session.calls[0].call, Call::Trust { project } if *project == trust));
+    assert_eq!(last(&plugin), ask);
+
+    plugin.session.answer(Ok(found()));
+    assert!(matches!(last(&plugin), Call::StartPlugin { .. }));
+    let (id, name) = ("chat".to_owned(), "Chat".to_owned());
+    let program = "tool".to_owned();
+    let problem = Problem::NotAllowed { plugin: id, name, program: program.clone() };
+    plugin.session.answer(Err(problem));
+    let question = "Allow the Chat plugin to run tool? C-c y for yes, C-c n for no";
+    assert_eq!(plugin.session.editor.screen(12, 80).bottom, question);
+    plugin.session.calls.clear();
+    plugin.session.press("C-c y");
+    let allow = Call::Allow { plugin: "chat".into(), programs: vec![program] };
+    assert_eq!(plugin.session.calls[0].call, allow);
+    plugin.session.answer(Ok(found()));
+    plugin.session.answer(Ok(HostAnswer::Done));
+    let run = ToPlugin::RunIn { command: FILES.into(), project: project() };
+    assert_eq!(plugin.told(), [run]);
+}
+
+#[test]
+fn a_command_for_a_project_needs_a_saved_file() {
+    let mut plugin = Plugin::started();
+    plugin.session.write("x");
+    plugin.command(FILES);
+    assert_eq!(plugin.message(), "Save a.rs first");
+    plugin.session.press("C-/");
+    plugin.command(FILES);
+    plugin.session.answer(Err(Problem::System("a.rs does not exist".into())));
+    assert_eq!(plugin.message(), "a.rs does not exist");
+    plugin.session.calls.clear();
+    plugin.session.press("C-x k");
+    plugin.command(FILES);
+    assert_eq!(plugin.message(), "This command needs a file or folder");
+    assert_eq!(plugin.told(), []);
+}
+
+/// Another command for a project can also have a place in a view of its plugin.
+#[test]
+fn a_command_for_a_project_runs_at_its_place_in_a_view_of_the_plugin() {
+    let mut plugin = Plugin::with(list(0..2));
+    plugin.command(FILES);
+    let place = Place { view: LIST, line: 0, item: Some(0), input: None, cursor: None };
+    assert_eq!(plugin.runs(), [(FILES.to_owned(), Some(place))]);
+}
+
+#[test]
+fn a_plugin_runs_a_program_in_the_terminal() {
+    let mut plugin = Plugin::started();
+    let arguments = vec!["run".to_owned(), "a b".to_owned()];
+    let program = Program { name: "tool".into(), arguments, folder: "/work".into() };
+    let call = PluginCall::RunInTerminal(program);
+    plugin.tell(&FromPlugin::Call { request: RequestId(7), call });
+    let start = plugin.session.last(|call| matches!(call, Call::StartTerminal { .. }));
+    let done = ToPlugin::Replied { request: RequestId(7), result: Ok(Outcome::Done) };
+    assert_eq!(plugin.told(), [done]);
+    let terminal = TerminalId(3);
+    plugin.session.reply(start, Ok(HostAnswer::Terminal { terminal }));
+    let words = ["tool", "run", "a b"].map(str::to_owned).to_vec();
+    let run = Call::Run { terminal, folder: "/work".into(), words };
+    assert!(plugin.session.calls.iter().any(|request| request.call == run));
+}
+
+fn choice(name: &str, detail: &str) -> Choice {
+    Choice { name: name.into(), detail: detail.into(), help: String::new() }
+}
+
+/// Runs a command of the plugin, which then asks with a form.
+fn asked(form: Form) -> Plugin {
+    let mut plugin = Plugin::started();
+    plugin.command("chat");
+    plugin.told();
+    plugin.tell(&FromPlugin::Ask { question: QuestionId(1), label: "Task: ".into(), form });
+    plugin
+}
+
+fn answer(text: Option<&str>) -> ToPlugin {
+    let answer = text.map(|text| Answer::Text(text.into()));
+    ToPlugin::Answered { question: QuestionId(1), answer }
+}
+
+fn offers(plugin: &Plugin) -> Vec<String> {
+    plugin.session.editor.offers().into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn a_question_with_choices_accepts_only_one_of_them() {
+    let choices = vec![choice("te\nst", "py"), choice("lint", "py"), choice("build", "rust")];
+    let form = Form::Choice { choices };
+    let mut plugin = asked(form.clone());
+    assert_eq!(offers(&plugin), ["te st", "lint", "build"]);
+    plugin.session.write("PY");
+    assert_eq!(offers(&plugin), ["te st", "lint"]);
+    plugin.session.press("down");
+    let hint = plugin.session.editor.screen(12, 40).hint.unwrap();
+    assert_eq!((&*hint.about, hint.place, hint.count), ("py", 2, 2));
+    plugin.session.press("up RET");
+    assert_eq!(plugin.told(), [answer(Some("te\nst"))], "the answer has the original name");
+
+    let mut plugin = asked(form.clone());
+    plugin.session.write("x");
+    plugin.session.press("RET");
+    assert_eq!(plugin.told(), [answer(None)]);
+    assert_eq!(plugin.message(), "No choice matches x");
+
+    let mut plugin = asked(form);
+    plugin.session.press("C-g");
+    assert_eq!(plugin.told(), [answer(None)]);
+}
+
+fn typed(text: &str) -> ToPlugin {
+    ToPlugin::Typed { question: QuestionId(1), text: text.into() }
+}
+
+fn found_for(text: &str, names: &[&str], problem: &str) -> FromPlugin {
+    let choices = names.iter().map(|name| choice(name, "1.0")).collect();
+    let (text, problem) = (text.into(), problem.into());
+    FromPlugin::Found { question: QuestionId(1), text, choices, problem }
+}
+
+#[test]
+fn a_plugin_searches_for_each_text() {
+    let mut plugin = asked(Form::Search);
+    let hint = |plugin: &mut Plugin| plugin.session.editor.screen(12, 40).hint;
+    assert_eq!(hint(&mut plugin), None);
+    plugin.session.write("nu");
+    assert_eq!(plugin.told(), [typed("n"), typed("nu")]);
+    plugin.tell(&found_for("n", &["nano"], ""));
+    assert_eq!(offers(&plugin), [""; 0], "the text has changed");
+    plugin.tell(&found_for("nu", &["numpy", "nuts", "num"], ""));
+    assert_eq!(offers(&plugin), ["numpy", "nuts", "num"]);
+    plugin.session.press("down");
+    plugin.session.write("t");
+    assert_eq!(offers(&plugin), ["nuts"], "the earlier choices that fit stay");
+    plugin.tell(&found_for("nut", &["nut", "nuts"], ""));
+    plugin.session.press("down");
+    plugin.session.press("DEL");
+    plugin.told();
+
+    // The choice of the user stays when the others change.
+    plugin.tell(&found_for("nu", &["num", "numpy", "nuts"], ""));
+    plugin.session.press("down down RET");
+    assert_eq!(plugin.told(), [answer(Some("nuts"))]);
+
+    let mut plugin = asked(Form::Search);
+    let paste = plugin.session.editor.paste("one\ntwo");
+    plugin.session.take(paste);
+    assert_eq!(plugin.told(), [typed("one")]);
+    plugin.tell(&found_for("one", &[], "The network is not reachable"));
+    let shown = hint(&mut plugin).unwrap();
+    assert_eq!((&*shown.about, shown.count), ("The network is not reachable", 0));
+    plugin.session.press("C-a C-k");
+    assert_eq!((plugin.told(), hint(&mut plugin)), (vec![], None), "no text, no search");
+}
+
+#[test]
+fn an_early_return_waits_for_the_choices() {
+    let mut plugin = asked(Form::Search);
+    plugin.session.write("n");
+    plugin.session.press("RET");
+    assert_eq!(plugin.told(), [typed("n")]);
+    plugin.tell(&found_for("n", &["nano", "ncdu"], ""));
+    assert_eq!(plugin.told(), [answer(Some("nano"))]);
+    assert!(plugin.session.editor.prompt().is_none());
+    plugin.tell(&found_for("n", &["nano"], ""));
+    assert!(plugin.session.editor.prompt().is_none(), "the question is closed");
+}
+
+#[test]
+fn a_plugin_with_two_equal_choices_stops() {
+    let choices = vec![choice("one", "a"), choice("two", ""), choice("one", "b")];
+    let mut plugins = [asked(Form::Choice { choices }), asked(Form::Search)];
+    plugins[1].session.write("o");
+    plugins[1].tell(&found_for("o", &["one", "one"], ""));
+    for plugin in plugins {
+        let stop = Call::StopPlugin { plugin: "chat".into() };
+        assert_eq!(plugin.session.calls.last().unwrap().call, stop);
+        assert!(plugin.session.editor.prompt().is_none());
+        assert_eq!(plugin.message(), "Chat has stopped, because it sent a wrong message");
     }
 }

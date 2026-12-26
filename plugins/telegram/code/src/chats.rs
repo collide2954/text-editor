@@ -199,7 +199,7 @@ impl Chats {
             }
             ToPlugin::Resized { width } => self.set_width(width.into()),
             ToPlugin::Closed { view } => self.close(view),
-            ToPlugin::Replied { .. } | ToPlugin::Service(_) => {}
+            _ => {}
         }
         self.finish();
     }

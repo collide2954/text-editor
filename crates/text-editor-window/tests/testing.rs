@@ -22,7 +22,7 @@ fn calls(session: &mut Session) -> Vec<Call> {
 }
 
 fn run() -> Call {
-    Call::Run { terminal: TERMINAL, file: FILE, words: words() }
+    Call::Run { terminal: TERMINAL, folder: "/".into(), words: words() }
 }
 
 #[test]

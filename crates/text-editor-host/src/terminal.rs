@@ -243,42 +243,12 @@ impl Shell<'_> {
         if let Some(program) = self.program().filter(|_| !command.is_first) {
             return Err(Problem::System(format!("{program} is running in the terminal")));
         }
-        let folder = Some(command.folder.as_path()).filter(|folder| !self.is_in(folder));
+        let folder = Some(command.folder.as_path());
+        let folder = folder.filter(|folder| !self.number.is_some_and(|shell| is_in(shell, folder)));
         let line = command_line(folder, &command.words).map_err(|word| {
             Problem::System(format!("Could not run the command: {word:?} cannot be quoted"))
         })?;
         Ok(format!("{EMPTY}{line}\r"))
-    }
-
-    /// Whether `folder` is the working directory of the shell. Returns `false` if the system does
-    /// not provide the working directory.
-    #[cfg(unix)]
-    fn is_in(&self, folder: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let place = |path: &Path| {
-            let data = std::fs::metadata(path).ok()?;
-            Some((data.dev(), data.ino()))
-        };
-        let own = self.number.and_then(|number| place(format!("/proc/{number}/cwd").as_ref()));
-        own.is_some() && own == place(folder)
-    }
-
-    #[cfg(windows)]
-    const fn is_in(&self, _: &Path) -> bool {
-        false
-    }
-
-    /// Whether the shell has turned off canonical mode, to read each key. Before that, the terminal
-    /// echoes a typed line, and the shell then shows it again.
-    #[cfg(unix)]
-    fn reads_keys(&self) -> bool {
-        let lines = rustix::termios::LocalModes::ICANON.bits();
-        self.terminal.get_termios().is_none_or(|state| state.local_flags.bits() & lines == 0)
-    }
-
-    #[cfg(windows)]
-    const fn reads_keys(&self) -> bool {
-        true
     }
 
     /// Returns the name of the foreground program, unless it is the shell.
@@ -305,6 +275,37 @@ impl Shell<'_> {
         let name = Path::new(newest.name()).file_stem()?;
         Some(name.to_string_lossy().into_owned())
     }
+}
+
+/// Whether a folder is the working directory of a process. Returns `false` if the system does not
+/// provide the working directory.
+#[cfg(unix)]
+fn is_in(process: u32, folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let place = |path: &Path| {
+        let data = std::fs::metadata(path).ok()?;
+        Some((data.dev(), data.ino()))
+    };
+    let own = place(format!("/proc/{process}/cwd").as_ref());
+    own.is_some() && own == place(folder)
+}
+
+#[cfg(windows)]
+const fn is_in(_: u32, _: &Path) -> bool {
+    false
+}
+
+/// Whether the shell has turned off canonical mode, to read each key. Before that, the terminal
+/// echoes a typed line, and the shell then shows it again.
+#[cfg(unix)]
+fn reads_keys(terminal: &dyn MasterPty) -> bool {
+    let lines = rustix::termios::LocalModes::ICANON.bits();
+    terminal.get_termios().is_none_or(|state| state.local_flags.bits() & lines == 0)
+}
+
+#[cfg(windows)]
+const fn reads_keys(_: &dyn MasterPty) -> bool {
+    true
 }
 
 /// Returns the working directory of a process.
@@ -347,8 +348,9 @@ fn show(
     };
     loop {
         let is_silent = last_output.is_some_and(|last| last.elapsed() > SILENCE);
-        let is_ready =
-            |asked: Instant| is_silent || shell.reads_keys() || asked.elapsed() > LONGEST_START;
+        let is_ready = |asked: Instant| {
+            is_silent || reads_keys(shell.terminal) || asked.elapsed() > LONGEST_START
+        };
         if let Some((command, later)) = early.take_if(|(_, later)| is_ready(later.asked)) {
             run(&command, later);
         }
