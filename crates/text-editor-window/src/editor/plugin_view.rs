@@ -37,6 +37,7 @@ impl File {
         let input = if has_input { input } else { "" };
         self.document.load(Text::from((text + input).as_str()), &Change::default());
         self.guard();
+        self.wrap_input();
         self.set_cursor(if has_input { self.document.text().len() } else { 0 });
     }
 
@@ -111,6 +112,7 @@ impl File {
             && let Ok(change) = Change::new(vec![Edit::new(start..start + length, new)])
         {
             self.document.change(&change, None);
+            self.wrap_input();
         }
         let at = match (cursor, at.checked_sub(start)) {
             (Some(cursor), _) => new.char_indices().take_while(|(byte, _)| *byte < cursor).count(),
@@ -134,7 +136,7 @@ impl File {
         }
         self.point_to_cell(line, cell);
         if has_input {
-            self.view.top = line;
+            self.view.show(line);
         }
     }
 
@@ -152,7 +154,7 @@ impl File {
     pub(super) fn change_view(&mut self, change: impl FnOnce(&mut PluginView)) {
         let cursor = self.document.text().place(self.cursor());
         let is_shown = self.view.shown().contains(&self.row_of_cursor());
-        let (start, old_top) = (self.input_start(), self.view.top);
+        let (start, old_top) = (self.input_start(), self.view.first());
         let has_input = self.input_view().is_some();
         let writes = has_input && self.cursor() >= start;
         let Some(view) = self.plugin_view.as_deref_mut() else { return };
@@ -164,16 +166,19 @@ impl File {
             let change = difference(&self.document.text().slice(0..start), &text);
             self.document.replace_start(start, &text, &change);
             self.guard();
+            self.wrap_input();
+            let mut new_top = old_top;
             if !writes || !is_shown {
                 let moved = (old_top + line).saturating_sub(cursor.line);
-                self.view.top = if is_shown { moved } else { top };
+                new_top = if is_shown { moved } else { top };
             }
+            self.view.show(new_top);
         } else if self.document.text().to_string() != text {
             self.document.load(Text::from(text.as_str()), &Change::default());
         }
         // Fewer lines than before still fill the window.
         let last = self.row_count().saturating_sub(self.view.rows);
-        self.view.top = self.view.top.min(last);
+        self.view.show(self.view.first().min(last));
         self.follows |= is_shown && (writes || !has_input);
         let selections = self.document.selections();
         let is_cursor = selections.len() == 1 && selections.primary().is_empty();

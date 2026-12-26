@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::iter;
 use std::ops::Range;
@@ -22,7 +21,7 @@ use crate::mode::{self, FileState, ModeLine};
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::screen::{Covered, Row, View, found_in};
-use crate::wrapping::{Breaks, row_starts};
+use crate::wrapping::Wrap;
 
 /// Number of changes that are kept, so that a late response can be mapped to the current version.
 const OLD_CHANGES: usize = 1000;
@@ -71,25 +70,6 @@ impl Meeting {
     }
 }
 
-/// A document as it is drawn. A view of a plugin has the line breaks of its wrapped input.
-#[derive(Debug)]
-struct Laid<'a> {
-    breaks: Breaks,
-    document: Cow<'a, Document>,
-}
-
-impl Laid<'_> {
-    /// Returns the selections in the original document. A cursor at the end of a row moves before the
-    /// last character of the row, because the position after it belongs to the next row.
-    fn source_selections(&self) -> Selections {
-        let inside = self.document.selections().map(|Selection { anchor, head }| {
-            let at = head - usize::from(self.breaks.is_before_break(head));
-            Selection { anchor: if anchor == head { at } else { anchor }, head: at }
-        });
-        self.breaks.source_selections(&inside)
-    }
-}
-
 /// An open file, a listing, or the `*scratch*` buffer that the editor starts with.
 #[derive(Debug, Default)]
 pub struct File {
@@ -105,9 +85,6 @@ pub struct File {
     covered: Option<Covered>,
     /// The width of the window in cells.
     width: usize,
-    /// The selections after the last movement by rows in an input, and the drawn document with them.
-    /// The document has the columns for the next movement.
-    last_move: Option<(Selections, Document)>,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     pub colors: Colors,
@@ -224,6 +201,8 @@ impl File {
         self.host = Some(Host { file, path });
         self.colors = Colors::new(Text::from(text));
         self.conflicts = Conflicts::find(text);
+        // The change below is from this text to the document.
+        self.view.wrap_again(self.wrap(), self.colors.text());
         self.faults.clear();
         self.all_faults.clear();
         self.differences = Differences::default();
@@ -356,26 +335,23 @@ impl File {
     /// Returns the rows in a range, which counts the lines and the rows of the blocks together.
     pub fn rows(&self, shown: Range<usize>, pictures: &AllPictures) -> Vec<Row> {
         let Self { view, document, colors, faults, differences, blocks, .. } = self;
-        let lines = view.lines_in(&shown);
         if let Some(listing) = &self.listing {
-            return listing.rows(view, lines, document, self.width);
+            return listing.rows(view, shown, document, self.width);
         }
         if let Some(own) = &self.plugin_view {
-            let pictures = pictures.get(&own.plugin);
-            return own.rows(view, lines, &self.laid().document, pictures, self.width);
+            return own.rows(view, shown, document, pictures.get(&own.plugin), self.width);
         }
         if let Some(git) = &self.git {
-            return git.rows(view, lines, document, self.width);
+            return git.rows(view, shown, document, self.width);
         }
-        let mut lines = view.rows(lines, document, colors, faults, differences);
+        let text = document.text();
+        let mut rows = view.rows(shown.clone(), document, colors, faults, differences);
         for bracket in self.brackets().into_iter().flatten() {
-            let line = document.text().place(bracket).line;
-            if let Some(row) = lines.iter_mut().find(|row| row.line == line + 1) {
-                let cells = view.covered(document.text(), line, &(bracket..bracket + 1));
-                row.brackets.extend(cells);
+            for row in &mut rows {
+                row.brackets.extend(view.covered(text, row, &(bracket..bracket + 1)));
             }
         }
-        view.with_blocks(shown, lines, document.text(), blocks, pictures)
+        view.with_blocks(shown, rows, text, blocks, pictures)
     }
 
     /// Returns the positions of the bracket at the cursor and of its partner. More than one cursor or
@@ -392,14 +368,23 @@ impl File {
 
     /// Updates the view after a change of the blocks. The line of the cursor keeps its row.
     pub fn show_blocks(&mut self) {
-        self.view.set_heights(self.blocks.heights(self.document.text()), &self.document);
+        self.view.set_blocks(self.blocks.heights(self.document.text()), &self.document);
+    }
+
+    /// Returns the rule by which the lines are wrapped, or `None` if they are not wrapped.
+    fn wrap(&self) -> Option<Wrap> {
+        self.input_view().map(|view| view.wrap(self.width))
+    }
+
+    /// Wraps the input of a plugin view again after a change of the text.
+    pub fn wrap_input(&mut self) {
+        self.view.wrap_again(self.wrap(), self.document.text());
     }
 
     /// Returns the matches of a query in the visible lines.
     pub fn find_shown(&self, query: &Query) -> Vec<Range<usize>> {
         let (text, is_plain) = (self.document.text(), self.plugin_view.is_none());
-        let shown = self.view.lines_in(&self.view.shown());
-        let mut rows: Vec<Row> = shown.map(|line| Row::empty(line + 1)).collect();
+        let mut rows = self.view.bare_rows(text, &self.view.shown());
         let lines = if is_plain { self.view.shown_lines(text) } else { 0..text.line_count() };
         let range = text.line_start(lines.start)..text.line_end(lines.end - 1);
         let found = query.find(&Text::from(text.slice(range.clone()).as_str()));
@@ -419,10 +404,7 @@ impl File {
                 listing.mark_found(&self.view, rows, text, matches, current, self.width);
             }
             (None, Some(view)) => {
-                let Laid { breaks, document } = self.laid();
-                let matches: Vec<_> =
-                    matches.iter().map(|found| breaks.laid_range(found)).collect();
-                view.mark_found(&self.view, rows, document.text(), &matches, current, self.width);
+                view.mark_found(&self.view, rows, text, matches, current, self.width);
             }
             (None, None) => self.view.mark_found(rows, text, matches, current),
         }
@@ -441,10 +423,9 @@ impl File {
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
+        self.view.set_wrap(self.wrap(), &self.document);
         if std::mem::take(&mut self.follows) {
-            let mut view = self.view.clone();
-            view.follow(&self.laid().document);
-            self.view = view;
+            self.view.follow(&self.document);
             let line = self.document.text().place(self.cursor()).line;
             // The view of the path does not depend on that of the names, and a plugin fits its lines
             // to the window.
@@ -457,81 +438,41 @@ impl File {
     /// Leaves out the last rows of the view after [`File::fit`].
     pub fn cover(&mut self, count: usize) {
         if count > 0 || self.covered.is_some() {
-            let line = self.row_of_cursor();
-            self.view.cover(count, line, &mut self.covered);
+            self.view.cover(count, &self.document, &mut self.covered);
         }
     }
 
-    /// Returns the document as it is drawn.
-    fn laid(&self) -> Laid<'_> {
-        let mut splits = Vec::new();
-        if let Some(view) = self.input_view() {
-            let text = self.document.text();
-            for line in view.height()..text.line_count() {
-                let content = text.line(line).unwrap_or_default();
-                let starts = row_starts(&content, view.input_width(self.width), true);
-                splits.extend(starts.into_iter().map(|column| text.line_start(line) + column));
-            }
-        }
-        let breaks = Breaks::new(splits);
-        if breaks.is_empty() {
-            return Laid { breaks, document: Cow::Borrowed(&self.document) };
-        }
-        let mut document = Document::new(self.document.text().clone());
-        let edits = breaks.positions().iter().map(|&position| Edit::new(position..position, "\n"));
-        document.change(&Change::new(edits.collect()).unwrap_or_default(), None);
-        document.select(&breaks.laid_selections(self.document.selections()));
-        Laid { breaks, document: Cow::Owned(document) }
-    }
-
-    /// Returns the number of rows, which is larger than that of the lines if an input is wrapped.
+    /// Returns the number of rows, which is larger than that of the lines if some are wrapped.
     pub fn row_count(&self) -> usize {
-        self.laid().document.text().line_count()
+        self.view.row_count(self.document.text())
     }
 
     /// Returns the row of the cursor, counted from the first line.
     pub fn row_of_cursor(&self) -> usize {
-        let laid = self.laid();
-        laid.document.text().place(laid.document.selections().cursor()).line
+        self.view.row_of(self.document.text(), self.cursor())
     }
 
-    pub fn scroll(&mut self, lines: isize) {
-        let mut view = self.view.clone();
-        view.scroll(lines, self.laid().document.text());
-        self.view = view;
-    }
-
-    /// Scrolls a view with an input by a page, and returns the motion that keeps the cursor in its row.
-    pub fn page(&mut self, is_down: bool) -> Motion {
-        let mut view = self.view.clone();
-        let laid = self.laid();
-        let motion =
-            if is_down { view.page_down(&laid.document) } else { view.page_up(&laid.document) };
-        self.view = view;
-        motion
-    }
-
-    /// Moves the cursors in a view with an input. A movement up or down is by rows instead of lines.
-    pub fn move_by_rows(&mut self, motion: Motion, extend: bool) {
-        let is_vertical =
-            matches!(motion, Motion::Up | Motion::Down | Motion::LinesUp(_) | Motion::LinesDown(_));
-        let last = self.last_move.take();
-        let mut laid = self.laid();
-        if laid.breaks.is_empty() || !is_vertical {
+    /// Moves the cursors. A movement up or down is by the rows of a wrapped line, and so is one to an end
+    /// of the line in a file. A plugin view goes to the ends of the whole input.
+    pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
+        let is_to_end = matches!(motion, Motion::LineStart | Motion::LineEnd);
+        if is_to_end && self.plugin_view.is_some() {
             self.document.move_to(motion, extend);
-            return;
+        } else {
+            self.view.move_to(&mut self.document, motion, extend);
         }
-        if let Some((selections, document)) = last
-            && selections == *self.document.selections()
-            && document.text() == laid.document.text()
-        {
-            laid.document = Cow::Owned(document);
+    }
+
+    /// Cuts to the end of the line, or to the end of the row of a wrapped line in a file.
+    pub fn kill_line(&mut self) -> (String, Change) {
+        if self.plugin_view.is_some() {
+            return self.document.kill_line();
         }
-        laid.document.to_mut().move_to(motion, extend);
-        let selections = laid.source_selections();
-        let moved = laid.document.into_owned();
-        self.document.select(&selections);
-        self.last_move = Some((self.document.selections().clone(), moved));
+        self.document.kill_to(|text, head| self.view.end_to_cut(text, head))
+    }
+
+    pub fn scroll(&mut self, rows: isize) {
+        self.view.scroll(rows, self.document.text());
     }
 
     /// Sets the width of the window in cells, to which an input is wrapped.
@@ -541,16 +482,13 @@ impl File {
 
     /// Returns the position in the text at a row and a cell of the view.
     pub fn position(&self, row: usize, cell: usize) -> usize {
-        let line = self.view.top + row;
+        let line = self.view.line_of(self.view.first() + row);
         let (view, start) = match (&self.listing, &self.plugin_view) {
             (Some(listing), _) => listing.view_of(&self.view, line, self.width),
             (None, Some(own)) => own.view_of(&self.view, line, self.width),
             (None, None) => (self.view.clone(), 0),
         };
-        let Laid { breaks, document } = self.laid();
-        let position = view.position(document.text(), row, cell.saturating_sub(start));
-        // The position after the last character of a wrapped row belongs to the next row.
-        breaks.source(position - usize::from(breaks.is_before_break(position)))
+        view.position(self.document.text(), row, cell.saturating_sub(start))
     }
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
@@ -575,7 +513,7 @@ impl File {
             return ModeLine {
                 signs: mode::signs(false, !view.has_input(), false),
                 name: view.name.clone(),
-                part: mode::part(self.view.top, self.view.rows, self.row_count()),
+                part: self.view.part(self.document.text()),
                 language: view.standing(),
                 is_active,
                 ..ModeLine::default()
@@ -654,10 +592,15 @@ impl File {
             return;
         }
         self.revision += 1;
-        self.differences.follow(self.colors.text(), change);
         let old = self.colors.text().clone();
+        self.differences.follow(&old, change);
         self.colors.change(change);
         self.conflicts.follow(&old, self.colors.text(), change);
+        if self.plugin_view.is_some() {
+            self.wrap_input();
+        } else {
+            self.view.follow_change(change, &old, self.colors.text());
+        }
         move_faults(&mut self.faults, change);
         self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
         self.blocks.follow(change);

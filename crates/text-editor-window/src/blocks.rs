@@ -101,60 +101,16 @@ impl Blocks {
         None
     }
 
-    pub fn heights(&self, text: &Text) -> Heights {
-        let height = |placed: &Placed| (text.place(placed.position).line, placed.height());
-        Heights::new(self.0.iter().map(height))
-    }
-}
-
-/// The number of rows below some lines of a document, in the order of the lines.
-///
-/// The lines and the rows of the blocks are counted together, from 0 at the first line.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Heights(Vec<(usize, usize)>);
-
-impl Heights {
-    /// Collects the heights below some lines, which are in order. A line can have several blocks.
-    fn new(heights: impl Iterator<Item = (usize, usize)>) -> Self {
-        let mut list: Vec<(usize, usize)> = Vec::new();
-        for (line, height) in heights {
-            match list.last_mut().filter(|(last, _)| *last == line) {
-                Some((_, below)) => *below += height,
-                None => list.push((line, height)),
+    /// Returns the number of rows below each line with a block, in the order of the lines.
+    pub fn heights(&self, text: &Text) -> Vec<(usize, usize)> {
+        let mut heights: Vec<(usize, usize)> = Vec::new();
+        for placed in &self.0 {
+            let line = text.place(placed.position).line;
+            match heights.last_mut().filter(|(last, _)| *last == line) {
+                Some((_, height)) => *height += placed.height(),
+                None => heights.push((line, placed.height())),
             }
         }
-        Self(list)
-    }
-
-    /// Returns the heights after a change that moves the lines.
-    pub fn map(&self, moved: impl Fn(usize) -> usize) -> Self {
-        Self::new(self.0.iter().map(|(line, height)| (moved(*line), *height)))
-    }
-
-    /// Returns the row of a line. For the number of lines, this is the number of all rows.
-    pub fn row(&self, line: usize) -> usize {
-        let above = self.0.iter().take_while(|(place, _)| *place < line);
-        line + above.map(|(_, height)| height).sum::<usize>()
-    }
-
-    /// Returns the line of a row, and the distance of the row from the line. The distance is 0 if
-    /// the row is the line itself, and not in a block below it.
-    pub fn line(&self, row: usize) -> (usize, usize) {
-        let mut above = 0;
-        for &(line, height) in &self.0 {
-            if row <= line + above {
-                break;
-            }
-            if row <= line + above + height {
-                return (line, row - line - above);
-            }
-            above += height;
-        }
-        (row - above, 0)
-    }
-
-    /// Returns the number of rows below a line.
-    pub fn below(&self, line: usize) -> usize {
-        self.0.iter().find(|(place, _)| *place == line).map_or(0, |(_, height)| *height)
+        heights
     }
 }

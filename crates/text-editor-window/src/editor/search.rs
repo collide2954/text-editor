@@ -155,10 +155,10 @@ impl Search {
     }
 
     /// Updates the saved positions and the current match after a change of the document from `old` to
-    /// `new`. The other matches are updated later by [`Editor::refresh_search`].
-    fn follow(&mut self, change: &Change, old: &Text, new: &Text) {
+    /// `new`, which `now` shows. The other matches are updated later by [`Editor::refresh_search`].
+    fn follow(&mut self, change: &Change, old: &Text, new: &Text, now: &View) {
         for Position { selections, view } in [&mut self.start, &mut self.origin] {
-            view.keep_row(selections.primary().head, change, old, new);
+            view.keep_row(selections.primary().head, change, [old, new], now);
             *selections = with_their_lines(selections, old, change);
         }
         let current = self.current.and_then(|current| self.matches.get_mut(current));
@@ -373,11 +373,11 @@ impl Editor {
     /// Updates the saved positions of a search in the file after a change of the file. `old` is the
     /// text before the change.
     pub(super) fn follow_in_search(&mut self, change: &Change, old: &Text) {
-        let new = self.document().text().clone();
+        let (new, view) = (self.document().text().clone(), self.file().view.clone());
         if !self.in_pane
             && let Some((search, _)) = self.search()
         {
-            search.follow(change, old, &new);
+            search.follow(change, old, &new, &view);
         }
     }
 

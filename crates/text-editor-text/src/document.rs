@@ -216,11 +216,16 @@ impl Document {
     }
 
     pub fn kill_line(&mut self) -> (String, Change) {
-        let edits = self.selections.iter().map(|selection| {
-            let end = self.text.line_end(self.text.place(selection.head).line);
-            let end = if end == selection.head { (end + 1).min(self.text.len()) } else { end };
-            Edit::new(selection.head..end, "")
-        });
+        self.kill_to(|text, head| {
+            let end = text.line_end(text.place(head).line);
+            if end == head { (end + 1).min(text.len()) } else { end }
+        })
+    }
+
+    /// Cuts from each cursor to the end that `end` returns for its position.
+    pub fn kill_to(&mut self, end: impl Fn(&Text, usize) -> usize) -> (String, Change) {
+        let edits = self.selections.iter();
+        let edits = edits.map(|own| Edit::new(own.head..end(&self.text, own.head), ""));
         self.take(without_overlap(edits.collect()))
     }
 
@@ -450,32 +455,46 @@ impl Document {
     }
 
     pub fn move_to(&mut self, motion: Motion, extend: bool) {
-        self.history.end_step();
-        let vertical = match motion {
-            Motion::Up => Some((1, true)),
-            Motion::Down => Some((1, false)),
-            Motion::LinesUp(lines) => Some((lines, true)),
-            Motion::LinesDown(lines) => Some((lines, false)),
-            _ => None,
-        };
-        let text = &self.text;
-        if vertical.is_some() {
-            if self.columns.len() != self.selections.len() {
-                self.columns = self.selections.iter().map(|s| text.place(s.head).column).collect();
+        let (lines, up) = match motion {
+            Motion::Up => (1, true),
+            Motion::Down => (1, false),
+            Motion::LinesUp(lines) => (lines, true),
+            Motion::LinesDown(lines) => (lines, false),
+            _ => {
+                self.history.end_step();
+                self.columns.clear();
+                let text = &self.text;
+                self.selections = self.selections.map(|selection| {
+                    let head = target(text, selection, motion, extend);
+                    Selection { anchor: if extend { selection.anchor } else { head }, head }
+                });
+                return;
             }
-        } else {
-            self.columns.clear();
+        };
+        let column = |text: &Text, head| text.place(head).column;
+        self.move_vertically(extend, column, |text, head, column| {
+            vertical_target(text, head, lines, up, column)
+        });
+    }
+
+    /// Moves the cursors up or down. Movements directly after each other keep the column of each cursor,
+    /// which `column` returns for the first one. `target` returns the new position for a position and
+    /// its column.
+    pub fn move_vertically(
+        &mut self,
+        extend: bool,
+        column: impl Fn(&Text, usize) -> usize,
+        target: impl Fn(&Text, usize, usize) -> usize,
+    ) {
+        self.history.end_step();
+        let text = &self.text;
+        if self.columns.len() != self.selections.len() {
+            self.columns = self.selections.iter().map(|own| column(text, own.head)).collect();
         }
         let mut columns = self.columns.iter().copied();
-        self.selections = self.selections.map(|selection| {
-            let head = match vertical {
-                Some((lines, up)) => {
-                    let column = columns.next().unwrap_or(0);
-                    vertical_target(text, selection.head, lines, up, column)
-                }
-                None => target(text, selection, motion, extend),
-            };
-            Selection { anchor: if extend { selection.anchor } else { head }, head }
+        self.selections = self.selections.map(|Selection { anchor, head }| {
+            let head = target(text, head, columns.next().unwrap_or(0));
+            Selection { anchor: if extend { anchor } else { head }, head }
         });
     }
 

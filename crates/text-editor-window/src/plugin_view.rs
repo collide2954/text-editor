@@ -13,7 +13,7 @@ use crate::differences::Differences;
 use crate::listing::{Piece, Tone};
 use crate::picture::{PictureRow, Shades};
 use crate::screen::{Row, View, cut, joined, length, visible};
-use crate::wrapping::UNLIMITED;
+use crate::wrapping::{UNLIMITED, Wrap};
 
 /// The pictures of a plugin, by the IDs in its lines.
 pub type Pictures = HashMap<PictureId, Shades>;
@@ -122,10 +122,9 @@ impl PluginView {
         }
     }
 
-    /// Returns the width of a row of the input. The last cell of the window is free, for the cursor
-    /// at the end of the row.
-    pub fn input_width(&self, width: usize) -> usize {
-        width.saturating_sub(self.prompt_width() + 1)
+    /// Returns the rule by which the input is wrapped in a window of this width.
+    pub fn wrap(&self, width: usize) -> Wrap {
+        Wrap { first: self.height(), ..Wrap::words(width.saturating_sub(self.prompt_width())) }
     }
 
     fn prompt_width(&self) -> usize {
@@ -140,19 +139,20 @@ impl PluginView {
         (view.sized(0, cells), start)
     }
 
-    /// Returns the rows for a range of lines. `document` has the line breaks of the wrapped input.
+    /// Returns the rows in a range.
     pub fn rows(
         &self,
         view: &View,
-        lines: Range<usize>,
+        shown: Range<usize>,
         document: &Document,
         pictures: Option<&Pictures>,
         width: usize,
     ) -> Vec<Row> {
         let (colors, differences) = (Colors::default(), Differences::default());
-        let row = |line: usize| {
+        let row = |row: usize| {
+            let line = view.line_of(row);
             let (view, start) = self.view_of(view, line, width);
-            let mut row = view.rows(line..line + 1, document, &colors, &[], &differences).pop()?;
+            let mut row = view.rows(row..row + 1, document, &colors, &[], &differences).pop()?;
             row.fringe.is_cut = [false; 2];
             let edge = width.saturating_sub(1);
             row.cursors = row.cursors.iter().map(|cell| (cell + start).min(edge)).collect();
@@ -170,13 +170,13 @@ impl PluginView {
                     part.cell += start;
                 }
             }
-            if let Some(prompt) = self.prompt.as_ref().filter(|_| line == self.lines.len()) {
+            let is_first = line == self.lines.len() && row.start == 0;
+            if let Some(prompt) = self.prompt.as_ref().filter(|_| is_first) {
                 row.pieces.push(Piece { cell: 0, text: prompt.clone(), tone: Tone::Quiet });
             }
             Some(row)
         };
-        let lines = lines.start..lines.end.min(document.text().line_count());
-        lines.filter_map(row).collect()
+        shown.filter_map(row).collect()
     }
 
     /// Writes the visible cells of the lines into the rows with their text.

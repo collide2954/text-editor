@@ -5839,6 +5839,7 @@ dependencies = [
  "text-editor-protocol",
  "text-editor-text",
  "toml",
+ "unicode-segmentation",
  "unicode-width",
  "ureq",
 ]

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -54,6 +55,17 @@ impl Text {
             text.pop();
         }
         Some(text)
+    }
+
+    /// Returns the lines from a line on, without their line breaks.
+    pub fn lines_from(&self, line: usize) -> impl Iterator<Item = Cow<'_, str>> {
+        let lines = self.rope.lines_at(line.min(self.line_count()));
+        lines.map(|line| match Cow::from(line) {
+            Cow::Borrowed(line) => Cow::Borrowed(line.strip_suffix('\n').unwrap_or(line)),
+            Cow::Owned(line) => {
+                Cow::Owned(line.strip_suffix('\n').map(ToOwned::to_owned).unwrap_or(line))
+            }
+        })
     }
 
     pub fn slice(&self, range: Range<usize>) -> String {

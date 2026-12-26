@@ -1,7 +1,9 @@
+mod breaks;
 mod highlights;
 
 use std::ops::Range;
 
+use breaks::Breaks;
 use highlights::Highlights;
 use text_editor_plugin::{PositionFormat, help};
 use text_editor_protocol::{Form, Passage, Project, Span};
@@ -14,13 +16,13 @@ use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
 use crate::question::shown;
 use crate::screen::{Covered, Row, View, found_in};
-use crate::wrapping::{Breaks, UNLIMITED, row_starts};
+use crate::wrapping::{UNLIMITED, Wrap};
 
 const GIT_OUTPUT: &str = "*git output*";
 
 /// The layout of a line that is wider than the pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Wrap {
+enum Layout {
     /// The line is cut off, and the view scrolls sideways to the cursor.
     #[default]
     Never,
@@ -37,7 +39,7 @@ pub struct Documentation {
     language: String,
     /// The text without the line breaks of the wrapping.
     text: Text,
-    wrap: Wrap,
+    layout: Layout,
     highlights: Option<Box<Highlights>>,
     /// The links to a line of a file. Their `cells` are positions in `text`.
     links: Vec<Link>,
@@ -111,7 +113,7 @@ impl Documentation {
         Self {
             highlights: Some(Box::new(Highlights::new(&lines))),
             is_fitted: true,
-            ..Self::new("*help*", "Help", Wrap::Words, &text.join("\n"))
+            ..Self::new("*help*", "Help", Layout::Words, &text.join("\n"))
         }
     }
 
@@ -141,7 +143,7 @@ impl Documentation {
              still read and edit the files.",
             shown(folder)
         );
-        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Wrap::Words, &text) }
+        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Layout::Words, &text) }
     }
 
     /// Creates the `*trust*` buffer for a question about the code of a plugin.
@@ -149,17 +151,17 @@ impl Documentation {
         let line = |right: &String| format!("{right:<12}{}\n", help(right));
         let lines: String = rights.iter().map(line).collect();
         let text = format!("The {plugin} plugin needs:\n\n{lines}\nAfter a no, it does not start.");
-        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Wrap::Words, &text) }
+        Self { is_fitted: true, ..Self::new("*trust*", "Trust", Layout::Words, &text) }
     }
 
     /// Creates the `*Completions*` buffer with the completions of a prompt.
     pub fn completions(text: &str) -> Self {
-        Self::new("*Completions*", "Completions", Wrap::Words, text)
+        Self::new("*Completions*", "Completions", Layout::Words, text)
     }
 
     /// Creates the preview of a file, or of a folder without code.
     pub fn preview(name: &str, text: &str, is_code: bool) -> Self {
-        let preview = Self::new(name, "Preview", Wrap::Never, text);
+        let preview = Self::new(name, "Preview", Layout::Never, text);
         let highlights = is_code.then(|| Box::new(Highlights::of_code(preview.text.line_count())));
         Self { highlights, ..preview }
     }
@@ -167,14 +169,14 @@ impl Documentation {
     /// Creates the text of the scrollback and the screen of the terminal, with the cursor at its
     /// end.
     pub fn output(text: &str, formats: &[PositionFormat]) -> Self {
-        let mut output = Self::new("*terminal*", "Terminal text", Wrap::Characters, text);
+        let mut output = Self::new("*terminal*", "Terminal text", Layout::Characters, text);
         output.document.move_to(Motion::End, false);
         Self { links: links_in(text, formats), ..output }
     }
 
     /// Creates the `*git output*` buffer.
     pub fn of_git(text: &str) -> Self {
-        let output = Self::new(GIT_OUTPUT, "Git", Wrap::Characters, text);
+        let output = Self::new(GIT_OUTPUT, "Git", Layout::Characters, text);
         Self { links: links_in(text, &[]), ..output }
     }
 
@@ -184,7 +186,7 @@ impl Documentation {
 
     /// Creates a document with the lines of a plugin.
     pub fn of_lines(name: &str, text: &str) -> Self {
-        Self::new(name, "", Wrap::Never, text)
+        Self::new(name, "", Layout::Never, text)
     }
 
     /// Replaces the text of a document that does not wrap its lines. The cursor moves to the line
@@ -216,11 +218,11 @@ impl Documentation {
         self.view.follow(&self.document);
     }
 
-    fn new(name: &str, language: &str, wrap: Wrap, text: &str) -> Self {
+    fn new(name: &str, language: &str, layout: Layout, text: &str) -> Self {
         let text = Text::from(text);
         let document = locked(text.clone());
         let (name, language) = (name.into(), language.into());
-        Self { name, language, text, wrap, document, ..Self::default() }
+        Self { name, language, text, layout, document, ..Self::default() }
     }
 
     pub fn is_same(&self, other: &Self) -> bool {
@@ -248,7 +250,7 @@ impl Documentation {
         let count = self.document.text().line_count();
         let height = if self.is_fitted { count.min(height) } else { height };
         self.follows |= old != (width, height);
-        let cells = if self.wrap == Wrap::Never { width.max(1) } else { UNLIMITED };
+        let cells = if self.layout == Layout::Never { width.max(1) } else { UNLIMITED };
         (self.view.rows, self.view.cells) = (height, cells);
         if std::mem::take(&mut self.follows) {
             self.view.follow(&self.document);
@@ -260,8 +262,7 @@ impl Documentation {
     /// so that one row stays visible.
     pub fn cover(&mut self, count: usize) {
         self.view.rows = self.view.rows.max(count + 1);
-        let line = self.document.text().place(self.document.selections().primary().head).line;
-        self.view.cover(count, line, &mut self.covered);
+        self.view.cover(count, &self.document, &mut self.covered);
     }
 
     /// Scrolls the view, up to the last page.
@@ -293,8 +294,7 @@ impl Documentation {
 
     /// Returns the visible matches of a query as ranges in `document`.
     pub fn find_shown(&self, query: &Query) -> Vec<Range<usize>> {
-        let shown = self.view.shown_lines(self.document.text());
-        let mut rows: Vec<Row> = shown.map(|line| Row::empty(line + 1)).collect();
+        let mut rows = self.view.bare_rows(self.document.text(), &self.view.shown());
         let found = self.find(query);
         self.mark_found(&mut rows, &found, None);
         found_in(&rows, &found)
@@ -310,7 +310,7 @@ impl Documentation {
     /// Adds the matches of a search, as ranges in `document`, to the rows of the pane.
     pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
         self.view.mark_found(rows, self.document.text(), matches, current);
-        if self.wrap != Wrap::Never {
+        if self.layout != Layout::Never {
             for found in rows.iter_mut().flat_map(|row| &mut row.found) {
                 found.cells.end = found.cells.end.min(self.width);
             }
@@ -368,7 +368,7 @@ impl Documentation {
                 highlights.mark_heading(row, self.text.place(start).line);
             }
         }
-        if self.wrap != Wrap::Never {
+        if self.layout != Layout::Never {
             // Spaces after the last word of a row can go beyond the edge of the pane.
             for row in &mut rows {
                 for cursor in &mut row.cursors {
@@ -390,8 +390,8 @@ impl Documentation {
             let end = self.source(shown.line_end(line));
             let links = self.links_after(self.source(shown.line_start(line)));
             let links = links.iter().take_while(|link| link.cells.start < end);
-            let cells = |link: &Link| self.view.covered(shown, line, &self.laid_range(&link.cells));
-            row.links.extend(links.filter_map(cells));
+            let cells = |link: &Link| self.view.covered(shown, row, &self.laid_range(&link.cells));
+            row.links = links.filter_map(cells).collect();
         }
     }
 
@@ -459,12 +459,12 @@ impl Documentation {
 
     /// Returns the columns of a line where its rows start, except the first one.
     fn row_starts(&self, line: &str) -> Vec<usize> {
-        match self.wrap {
-            Wrap::Never => Vec::new(),
-            // The last cell of a row is free, for the cursor at the end of the row.
-            Wrap::Words => row_starts(line, self.width.saturating_sub(1), true),
-            Wrap::Characters => row_starts(line, self.width, false),
-        }
+        let wrap = match self.layout {
+            Layout::Never => return Vec::new(),
+            Layout::Words => Wrap::words(self.width),
+            Layout::Characters => Wrap { room: self.width, by_words: false, first: 0 },
+        };
+        wrap.starts(line).collect()
     }
 
     /// Converts a position in `document` to one in `text`.

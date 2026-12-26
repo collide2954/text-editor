@@ -442,7 +442,7 @@ impl Editor {
         let head = self.heads().last().copied().unwrap_or(0);
         if self.prompt.is_none() {
             let Focused { document, view, .. } = self.focused();
-            view.place(document.text().place(head).line, edge);
+            view.place(document.text(), head, edge);
             self.tracker.glide();
         }
     }
@@ -469,7 +469,7 @@ impl Editor {
         // A key can arrive before the view has followed the last one.
         view.follow(document);
         let text = document.text();
-        let lines = view.scroll_with((by, is_down), count, text.place(head).line, text);
+        let lines = view.scroll_with((by, is_down), count, head, text);
         // The cursor of a scroll by lines moves with the text.
         (lines > 0).then_some((if is_down { Goal::Down } else { Goal::Up }, lines))
     }

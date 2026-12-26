@@ -1562,12 +1562,8 @@ impl Editor {
         if is_scroll && !self.in_documentation() {
             self.tracker.glide();
         }
-        let in_input_view = !self.in_pane && self.file().input_view().is_some();
         let Focused { document, view, .. } = self.focused();
         let motion = match command {
-            Command::PageUp | Command::PageDown if in_input_view => {
-                self.file_mut().page(command == Command::PageDown)
-            }
             Command::PageUp => view.page_up(document),
             Command::PageDown => view.page_down(document),
             _ => match command.motion() {
@@ -1579,10 +1575,8 @@ impl Editor {
         let reads = self.in_documentation();
         if let Some(covering) = self.covering_mut().filter(|_| reads) {
             covering.move_to(motion, extend);
-        } else if in_input_view {
-            self.file_mut().move_by_rows(motion, extend);
         } else {
-            self.focused().document.move_to(motion, extend);
+            self.file_mut().move_cursors(motion, extend);
         }
         Vec::new()
     }
@@ -1735,7 +1729,7 @@ impl Editor {
     /// Cuts to the end of the line, and copies it together with the text of the commands of the same
     /// kind directly before.
     fn kill_line(&mut self) -> Vec<Effect> {
-        let (text, change) = self.file_mut().document.kill_line();
+        let (text, change) = self.file_mut().kill_line();
         let mut effects = self.changed([change]);
         self.kills.has_continued = true;
         self.kills.text.push_str(&text);
@@ -1756,9 +1750,9 @@ impl Editor {
     }
 
     fn add_cursor(&mut self, above: bool) {
-        let document = self.focused().document;
+        let Focused { document, view, .. } = self.focused();
         let mut moved = document.clone();
-        moved.move_to(if above { Motion::Up } else { Motion::Down }, false);
+        view.move_to(&mut moved, if above { Motion::Up } else { Motion::Down }, false);
         let all = document.selections().iter().chain(moved.selections().iter()).collect();
         document.select(&Selections::new(all));
     }
@@ -1813,17 +1807,21 @@ impl Editor {
         }
     }
 
-    /// Applies a change that was not typed, such as formatting. The line from [`View::keep_row`]
-    /// keeps its row. The change can join an undo step.
+    /// Applies a change that was not typed, such as formatting. The row from [`View::keep_row`] keeps
+    /// its place. The change can join an undo step.
     fn change(&mut self, index: usize, change: &Change, joins: Option<usize>) -> Vec<Effect> {
         let file = &mut self.files[index];
         let (old, cursor) = (file.document.text().clone(), file.cursor());
+        let mut view = file.view.clone();
         let change = file.document.change(change, joins);
-        file.view.keep_row(cursor, &change, &old, file.document.text());
+        let effects = self.changed_in(index, [change.clone()]);
+        let file = &mut self.files[index];
+        view.keep_row(cursor, &change, [&old, file.document.text()], &file.view);
+        file.view = view;
         if index == self.current {
             self.follow_in_search(&change, &old);
         }
-        self.changed_in(index, [change])
+        effects
     }
 
     fn send(&mut self, call: Call, waiting: Waiting) -> Effect {

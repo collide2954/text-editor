@@ -14,6 +14,7 @@ mod documentation;
 mod editor;
 mod file;
 mod git_view;
+mod heights;
 mod indent;
 mod journal;
 mod key;

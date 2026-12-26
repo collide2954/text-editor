@@ -490,7 +490,9 @@ fn a_plugin_that_has_stopped_does_not_start_again() {
 #[test]
 fn a_key_never_waits_for_the_plugin() {
     // The first plugin never starts, and the second one never sends a list.
-    for mut window in [Window::with(plugins()), Window::new()] {
+    let starts: [fn() -> Window; 2] = [|| Window::with(plugins()), Window::new];
+    for start in starts {
+        let mut window = start();
         window.press("a C-x");
         assert!(matches!(window.told()[..], [] | [ToPlugin::Pending(Some(_))]));
         window.session.press("C-s");
