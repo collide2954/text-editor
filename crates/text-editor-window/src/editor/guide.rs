@@ -173,12 +173,14 @@ impl Editor {
             Some((keys.as_slice(), name.as_str(), self.code.help_of(name)?))
         });
         let of_buffer = self.own_keys().map_or_default(bindings);
-        // Of two commands with the same keys, only the one of the editor can run.
-        let of_document = self.document_keys().filter(|(keys, _)| !self.keys.contains_key(*keys));
-        let of_document = of_document.filter_map(|(keys, name)| {
-            Some((keys.as_slice(), name.as_str(), self.code.help_of(name)?))
-        });
-        let everywhere = bindings(&self.keys).into_iter().chain(of_document).collect();
+        let mut everywhere = bindings(&self.keys);
+        for (keys, name) in self.document_keys() {
+            // Of the commands with the same keys, only the first one can run.
+            let is_taken = everywhere.iter().any(|(own, ..)| own == keys);
+            if let Some(help) = self.code.help_of(name).filter(|_| !is_taken) {
+                everywhere.push((keys, name, help));
+            }
+        }
         let mut found: Vec<Bound<'_>> = Vec::new();
         for mut table in [of_plugin.collect(), of_buffer, everywhere] {
             table.retain(|(keys, ..)| {

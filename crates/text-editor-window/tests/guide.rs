@@ -286,6 +286,22 @@ fn a_file_has_the_keys_of_the_plugins_that_follow_it() {
 }
 
 #[test]
+fn the_same_keys_of_two_plugins_run_the_first_command() {
+    let other = CodeCommand { files: true, ..command("other-run", &[], &["C-c C-r"]) };
+    let other = Code { files: vec!["rs".into()], ..code("other", vec![other]) };
+    let mut window = Window::with([plugins(), vec![notes(), other]].concat());
+    window.press("C-c");
+    window.start(Ok(Answer::Done));
+    window.press("C-g");
+    let next = window.next("C-c");
+    let own: Vec<_> = next.iter().filter(|(keys, _)| keys == "C-r").collect();
+    assert_eq!(own, [&("C-r".to_owned(), "notes-run".to_owned())]);
+    window.session.press("C-r");
+    let last = window.session.calls.last().map(|request| request.call.clone());
+    assert!(matches!(last, Some(Call::StartPlugin { plugin, .. }) if plugin == "notes"));
+}
+
+#[test]
 fn a_list_covers_the_rows_of_a_block() {
     let mut window = Window::with([plugins(), vec![notes()]].concat());
     window.press("C-c C-r");
