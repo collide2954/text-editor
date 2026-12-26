@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use text_editor_plugin::{Interpreter, Right, ServerProgram, sha256};
+use text_editor_plugin::{Interpreter, ServerProgram, sha256};
 use text_editor_protocol::{
     Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
@@ -255,9 +255,8 @@ impl Plugins {
     pub fn code_of(&self, id: &str) -> Result<([u8; 32], String), Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
         let code = plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?;
-        let has = |right: Right| self.allowed.has_right(&plugin.holder, right);
-        let missing = code.rights.iter().filter(|right| !has(**right));
-        let rights: Vec<_> = missing.map(|right| right.name().to_owned()).collect();
+        let mut rights = code.rights();
+        rights.retain(|right| !self.allowed.has_right(&plugin.holder, right));
         let (id, name) = (id.to_owned(), plugin.name.clone());
         if !rights.is_empty() {
             return Err(Problem::RightsMissing { plugin: id, name, rights });
@@ -275,10 +274,11 @@ impl Plugins {
     /// others than those that the user has approved.
     pub fn allow_rights(&self, id: &str, rights: &[String]) -> Result<Answer, Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
-        let known = &plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?.rights;
-        let find = |name: &String| known.iter().copied().find(|right| right.name() == *name);
-        let rights: Option<Vec<Right>> = rights.iter().map(find).collect();
-        for right in rights.ok_or(Problem::UnknownPlugin)? {
+        let known = plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?.rights();
+        if !rights.iter().all(|right| known.contains(right)) {
+            return Err(Problem::UnknownPlugin);
+        }
+        for right in rights {
             self.allowed.add_right(&plugin.holder, right).map_err(system)?;
         }
         Ok(Answer::Done)

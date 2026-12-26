@@ -275,7 +275,7 @@ impl Background {
         let (id, code) = (&package.manifest.id, package.manifest.code.as_ref());
         let code = code.filter(|_| id == plugin).ok_or("The plugin does not have code")?;
         let name = package.manifest.name.clone();
-        if !code.rights.iter().all(|right| self.allowed.has_right(holder, *right)) {
+        if !code.rights().iter().all(|right| self.allowed.has_right(holder, right)) {
             return Err(format!("{name} does not have all of its rights"));
         }
         if let Some(program) = code.programs.iter().find(|name| !self.allowed.has(holder, name)) {

@@ -8,7 +8,7 @@ mod session;
 use std::time::Duration;
 
 use text_editor_interface::{FromPlugin, ToPlugin, decode, encode};
-use text_editor_plugin::Manifest;
+use text_editor_plugin::{CodeFile, Manifest};
 use text_editor_protocol::{Answer, Call, Event, PluginVersion};
 use text_editor_window::{Code, Contents, DEFAULT_KEYS, PluginNews, Row};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -33,7 +33,8 @@ impl Window {
         let manifest = Manifest::read(include_str!("../../plugin.toml")).unwrap();
         let Manifest { id, name, code, commands, .. } = manifest;
         let version = PluginVersion { id: id.clone(), ..PluginVersion::default() };
-        let code = Code { id, name, rights: code.unwrap().rights, commands };
+        let CodeFile { rights, files, .. } = code.unwrap();
+        let code = Code { id, name, rights, files, commands };
         assert_eq!(code.rights, [], "the plugin starts without a question");
         let contents = Contents { code: vec![code], ..Contents::default() };
         let mut session = Session::with("text");

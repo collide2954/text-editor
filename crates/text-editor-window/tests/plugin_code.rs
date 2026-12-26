@@ -27,6 +27,7 @@ fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
         name: name.into(),
         help: "Helps.".into(),
         views: own(views),
+        files: false,
         keys: own(keys),
         project: false,
     }

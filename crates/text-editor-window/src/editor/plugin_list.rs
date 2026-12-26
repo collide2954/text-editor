@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use text_editor_interface::text::{length, wrap};
 use text_editor_interface::{Line, Piece, Tone, View, ViewId, keys};
-use text_editor_plugin::{CodeCommand, Manifest, ServerProgram, Version};
+use text_editor_plugin::{CodeCommand, CodeFile, Manifest, ServerProgram, Version};
 use text_editor_protocol::PluginVersion;
 
 use super::prompts::{Prompt, Purpose};
@@ -148,8 +148,7 @@ impl Entry<'_> {
         if !programs.is_empty() {
             details.push(("Programs", programs.join(", ")));
         }
-        let rights = manifest.code.iter().flat_map(|code| &code.rights);
-        let rights: Vec<_> = rights.map(|right| right.name()).collect();
+        let rights = manifest.code.as_ref().map_or_default(CodeFile::rights);
         if !rights.is_empty() {
             details.push(("Uses", rights.join(", ")));
         }

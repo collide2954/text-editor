@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use text_editor_plugin::{Right, hex};
+use text_editor_plugin::hex;
 use text_editor_protocol::PluginVersion;
 
 use crate::files::write_whole;
@@ -46,11 +46,12 @@ impl Allowed {
         write_whole(&self.file, text.as_bytes()).map(drop)
     }
 
-    pub fn has_right(&self, plugin: &str, right: Right) -> bool {
+    /// Whether the user has allowed a right, by its name in `CodeFile::rights`.
+    pub fn has_right(&self, plugin: &str, right: &str) -> bool {
         self.has(plugin, &named(right))
     }
 
-    pub fn add_right(&self, plugin: &str, right: Right) -> io::Result<()> {
+    pub fn add_right(&self, plugin: &str, right: &str) -> io::Result<()> {
         self.add(plugin, &named(right))
     }
 }
@@ -75,8 +76,8 @@ pub fn append(file: &Path, line: &str) -> io::Result<()> {
 }
 
 /// Returns the entry for a right. The name of a program cannot have a colon.
-fn named(right: Right) -> String {
-    format!("right: {}", right.name())
+fn named(right: &str) -> String {
+    format!("right: {right}")
 }
 
 fn line(plugin: &str, program: &str) -> String {
@@ -124,9 +125,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let allowed = Allowed::new(folder.path());
         allowed.add("chat", "network").unwrap();
-        assert!(!allowed.has_right("chat", Right::Network));
-        allowed.add_right("chat", Right::Network).unwrap();
-        assert!(allowed.has_right("chat", Right::Network));
-        assert!(!allowed.has_right("chat", Right::Sound));
+        assert!(!allowed.has_right("chat", "network"));
+        allowed.add_right("chat", "network").unwrap();
+        assert!(allowed.has_right("chat", "network"));
+        assert!(!allowed.has_right("chat", ".md files"));
     }
 }

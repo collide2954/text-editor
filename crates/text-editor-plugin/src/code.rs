@@ -6,6 +6,9 @@ const LONGEST_HELP: usize = 100;
 /// Maximum number of commands. The user reads them in one list with the commands of the editor.
 const MOST_COMMANDS: usize = 64;
 const MOST_KEYS: usize = 4;
+/// Maximum number of file extensions. The user reads all of them in one question.
+const MOST_FILES: usize = 8;
+const LONGEST_EXTENSION: usize = 16;
 
 /// The kind of view for the commands of the list above the minibuffer, which shows the keys that can
 /// follow an incomplete key sequence. A plugin with such a command gets these keys.
@@ -27,6 +30,25 @@ pub struct CodeFile {
     /// its name. A program can start others and do what they can.
     #[serde(default)]
     pub programs: Vec<String>,
+    /// The extensions of the files that the code can read while they are open. The user allows each
+    /// one like a right.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+impl CodeFile {
+    /// Returns the names of everything that the user has to allow. A new version of a plugin with
+    /// another extension needs a new answer for it.
+    pub fn rights(&self) -> Vec<String> {
+        let files = self.files.iter().map(|extension| format!(".{extension} files"));
+        self.rights.iter().map(|right| right.name().to_owned()).chain(files).collect()
+    }
+}
+
+/// Returns the explanation of a name from [`CodeFile::rights`] for the question to the user.
+pub fn help(right: &str) -> &'static str {
+    let known = Right::ALL.iter().find(|own| own.name() == right);
+    known.map_or("The text of these files while they are open", |right| right.help())
 }
 
 /// Something outside the plugin that its code can use after the user has allowed it.
@@ -89,12 +111,20 @@ pub struct CodeCommand {
     /// [`GUIDE`] is not a view.
     #[serde(default)]
     pub views: Vec<String>,
-    /// The keys in these views, such as `C-c C-a`.
+    /// Whether the command works in the open files that the code can read.
+    #[serde(default)]
+    pub files: bool,
+    /// The keys in these views and files, such as `C-c C-a`. In a file, they start with `C-c`.
     #[serde(default)]
     pub keys: Vec<String>,
     /// Whether the command works in the project of the current file. The user must trust it first.
     #[serde(default)]
     pub project: bool,
+}
+
+/// Whether a string is the last part of a file name, without the period before it.
+fn is_extension(text: &str) -> bool {
+    text.len() <= LONGEST_EXTENSION && is_plain(text) && !text.contains(['.', '/', '\\', ' '])
 }
 
 /// Returns an error message if the code of a manifest is not valid.
@@ -108,11 +138,15 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
     if code.is_some_and(|code| has_twice(&code.programs)) {
         return Err("it names a program twice".into());
     }
+    let files = code.map_or(&[][..], |code| &code.files);
+    if files.len() > MOST_FILES || !files.iter().all(|extension| is_extension(extension)) {
+        return Err("its code has too many files or an invalid extension".into());
+    }
     if commands.len() > MOST_COMMANDS {
         return Err(format!("it has more than {MOST_COMMANDS} commands"));
     }
     for (place, command) in commands.iter().enumerate() {
-        let CodeCommand { name, help, views, keys, project } = command;
+        let CodeCommand { name, help, views, files: is_for_files, keys, project } = command;
         let rest = name.strip_prefix(id);
         if !is_id(name) || !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-')) {
             return Err(format!("the command {name:?} must be {id}, or start with {id}-"));
@@ -126,8 +160,14 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
         if !views.iter().all(|view| is_id(view)) {
             return Err(format!("the command {name} has a view with an invalid name"));
         }
-        if !keys.is_empty() && views.is_empty() {
-            return Err(format!("the keys of {name} need a view"));
+        if *is_for_files && files.is_empty() {
+            return Err(format!("the command {name} needs files for the code"));
+        }
+        if !keys.is_empty() && views.is_empty() && !is_for_files {
+            return Err(format!("the keys of {name} need a view or files"));
+        }
+        if *is_for_files && !keys.iter().all(|keys| keys.starts_with("C-c ")) {
+            return Err(format!("the keys of {name} must start with C-c in a file"));
         }
         if *project && !views.is_empty() {
             return Err(format!("{name} is a command for a project, so it cannot have a view"));
@@ -202,6 +242,25 @@ mod tests {
     }
 
     #[test]
+    fn code_can_read_open_files() {
+        let files = format!("{CODE}rights = ['local']\nfiles = ['md', 'py']\n");
+        let code = read(&files).unwrap().code.unwrap();
+        assert_eq!(code.rights(), ["local", ".md files", ".py files"]);
+        assert_eq!(super::help("local"), Right::Local.help());
+        assert_eq!(super::help(".md files"), "The text of these files while they are open");
+        let error = read(&format!("{CODE}files = ['m/d']")).unwrap_err();
+        assert_eq!(error, "its code has too many files or an invalid extension");
+
+        let command = "[[command]]\nname = 'chat-run'\nhelp = 'Run it'\nfiles = true\n";
+        let manifest = read(&format!("{files}{command}keys = ['C-c C-c']")).unwrap();
+        assert!(manifest.commands[0].files);
+        let error = read(&format!("{files}{command}keys = ['C-c C-c', 'a']")).unwrap_err();
+        assert_eq!(error, "the keys of chat-run must start with C-c in a file");
+        let error = read(&format!("{CODE}{command}")).unwrap_err();
+        assert_eq!(error, "the command chat-run needs files for the code");
+    }
+
+    #[test]
     fn a_command_has_the_name_of_its_plugin() {
         for name in ["chat", "chat-reply"] {
             assert!(with_command(&format!("name = '{name}'")).is_ok(), "{name}");
@@ -219,7 +278,7 @@ mod tests {
         let command = "[[command]]\nname = 'chat'\nhelp = 'Open the chats'\n";
         assert_eq!(read(command).unwrap_err(), "its commands need code");
         let error = with_command("name = 'chat'\nkeys = ['q']").unwrap_err();
-        assert_eq!(error, "the keys of chat need a view");
+        assert_eq!(error, "the keys of chat need a view or files");
         let error = with_command("name = 'chat'\nviews = ['a b']").unwrap_err();
         assert_eq!(error, "the command chat has a view with an invalid name");
         for keys in ["''", "'\u{202e}'", "'a', 'b', 'c', 'd', 'e'"] {

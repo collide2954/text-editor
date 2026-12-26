@@ -144,6 +144,7 @@ impl Session {
             name: "chat".into(),
             help: "Lists the chats.".into(),
             views: Vec::new(),
+            files: false,
             keys: Vec::new(),
             project: false,
         };
