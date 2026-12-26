@@ -578,6 +578,13 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn ask(&mut self, id: FileId, question: Question, later: Later) -> io::Result<()> {
+        if matches!(question, Question::Actions(_)) {
+            // Only the newest list is stored, so a late response to an older request would replace
+            // the list that the window shows.
+            self.drop_questions(&Problem::Outdated, |waiting| {
+                matches!(waiting.question, Question::Actions(_))
+            })?;
+        }
         let Some(file) = self.files.get(&id) else { return Ok(()) };
         let (_, text) = file.newest();
         let document = json!({ "uri": file.uri });
@@ -1958,6 +1965,26 @@ mod tests {
         };
         assert_eq!(refuse(-32800), [Err(Problem::Outdated)]);
         assert_eq!(refuse(-32603), [Err(Problem::System("no".into()))]);
+    }
+
+    #[test]
+    fn an_older_request_does_not_replace_the_list_of_actions() {
+        let edit = json!({ "changes": { "file:///work/a%20b.rs": [adds("b")] } });
+        let list = |title| json!([{ "title": title, "kind": "quickfix", "edit": edit }]);
+        let (messages, results) = consult("a", |ask| {
+            let act = Question::Act(ActionId { server: 0, list: 2, entry: 0 });
+            vec![
+                ask(Question::Actions(0..0)),
+                ask(Question::Actions(0..1)),
+                failure(1, -32801),
+                answer(2, list("new")),
+                answer(3, list("old")),
+                ask(act),
+            ]
+        });
+        assert!(matches!(results.last(), Some(Ok(Answer::Changes(_)))), "{results:?}");
+        let expected = ["textDocument/codeAction", "$/cancelRequest", "textDocument/codeAction"];
+        assert_eq!(methods(&messages), expected);
     }
 
     #[test]
