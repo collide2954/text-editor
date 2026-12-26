@@ -1,6 +1,6 @@
 id = "studio"
 name = "Studio"
-version = "1.0.0"
+version = "1.1.0"
 interface = "^1.20"
 extensions = ["qmd"]
 
