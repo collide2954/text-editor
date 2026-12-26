@@ -58,6 +58,12 @@ impl Environment {
         self.folders().iter().map(|folder| folder.join(&file)).find(|path| path.is_file())
     }
 
+    /// Returns the path of a program for a project. If the environment does not have the program, this
+    /// returns the name, which the system finds in `PATH`.
+    pub fn resolve(own: Option<&Self>, name: &str) -> PathBuf {
+        own.and_then(|own| own.program(name)).unwrap_or_else(|| name.into())
+    }
+
     /// Returns the folders with programs, which activation adds to `PATH`.
     pub fn folders(&self) -> Vec<PathBuf> {
         let folders: &[&str] = match self.kind {
@@ -234,7 +240,10 @@ pub mod tests {
         assert_eq!(environment.program("ruff"), None);
         let ruff = environment.folders()[0].join(file);
         fs::write(&ruff, "").unwrap();
-        assert_eq!(environment.program("ruff"), Some(ruff));
+        assert_eq!(environment.program("ruff"), Some(ruff.clone()));
+        let resolve = |name| Environment::resolve(Some(&environment), name);
+        assert_eq!((resolve("ruff"), resolve("ty")), (ruff, "ty".into()));
+        assert_eq!(Environment::resolve(None, "ruff"), Path::new("ruff"));
     }
 
     #[test]

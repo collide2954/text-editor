@@ -308,10 +308,13 @@ impl Plugins {
     }
 
     /// Restarts the language servers of the projects whose environment is not the same as before,
-    /// for example because a program in the terminal has created one.
+    /// for example because a program in the terminal has created one, or has added a server to it.
     pub fn look(&mut self) {
-        let is_old = |((project, _), server): (&ServerKey, &Server)| {
-            (server.start.environment != self.environment(project)).then(|| project.clone())
+        let is_old = |((project, _), Server { start, .. }): (&ServerKey, &Server)| {
+            let environment = self.environment(project);
+            let program = Environment::resolve(environment.as_ref(), &start.server.program);
+            let is_same = start.environment == environment && start.program == program;
+            (!is_same).then(|| project.clone())
         };
         let projects: BTreeSet<_> = self.servers.iter().filter_map(is_old).collect();
         for project in projects {
@@ -675,14 +678,10 @@ impl Plugins {
         let ((plugin, root), index) = &key;
         self.last.0 += 1;
         let server = self.all[plugin].servers[*index].clone();
-        let start = Start {
-            id: self.last,
-            index: *index,
-            program: PathBuf::from(&server.program),
-            server,
-            root: root.clone(),
-            environment: self.environment(&key.0),
-        };
+        let environment = self.environment(&key.0);
+        let program = Environment::resolve(environment.as_ref(), &server.program);
+        let (id, index, root) = (self.last, *index, root.clone());
+        let start = Start { id, index, server, program, root, environment };
         let new = Server::start(start, Arc::clone(&self.tell));
         let jobs = self.files.iter().filter_map(|(id, file)| file.open(*id, &key.0));
         jobs.for_each(|job| new.send(job));
@@ -1450,6 +1449,31 @@ done
         fs::remove_file(folder.join("pyvenv.cfg")).unwrap();
         pair.plugins.look();
         assert_eq!(pair.faults(4).len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_in_the_environment_takes_precedence_over_path() {
+        let mut pair = Pair::new();
+        let server = pair.folder.path().join("server");
+        let mut rust = pair.plugins.all["rust"].clone();
+        rust.servers[0].program = "server-in-no-path".into();
+        rust.servers.truncate(1);
+        pair.programs[0] = rust.servers[0].line();
+        pair.plugins.replace("rust", Some(rust));
+        let folder = path(&pair.folder, ".").join(".venv");
+        make(&folder, true);
+        pair.open(0, "a.rs");
+        pair.allow(&[0]);
+        let program =
+            |pair: &Pair| pair.plugins.servers.values().next().unwrap().start.program.clone();
+        assert_eq!(program(&pair), Path::new("server-in-no-path"));
+        let own = folder.join("bin/server-in-no-path");
+        fs::copy(server, &own).unwrap();
+        pair.plugins.look();
+        assert_eq!(program(&pair), own);
+        let types = fault(0, 0, "types 1");
+        assert!(std::iter::from_fn(|| pair.faults(1).pop()).any(|fault| fault == types));
     }
 
     #[cfg(unix)]
