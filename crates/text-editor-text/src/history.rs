@@ -1,4 +1,4 @@
-use crate::{Change, Selections};
+use crate::{Change, Selection, Selections};
 
 #[derive(Clone, Debug, Default)]
 struct Step {
@@ -112,6 +112,23 @@ impl History {
         let step = &self.steps[child];
         let changes = step.changes.iter().map(|(change, _)| change.clone()).collect();
         Some((changes, step.after.clone()))
+    }
+
+    /// Moves all steps by the distance from `old` to `new`. All of their changes are after `old`.
+    pub fn move_steps(
+        &mut self,
+        old: usize,
+        new: usize,
+        move_one: impl Fn(Selection) -> Selection,
+    ) {
+        for step in &mut self.steps {
+            for (change, inverse) in &mut step.changes {
+                change.shift(old, new);
+                inverse.shift(old, new);
+            }
+            step.before = step.before.map(&move_one);
+            step.after = step.after.map(&move_one);
+        }
     }
 
     pub fn branches(&self) -> usize {

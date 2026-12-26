@@ -413,6 +413,28 @@ fn a_refused_cut_or_kill_returns_no_text() {
 }
 
 #[test]
+fn a_locked_start_refuses_each_edit_before_its_end() {
+    let refused: [fn(&mut Document) -> Change; 3] =
+        [Document::delete_backward, Document::delete_word_backward, |document| {
+            document.change(&Change::new(vec![Edit::new(3..5, "")]).unwrap(), None)
+        }];
+    for edit in refused {
+        let mut document = document("one\ntwo", &[(4, 4)]);
+        document.set_lock(Lock::Before(4));
+        assert!(edit(&mut document).is_empty());
+        assert_eq!(document.text().to_string(), "one\ntwo");
+    }
+    let mut document = document("one\ntwo", &[(4, 4)]);
+    document.set_lock(Lock::Before(4));
+    document.insert("a\nb ");
+    document.delete_backward();
+    assert_eq!(document.text().to_string(), "one\na\nbtwo");
+    while !document.undo().is_empty() {}
+    assert_eq!(document.text().to_string(), "one\ntwo");
+    assert_eq!(document.cut().0, "two");
+}
+
+#[test]
 fn locked_lines_can_change_and_undo() {
     let mut document = document("one\ntwo", &[(3, 3), (7, 7)]);
     document.set_lock(Lock::Lines { from: 0 });
@@ -461,5 +483,46 @@ proptest! {
             }
             prop_assert_eq!(document.text().line_count(), 4);
         }
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_new_start_keeps_the_undo_tree(
+        steps in prop::collection::vec(("[a-z\n]{0,4}", 0..9_usize, "[a-z\n]{0,6}", 0..3), 0..14),
+    ) {
+        let mut start = "one\n".to_owned();
+        let mut document = document("one\nhere", &[(4, 4)]);
+        let length = |text: &str| text.chars().count();
+        for (typed, at, new, kind) in steps {
+            match kind {
+                0 => {
+                    let position = (length(&start) + at).min(document.text().len());
+                    document.select(&Selections::new(vec![Selection::cursor(position)]));
+                    document.insert(&typed);
+                }
+                1 => {
+                    document.undo();
+                }
+                _ => {
+                    let end = length(&start);
+                    let whole = document.text().to_string();
+                    let change = Change::new(vec![Edit::new(0..end, new.as_str())]).unwrap();
+                    document.replace_start(end, &new, &change);
+                    prop_assert_eq!(document.text().to_string(), whole.replacen(&start, &new, 1));
+                    start = new;
+                }
+            }
+        }
+        let last = document.text().to_string();
+        let mut count = 0;
+        while !document.undo().is_empty() {
+            count += 1;
+        }
+        prop_assert_eq!(document.text().to_string(), format!("{start}here"));
+        for _ in 0..count {
+            document.redo();
+        }
+        prop_assert_eq!(document.text().to_string(), last);
     }
 }

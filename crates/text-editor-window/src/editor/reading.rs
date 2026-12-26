@@ -16,7 +16,7 @@ use crate::screen::{Pane, View};
 pub enum Cover {
     Help,
     Completions,
-    /// The description of the question about a project. It opens without the keyboard focus.
+    /// The description of a question about a project or a plugin. It opens without the keyboard focus.
     Trust,
     Preview,
     /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.

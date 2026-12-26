@@ -100,6 +100,7 @@ commands! {
     Comment "comment-lines" "Comments out the line or the selected lines, or uncomments them."
     Undo "undo" "Undoes the last change."
     Redo "redo" "Redoes the last undone change."
+    QuitView "quit-view" "Leaves the view of a plugin and shows the last file."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
     DiredUp "dired-up" "Lists the parent folder, with the cursor on this one."
     DiredUnfold "dired-unfold" "Expands the folder at the cursor in place, or collapses it."
@@ -282,6 +283,7 @@ impl Command {
                 | Self::RestorePlugin
                 | Self::SelectTheme
                 | Self::TrustFolder
+                | Self::QuitView
         )
     }
 }
@@ -335,6 +337,15 @@ pub const NAME_KEYS: &[(&str, Command)] = &[
 
 /// The keys in the terminal, and in its output while that is open as text.
 pub const TERMINAL_KEYS: &[(&str, Command)] = &[("C-x C-j", Command::ReadTerminal)];
+
+/// The keys in a view of a plugin without an input. The keys of the plugin take precedence.
+pub const VIEW_KEYS: &[(&str, Command)] =
+    &[("n", Command::Down), ("SPC", Command::Down), ("p", Command::Up), ("q", Command::QuitView)];
+
+/// The keys in a view of a plugin with an input. All letters belong to the input, and the plugin
+/// can take RET.
+pub const INPUT_KEYS: &[(&str, Command)] =
+    &[("S-RET", Command::NewLine), ("C-j", Command::NewLine)];
 
 pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x C-f", Command::OpenFile),

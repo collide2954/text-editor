@@ -71,6 +71,11 @@ impl Package {
         if let Some(tests) = &package.manifest.tests {
             package.text(&tests.query)?;
         }
+        if let Some(code) = &package.manifest.code
+            && !package.file(&code.wasm)?.starts_with(WEBASSEMBLY)
+        {
+            return Err(format!("{} is not WebAssembly", code.wasm));
+        }
         package.theme()?;
         Ok(package)
     }
@@ -110,9 +115,14 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<(Package, Vec<u8>)> {
 
 /// Packs all files in a folder and its subfolders.
 pub fn pack_folder(folder: &Path) -> Result<(Package, Vec<u8>)> {
+    pack(&files_in(folder)?)
+}
+
+/// Returns all files in a folder and its subfolders, by their names in a package.
+pub fn files_in(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     collect(folder, "", &mut files).map_err(|error| format!("{}: {error}", folder.display()))?;
-    pack(&files)
+    Ok(files)
 }
 
 fn collect(

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::{env, fs};
 
 use shared::{bring, talk};
+use text_editor_host::check_code;
 use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
@@ -26,10 +27,14 @@ fn each_released_plugin_works_with_this_host() {
     let mut plugins = 0;
     for file in fs::read_dir(folder).unwrap() {
         let bytes = fs::read(file.unwrap().path()).unwrap();
-        let manifest = Package::read(&bytes).unwrap().manifest;
+        let package = Package::read(&bytes).unwrap();
+        let manifest = &package.manifest;
         println!("{} {}", manifest.id, manifest.version);
         for extension in &manifest.extensions {
             check(&bytes, extension, manifest.grammar.is_some());
+        }
+        if let Some(code) = &manifest.code {
+            assert_eq!(check_code(package.file(&code.wasm).unwrap()), Ok(()));
         }
         plugins += 1;
     }

@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Problem, TerminalId};
-use text_editor_window::{Command, DocumentationPane, Effect, Hint, Pane, Screen};
+use text_editor_window::{DocumentationPane, Effect, Hint, Pane, Screen};
 
 const TERMINAL: TerminalId = TerminalId(0);
 
@@ -136,7 +136,7 @@ fn tab_replaces_a_name_in_emacs_with_the_own_one() {
     session.press("M-x s c r o l l - u p TAB");
     assert_eq!(session.editor.prompt().unwrap().input, "page-down");
     session.press("RET");
-    assert_eq!(session.remembered, [Command::PageDown]);
+    assert_eq!(session.remembered, ["page-down"]);
     session.press("M-x y a n");
     assert_eq!(screen(&mut session).hint.unwrap().rest, " \u{2192} paste");
     session.press("RET");
@@ -160,7 +160,7 @@ fn the_first_choice_is_the_one_that_enter_takes() {
         session.press(keys);
         assert_eq!(names(&mut session)[0], name, "{keys}");
         session.press("RET");
-        assert_eq!(session.remembered[0].name(), name, "{keys}");
+        assert_eq!(session.remembered[0], name, "{keys}");
     }
 }
 
@@ -177,7 +177,7 @@ fn the_last_command_comes_first_among_equal_matches() {
     assert_eq!(names(&mut session)[..2], ["save-all", "select-all"]);
     session.write("ave");
     assert_eq!(names(&mut session)[..2], ["save", "save-all"]);
-    assert_eq!(session.remembered, [Command::SaveAll]);
+    assert_eq!(session.remembered, ["save-all"]);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn tab_writes_the_clear_letters_and_then_shows_all_choices() {
     session.press("C-n");
     assert_eq!(completions(&mut session).chosen, Some(1));
     session.press("RET");
-    assert_eq!(session.remembered, [Command::CursorBelow]);
+    assert_eq!(session.remembered, ["cursor-below"]);
     assert_eq!(screen(&mut session).documentation, None);
 }
 

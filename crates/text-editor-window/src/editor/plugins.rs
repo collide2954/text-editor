@@ -4,7 +4,7 @@ use text_editor_protocol::{Answer, Call, PluginVersion, Problem};
 use super::prompts::Purpose;
 use super::{Editor, Effect, Waiting, explain};
 use crate::catalog::{self, Known};
-use crate::plugins::{Download, PluginJob, PluginNews};
+use crate::plugins::{Contents, Download, PluginJob, PluginNews};
 use crate::question::Question;
 
 impl Editor {
@@ -21,11 +21,15 @@ impl Editor {
             Question::Update { release, old, .. } => {
                 find(&plugins, &release.id).is_some_and(|plugin| plugin.version == *old)
             }
-            Question::Run { plugin, .. } => find(&before, plugin) == find(&plugins, plugin),
+            Question::Run { plugin, .. } | Question::Rights { plugin, .. } => {
+                find(&before, plugin) == find(&plugins, plugin)
+            }
             Question::Trust { .. } => true,
         });
         self.plugins = Some(plugins.clone());
-        vec![self.send(Call::Plugins { active: plugins }, Waiting::Plugins)]
+        let mut effects = self.stop_inactive();
+        effects.push(self.send(Call::Plugins { active: plugins }, Waiting::Plugins));
+        effects
     }
 
     /// Starts a job for each package that is missing on the host, to read it.
@@ -48,9 +52,13 @@ impl Editor {
     /// Handles a message from the plugin threads.
     pub fn hear_plugins(&mut self, news: PluginNews) -> Vec<Effect> {
         match news {
-            PluginNews::Themes(themes) => self.receive_themes(themes),
-            PluginNews::Active { plugins, themes, message } => {
+            PluginNews::Contents(Contents { themes, code }) => {
                 self.receive_themes(themes);
+                self.receive_commands(code);
+            }
+            PluginNews::Active { plugins, contents: Contents { themes, code }, message } => {
+                self.receive_themes(themes);
+                self.receive_commands(code);
                 self.downloading.clear();
                 self.message = message;
                 return self.set_plugins(plugins);
@@ -61,7 +69,11 @@ impl Editor {
             PluginNews::Newer { plugins, releases, message } => {
                 self.message = message;
                 let is_other = self.plugins.as_ref() != Some(&plugins);
-                let effects = if is_other { self.set_plugins(plugins) } else { Vec::new() };
+                let mut effects = Vec::new();
+                if is_other {
+                    effects = self.set_plugins(plugins);
+                    effects.push(Effect::Plugins(PluginJob::Contents));
+                }
                 self.asking.retain(|question| !matches!(question, Question::Update { .. }));
                 for (release, old) in releases {
                     let name = catalog::name(&release.id).to_owned();
@@ -116,7 +128,7 @@ impl Editor {
             Purpose::InstallPlugin => {
                 let detail = |known: &Known| match version(known.id) {
                     Some(version) => format!("{version} is installed"),
-                    None if known.extensions.is_empty() => "theme".into(),
+                    None if known.extensions.is_empty() => known.kind.into(),
                     None => format!(".{}", known.extensions.join(" .")),
                 };
                 catalog::ALL.iter().map(|known| (known.id.to_owned(), detail(known))).collect()

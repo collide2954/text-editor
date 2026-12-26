@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarm;
+mod browser;
 mod desktop;
 mod keyboard;
 mod motion;
@@ -11,18 +12,19 @@ mod page;
 mod slice;
 #[cfg(feature = "speed")]
 mod speed;
+#[cfg(test)]
+mod views;
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use iced::advanced::text;
 use iced::futures::channel::mpsc::unbounded;
 #[cfg(windows)]
 use iced::system;
 use iced::theme::Mode;
-use iced::{Element, Event, Font, Subscription, Task, Theme, clipboard, event, theme, window};
+use iced::{Element, Event, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
     Active, Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
     Settings, data_folder, settings_folder,
@@ -31,7 +33,7 @@ use text_editor_window::{
 use alarm::Alarms;
 use desktop::Setting;
 use options::{Options, USAGE};
-use page::{FONT, Input, Look, Page};
+use page::{Draw, FONT, Input, Look, Page};
 
 /// The application ID of the window. The desktop uses it to find the launcher and the icon, whose
 /// files have the same name.
@@ -117,6 +119,8 @@ enum Message {
     Limit(u64),
     Rested(Here),
     Pasted(Option<String>),
+    /// The reason why a page did not open in the browser.
+    NotBrowsed(String),
     /// The position of a middle click, as in [`Input::ClickMiddle`], and the primary selection to
     /// paste there.
     PastedAt(Option<(usize, usize)>, Option<String>),
@@ -126,6 +130,7 @@ enum Message {
     Scale(f32),
     CloseRequested,
     Focused,
+    Unfocused,
 }
 
 struct App {
@@ -216,6 +221,7 @@ impl App {
             event::listen_with(|event, _, _| match event {
                 Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scale(scale)),
                 Event::Window(window::Event::Focused) => Some(Message::Focused),
+                Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
                 _ => None,
             }),
         ])
@@ -267,6 +273,7 @@ impl App {
             Message::Pasted(text) => {
                 effects = text.map_or_default(|text| self.editor.paste(&text));
             }
+            Message::NotBrowsed(reason) => self.editor.report(reason),
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
             }
@@ -275,7 +282,11 @@ impl App {
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
             Message::CloseRequested => effects = self.editor.run(Command::Quit),
-            Message::Focused => effects = self.editor.look(),
+            Message::Focused => {
+                self.editor.set_focus(true);
+                effects = self.editor.look();
+            }
+            Message::Unfocused => self.editor.set_focus(false),
         }
         let task = self.perform(effects);
         let resting = self.editor.resting();
@@ -287,13 +298,13 @@ impl App {
         }
         self.look = Look::new(self.editor.theme(), self.mode);
         // A smaller size than the real one would scroll the first lines of a listing out of view.
-        if let Some((rows, cells)) = self.size {
-            self.screen = self.editor.screen(rows, cells);
-        }
-        task
+        let Some((rows, cells)) = self.size else { return task };
+        self.screen = self.editor.screen(rows, cells);
+        let effects = self.editor.after_screen();
+        Task::batch([task, self.perform(effects)])
     }
 
-    fn perform(&self, effects: Vec<Effect>) -> Task<Message> {
+    fn perform(&mut self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::Send(request) => {
                 #[cfg(feature = "speed")]
@@ -314,6 +325,10 @@ impl App {
             Effect::Copy(text) => clipboard::write(text),
             Effect::Paste => clipboard::read().map(Message::Pasted),
             Effect::OfferSelection(text) => clipboard::write_primary(text),
+            Effect::Browse(path) => Task::future(browser::open(path)).then(|reason| {
+                let reason = reason.ok().flatten().map(Message::NotBrowsed);
+                reason.map_or_else(Task::none, Task::done)
+            }),
             Effect::Quit => iced::exit(),
             Effect::Limit(call) => {
                 self.alarms.set(LIMIT, Message::Limit(call));
@@ -324,7 +339,7 @@ impl App {
 
     fn view<Renderer>(&self) -> Element<'_, Message, Theme, Renderer>
     where
-        Renderer: text::Renderer<Font = Font> + 'static,
+        Renderer: Draw + 'static,
     {
         Element::from(Page::new(&self.screen, &self.look, self.scale)).map(Message::Input)
     }

@@ -1,20 +1,34 @@
-use std::fs;
 use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
 
-use text_editor_plugin::{Head, file_name, hex, pack_folder, sha256};
+use text_editor_plugin::{Head, Manifest, file_name, files_in, hex, pack, sha256};
 
 use crate::grammar::{self, Result};
 
-/// Writes the release files of a plugin and returns the file name of its package.
-pub fn pack(plugins: &Path, id: &str, out: &Path) -> Result<String> {
+/// The platform of the code of a plugin.
+const TARGET: &str = "wasm32-wasip2";
+/// The file with the licenses of the crates in the code of a plugin.
+const LICENSES: &str = "LICENSES";
+
+/// Writes the release files of a plugin and returns the file name of its package. The code of a plugin
+/// is the crate `text-editor-ID` of this repository.
+pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     grammar::check_all(plugins)?;
     let folder = plugins.join(id);
-    let (package, bytes) = pack_folder(&folder)?;
-    if package.manifest.id != id {
-        return Err(format!("the id in {} is {}", folder.display(), package.manifest.id).into());
-    }
-    let name = file_name(id, &package.manifest.version);
+    let mut files = files_in(&folder)?;
     let manifest = fs::read(folder.join("plugin.toml"))?;
+    let Manifest { id: own, version, code, .. } = Manifest::read(str::from_utf8(&manifest)?)?;
+    if own != id {
+        return Err(format!("the id in {} is {own}", folder.display()).into());
+    }
+    if let Some(code) = code {
+        let root = plugins.parent().unwrap_or(plugins);
+        files.insert(code.wasm, build(root, id)?);
+        files.insert(LICENSES.into(), licenses(root, id)?);
+    }
+    let (_, bytes) = pack(&files)?;
+    let name = file_name(id, &version);
     let line = |name: &str, bytes: &[u8]| format!("{}  {name}\n", hex(&sha256(bytes)));
     let sums = line(&name, &bytes) + &line("plugin.toml", &manifest);
     fs::create_dir_all(out)?;
@@ -22,6 +36,37 @@ pub fn pack(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     fs::write(out.join("plugin.toml"), manifest)?;
     fs::write(out.join("SHA256SUMS"), sums)?;
     Ok(name)
+}
+
+/// Returns the code of a plugin.
+fn build(root: &Path, id: &str) -> Result<Vec<u8>> {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let package = format!("text-editor-{id}");
+    cargo.args(["build", "--locked", "--release", "--package", &package, "--target", TARGET]);
+    if !cargo.current_dir(root).status()?.success() {
+        return Err(format!("the build of {package} failed").into());
+    }
+    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
+    let name = format!("{}.wasm", package.replace('-', "_"));
+    Ok(fs::read(root.join(target).join(TARGET).join("release").join(name))?)
+}
+
+/// Returns the licenses of all crates in the code of a plugin.
+fn licenses(root: &Path, id: &str) -> Result<Vec<u8>> {
+    let manifest = format!("crates/text-editor-{id}/Cargo.toml");
+    let mut about = Command::new("cargo-about");
+    about.args(["generate", "--locked", "--fail", "--target", TARGET, "--manifest-path"]);
+    let output = about.args([&manifest, "about.hbs"]).current_dir(root).output();
+    let output = output.map_err(|error| format!("cargo-about cannot run: {error}"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("the licenses of {id} are not complete:\n{error}").into());
+    }
+    // `cargo about` uses a template without names if it cannot download a license.
+    if String::from_utf8_lossy(&output.stdout).contains("<year>") {
+        return Err(format!("a license of {id} lacks its names").into());
+    }
+    Ok(output.stdout)
 }
 
 /// Checks whether the plugin of a manifest is compatible with this version of the editor.
@@ -47,8 +92,8 @@ mod tests {
     fn a_plugin_is_packed_the_same_way_twice() {
         let out = tempfile::tempdir().unwrap();
         let (first, second) = (out.path().join("1"), out.path().join("2"));
-        let name = pack(&plugins(), "rust", &first).unwrap();
-        assert_eq!(pack(&plugins(), "rust", &second).unwrap(), name);
+        let name = release(&plugins(), "rust", &first).unwrap();
+        assert_eq!(release(&plugins(), "rust", &second).unwrap(), name);
         for file in [name.as_str(), "plugin.toml", "SHA256SUMS"] {
             let bytes = fs::read(first.join(file)).unwrap();
             assert_eq!(bytes, fs::read(second.join(file)).unwrap(), "{file}");
@@ -75,6 +120,6 @@ mod tests {
     #[test]
     fn a_plugin_that_is_not_there_is_an_error() {
         let out = tempfile::tempdir().unwrap();
-        assert!(pack(&plugins(), "other", out.path()).is_err());
+        assert!(release(&plugins(), "other", out.path()).is_err());
     }
 }

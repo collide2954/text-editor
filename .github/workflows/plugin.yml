@@ -12,6 +12,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_ABOUT: 0.9.3
+
 jobs:
   pack:
     runs-on: ubuntu-latest
@@ -29,7 +32,11 @@ jobs:
           version="${GITHUB_REF_NAME#"$ID-v"}"
           grep --quiet --fixed-strings --line-regexp "version = \"$version\"" "plugins/$ID/plugin.toml"
       - run: cargo test --locked --package text-editor-plugin --package text-editor-host --package xtask
+      # A plugin with code has the licenses of its dependencies in its package.
       - run: |
+          if [ -d "crates/text-editor-$ID" ]; then
+            cargo install cargo-about --locked --version "$CARGO_ABOUT" --features cli
+          fi
           cargo xtask plugin pack "$ID" out
           cat out/SHA256SUMS
       - run: |

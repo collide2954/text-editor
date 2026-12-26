@@ -230,6 +230,27 @@ impl iced::advanced::Renderer for Timed {
     }
 }
 
+impl image::Renderer for Timed {
+    type Handle = <Inner as image::Renderer>::Handle;
+
+    fn load_image(&self, handle: &Self::Handle) -> Result<image::Allocation, image::Error> {
+        self.0.load_image(handle)
+    }
+
+    fn measure_image(&self, handle: &Self::Handle) -> Option<Size<u32>> {
+        self.0.measure_image(handle)
+    }
+
+    fn draw_image(
+        &mut self,
+        image: image::Image<Self::Handle>,
+        bounds: Rectangle,
+        clip_bounds: Rectangle,
+    ) {
+        self.0.draw_image(image, bounds, clip_bounds);
+    }
+}
+
 impl text::Renderer for Timed {
     type Font = <Inner as text::Renderer>::Font;
     type Paragraph = <Inner as text::Renderer>::Paragraph;

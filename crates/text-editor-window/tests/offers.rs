@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, TerminalId};
-use text_editor_window::{Download, Effect, PluginJob, PluginNews};
+use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews};
 
 const OFFER: &str = "Download and install the Rust plugin from GitHub? C-c y for yes, C-c n for no";
 
@@ -185,7 +185,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
     let message = "installed".to_owned();
     hear(
         &mut session,
-        PluginNews::Active { plugins: vec![rust("1.0.0")], themes: Vec::new(), message },
+        PluginNews::Active { plugins: vec![rust("1.0.0")], contents: Contents::default(), message },
     );
     assert_eq!(session.calls.last().unwrap().call, Call::Plugins { active: vec![rust("1.0.0")] });
     assert_eq!(bottom(&mut session), "installed");

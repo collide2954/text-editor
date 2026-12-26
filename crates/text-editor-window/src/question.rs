@@ -2,6 +2,7 @@ use text_editor_protocol::Project;
 
 use crate::path;
 use crate::releases::Release;
+use crate::screen::moves_text;
 
 /// A question that appears in the minibuffer without a prompt. It does not take the keyboard focus,
 /// so that typed text never answers it.
@@ -9,6 +10,8 @@ use crate::releases::Release;
 pub enum Question {
     /// Allows a plugin to run programs.
     Run { plugin: String, name: String, programs: Vec<String> },
+    /// Allows the code of a plugin to use parts of the system. `rights` are the names of them.
+    Rights { plugin: String, name: String, rights: Vec<String> },
     /// Trusts a project, for which a program waits.
     Trust { project: Project, program: String },
     /// Installs the plugin for an open file.
@@ -20,11 +23,7 @@ pub enum Question {
 /// Returns the path of a folder without line breaks and characters for the text direction, which
 /// could make another path of it on the screen.
 pub fn shown(folder: &str) -> String {
-    let moves = |character: char| {
-        character.is_control()
-            || matches!(character, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    folder.replace(moves, "\u{fffd}")
+    folder.replace(moves_text, "\u{fffd}")
 }
 
 /// Returns the last part of the path of a project, or the whole path of a root folder.
@@ -49,6 +48,10 @@ impl Question {
                 let programs = list(programs, "and");
                 format!("Allow the {name} plugin to run {programs}? {yes} for yes, {no} for no")
             }
+            Self::Rights { name, rights, .. } => {
+                let rights = list(rights, "and");
+                format!("Allow the {name} plugin to use {rights}? {yes} for yes, {no} for no")
+            }
             Self::Trust { project, .. } => {
                 let kind = if project.has_subfolders { "project" } else { "files in" };
                 format!("Trust the {kind} {}? {yes} for yes, {no} for no", name(project))
@@ -68,6 +71,9 @@ impl Question {
         match self {
             Self::Run { name, programs, .. } => {
                 format!("The {name} plugin is not allowed to run {}", list(programs, "or"))
+            }
+            Self::Rights { name, rights, .. } => {
+                format!("The {name} plugin is not allowed to use {}", list(rights, "or"))
             }
             Self::Trust { project, .. } => {
                 format!("The folder {} is not trusted. Run trust-folder to trust it", name(project))

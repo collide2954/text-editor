@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{Interpreter, Package, ServerProgram, TestCommands, sha256};
+use text_editor_plugin::{CodeFile, Interpreter, Package, ServerProgram, TestCommands, sha256};
 
 /// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
@@ -27,6 +27,7 @@ pub struct Plugin {
     pub servers: Vec<ServerProgram>,
     pub interpreter: Option<Interpreter>,
     pub tests: Option<TestCommands>,
+    pub code: Option<CodeFile>,
 }
 
 impl Plugin {
@@ -56,6 +57,7 @@ impl Plugin {
             servers: manifest.servers,
             interpreter: manifest.interpreter,
             tests: manifest.tests,
+            code: manifest.code,
         })
     }
 

@@ -13,7 +13,7 @@ impl File {
 
     /// Types a character. A closing bracket at the start of a line also indents the line.
     pub fn type_character(&mut self, character: char) -> Change {
-        if matches!(character, '}' | ')' | ']') && self.listing.is_none() {
+        if matches!(character, '}' | ')' | ']') && !self.is_listing() {
             return self.document.insert_closing(character, |place| self.colors.syntax(place));
         }
         self.document.insert(character.encode_utf8(&mut [0; 4]))
@@ -25,6 +25,9 @@ impl File {
     }
 
     pub fn new_line(&mut self) -> Change {
+        if self.plugin_view.is_some() {
+            return self.document.insert("\n");
+        }
         let (unit, blocks) = (self.indent_unit(), self.blocks());
         self.document.new_line(&unit, blocks, |place| self.colors.syntax(place))
     }

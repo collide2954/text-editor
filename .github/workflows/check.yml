@@ -23,6 +23,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo test --workspace --locked
+      # On Linux, the test of the store for secrets needs a keyring that is open.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes dbus-daemon gnome-keyring
+          dbus-run-session -- bash -c '
+            echo test | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked --package text-editor-host --lib a_secret_stays_in_the_keyring -- --ignored
+          '
+      # The test of the sound plays into a null sink, and records from its monitor.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install --yes pulseaudio pulseaudio-utils
+          pulseaudio --daemonize=yes --exit-idle-time=-1 -n \
+            --load=module-native-protocol-unix \
+            --load='module-null-sink sink_name=loop norewinds=1'
+          pactl set-default-sink loop
+          pactl set-default-source loop.monitor
+          cargo test --locked --package text-editor-host --lib a_playback_is_recorded -- --ignored
 
   plugins:
     runs-on: ubuntu-latest

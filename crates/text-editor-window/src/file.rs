@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
-use text_editor_text::{Arguments, Change, Document, Edit, Selection, Side, Text, arguments};
+use text_editor_text::{
+    Arguments, Change, Document, Edit, Motion, Selection, Selections, Side, Text, arguments,
+};
 
 use crate::colors::Colors;
 use crate::diff::smallest;
@@ -10,7 +13,9 @@ use crate::differences::Differences;
 use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
 use crate::path;
+use crate::plugin_view::{Pictures, PluginView};
 use crate::screen::{Row, View};
+use crate::wrapping::{Breaks, row_starts};
 
 /// Number of changes that are kept, so that a late response can be mapped to the current version.
 const OLD_CHANGES: usize = 1000;
@@ -59,16 +64,40 @@ impl Meeting {
     }
 }
 
+/// A document as it is drawn. A view of a plugin has the line breaks of its wrapped input.
+#[derive(Debug)]
+struct Laid<'a> {
+    breaks: Breaks,
+    document: Cow<'a, Document>,
+}
+
+impl Laid<'_> {
+    /// Returns the selections in the original document. A cursor at the end of a row moves before the
+    /// last character of the row, because the position after it belongs to the next row.
+    fn source_selections(&self) -> Selections {
+        let inside = self.document.selections().map(|Selection { anchor, head }| {
+            let at = head - usize::from(self.breaks.is_before_break(head));
+            Selection { anchor: if anchor == head { at } else { anchor }, head: at }
+        });
+        self.breaks.source_selections(&inside)
+    }
+}
+
 /// An open file, a listing, or the `*scratch*` buffer that the editor starts with.
 #[derive(Debug, Default)]
 pub struct File {
     host: Option<Host>,
     /// The listing, if the buffer shows a folder instead of a file.
     pub listing: Option<Box<Listing>>,
+    /// The view of a plugin, if this is one.
+    pub plugin_view: Option<Box<PluginView>>,
     pub document: Document,
     pub view: View,
     /// The width of the window in cells.
     width: usize,
+    /// The selections after the last movement by rows in an input, and the drawn document with them.
+    /// The document has the columns for the next movement.
+    last_move: Option<(Selections, Document)>,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     pub colors: Colors,
@@ -154,14 +183,28 @@ impl File {
         }
     }
 
-    /// Whether this is the `*scratch*` buffer, which is neither a file nor a listing.
+    /// Returns the path of the file, or the name of the plugin that has the view.
+    pub fn about(&self) -> &str {
+        self.plugin_view.as_ref().map_or_else(|| self.path(), |view| &view.plugin_name)
+    }
+
+    /// Whether this is the `*scratch*` buffer.
     pub const fn is_scratch(&self) -> bool {
-        self.host.is_none() && self.listing.is_none()
+        self.host.is_none() && self.listing.is_none() && self.plugin_view.is_none()
+    }
+
+    /// Whether the rows are drawn without line numbers and fringes.
+    pub const fn is_listing(&self) -> bool {
+        self.listing.is_some() || self.plugin_view.is_some()
     }
 
     /// Returns the name of the file or of the listed folder, without its path.
     pub fn name(&self) -> &str {
-        self.listing.as_ref().map_or_else(|| path::name(self.path()), |listing| listing.name())
+        match (&self.listing, &self.plugin_view) {
+            (Some(listing), _) => listing.name(),
+            (None, Some(view)) => &view.name,
+            (None, None) => path::name(self.path()),
+        }
     }
 
     /// Returns the name of the buffer.
@@ -172,17 +215,23 @@ impl File {
     pub fn not_saved(&self) -> String {
         match self.host {
             Some(_) => format!("{} is not saved", self.name()),
-            None => "*scratch* is not saved".into(),
+            None if self.is_scratch() => "*scratch* is not saved".into(),
+            None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
+            None => format!("{} has unfinished work", self.name()),
         }
     }
 
     /// Whether the text differs from the one on the disk, or from the one that the host is writing.
+    /// A view of a plugin is modified if closing it would lose something.
     pub fn is_modified(&self) -> bool {
+        if let Some(view) = &self.plugin_view {
+            return view.is_unfinished || self.has_text_of_user();
+        }
         let is_overwritten = match self.saving {
             Some(Saving::Writing { step, .. }) => step != self.document.step(),
             _ => false,
         };
-        self.listing.is_none() && (is_overwritten || !self.document.is_saved())
+        !self.is_listing() && (is_overwritten || !self.document.is_saved())
     }
 
     /// Whether a save was requested and is not sent to the host yet.
@@ -194,10 +243,13 @@ impl File {
         self.document.selections().primary().head
     }
 
-    /// Returns the rows for a range of lines.
-    pub fn rows(&self, lines: Range<usize>) -> Vec<Row> {
+    /// Returns the rows for a range of lines. `pictures` are those of the plugin that has the view.
+    pub fn rows(&self, lines: Range<usize>, pictures: &Pictures) -> Vec<Row> {
         if let Some(listing) = &self.listing {
             return listing.rows(&self.view, lines, &self.document, self.width);
+        }
+        if let Some(view) = &self.plugin_view {
+            return view.rows(&self.view, lines, &self.laid().document, pictures, self.width);
         }
         self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
     }
@@ -205,11 +257,17 @@ impl File {
     /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
     pub fn mark_found(&self, rows: &mut [Row], matches: &[Range<usize>], current: Option<usize>) {
         let text = self.document.text();
-        match &self.listing {
-            Some(listing) => {
+        match (&self.listing, &self.plugin_view) {
+            (Some(listing), _) => {
                 listing.mark_found(&self.view, rows, text, matches, current, self.width);
             }
-            None => self.view.mark_found(rows, text, matches, current),
+            (None, Some(view)) => {
+                let Laid { breaks, document } = self.laid();
+                let matches: Vec<_> =
+                    matches.iter().map(|found| breaks.laid_range(found)).collect();
+                view.mark_found(&self.view, rows, document.text(), &matches, current, self.width);
+            }
+            (None, None) => self.view.mark_found(rows, text, matches, current),
         }
     }
 
@@ -219,26 +277,111 @@ impl File {
         if let Some(listing) = &mut self.listing {
             listing.has_icons = has_icons;
         }
+        self.set_width(width);
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
-        self.width = width;
         if std::mem::take(&mut self.follows) {
-            self.view.follow(&self.document);
-            if self.listing.is_some() && self.document.text().place(self.cursor()).line == 0 {
-                // The view of the path does not depend on that of the names.
+            let mut view = self.view;
+            view.follow(&self.laid().document);
+            self.view = view;
+            let line = self.document.text().place(self.cursor()).line;
+            // The view of the path does not depend on that of the names, and a plugin fits its lines
+            // to the window.
+            if self.listing.is_some() && line == 0 || self.plugin_view.is_some() {
                 self.view.left = 0;
             }
         }
     }
 
+    /// Returns the document as it is drawn.
+    fn laid(&self) -> Laid<'_> {
+        let mut splits = Vec::new();
+        if let Some(view) = self.input_view() {
+            let text = self.document.text();
+            for line in view.height()..text.line_count() {
+                let content = text.line(line).unwrap_or_default();
+                let starts = row_starts(&content, view.input_width(self.width), true);
+                splits.extend(starts.into_iter().map(|column| text.line_start(line) + column));
+            }
+        }
+        let breaks = Breaks::new(splits);
+        if breaks.is_empty() {
+            return Laid { breaks, document: Cow::Borrowed(&self.document) };
+        }
+        let mut document = Document::new(self.document.text().clone());
+        let edits = breaks.positions().iter().map(|&position| Edit::new(position..position, "\n"));
+        document.change(&Change::new(edits.collect()).unwrap_or_default(), None);
+        document.select(&breaks.laid_selections(self.document.selections()));
+        Laid { breaks, document: Cow::Owned(document) }
+    }
+
+    /// Returns the number of rows, which is larger than that of the lines if an input is wrapped.
+    pub fn row_count(&self) -> usize {
+        self.laid().document.text().line_count()
+    }
+
+    /// Returns the row of the cursor, counted from the first line.
+    pub fn row_of_cursor(&self) -> usize {
+        let laid = self.laid();
+        laid.document.text().place(laid.document.selections().primary().head).line
+    }
+
+    pub fn scroll(&mut self, lines: isize) {
+        let mut view = self.view;
+        view.scroll(lines, self.laid().document.text());
+        self.view = view;
+    }
+
+    /// Scrolls a view with an input by a page, and returns the motion that keeps the cursor in its row.
+    pub fn page(&mut self, is_down: bool) -> Motion {
+        let mut view = self.view;
+        let motion =
+            if is_down { view.page_down(self.laid().document.text()) } else { view.page_up() };
+        self.view = view;
+        motion
+    }
+
+    /// Moves the cursors in a view with an input. A movement up or down is by rows instead of lines.
+    pub fn move_by_rows(&mut self, motion: Motion, extend: bool) {
+        let is_vertical =
+            matches!(motion, Motion::Up | Motion::Down | Motion::LinesUp(_) | Motion::LinesDown(_));
+        let last = self.last_move.take();
+        let mut laid = self.laid();
+        if laid.breaks.is_empty() || !is_vertical {
+            self.document.move_to(motion, extend);
+            return;
+        }
+        if let Some((selections, document)) = last
+            && selections == *self.document.selections()
+            && document.text() == laid.document.text()
+        {
+            laid.document = Cow::Owned(document);
+        }
+        laid.document.to_mut().move_to(motion, extend);
+        let selections = laid.source_selections();
+        let moved = laid.document.into_owned();
+        self.document.select(&selections);
+        self.last_move = Some((self.document.selections().clone(), moved));
+    }
+
+    /// Sets the width of the window in cells, to which an input is wrapped.
+    pub const fn set_width(&mut self, width: usize) {
+        self.width = width;
+    }
+
     /// Returns the position in the text at a row and a cell of the view.
     pub fn position(&self, row: usize, cell: usize) -> usize {
         let line = self.view.top + row;
-        let listing = self.listing.as_ref();
-        let view = listing.map(|listing| listing.view_of(&self.view, line, self.width));
-        let (view, start) = view.unwrap_or((self.view, 0));
-        view.position(self.document.text(), row, cell.saturating_sub(start))
+        let (view, start) = match (&self.listing, &self.plugin_view) {
+            (Some(listing), _) => listing.view_of(&self.view, line, self.width),
+            (None, Some(own)) => own.view_of(&self.view, line, self.width),
+            (None, None) => (self.view, 0),
+        };
+        let Laid { breaks, document } = self.laid();
+        let position = view.position(document.text(), row, cell.saturating_sub(start));
+        // The position after the last character of a wrapped row belongs to the next row.
+        breaks.source(position - usize::from(breaks.is_before_break(position)))
     }
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
@@ -257,6 +400,16 @@ impl File {
                 ..ModeLine::default()
             };
         }
+        if let Some(view) = &self.plugin_view {
+            return ModeLine {
+                signs: mode::signs(false, !view.has_input(), false),
+                name: view.name.clone(),
+                part: mode::part(self.view.top, self.view.rows, self.row_count()),
+                language: view.standing(),
+                is_active,
+                ..ModeLine::default()
+            };
+        }
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
@@ -269,6 +422,7 @@ impl File {
             language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             servers: Vec::new(),
+            counts: Vec::new(),
             is_active,
         }
     }

@@ -1,7 +1,8 @@
 use std::ops::Range;
 
+use text_editor_plugin::Right;
 use text_editor_protocol::Project;
-use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
+use text_editor_text::{Document, Lock, Motion, Place, Query, Selections, Text};
 
 use crate::colors::Colors;
 use crate::diff::DiffLine;
@@ -9,10 +10,8 @@ use crate::differences::Differences;
 use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
 use crate::question::shown;
-use crate::screen::{Row, View, width};
-
-/// The width of a view of wrapped lines, which never scrolls sideways.
-const UNLIMITED: usize = usize::MAX / 2;
+use crate::screen::{Row, View};
+use crate::wrapping::{Breaks, UNLIMITED, row_starts};
 
 /// The layout of a line that is wider than the pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,10 +37,8 @@ pub struct Documentation {
     links: Vec<Link>,
     /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
     width: usize,
-    /// The positions in `document` of the line breaks of the wrapping.
-    breaks: Vec<usize>,
-    /// The positions in `text` where these line breaks are added.
-    splits: Vec<usize>,
+    /// The line breaks of the wrapping, which `document` has and `text` does not have.
+    breaks: Breaks,
     /// The text with the line breaks of the wrapping, and the selections in it.
     pub document: Document,
     pub view: View,
@@ -110,6 +107,18 @@ impl Documentation {
              still read and edit the files.",
             shown(folder)
         );
+        Self::new("*trust*", "Trust", Wrap::Words, &text)
+    }
+
+    /// Creates the `*trust*` buffer for a question about the code of a plugin.
+    pub fn rights(plugin: &str, rights: &[String]) -> Self {
+        let line = |right: &String| {
+            let help =
+                Right::ALL.iter().find(|own| own.name() == right).map_or("", |own| own.help());
+            format!("{right:<12}{help}\n")
+        };
+        let lines: String = rights.iter().map(line).collect();
+        let text = format!("The {plugin} plugin needs:\n\n{lines}\nAfter a no, it does not start.");
         Self::new("*trust*", "Trust", Wrap::Words, &text)
     }
 
@@ -307,77 +316,54 @@ impl Documentation {
     /// Updates `document` and `breaks` after a change of the width.
     fn lay_out(&mut self) {
         let selections = self.source_selections();
-        self.breaks.clear();
-        self.splits.clear();
+        let mut breaks = Vec::new();
         let mut laid = String::new();
-        let mut at = 0;
+        let mut start = 0;
         for (index, line) in self.text.to_string().split('\n').enumerate() {
             if index > 0 {
                 laid.push('\n');
-                at += 1;
             }
-            let mut starts = self.row_starts(line).into_iter().peekable();
+            let starts = self.row_starts(line);
+            let mut next = starts.iter().copied().peekable();
+            let mut length = 0;
             for (column, character) in line.chars().enumerate() {
-                if starts.next_if_eq(&column).is_some() {
-                    self.splits.push(at - self.breaks.len());
-                    self.breaks.push(at);
+                if next.next_if_eq(&column).is_some() {
                     laid.push('\n');
-                    at += 1;
                 }
                 laid.push(character);
-                at += 1;
+                length = column + 1;
             }
+            breaks.extend(starts.iter().map(|column| start + column));
+            start += length + 1;
         }
+        self.breaks = Breaks::new(breaks);
         self.document = locked(Text::from(laid.as_str()));
         self.select_source(&selections);
     }
 
     /// Returns the columns of a line where its rows start, except the first one.
     fn row_starts(&self, line: &str) -> Vec<usize> {
-        let mut starts = Vec::new();
-        let room = match self.wrap {
-            Wrap::Never => return starts,
+        match self.wrap {
+            Wrap::Never => Vec::new(),
             // The last cell of a row is free, for the cursor at the end of the row.
-            Wrap::Words => self.width.saturating_sub(1),
-            Wrap::Characters => self.width,
-        };
-        let room = room.max(1);
-        // The width of the row in cells, and the start and the width of its last word.
-        let (mut used, mut word, mut word_cells) = (0, 0, 0);
-        for (column, character) in line.chars().enumerate() {
-            let cells = width(character, used);
-            if self.wrap == Wrap::Words && matches!(character, ' ' | '\t') {
-                used += cells;
-                (word, word_cells) = (column + 1, 0);
-                continue;
-            }
-            if used + cells > room && used > word_cells {
-                starts.push(word);
-                used = word_cells;
-            }
-            if used + cells > room && used > 0 {
-                starts.push(column);
-                (used, word, word_cells) = (0, column, 0);
-            }
-            used += cells;
-            word_cells += cells;
+            Wrap::Words => row_starts(line, self.width.saturating_sub(1), true),
+            Wrap::Characters => row_starts(line, self.width, false),
         }
-        starts
     }
 
     /// Converts a position in `document` to one in `text`.
     fn source(&self, position: usize) -> usize {
-        position - self.breaks.partition_point(|line_break| *line_break < position)
+        self.breaks.source(position)
     }
 
     /// Converts a position in `text` to one in `document`.
     fn laid(&self, position: usize) -> usize {
-        position + self.splits.partition_point(|split| *split <= position)
+        self.breaks.laid(position)
     }
 
     /// Converts a range in `text` that is not empty to one in `document`.
     fn laid_range(&self, range: &Range<usize>) -> Range<usize> {
-        self.laid(range.start)..self.laid(range.end - 1) + 1
+        self.breaks.laid_range(range)
     }
 
     /// Returns `text` with the selections.
@@ -389,18 +375,11 @@ impl Documentation {
 
     /// Selects ranges of `text`.
     fn select_source(&mut self, selections: &Selections) {
-        let selections = selections.map(|Selection { anchor, head }| Selection {
-            anchor: self.laid(anchor),
-            head: self.laid(head),
-        });
-        self.document.select(&selections);
+        self.document.select(&self.breaks.laid_selections(selections));
     }
 
     /// Returns the selections as ranges of `text`.
     pub fn source_selections(&self) -> Selections {
-        self.document.selections().map(|Selection { anchor, head }| Selection {
-            anchor: self.source(anchor),
-            head: self.source(head),
-        })
+        self.breaks.source_selections(self.document.selections())
     }
 }

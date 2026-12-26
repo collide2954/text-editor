@@ -32,6 +32,9 @@ impl Editor {
         if self.in_pane {
             return self.in_terminal().then_some(&self.terminal_keys);
         }
+        if let Some(view) = &self.file().plugin_view {
+            return Some(if view.has_input() { &self.input_keys } else { &self.view_keys });
+        }
         let listing = self.file().listing.as_ref()?;
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }

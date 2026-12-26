@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+pub use text_editor_interface::text::{cut, moves_text};
 use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
@@ -11,6 +12,7 @@ use crate::documentation::DocumentationPane;
 use crate::listing::{Piece, RowIcon};
 use crate::mode::ModeLine;
 use crate::moves::Moves;
+use crate::picture::{Picture, PictureRow};
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
@@ -70,6 +72,8 @@ pub struct Row {
     pub pieces: Vec<Piece>,
     /// The icon before the name in a listing, if the theme has icons.
     pub icon: Option<RowIcon>,
+    /// The part of a picture in this row.
+    pub picture: Option<PictureRow>,
 }
 
 impl Row {
@@ -139,6 +143,20 @@ pub struct Screen {
     /// the input method.
     pub wants_key: bool,
     pub moves: Moves,
+}
+
+impl Screen {
+    /// Returns the pictures in all rows. A picture appears once for each of its rows.
+    pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        let covering = self.documentation.iter().flat_map(|pane| &pane.rows);
+        let leaving = self.leaving.iter().flat_map(|pane| match pane {
+            Pane::Documentation(pane) => &pane.rows[..],
+            Pane::Terminal(_) => &[],
+        });
+        let rows = self.above.iter().chain(&self.rows).chain(&self.below);
+        let rows = rows.chain(covering).chain(leaving);
+        rows.filter_map(|row| row.picture.as_ref().map(|row| &row.picture))
+    }
 }
 
 /// The visible part of the document.
@@ -422,21 +440,4 @@ pub fn cut_start(text: &str, cells: usize) -> String {
         is_gone
     });
     format!("\u{2026}{}", text.chars().skip(gone.count()).collect::<String>())
-}
-
-/// Truncates the end of a string that is wider than `cells`, and adds an ellipsis.
-pub fn cut(text: &str, cells: usize) -> String {
-    if length(text) <= cells {
-        return text.to_owned();
-    }
-    let mut used = 1;
-    let fitting = text.chars().take_while(|character| {
-        used += width(*character, used);
-        used <= cells
-    });
-    let mut start: String = fitting.collect();
-    if cells > 0 {
-        start.push('\u{2026}');
-    }
-    start
 }

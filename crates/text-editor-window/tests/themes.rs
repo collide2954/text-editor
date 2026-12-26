@@ -5,7 +5,9 @@ mod session;
 use session::Session;
 use session::listing::{file, folder, item, line, lines, listing, show};
 use text_editor_protocol::ItemKind;
-use text_editor_window::{Command, Effect, Icon, PluginJob, PluginNews, Theme, ThemeFile};
+use text_editor_window::{
+    Command, Contents, Effect, Icon, PluginJob, PluginNews, Theme, ThemeFile,
+};
 
 fn theme(id: &str, gap: u8) -> Theme {
     let text = include_str!("../../../plugins/adwaita/theme.toml");
@@ -19,9 +21,9 @@ fn with_prompt(own: Option<Theme>) -> Session {
     let mut session = Session::new();
     session.editor.set_theme(own);
     let effects = session.editor.run(Command::SelectTheme);
-    assert!(matches!(effects[..], [Effect::Plugins(PluginJob::Themes)]));
+    assert!(matches!(effects[..], [Effect::Plugins(PluginJob::Contents)]));
     let themes = vec![theme("adwaita", 6), theme("other", 2)];
-    session.editor.hear_plugins(PluginNews::Themes(themes));
+    session.editor.hear_plugins(PluginNews::Contents(Contents { themes, code: Vec::new() }));
     session
 }
 
@@ -78,7 +80,8 @@ fn a_new_version_of_a_plugin_changes_its_theme_at_once() {
     let mut session = Session::new();
     session.editor.set_theme(Some(theme("adwaita", 6)));
     let mut hear = |themes| {
-        let news = PluginNews::Active { plugins: Vec::new(), themes, message: String::new() };
+        let contents = Contents { themes, code: Vec::new() };
+        let news = PluginNews::Active { plugins: Vec::new(), contents, message: String::new() };
         session.editor.hear_plugins(news);
         session.editor.theme().map(|theme| theme.file.space.gap)
     };

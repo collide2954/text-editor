@@ -82,6 +82,14 @@ impl Change {
         &self.edits
     }
 
+    /// Moves all edits by the distance from `old` to `new`. All of them are after `old`.
+    pub(crate) fn shift(&mut self, old: usize, new: usize) {
+        for Edit { range, .. } in &mut self.edits {
+            let shift = |position: usize| (position + new).saturating_sub(old);
+            *range = shift(range.start)..shift(range.end);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.edits.iter().all(|edit| edit.range.is_empty() && edit.text.is_empty())
     }

@@ -1,0 +1,189 @@
+//! Pictures of the views of a plugin, with fictional people.
+
+use text_editor_interface::{
+    FromPlugin, Input, Line, PictureId, Piece, Strip, Tone, View, ViewId, encode,
+};
+use text_editor_protocol::{Answer, Call, Event, PluginVersion, Reply};
+use text_editor_window::{Code, CodeCommand, Contents, Editor, Effect, PluginNews};
+
+use crate::page::tests::assert_picture;
+
+const WIDTH: usize = 82;
+const LIST: ViewId = ViewId(1);
+const ROOM: ViewId = ViewId(2);
+const PICTURE: PictureId = PictureId(1);
+
+fn line(item: u64, pieces: &[(u16, Tone, &str)]) -> Line {
+    let piece = |(cell, tone, text): &(u16, Tone, &str)| Piece {
+        cell: *cell,
+        text: (*text).into(),
+        tone: *tone,
+    };
+    Line { pieces: pieces.iter().map(piece).collect(), item: Some(item), strip: None }
+}
+
+fn list() -> View {
+    use Tone::{New, Plain, Quiet};
+    let lines = vec![
+        line(
+            1,
+            &[
+                (4, New, "2"),
+                (7, New, "Layout"),
+                (30, Quiet, "Mira Holt: Me too, please."),
+                (76, Quiet, "09:34"),
+            ],
+        ),
+        line(
+            2,
+            &[
+                (4, New, "1"),
+                (7, New, "Jonas Weber"),
+                (30, Quiet, "Voice message, 0:12"),
+                (76, Quiet, "09:21"),
+            ],
+        ),
+        line(
+            3,
+            &[(7, Plain, "Aunt Ruth"), (30, Quiet, "See you on Saturday!"), (76, Quiet, "24 Dec")],
+        ),
+        line(
+            4,
+            &[
+                (7, Plain, "Tom\u{e1}s Rivera"),
+                (30, Quiet, "The view from the office"),
+                (77, Quiet, "3 Dec"),
+            ],
+        ),
+    ];
+    View {
+        id: LIST,
+        name: "*chats*".into(),
+        kind: "list".into(),
+        status: "online".into(),
+        is_unfinished: false,
+        lines,
+        input: None,
+    }
+}
+
+fn room() -> View {
+    use Tone::{Plain, Quiet, Wrong};
+    let strip = |row| Strip { picture: PICTURE, cell: 18, width: 40, height: 12, row };
+    let mut lines = vec![line(0, &[(18, Quiet, "Friday, 25 December 2026")])];
+    lines.extend((0..12).map(|row| {
+        let sender: &[_] = if row == 0 {
+            &[(0, Quiet, "09:12"), (7, Plain, "Mira Holt"), (18, Quiet, "[Picture]")]
+        } else {
+            &[]
+        };
+        Line { strip: Some(strip(row)), ..line(1, sender) }
+    }));
+    lines.extend([
+        line(1, &[(18, Plain, "This is the listing on the small screen.")]),
+        line(2, &[(0, Quiet, "09:20"), (7, Plain, "Jonas"), (18, Quiet, "[Voice message, 1:07]")]),
+        line(3, &[(0, Quiet, "09:31"), (7, Quiet, "You"), (18, Plain, "I will change it today.")]),
+        line(3, &[(18, Wrong, "Not sent: the connection is closed")]),
+    ]);
+    View {
+        id: ROOM,
+        name: "Layout".into(),
+        kind: "room".into(),
+        lines,
+        input: Some(Input { prompt: "Message: ".into(), text: String::new() }),
+        ..list()
+    }
+}
+
+/// An editor with a plugin in place of a host.
+struct Session {
+    editor: Editor,
+    last: u64,
+}
+
+impl Session {
+    fn new(rows: usize) -> Self {
+        let mut session = Self { editor: Editor::default(), last: 0 };
+        let command = CodeCommand {
+            name: "chat".into(),
+            help: "Lists the chats.".into(),
+            views: Vec::new(),
+            keys: Vec::new(),
+        };
+        let code = Code {
+            id: "chat".into(),
+            name: "Chat".into(),
+            rights: Vec::new(),
+            commands: vec![command],
+        };
+        let plugin = PluginVersion { id: "chat".into(), version: "1.0.0".into(), sha256: [0; 32] };
+        let news = PluginNews::Active {
+            plugins: vec![plugin],
+            contents: Contents { themes: Vec::new(), code: vec![code] },
+            message: String::new(),
+        };
+        let effects = session.editor.hear_plugins(news);
+        session.take(effects);
+        let effects = session.editor.set_size(rows, WIDTH);
+        session.take(effects);
+        session.press("M-x c h a t RET");
+        let effects = session.editor.receive(Reply { id: session.last, result: Ok(Answer::Done) });
+        session.take(effects);
+        session
+    }
+
+    fn take(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            if let Effect::Send(request) = effect
+                && matches!(request.call, Call::StartPlugin { .. })
+            {
+                self.last = request.id;
+            }
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let effects = self.editor.press(key.parse().unwrap());
+            self.take(effects);
+        }
+    }
+
+    fn tell(&mut self, message: &FromPlugin) {
+        let message = encode(message).unwrap();
+        self.editor.hear(Event::FromPlugin { plugin: "chat".into(), message });
+    }
+}
+
+/// Returns the size and the pixels of a picture of the tests in this folder, with four bytes for
+/// each pixel.
+fn screenshot(name: &str) -> ([u32; 2], Vec<u8>) {
+    let file = format!("{}/tests/{name}-tiny-skia.png", env!("CARGO_MANIFEST_DIR"));
+    let file = std::io::BufReader::new(std::fs::File::open(file).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(frame.color_type, png::ColorType::Rgba);
+    ([frame.width, frame.height], pixels)
+}
+
+#[test]
+fn the_views_of_a_plugin_look_as_they_did() {
+    let mut session = Session::new(22);
+    session.tell(&FromPlugin::Open(list()));
+    session.tell(&FromPlugin::Show { view: LIST });
+    session.tell(&FromPlugin::Go { view: LIST, line: 1, cell: 7 });
+    session.tell(&FromPlugin::Count(2));
+    let size = (720.0, 488.0);
+    assert_picture("view-list", &session.editor.screen(22, WIDTH), size, None);
+
+    session.tell(&FromPlugin::Open(room()));
+    session.tell(&FromPlugin::Show { view: ROOM });
+    let ([width, height], pixels) = screenshot("dired-light");
+    session.tell(&FromPlugin::Picture { picture: PICTURE, width, height, pixels });
+    session.editor.paste(
+        "Here is my plan for the columns. The size and the date move to the left, \
+                          so the names have more space.",
+    );
+    assert_picture("view-input", &session.editor.screen(22, WIDTH), size, None);
+}

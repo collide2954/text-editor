@@ -12,6 +12,8 @@ mod links;
 mod outcomes;
 mod output;
 mod places;
+mod plugin_code;
+mod plugin_view;
 mod plugins;
 mod preview;
 mod prompts;
@@ -38,7 +40,9 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, NAME_KEYS, TERMINAL_KEYS};
+use crate::command::{
+    Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, TERMINAL_KEYS, VIEW_KEYS,
+};
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
 use crate::file::{File, Kept};
@@ -46,6 +50,7 @@ use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
+use crate::plugin_view::Pictures;
 use crate::plugins::{PluginJob, Theme};
 use crate::question::Question;
 use crate::screen::{Pane, Screen, cut, length};
@@ -55,6 +60,7 @@ pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
 use growth::{Growing, Growth};
+use plugin_code::PluginCode;
 pub use prompts::Prompt;
 use prompts::Purpose;
 use questions::Blocked;
@@ -63,6 +69,9 @@ use rename::{Rewrite, Rewriting};
 use save::Together;
 use signature::Argument;
 use work::{Past, Task};
+
+/// The ID of the requests that never get a reply.
+const UNANSWERED: u64 = 0;
 
 /// A side effect that the window performs for the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,8 +86,10 @@ pub enum Effect {
     Limit(u64),
     /// Sends a job to the plugin threads.
     Plugins(PluginJob),
-    /// Stores the last `M-x` command, so that the next session lists it first.
-    Remember(Command),
+    /// Opens a page in the browser, by its URL or its path on this computer.
+    Browse(String),
+    /// Stores the name of the last `M-x` command, so that the next session lists it first.
+    Remember(String),
 }
 
 /// Whether [`Editor::look`] is due when the keyboard focus returns from the terminal to a file. A
@@ -243,6 +254,11 @@ enum Waiting {
     Link(Place),
     /// The response lists the plugin packages that are missing on the host.
     Plugins,
+    /// The start of the code of a plugin. `command` is the one that started it.
+    StartPlugin {
+        plugin: String,
+        command: Option<String>,
+    },
     Trust {
         has_subfolders: bool,
         /// The user has typed the folder, and did not answer a question about it.
@@ -280,6 +296,10 @@ pub struct Editor {
     name_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in the terminal and in its output, which take precedence over `keys`.
     terminal_keys: HashMap<Vec<Key>, Command>,
+    /// The key bindings in a view of a plugin without an input, which take precedence over `keys`.
+    view_keys: HashMap<Vec<Key>, Command>,
+    /// The key bindings in a view of a plugin with an input, which take precedence over `keys`.
+    input_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
@@ -292,8 +312,8 @@ pub struct Editor {
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
     questions: VecDeque<Prompt>,
-    /// The commands that were run with `M-x`, with the latest first.
-    recent: Vec<Command>,
+    /// The names of the commands that were run with `M-x`, with the latest first.
+    recent: Vec<String>,
     asking: VecDeque<Question>,
     /// The last question that the minibuffer showed.
     seen: Option<Question>,
@@ -343,6 +363,7 @@ pub struct Editor {
     /// The closed pane, kept for its closing animation until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
+    code: PluginCode,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -367,6 +388,8 @@ impl Default for Editor {
             listing_keys: read(LISTING_KEYS),
             name_keys: read(NAME_KEYS),
             terminal_keys: read(TERMINAL_KEYS),
+            view_keys: read(VIEW_KEYS),
+            input_keys: read(INPUT_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
@@ -408,6 +431,7 @@ impl Default for Editor {
             ended: None,
             leaving: None,
             tracker: Tracker::default(),
+            code: PluginCode::default(),
             size: (24, 80),
         }
     }
@@ -432,6 +456,11 @@ impl Editor {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Shows a message about something outside the editor.
+    pub fn report(&mut self, message: String) {
+        self.message = message;
     }
 
     pub fn is_modified(&self) -> bool {
@@ -466,8 +495,13 @@ impl Editor {
             self.end_search();
             self.show_waiting();
         }
+        let has_new_width = self.size.1 != cells;
         self.size = (rows, cells);
-        self.resize_terminal().into_iter().collect()
+        let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
+        if has_new_width {
+            effects.extend(self.tell_width());
+        }
+        effects
     }
 
     /// Sends the size of the terminal to the host, if the host has another one. A terminal that is
@@ -540,8 +574,10 @@ impl Editor {
             None => !self.pending.is_empty() || self.in_documentation(),
         };
         let note = self.search_note();
+        let no_pictures = Pictures::new();
+        let pictures = self.pictures().unwrap_or(&no_pictures);
         let rows = |lines| {
-            let mut rows = self.file().rows(lines);
+            let mut rows = self.file().rows(lines, pictures);
             self.mark_matches(&mut rows);
             rows
         };
@@ -549,22 +585,25 @@ impl Editor {
         let lines = file.view.lines();
         let around = moves.text.map_or(0, |_| all);
         let (bottom, bottom_strong) = match (&self.prompt, question) {
-            (Some(prompt), _) => (format!("{}{}", prompt.label, spaced(&prompt.input)), 0..0),
+            (Some(prompt), _) => {
+                (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
+            }
             _ if !self.pending.is_empty() => (format!("{}-", self.pending()), 0..0),
             _ if !self.message.is_empty() => (self.message.clone(), 0..0),
             (None, Some(question)) => (question, 0..0),
             (None, None) => self.idle_line(),
         };
+        let (servers, counts) = (self.server_marks(), self.code.counts());
+        let mode = ModeLine { servers, counts, ..file.mode(!is_active) };
         Screen {
             above: rows(lines.start.saturating_sub(around)..lines.start),
             below: rows(lines.end..lines.end + around),
             rows: rows(lines),
-            is_listing: file.listing.is_some(),
-            mode: ModeLine { servers: self.server_marks(), ..file.mode(!is_active) },
-            bottom_cursor: self
-                .prompt
-                .as_ref()
-                .map(|prompt| length(&prompt.label) + length(&spaced(prompt.before()))),
+            is_listing: file.is_listing(),
+            mode,
+            bottom_cursor: self.prompt.as_ref().map(|prompt| {
+                length(&prompt.label) + length(&spaced(&prompt.visible(prompt.before())))
+            }),
             bottom,
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             bottom_strong,
@@ -581,8 +620,7 @@ impl Editor {
 
     pub fn scroll(&mut self, lines: isize) {
         self.tracker.glide();
-        let file = self.file_mut();
-        file.view.scroll(lines, file.document.text());
+        self.file_mut().scroll(lines);
     }
 
     /// Moves the cursor to a row and a cell of the text area. With `extend`, this extends the
@@ -593,6 +631,7 @@ impl Editor {
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.end_search();
         self.stop_motion();
+        self.code.note_key();
         self.message.clear();
         self.pressed = None;
         self.kills = Kills::default();
@@ -690,6 +729,7 @@ impl Editor {
     fn show_waiting(&mut self) {
         if self.pending.is_empty() {
             self.show_late();
+            self.show_late_view();
             self.ask_next();
         }
     }
@@ -706,6 +746,7 @@ impl Editor {
         if self.prompt.is_some() {
             return self.press_in_prompt(key);
         }
+        self.code.note_key();
         let reads = self.in_documentation() && self.pending.is_empty();
         if reads && key == Key::character('q') {
             self.close_documentation();
@@ -717,6 +758,15 @@ impl Editor {
             return self.type_in(code);
         }
         self.pending.push(key);
+        if let Some(own) = self.plugin_keys() {
+            if let Some(command) = own.get(&self.pending).cloned() {
+                self.pending.clear();
+                return self.run_plugin_command(&command);
+            }
+            if own.keys().any(|keys| keys.starts_with(&self.pending)) {
+                return Vec::new();
+            }
+        }
         if let Some(own) = self.own_keys() {
             if let Some(&command) = own.get(&self.pending) {
                 self.pending.clear();
@@ -745,12 +795,13 @@ impl Editor {
                 self.refuse();
                 Vec::new()
             }
-            ([_], Some(_)) if self.in_listing() => {
+            ([_], Some(_)) if self.in_listing() || self.in_plugin_list() => {
                 self.message = format!("{key} is undefined here");
                 Vec::new()
             }
             ([_], Some(character)) => {
                 self.marking = false;
+                self.file_mut().go_to_input();
                 let change = self.file_mut().type_character(character);
                 let mut effects = self.changed([change]);
                 effects.extend(self.complete_typed(character));
@@ -783,6 +834,7 @@ impl Editor {
             return self.type_in(pasted(&text, has_marks));
         }
         self.close_list();
+        self.file_mut().go_to_input();
         let document = &mut self.file_mut().document;
         document.end_step();
         let change = document.insert(&text);
@@ -862,6 +914,9 @@ impl Editor {
                 self.receive_environment(file, folder, result);
             }
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
+            (Some(Waiting::StartPlugin { plugin, command }), result) => {
+                return self.receive_start(&plugin, command, result);
+            }
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { file, name }), result) => {
                 self.receive_stage(file, name, result);
@@ -1037,6 +1092,9 @@ impl Editor {
                     self.close_terminal();
                 }
             }
+            Event::PluginWaits { plugin } => effects = self.find_plugin(&plugin),
+            Event::FromPlugin { plugin, message } => effects = self.hear_plugin(&plugin, &message),
+            Event::PluginEnded { plugin, reason } => self.lose_plugin(&plugin, &reason),
             Event::Notice(notice) => self.message = notice,
         }
         effects.extend(self.look_after_panes());
@@ -1173,6 +1231,7 @@ impl Editor {
         self.ended = Some(reason.to_owned());
         self.waiting.retain(|_, waiting| !waiting.is_work());
         self.prompt.take_if(|prompt| prompt.purpose.waits());
+        self.lose_all_plugins(reason);
         reason.clone_into(&mut self.message);
     }
 
@@ -1196,8 +1255,12 @@ impl Editor {
         if is_scroll && !self.in_documentation() {
             self.tracker.glide();
         }
-        let Focused { document, view, marking, .. } = self.focused();
+        let in_input_view = !self.in_pane && self.file().input_view().is_some();
+        let Focused { document, view, .. } = self.focused();
         let motion = match command {
+            Command::PageUp | Command::PageDown if in_input_view => {
+                self.file_mut().page(command == Command::PageDown)
+            }
             Command::PageUp => view.page_up(),
             Command::PageDown => view.page_down(document.text()),
             _ => match command.motion() {
@@ -1205,10 +1268,12 @@ impl Editor {
                 None => return self.run_other(command),
             },
         };
-        let extend = extend || *marking;
+        let extend = extend || *self.focused().marking;
         let reads = self.in_documentation();
         if let Some(covering) = self.covering_mut().filter(|_| reads) {
             covering.move_to(motion, extend);
+        } else if in_input_view {
+            self.file_mut().move_by_rows(motion, extend);
         } else {
             self.focused().document.move_to(motion, extend);
         }
@@ -1221,6 +1286,7 @@ impl Editor {
             Command::Dired => self.ask_for_folder(),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),
+            Command::QuitView => self.quit_view(),
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.in_documentation() => self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),
@@ -1491,6 +1557,7 @@ fn explain(problem: &Problem) -> String {
         Problem::NotAllowed { name, program, .. } => {
             format!("The {name} plugin is not allowed to run {program}")
         }
+        Problem::RightsMissing { name, .. } => format!("{name} does not have all of its rights"),
         Problem::NotTrusted { project, .. } => {
             format!("The folder {} is not trusted", project.folder)
         }

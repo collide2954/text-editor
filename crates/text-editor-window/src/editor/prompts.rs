@@ -1,4 +1,5 @@
-use text_editor_plugin::is_id;
+use text_editor_interface::{Answer, Form, QuestionId};
+use text_editor_plugin::{CodeCommand, is_id};
 use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Spot};
 use text_editor_text::{Document, Selection, Selections, Text};
 
@@ -96,6 +97,12 @@ pub enum Purpose {
     TakeBack {
         work: u64,
     },
+    /// A question of a plugin.
+    Plugin {
+        plugin: String,
+        question: QuestionId,
+        form: Form,
+    },
 }
 
 impl Purpose {
@@ -111,6 +118,7 @@ impl Purpose {
                 | Self::QuitWithProgram { .. }
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
+                | Self::Plugin { form: Form::Confirmation, .. }
         )
     }
 
@@ -153,6 +161,16 @@ impl Prompt {
     pub(super) fn before(&self) -> &str {
         let after = self.input.chars().rev().take(self.after).map(char::len_utf8).sum::<usize>();
         &self.input[..self.input.len() - after]
+    }
+
+    /// Whether the input is a secret, which the window shows as asterisks.
+    const fn is_hidden(&self) -> bool {
+        matches!(self.purpose, Purpose::Plugin { form: Form::Hidden, .. })
+    }
+
+    /// Returns the visible form of the input, or of the part before the cursor.
+    pub(super) fn visible(&self, input: &str) -> String {
+        if self.is_hidden() { "*".repeat(input.chars().count()) } else { input.to_owned() }
     }
 
     fn insert(&mut self, text: &str) {
@@ -239,6 +257,7 @@ impl Prompt {
 #[derive(Clone, Debug)]
 enum Goal {
     Command(Command),
+    PluginCommand(String),
     Buffer(Buffer),
     Plugin(String),
     /// A folder, or `None` for the first environment of the project.
@@ -266,59 +285,65 @@ impl Editor {
         self.prompt = Some(Prompt::new(label, String::new(), purpose));
     }
 
-    /// Opens the next prompt in the queue, unless a prompt is already open.
+    /// Opens the next prompt in the queue that is due, unless a prompt is already open.
     pub(super) fn ask_next(&mut self) {
         if self.prompt.is_none() {
-            self.prompt = self.questions.pop_front();
+            let next = self.questions.iter().position(|prompt| self.is_due(prompt));
+            self.prompt = next.and_then(|next| self.questions.remove(next));
         }
     }
 
-    /// Returns the commands that match the input of the prompt, with the best match first. Among
-    /// equal matches, the last used command comes first. A name in Emacs matches only from its
-    /// start, so that the list stays short.
-    pub fn choices(&self) -> Vec<Command> {
-        let Some(Prompt { input, purpose: Purpose::RunCommand, .. }) = &self.prompt else {
-            return Vec::new();
+    /// Returns the commands that match the input of `M-x`, with the best match first. Among equal
+    /// matches, the last used command comes first. A name in Emacs matches only from its start, so
+    /// that the list stays short.
+    fn commands_for(&self, input: &str) -> Vec<Choice> {
+        let own = |command: Command| {
+            let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(LISTING_KEYS);
+            let keys = keys.find(|(_, bound)| *bound == command);
+            Choice {
+                name: command.name().into(),
+                detail: keys.map_or("", |(keys, _)| keys).into(),
+                help: command.help().into(),
+                goal: Goal::Command(command),
+            }
         };
-        let has_parts =
-            |command: Command| input.split_whitespace().all(|part| command.name().contains(part));
-        let is_alias = |command: Command| command.aliases(input).next().is_some();
-        let all = Command::ALL.iter().copied();
-        let mut found: Vec<_> =
-            all.filter(|command| has_parts(*command) || is_alias(*command)).collect();
-        found.sort_by_key(|command| {
-            let name = command.name();
-            let is_exact = name == input || command.aliases(input).any(|alias| alias == input);
-            let age = self.recent.iter().position(|recent| recent == command);
-            let is_part = !name.starts_with(input) && !is_alias(*command);
+        let of_plugin = |command: &CodeCommand| Choice {
+            name: command.name.clone(),
+            detail: command.keys.first().cloned().unwrap_or_default(),
+            help: command.help.clone(),
+            goal: Goal::PluginCommand(command.name.clone()),
+        };
+        let aliases = |choice: &Choice| match choice.goal {
+            Goal::Command(command) => Some(command.aliases(input)),
+            _ => None,
+        };
+        let all = Command::ALL.iter().copied().map(own);
+        let mut found: Vec<_> = all.chain(self.code.commands().map(of_plugin)).collect();
+        found.retain(|choice| {
+            input.split_whitespace().all(|part| choice.name.contains(part))
+                || aliases(choice).is_some_and(|mut aliases| aliases.next().is_some())
+        });
+        found.sort_by_cached_key(|choice| {
+            let name = &choice.name;
+            let aliases: Vec<_> = aliases(choice).into_iter().flatten().collect();
+            let is_exact = name == input || aliases.contains(&input);
+            let age = self.recent.iter().position(|recent| recent == name);
+            let is_part = !name.starts_with(input) && aliases.is_empty();
             (name != input, !is_exact, !name.starts_with(input), is_part, age.unwrap_or(usize::MAX))
         });
         found
     }
 
-    /// Sets the commands that were run with `M-x`, by their names, with the latest first.
+    /// Sets the names of the commands that were run with `M-x`, with the latest first.
     pub fn set_recent(&mut self, names: &[String]) {
-        let command = |name: &String| Command::ALL.iter().find(|command| command.name() == name);
-        self.recent = names.iter().filter_map(command).copied().collect();
+        self.recent = names.to_vec();
     }
 
     /// Returns the completions of the prompt. Their order does not depend on the selected one.
     fn offered(&self) -> Vec<Choice> {
         let Some(Prompt { input, purpose, .. }) = &self.prompt else { return Vec::new() };
         match purpose {
-            Purpose::RunCommand => {
-                let choice = |command: Command| {
-                    let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(LISTING_KEYS);
-                    let keys = keys.find(|(_, bound)| *bound == command);
-                    Choice {
-                        name: command.name().into(),
-                        detail: keys.map_or("", |(keys, _)| keys).into(),
-                        help: command.help().into(),
-                        goal: Goal::Command(command),
-                    }
-                };
-                self.choices().into_iter().map(choice).collect()
-            }
+            Purpose::RunCommand => self.commands_for(input),
             Purpose::SwitchFile => {
                 let buffers = self.buffers(input);
                 let label = |buffer| self.label(buffer);
@@ -569,7 +594,7 @@ impl Editor {
     fn complete_to(&mut self, only: &Choice) {
         let path = match only.goal {
             // The input can be a longer name from Emacs.
-            Goal::Command(_) => return self.write_in_prompt(&only.name),
+            Goal::Command(_) | Goal::PluginCommand(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
             Goal::Plugin(_)
             | Goal::Environment(..)
@@ -651,6 +676,9 @@ impl Editor {
         let Some(prompt) = &mut self.prompt else { return Vec::new() };
         if key == CANCEL || key.name == Name::Escape {
             let purpose = self.prompt.take().map(|prompt| prompt.purpose);
+            if let Some(Purpose::Plugin { plugin, question, .. }) = &purpose {
+                return self.answer_plugin(plugin, *question, None);
+            }
             self.stay(purpose.as_ref());
             return Vec::new();
         }
@@ -676,7 +704,8 @@ impl Editor {
             Some(Command::Paste) => return vec![Effect::Paste],
             Some(command) => {
                 let cut = self.prompt.as_mut().map_or_default(|prompt| prompt.edit(command));
-                if !cut.is_empty() {
+                let is_hidden = self.prompt.as_ref().is_some_and(Prompt::is_hidden);
+                if !cut.is_empty() && !is_hidden {
                     return vec![Effect::Copy(cut)];
                 }
             }
@@ -707,6 +736,12 @@ impl Editor {
             (Some('y'), Purpose::Revert { file }) => return self.revert(*file),
             (Some('y'), Purpose::QuitAnyway) => return self.ask_about_program(),
             (Some('y'), Purpose::QuitWithProgram { program: Some(_) }) => return self.quit(),
+            (Some('y'), Purpose::Plugin { plugin, question, .. }) => {
+                return self.answer_plugin(plugin, *question, Some(Answer::Confirmed(true)));
+            }
+            (Some('n'), Purpose::Plugin { plugin, question, .. }) => {
+                return self.answer_plugin(plugin, *question, Some(Answer::Confirmed(false)));
+            }
             (Some('y'), Purpose::EndTerminal { program: Some(_) }) => return self.end_terminal(),
             (Some('s'), Purpose::CloseChanged { file: Some(file) }) => {
                 return self.save_and_close(*file);
@@ -745,6 +780,13 @@ impl Editor {
         }
     }
 
+    /// Moves a command to the start of the recent ones.
+    fn remember(&mut self, name: &str) -> Effect {
+        self.recent.retain(|recent| recent != name);
+        self.recent.insert(0, name.to_owned());
+        Effect::Remember(name.to_owned())
+    }
+
     pub(super) fn finish_prompt(&mut self) -> Vec<Effect> {
         if self.waits_for_matches() {
             return Vec::new();
@@ -755,10 +797,13 @@ impl Editor {
         let Some(Prompt { input, purpose, .. }) = self.prompt.take() else { return Vec::new() };
         match (purpose, goal) {
             (_, Some(Goal::Command(command))) => {
-                self.recent.retain(|recent| *recent != command);
-                self.recent.insert(0, command);
-                let mut effects = vec![Effect::Remember(command)];
+                let mut effects = vec![self.remember(command.name())];
                 effects.extend(self.run(command));
+                effects
+            }
+            (_, Some(Goal::PluginCommand(name))) => {
+                let mut effects = vec![self.remember(&name)];
+                effects.extend(self.run_plugin_command(&name));
                 effects
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
@@ -774,6 +819,9 @@ impl Editor {
                 self.act(here, action, name.unwrap_or_default(), outcomes)
             }
             (Purpose::ListFolder, None) => self.list_typed(&input),
+            (Purpose::Plugin { plugin, question, form }, None) => {
+                self.finish_plugin_prompt(plugin, question, &form, input)
+            }
             (_, None) if input.is_empty() => Vec::new(),
             (Purpose::SelectEnvironment { file, .. }, None) => {
                 self.use_environment(file, Some(input))

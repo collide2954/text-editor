@@ -3,7 +3,7 @@
 pub mod listing;
 
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
-use text_editor_window::{Command, Editor, Effect, Key};
+use text_editor_window::{Editor, Effect, Key};
 
 /// An editor with a list of its calls in place of a host.
 pub struct Session {
@@ -11,7 +11,7 @@ pub struct Session {
     pub calls: Vec<Request>,
     pub effects: Vec<Effect>,
     /// The commands of `M-x` that the editor remembers.
-    pub remembered: Vec<Command>,
+    pub remembered: Vec<String>,
 }
 
 impl Session {

@@ -7,7 +7,8 @@ impl Editor {
     /// Quits, but first asks about unsaved files and running file operations, and then about the
     /// program in the terminal.
     pub(super) fn ask_to_quit(&mut self) -> Vec<Effect> {
-        let Some(unsaved) = self.unsaved().or_else(|| self.running_work()) else {
+        let running = || self.running_work().or_else(|| self.code.unfinished());
+        let Some(unsaved) = self.unsaved().or_else(running) else {
             return self.ask_about_program();
         };
         self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);

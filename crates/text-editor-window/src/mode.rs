@@ -18,6 +18,8 @@ pub struct ModeLine {
     pub language: String,
     pub errors: usize,
     pub servers: Vec<ServerMark>,
+    /// The numbers of the plugins, such as that of the chats with new messages, after their names.
+    pub counts: Vec<(String, u32)>,
     /// Whether the pane has the keyboard focus.
     pub is_active: bool,
 }
@@ -58,6 +60,7 @@ impl ModeLine {
         words.extend(self.place.map(|(line, column)| format!("({line},{column})")));
         words.extend(self.branch.as_ref().map(|branch| format!("Git:{branch}")));
         words.push(format!("({})", self.language));
+        words.extend(self.counts.iter().map(|(name, count)| format!("{name}:{count}")));
         words.join("  ")
     }
 

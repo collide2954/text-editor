@@ -6,9 +6,11 @@ use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::code::{self, CodeCommand, CodeFile};
+
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, and a change that breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 4, 0);
+pub const INTERFACE: Version = Version::new(1, 5, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
@@ -76,6 +78,10 @@ pub struct Manifest {
     pub tests: Option<TestCommands>,
     /// The name of the theme file.
     pub theme: Option<String>,
+    pub code: Option<CodeFile>,
+    /// The commands of the code. A manifest has a `[[command]]` for each one.
+    #[serde(default, rename = "command")]
+    pub commands: Vec<CodeCommand>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -217,6 +223,7 @@ impl Manifest {
         if tests.is_some_and(is_wrong) {
             return Err("a test argument is empty or has special characters".into());
         }
+        code::check(&manifest.id, manifest.code.as_ref(), &manifest.commands)?;
         Ok(manifest)
     }
 }
@@ -286,7 +293,7 @@ fn is_indent(text: &str) -> bool {
     text == "\t" || is_spaces && text.len() <= WIDEST_INDENT
 }
 
-fn is_plain(text: &str) -> bool {
+pub fn is_plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
 }
 
@@ -372,7 +379,7 @@ mod tests {
     fn a_plugin_for_another_interface_says_which_one() {
         // A newer interface can have fields that this one does not know.
         let newer = format!("future = 1\n{}", RUST.replace("^1.2", "^2.3"));
-        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.4.0";
+        let expected = "rust 1.0.0 requires plugin interface ^2.3, but this editor has 1.5.0";
         assert_eq!(Manifest::read(&newer).unwrap_err(), expected);
         assert_eq!(Head::read(&newer).unwrap().misfit().as_deref(), Some(expected));
         assert!(Manifest::read(&format!("future = 1\n{RUST}")).unwrap_err().contains("future"));

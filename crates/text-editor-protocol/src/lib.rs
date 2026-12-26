@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -40,7 +40,7 @@ pub struct Request {
 
 /// A request from the window. `Hello` stays the first variant, so that any two versions of the
 /// protocol can exchange their version numbers. `Edit`, `Type` and `Resize` get a reply only when
-/// they fail, and `Look` never gets one.
+/// they fail. `Look`, `ToPlugin`, `OpenForPlugin` and `StopPlugin` never get one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
     Hello {
@@ -283,6 +283,35 @@ pub enum Call {
     TakeBack {
         work: u64,
     },
+    /// Connects this window to the code of a plugin, and starts the code if it is not running. Another
+    /// window loses its connection to it.
+    StartPlugin {
+        plugin: String,
+        /// The name of the time zone of the user.
+        zone: String,
+        /// The width of the window in cells.
+        width: u16,
+    },
+    /// Allows the code of a plugin to use parts of the system, with their names in the manifest.
+    AllowRights {
+        plugin: String,
+        rights: Vec<String>,
+    },
+    /// Sends a message of the plugin interface.
+    ToPlugin {
+        plugin: String,
+        message: Vec<u8>,
+    },
+    /// Answers a question of a plugin with a file. The plugin gets access to this file only.
+    OpenForPlugin {
+        plugin: String,
+        question: u32,
+        path: String,
+    },
+    /// Ends the code of a plugin and its connections.
+    StopPlugin {
+        plugin: String,
+    },
 }
 
 /// An operation on files and folders. It never overwrites an existing file, and never deletes one
@@ -426,6 +455,20 @@ pub enum Event {
     /// The shell of a terminal has exited.
     Ended {
         terminal: TerminalId,
+    },
+    /// The code of a plugin is running without a window. The host sends this at the start of a window.
+    PluginWaits {
+        plugin: String,
+    },
+    /// A message of the plugin interface.
+    FromPlugin {
+        plugin: String,
+        message: Vec<u8>,
+    },
+    /// The code of a plugin has ended, or another window uses it now.
+    PluginEnded {
+        plugin: String,
+        reason: String,
     },
     Notice(String),
 }
@@ -807,6 +850,13 @@ pub enum Problem {
         name: String,
         program: String,
     },
+    /// The user has not allowed the code of the plugin to use these parts of the system yet.
+    RightsMissing {
+        plugin: String,
+        /// The display name of the plugin.
+        name: String,
+        rights: Vec<String>,
+    },
     /// The user has not trusted the project yet, and the program can run its code.
     NotTrusted {
         project: Project,
@@ -839,8 +889,18 @@ pub enum Problem {
     System(String),
 }
 
+/// Returns the body of a message.
+pub fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
+    postcard::to_stdvec(message).map_err(invalid)
+}
+
+/// Reads the body of a message.
+pub fn decode<T: DeserializeOwned>(body: &[u8]) -> io::Result<T> {
+    postcard::from_bytes(body).map_err(invalid)
+}
+
 pub fn write(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
-    let body = postcard::to_stdvec(message).map_err(invalid)?;
+    let body = encode(message)?;
     let length = u32::try_from(body.len()).ok().filter(|&length| length <= LONGEST_FRAME);
     let length = length.ok_or_else(|| invalid("the message is too long"))?;
     writer.write_all(&length.to_le_bytes())?;
@@ -870,7 +930,7 @@ pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>
     if body.len() < length as usize {
         return Err(ErrorKind::UnexpectedEof.into());
     }
-    postcard::from_bytes(&body).map(Some).map_err(invalid)
+    decode(&body).map(Some)
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {

@@ -1,8 +1,8 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language is a separate WebAssembly plugin with its own version and
-download.
+extension language. Each programming language and each theme is a separate plugin with its own version and
+download. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -17,6 +17,7 @@ references, symbols, documentation, rename and formatting. Split panes, settings
 | `text-editor-protocol` | The messages between the window and the host |
 | `text-editor-plugin` | The plugin manifest and the package format |
 | `text-editor-host` | The host process, which reads, writes, copies and moves files, and runs Git, language servers and shells |
+| `text-editor-interface` | The messages between the editor and the code of a plugin |
 
 ## Build
 
@@ -253,12 +254,12 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.4.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.5.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
-A plugin with code is WebAssembly, so the same package works on Linux and on Windows. The editor refuses a
-package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
+The code of a plugin is WebAssembly, so the same package works on Linux and on Windows. The editor refuses
+a package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
 only programs of the editor, and `xtask/tests/programs.rs` fails if the workspace gets another one.
 
 The Go, Python and Rust plugins contain a tree-sitter grammar in WebAssembly and the names of their
@@ -328,6 +329,57 @@ In the manifest, `theme` is the name of the theme file, which has the sizes in `
 the two versions in `[dark]` and `[light]`. With `icons = true`, a folder listing has an icon before each
 name, for folders, code, pictures, archives and other files. A theme contains only data, and the editor
 draws it.
+
+### Plugins with code
+
+The code of a plugin adds commands and buffers to the editor. This is a part of the manifest of the Telegram
+plugin:
+
+```toml
+[code]
+wasm = "telegram.wasm"
+stays = true
+rights = ["network", "keyring", "downloads", "sound"]
+
+[[command]]
+name = "telegram"
+help = "Lists the Telegram chats."
+
+[[command]]
+name = "telegram-attach"
+help = "Attaches a file to the message. A JPEG, PNG or WebP file is sent as a picture."
+views = ["telegram-chat"]
+keys = ["C-c C-a"]
+```
+
+The name of a command is the ID of the plugin, or starts with it and a hyphen. `views` has the kinds of
+buffers with the command and its keys. A command without `views` is available everywhere.
+
+The code cannot use anything of the system except what `rights` lists. The pane `*trust*` shows the list,
+and the first command of the plugin waits until you allow it. A new version with more rights asks again.
+
+| Right | Allows |
+|:--|:--|
+| `network` | Connections to other computers |
+| `local` | Connections to programs on this computer, such as an SSH tunnel |
+| `keyring` | Its own secrets in the keyring of the system |
+| `downloads` | New files in the downloads folder |
+| `sound` | The speakers and the microphone |
+
+A plugin can also read a file that you select in one of its prompts. Other files are closed to it.
+
+The code runs in a background process of the host, which starts with the first command of a plugin. With
+`stays = true`, the plugin and its connections continue after the window closes, and the next window
+connects to it again. Other plugins end with the last window. The background process ends with its last
+plugin.
+
+The host compiles the code at the first start of a new version, which can take five seconds for a large
+plugin. It keeps the result, so each later start takes less than a second.
+
+The crate `text-editor-interface` has the messages of the interface. The editor draws the buffers and
+handles their keys, the cursor and the undo steps, so a plugin sends only text and pictures. `cargo xtask
+plugin pack telegram out` builds the crate `text-editor-telegram` for the plugin with this ID, and adds the
+licenses of its dependencies. This requires `cargo install cargo-about --features cli`.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file

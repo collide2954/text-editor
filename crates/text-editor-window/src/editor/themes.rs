@@ -34,7 +34,7 @@ impl Editor {
     /// installed a theme.
     pub(super) fn ask_for_theme(&mut self) -> Vec<Effect> {
         self.ask("Theme: ".into(), Purpose::SelectTheme);
-        vec![Effect::Plugins(PluginJob::Themes)]
+        vec![Effect::Plugins(PluginJob::Contents)]
     }
 
     /// Returns the themes that match the input of the prompt, where `None` is the look without a

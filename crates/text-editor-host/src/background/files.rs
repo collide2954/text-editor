@@ -1,0 +1,335 @@
+//! The files that one plugin can use: those that the user has selected for it, and its new files in the
+//! downloads folder.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use text_editor_interface::{Call, FileId, Opened, Outcome, Problem};
+
+use super::services::wrong;
+use crate::files::from_home;
+
+/// The maximum length of a file name in bytes. File systems allow 255.
+const LONGEST_NAME: usize = 200;
+/// The number of names that a new file tries, such as `plan (2).pdf`.
+const MOST_NAMES: u32 = 10_000;
+/// The maximum length of the content that one call reads.
+const LONGEST_PART: u32 = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+enum Own {
+    Selected(File),
+    New(Partial),
+}
+
+#[derive(Debug, Default)]
+pub struct PluginFiles {
+    open: BTreeMap<FileId, Own>,
+    last: u32,
+}
+
+impl PluginFiles {
+    fn add(&mut self, file: Own) -> FileId {
+        self.last += 1;
+        self.open.insert(FileId(self.last), file);
+        FileId(self.last)
+    }
+
+    /// Opens a file that the user has selected. The path can start with `~` for the home folder. A
+    /// folder or a device is an error.
+    pub fn select(&mut self, path: &str) -> Result<Opened, String> {
+        let path = from_home(path);
+        let explain = |error: io::Error| match error.kind() {
+            ErrorKind::NotFound => "The file does not exist".to_owned(),
+            _ => format!("The file cannot be read: {error}"),
+        };
+        let data = fs::metadata(&path).map_err(explain)?;
+        if data.is_dir() {
+            return Err("This is a folder".into());
+        }
+        if !data.is_file() {
+            return Err("This is not a file".into());
+        }
+        let file = self.add(Own::Selected(File::open(&path).map_err(explain)?));
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Ok(Opened { file, name, size: data.len() })
+    }
+
+    pub fn answer(&mut self, call: Call) -> Result<Outcome, Problem> {
+        let result = match call {
+            Call::Create { name } => Partial::new(&downloads(), &safe_name(&name))
+                .map(|file| Outcome::Created { file: self.add(Own::New(file)) }),
+            Call::Read { file, start, length } => match self.open.get_mut(&file) {
+                Some(Own::Selected(file)) => read(file, start, length).map(Outcome::Content),
+                _ => return wrong(),
+            },
+            Call::Append { file, content } => match self.open.get_mut(&file) {
+                Some(Own::New(file)) => file.write(&content).map(|()| Outcome::Done),
+                _ => return wrong(),
+            },
+            Call::Finish { file, is_complete } => match self.open.remove(&file) {
+                Some(Own::New(file)) if is_complete => file
+                    .finish()
+                    .map(|path| Outcome::Finished { path: path.to_string_lossy().into_owned() }),
+                Some(_) => Ok(Outcome::Done),
+                None => return wrong(),
+            },
+            _ => return wrong(),
+        };
+        result.map_err(|error| Problem::Failed(error.to_string()))
+    }
+}
+
+/// Reads a part of a file, which is shorter only at its end.
+fn read(file: &mut File, start: u64, length: u32) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut content = Vec::new();
+    file.take(length.min(LONGEST_PART).into()).read_to_end(&mut content)?;
+    Ok(content)
+}
+
+/// Returns the folder for downloads of the user. Tests set `TEXT_EDITOR_DOWNLOADS`.
+pub fn downloads() -> PathBuf {
+    let set = std::env::var_os("TEXT_EDITOR_DOWNLOADS").map(PathBuf::from);
+    let folder = || folder_of_user().or_else(|| Some(std::env::home_dir()?.join("Downloads")));
+    set.or_else(folder).unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(windows)]
+fn folder_of_user() -> Option<PathBuf> {
+    let paths = windows::Storage::UserDataPaths::GetDefault().ok()?;
+    let folder = paths.Downloads().ok()?.to_string();
+    (!folder.is_empty()).then(|| folder.into())
+}
+
+/// Reads the setting of the desktop, which has the name of the folder in the language of the user.
+#[cfg(not(windows))]
+fn folder_of_user() -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    let settings = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let settings = settings.filter(|folder| folder.is_absolute());
+    let settings = settings.unwrap_or_else(|| home.join(".config")).join("user-dirs.dirs");
+    folder_in(&fs::read_to_string(settings).ok()?, &home)
+}
+
+#[cfg(not(windows))]
+fn folder_in(settings: &str, home: &Path) -> Option<PathBuf> {
+    let value = settings.lines().find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
+    let value = value.trim().trim_matches('"');
+    let folder = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    folder.is_absolute().then_some(folder)
+}
+
+/// Whether a character can change how a name looks, or is not allowed in a name on Windows.
+fn is_unsafe(character: char) -> bool {
+    let changes_direction = matches!(character,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    character.is_control() || changes_direction || r#"<>:"|?*"#.contains(character)
+}
+
+/// Whether Windows reserves a name, with any extension.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = ["COM", "LPT"].iter().find_map(|device| stem.strip_prefix(device));
+    let has_number = numbered.is_some_and(|number| {
+        let mut digits = number.chars();
+        matches!((digits.next(), digits.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+    });
+    has_number || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+}
+
+/// Splits a name before its extension.
+fn split(name: &str) -> (&str, &str) {
+    let end = name.rfind('.').filter(|end| *end > 0 && name.len() - end <= 20);
+    name.split_at(end.unwrap_or(name.len()))
+}
+
+/// Returns a safe name for a new file. Another person can have chosen it, so it loses its folders and
+/// all characters that are not allowed.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().map(|one| if is_unsafe(one) { '_' } else { one }).collect();
+    let clean = clean.trim_start().trim_end_matches(|end: char| end == '.' || end.is_whitespace());
+    let clean = if clean.is_empty() { "File" } else { clean };
+    let (stem, extension) = split(clean);
+    let stem = &stem[..stem.floor_char_boundary(LONGEST_NAME - extension.len())];
+    let mark = if is_reserved(clean) { "_" } else { "" };
+    format!("{mark}{stem}{extension}")
+}
+
+/// Creates a file with the name, or with a number after it if there is a file with this name.
+fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+    let (stem, extension) = split(name);
+    let names = (2..MOST_NAMES).map(|number| format!("{stem} ({number}){extension}"));
+    for name in std::iter::once(name.to_owned()).chain(names) {
+        let path = folder.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            result => return result.map(|file| (path, file)),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// A new file. It has another name until it is complete, and it is deleted if the
+/// plugin stops before that.
+#[derive(Debug)]
+pub struct Partial {
+    folder: PathBuf,
+    name: String,
+    path: PathBuf,
+    file: Option<File>,
+}
+
+impl Partial {
+    pub fn new(folder: &Path, name: &str) -> io::Result<Self> {
+        fs::create_dir_all(folder)?;
+        let (path, file) = create(folder, &format!("{name}.part"))?;
+        Ok(Self { folder: folder.to_owned(), name: name.to_owned(), path, file: Some(file) })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), |file| file.write_all(bytes))
+    }
+
+    /// Renames the file to its final name. No other file is overwritten.
+    pub fn finish(mut self) -> io::Result<PathBuf> {
+        if let Some(file) = self.file.take() {
+            file.sync_all()?;
+        }
+        mark(&self.path);
+        // The new file reserves the name.
+        let (path, reserved) = create(&self.folder, &self.name)?;
+        drop(reserved);
+        fs::rename(&self.path, &path).inspect_err(|_| drop(fs::remove_file(&path)))?;
+        self.path.clear();
+        Ok(path)
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        self.file = None;
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Records that a file is from the internet, so that Windows warns before it starts a program. A
+/// file system without this record ignores it.
+fn mark(path: &Path) {
+    if cfg!(windows) {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn a_name_is_safe_for_all_systems() {
+        for (given, wanted) in [
+            ("plan.pdf", "plan.pdf"),
+            ("../../.bashrc", ".bashrc"),
+            (r"C:\Windows\system.ini", "system.ini"),
+            ("a/b\\", "File"),
+            ("..", "File"),
+            ("", "File"),
+            ("gpj.\u{202e}exe", "gpj._exe"),
+            ("a\nb:c?.txt", "a_b_c_.txt"),
+            ("name. . ", "name"),
+            ("con.txt", "_con.txt"),
+            ("LPT1", "_LPT1"),
+            ("COM10.txt", "COM10.txt"),
+            ("\u{dc}bung.tar.gz", "\u{dc}bung.tar.gz"),
+        ] {
+            assert_eq!(safe_name(given), wanted, "{given:?}");
+        }
+        let long = safe_name(&format!("{}.pdf", "\u{e9}".repeat(300)));
+        assert_eq!((long.len(), long.ends_with("\u{e9}.pdf")), (LONGEST_NAME, true));
+    }
+
+    proptest! {
+        #[test]
+        fn a_name_stays_in_its_folder(given in any::<String>()) {
+            let name = safe_name(&given);
+            prop_assert!(!name.contains(['/', '\\', '\0']) && !name.is_empty());
+            let path = Path::new("a").join(&name);
+            prop_assert_eq!(path.parent(), Some(Path::new("a")));
+            prop_assert!(name.len() <= LONGEST_NAME + 1);
+        }
+    }
+
+    #[test]
+    fn a_download_does_not_overwrite_a_file() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = parent.path().join("Downloads");
+        let save = |content: &str| {
+            let mut file = Partial::new(&folder, "plan.pdf").unwrap();
+            file.write(content.as_bytes()).unwrap();
+            file.finish().unwrap()
+        };
+        assert_eq!(save("one"), folder.join("plan.pdf"));
+        assert_eq!(save("two"), folder.join("plan (2).pdf"));
+        assert_eq!(fs::read_to_string(folder.join("plan.pdf")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(folder.join("plan (2).pdf")).unwrap(), "two");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn an_incomplete_download_is_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut file = Partial::new(folder.path(), "plan.pdf").unwrap();
+        file.write(b"one").unwrap();
+        assert!(folder.path().join("plan.pdf.part").exists());
+        drop(file);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_plugin_reads_only_the_selected_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        fs::write(path("plan.pdf"), "one two").unwrap();
+        let mut files = PluginFiles::default();
+        assert_eq!(files.select(&path("missing")).unwrap_err(), "The file does not exist");
+        assert_eq!(files.select(&path("")).unwrap_err(), "This is a folder");
+        let Opened { file, name, size } = files.select(&path("plan.pdf")).unwrap();
+        assert_eq!((name.as_str(), size), ("plan.pdf", 7));
+        let mut read = |start, length| files.answer(Call::Read { file, start, length });
+        assert_eq!(read(0, 3).unwrap(), Outcome::Content(b"one".to_vec()));
+        assert_eq!(read(4, u32::MAX).unwrap(), Outcome::Content(b"two".to_vec()));
+        assert_eq!(read(7, 3).unwrap(), Outcome::Content(Vec::new()));
+        let content = b"no".to_vec();
+        assert_eq!(files.answer(Call::Append { file, content }), Err(Problem::NotAllowed));
+        let finish = Call::Finish { file, is_complete: false };
+        assert_eq!(files.answer(finish.clone()), Ok(Outcome::Done));
+        assert_eq!(files.answer(finish), Err(Problem::NotAllowed));
+        assert_eq!(fs::read_to_string(path("plan.pdf")).unwrap(), "one two");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_desktop_names_the_folder_for_downloads() {
+        let home = Path::new("/home/anna");
+        let read = |settings| folder_in(settings, home);
+        let settings =
+            "# a comment\nXDG_DESKTOP_DIR=\"$HOME/Tisch\"\nXDG_DOWNLOAD_DIR=\"$HOME/Laden\"\n";
+        assert_eq!(read(settings), Some("/home/anna/Laden".into()));
+        assert_eq!(read("XDG_DOWNLOAD_DIR=\"/data/new\""), Some("/data/new".into()));
+        assert_eq!(read("XDG_DOWNLOAD_DIR=\"$HOME/\""), Some(home.join("")));
+        assert_eq!(read("XDG_DOWNLOAD_DIR=\"\""), None);
+        assert_eq!(read(""), None);
+    }
+}

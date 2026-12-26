@@ -31,7 +31,7 @@ fn main() -> ExitCode {
             let count = icons::write(&window.join("icons"), &window.join("fonts/Icons.ttf"));
             count.map(|count| format!("The font has {count} icons"))
         }
-        ["plugin", "pack", id, folder] => plugin::pack(&plugins, id, Path::new(folder)),
+        ["plugin", "pack", id, folder] => plugin::release(&plugins, id, Path::new(folder)),
         ["plugin", "fits", manifest] => plugin::fits(Path::new(manifest)),
         ["prose"] => prose::check(root, &root.with_file_name("prose-style")),
         ["prose", rules] => prose::check(root, Path::new(rules)),

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "xtask"]
+members = ["crates/*", "crates/text-editor-host/tests/fixture", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -12,12 +12,17 @@ repository = "https://github.com/collide2954/text-editor"
 
 [workspace.dependencies]
 alacritty_terminal = "0.26.0"
+bytes = "1.12.2"
+cpal = "0.18.2"
 dunce = "1.0.5"
 flate2 = "1.1.11"
-iced = { version = "0.14.0", features = ["advanced"] }
+getrandom = "0.4.4"
+iced = { version = "0.14.0", features = ["advanced", "image-without-codecs"] }
 iced_test = "0.14.0"
 iced_wgpu = "0.14.0"
+interprocess = "2.4.11"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+keyring-core = "1.1.0"
 mundy = { version = "0.2.3", default-features = false, features = [
     "async-io",
     "color-scheme",
@@ -25,7 +30,9 @@ mundy = { version = "0.2.3", default-features = false, features = [
 ] }
 portable-pty = "0.9.0"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+png = "0.18.1"
 proptest = "1.12.0"
+pulseaudio = "0.3.2"
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 rustix = { version = "1.1.7", features = ["fs", "process", "termios"] }
@@ -36,18 +43,25 @@ sha2 = "0.10.9"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 tar = { version = "0.4.47", default-features = false }
 tempfile = "3.23.0"
+text-editor-interface = { path = "crates/text-editor-interface" }
 text-editor-plugin = { path = "crates/text-editor-plugin" }
 text-editor-protocol = { path = "crates/text-editor-protocol" }
 text-editor-text = { path = "crates/text-editor-text" }
 text-editor-window = { path = "crates/text-editor-window" }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt", "sync", "time"] }
 toml = "0.9.8"
 tree-sitter = { version = "0.27.3", features = ["wasm"] }
 unicode-segmentation = "1.12.0"
 unicode-width = "0.2.2"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+wasip2 = "1.0.4"
 wasmparser = "0.254.2"
+wasmtime = { version = "48.0.12", default-features = false, features = ["async", "cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p2"] }
 windows = "0.62.2"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 winresource = { version = "0.1.34", default-features = false }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

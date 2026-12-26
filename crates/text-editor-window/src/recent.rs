@@ -4,15 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use crate::command::Command;
-
 /// Maximum number of commands in the file.
 const MOST: usize = 100;
 
 /// The history of `M-x`, which a separate thread writes to a file on this computer.
 #[derive(Debug)]
 pub struct Recent {
-    commands: Sender<Command>,
+    commands: Sender<String>,
 }
 
 impl Recent {
@@ -21,17 +19,17 @@ impl Recent {
     pub fn start(data: &Path) -> (Self, Vec<String>) {
         let folder = data.to_owned();
         let names = read(&folder);
-        let (commands, waiting) = channel::<Command>();
+        let (commands, waiting) = channel::<String>();
         thread::spawn(move || {
             for command in waiting {
                 // An error affects only the order of the commands after the next start.
-                let _ = add(&folder, command.name());
+                let _ = add(&folder, &command);
             }
         });
         (Self { commands }, names)
     }
 
-    pub fn add(&self, command: Command) {
+    pub fn add(&self, command: String) {
         let _ = self.commands.send(command);
     }
 }
@@ -84,7 +82,7 @@ mod tests {
     fn a_thread_writes_the_file() {
         let data = tempfile::tempdir().unwrap();
         let (recent, _) = Recent::start(data.path());
-        recent.add(Command::Save);
+        recent.add("save".into());
         let start = std::time::Instant::now();
         while read(data.path()) != ["save"] {
             assert!(start.elapsed().as_secs() < 20);

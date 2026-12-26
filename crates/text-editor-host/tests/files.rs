@@ -1,9 +1,12 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+mod shared;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use shared::HOST;
 use tempfile::TempDir;
 use text_editor_host::{Files, serve};
 use text_editor_protocol::{
@@ -19,7 +22,7 @@ fn ask(calls: Vec<Call>) -> Vec<Result<Answer, Problem>> {
         write(&mut input, &Request { id, call }).unwrap();
     }
     let mut output = Vec::new();
-    serve(Path::new("no data"), &mut input.as_slice(), &mut output).unwrap();
+    serve(Path::new("no data"), Path::new(HOST), &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
     let (mut results, mut last) = (Vec::new(), None);
     while let Some(message) = read(&mut reader).unwrap() {

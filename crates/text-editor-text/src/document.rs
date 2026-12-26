@@ -31,6 +31,8 @@ pub enum Lock {
     Lines {
         from: usize,
     },
+    /// Each change that starts before this position.
+    Before(usize),
     All,
 }
 
@@ -107,6 +109,19 @@ impl Document {
         self.text = text;
         self.columns.clear();
         self.history = History::default();
+    }
+
+    /// Replaces the text before the position `end`, and keeps the undo tree. No undo step may have
+    /// changed that text. `change` is the difference between the old and the new text before `end`,
+    /// and moves the selections there. The other selections stay at their text.
+    pub fn replace_start(&mut self, end: usize, start: &str, change: &Change) {
+        let rest = self.text.slice(end..self.text.len());
+        let new_end = start.chars().count();
+        self.text = Text::from((start.to_owned() + &rest).as_str());
+        self.columns.clear();
+        let moved = |selection: Selection| selection.after_start(end, new_end, change);
+        self.selections = self.selections.map(moved);
+        self.history.move_steps(end, new_end, moved);
     }
 
     /// Returns the number of the current undo step.
@@ -435,6 +450,7 @@ impl Document {
                 let first = line(edit.range.start);
                 edit.text.contains('\n') || first != line(edit.range.end) || first < from
             }),
+            Lock::Before(end) => change.edits().iter().any(|edit| edit.range.start < end),
             Lock::All => true,
         }
     }

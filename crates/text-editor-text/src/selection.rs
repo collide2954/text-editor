@@ -35,6 +35,23 @@ impl Selection {
         }
     }
 
+    /// Returns the selection of the same text after `change` has moved the position `old` to `new`.
+    /// All edits of the change are before `old`.
+    pub(crate) fn after_start(self, old: usize, new: usize, change: &Change) -> Self {
+        if self.range().end < old {
+            let Self { anchor, head } = self.after(change);
+            return Self { anchor: anchor.min(new), head: head.min(new) };
+        }
+        let moved = |position: usize| {
+            if position < old {
+                change.map(position, Side::After).min(new)
+            } else {
+                position - old + new
+            }
+        };
+        Self { anchor: moved(self.anchor), head: moved(self.head) }
+    }
+
     /// Returns the selection of the same lines after a change, with the text that is inserted at its
     /// start or end. A cursor moves behind inserted text.
     pub(crate) fn around(self, change: &Change) -> Self {

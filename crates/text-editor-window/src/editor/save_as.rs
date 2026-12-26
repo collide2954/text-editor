@@ -11,7 +11,7 @@ impl Editor {
     /// Opens the prompt for the new path of the current file.
     pub(super) fn ask_for_path(&mut self) -> Vec<Effect> {
         let file = self.file();
-        if file.listing.is_some() {
+        if file.is_listing() {
             self.message = "No file is open".into();
             return Vec::new();
         }

@@ -1,6 +1,7 @@
 //! The host process, which reads and writes files and runs Git, language servers and shells.
 
 mod allowed;
+mod background;
 mod bin;
 mod code;
 mod compare;
@@ -12,6 +13,8 @@ mod folders;
 mod gathering;
 mod git;
 mod later;
+mod link;
+mod linked;
 mod outlet;
 mod packages;
 mod painter;
@@ -34,6 +37,7 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Text};
 
+pub use background::{check_code, run as run_in_background};
 use bin::Bin;
 use compare::Comparer;
 use disk::Watcher;
@@ -41,6 +45,8 @@ pub use files::Files;
 use files::from_home;
 use git::{Action, Git};
 use later::Later;
+use link::ToBackground;
+use linked::Linked;
 use plugins::Plugins;
 use server::Question;
 use terminal::Size;
@@ -49,9 +55,10 @@ use trusted::Trusted;
 use work::Works;
 
 /// Handles the requests of one window until its connection closes. `data` is the data folder of the
-/// host.
+/// host, and `host` is the path of its program.
 pub fn serve(
     data: &Path,
+    host: &Path,
     reader: &mut impl Read,
     writer: &mut (impl Write + Send),
 ) -> io::Result<()> {
@@ -83,6 +90,7 @@ pub fn serve(
             ),
             comparer,
             works: Works::new(Bin::of_system()),
+            linked: Linked::new(data, host, tell()),
             sender: sender.clone(),
             greeted: false,
         };
@@ -103,6 +111,7 @@ struct Host {
     git: Git,
     comparer: Comparer,
     works: Works,
+    linked: Linked,
     sender: Sender<FromHost>,
     greeted: bool,
 }
@@ -202,6 +211,11 @@ impl Host {
                 self.work(id, call.clone());
                 return Ok(None);
             }
+            Call::StartPlugin { .. }
+            | Call::AllowRights { .. }
+            | Call::ToPlugin { .. }
+            | Call::OpenForPlugin { .. }
+            | Call::StopPlugin { .. } => return self.run_for_plugin(call),
             Call::Standings { folder } => {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
                 return Ok(None);
@@ -273,6 +287,33 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    /// Runs a call for the code of a plugin, with the same result as `run`. The background host
+    /// handles most of them.
+    fn run_for_plugin(&self, call: &Call) -> Result<Option<Answer>, Problem> {
+        let message = match call {
+            Call::StartPlugin { plugin, zone, width } => {
+                let hash = self.plugins.code_of(plugin)?;
+                let (plugin, zone) = (plugin.clone(), zone.clone());
+                self.linked.send(ToBackground::Attach { plugin, hash, zone, width: *width });
+                return Ok(Some(Answer::Done));
+            }
+            Call::AllowRights { plugin, rights } => {
+                return self.plugins.allow_rights(plugin, rights).map(Some);
+            }
+            Call::ToPlugin { plugin, message } => {
+                ToBackground::Message { plugin: plugin.clone(), body: message.clone() }
+            }
+            Call::OpenForPlugin { plugin, question, path } => {
+                let (plugin, path) = (plugin.clone(), path.clone());
+                ToBackground::Select { plugin, question: *question, path }
+            }
+            Call::StopPlugin { plugin } => ToBackground::Stop { plugin: plugin.clone() },
+            _ => return Ok(None),
+        };
+        self.linked.send(message);
+        Ok(None)
     }
 
     /// Runs a call on a terminal, with the same result as `run`.

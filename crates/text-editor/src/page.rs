@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use iced::advanced::image::{self, Handle, Image};
 use iced::advanced::input_method::{self, InputMethod, Preedit, Purpose};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{Quad, Style};
@@ -15,7 +16,7 @@ use iced::{
 };
 use text_editor_window::{
     DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine,
-    Novelty, Pane, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane,
+    Novelty, Pane, Picture, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane,
     Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -339,6 +340,14 @@ pub enum Input {
     },
 }
 
+/// A renderer for the text and the pictures of the window.
+pub trait Draw: text::Renderer<Font = Font> + image::Renderer<Handle = Handle> {}
+
+impl<Renderer> Draw for Renderer where
+    Renderer: text::Renderer<Font = Font> + image::Renderer<Handle = Handle>
+{
+}
+
 /// The only widget of the window. It draws a [`Screen`] and reports the user input.
 #[derive(Debug)]
 pub struct Page<'a> {
@@ -588,6 +597,8 @@ struct State {
     preedit: Option<Preedit>,
     /// Toggled each time an input method opens.
     has_reopened: bool,
+    /// The pictures on the screen. The renderer loads a picture once for each handle.
+    pictures: Vec<(Picture, Handle)>,
 }
 
 impl State {
@@ -617,6 +628,23 @@ impl State {
                 let rows = whole(areas.pane.height / line);
                 Some(Input::SelectInPane { row: row.min(rows.saturating_sub(1)), cell })
             }
+        }
+    }
+
+    /// Makes a handle for each new picture on the screen, and drops those that are not on it.
+    fn follow_pictures(&mut self, screen: &Screen) {
+        let mut old = std::mem::take(&mut self.pictures);
+        for picture in screen.pictures() {
+            if self.pictures.iter().any(|(known, _)| known == picture) {
+                continue;
+            }
+            let known = old.iter().position(|(known, _)| known == picture);
+            let known = known.map(|index| old.swap_remove(index).1);
+            let handle = known.unwrap_or_else(|| {
+                let [width, height] = picture.size();
+                Handle::from_rgba(width, height, picture.pixels().clone())
+            });
+            self.pictures.push((picture.clone(), handle));
         }
     }
 
@@ -676,7 +704,7 @@ fn words(content: String, font: Font, line: f32) -> Text<String, Font> {
     }
 }
 
-impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for Page<'_> {
+impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -724,6 +752,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
                     let width = text_cells(file.width, state.advance).max(1);
                     shell.publish(Input::Size { rows, cells, width });
                 }
+                state.follow_pictures(self.screen);
                 if state.motion.follow(self.screen, rows, *now) {
                     shell.request_redraw_at(*now + FRAME);
                 }
@@ -816,7 +845,8 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
         _: mouse::Cursor,
         _: &Rectangle,
     ) {
-        let State { advance, size: (rows, _), motion, .. } = tree.state.downcast_ref::<State>();
+        let State { advance, size: (rows, _), motion, pictures, .. } =
+            tree.state.downcast_ref::<State>();
         #[cfg(test)]
         let motion = self.moment.as_ref().unwrap_or(motion);
         let bounds = layout.bounds();
@@ -830,6 +860,7 @@ impl<Renderer: text::Renderer<Font = Font>> Widget<Input, Theme, Renderer> for P
             area: areas.file,
             look: self.look,
             advance: *advance,
+            pictures,
             alpha: 1.0,
         };
         let shift = self.on_pixel(motion.text() * space.line);
@@ -865,11 +896,12 @@ struct Brush<'a, Renderer> {
     area: Rectangle,
     look: &'a Look,
     advance: f32,
+    pictures: &'a [(Picture, Handle)],
     /// The opacity of everything that is drawn, from 0 to 1.
     alpha: f32,
 }
 
-impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
+impl<Renderer: Draw> Brush<'_, Renderer> {
     /// Returns the bounds in the window of a rectangle in the current area.
     fn place(&self, x: f32, y: f32, width: f32, height: f32) -> Rectangle {
         let (left, top) = (self.window.x + self.area.x, self.window.y + self.area.y);
@@ -903,6 +935,19 @@ impl<Renderer: text::Renderer<Font = Font>> Brush<'_, Renderer> {
             let words = words(piece.to_owned(), font, self.look.space.line);
             self.renderer.fill_text(words, at, color, area);
         }
+    }
+
+    /// Draws a picture as large as possible in an area at a position, clipped to a range of the
+    /// height.
+    fn draw_picture(&mut self, picture: &Picture, at: Point, area: [f32; 2], shown: Range<f32>) {
+        let handle = self.pictures.iter().find(|(known, _)| known == picture);
+        let Some((_, handle)) = handle else { return };
+        let [width, height] = picture.size().map(|pixels| float(pixels as usize));
+        let scale = (area[0] / width).min(area[1] / height);
+        let bounds = self.place(at.x, at.y, width * scale, height * scale);
+        let clip = self.place(0.0, shown.start, self.area.width, shown.end - shown.start);
+        let image = Image::new(handle.clone()).opacity(self.alpha).snap(true);
+        self.renderer.with_layer(clip, |renderer| renderer.draw_image(image, bounds, clip));
     }
 
     /// Writes a string that ends at a distance from the right edge.
@@ -956,23 +1001,23 @@ const PAD: f32 = 6.0;
 impl Page<'_> {
     fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
-        for (index, row) in self.screen.rows.iter().enumerate() {
-            let line = self.look.space.line;
-            let y = float(index) * line;
-            if y + line > brush.area.height {
-                break;
-            }
-            self.draw_row(brush, row, y);
+        let line = self.look.space.line;
+        let count = whole(brush.area.height / line).min(self.screen.rows.len());
+        let rows = &self.screen.rows[..count];
+        for (index, row) in rows.iter().enumerate() {
+            self.draw_row(brush, row, float(index) * line);
         }
+        let start = self.row_start(brush.advance);
+        self.draw_pictures(brush, rows, start, 0.0, float(count) * line);
     }
 
     /// Draws the rows during an animation, with an offset from their final position. The rows are
     /// clipped at `end`.
     fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, shift: f32, end: f32)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let Screen { rows, above, below, .. } = self.screen;
         let line = self.look.space.line;
@@ -985,11 +1030,44 @@ impl Page<'_> {
             }
         }
         brush.renderer.end_layer();
+        let rows = above.iter().chain(rows).chain(below);
+        self.draw_pictures(brush, rows, self.row_start(brush.advance), first, end);
+    }
+
+    /// Draws the pictures of some rows, whose first one is at `top`. The rows can start or end in
+    /// the middle of a picture. The pictures are also clipped at the start of the area and at `end`.
+    fn draw_pictures<'r, Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        rows: impl IntoIterator<Item = &'r Row>,
+        start: f32,
+        top: f32,
+        end: f32,
+    ) {
+        let line = self.look.space.line;
+        let mut rows = rows.into_iter().enumerate().peekable();
+        while let Some((index, row)) = rows.next() {
+            let Some(first) = &row.picture else { continue };
+            let mut last = first;
+            while let Some((_, next)) = rows
+                .next_if(|(_, next)| next.picture.as_ref().is_some_and(|next| last.is_before(next)))
+            {
+                last = next.picture.as_ref().unwrap_or(last);
+            }
+            let y = top + float(index) * line;
+            let shown = y.max(0.0)..(y + float(last.row + 1 - first.row) * line).min(end);
+            if shown.is_empty() {
+                continue;
+            }
+            let (x, y) = (start + float(first.cell) * brush.advance, y - float(first.row) * line);
+            let area = [float(first.area[0]) * brush.advance, float(first.area[1]) * line];
+            brush.draw_picture(&first.picture, Point::new(x, y), area, shown);
+        }
     }
 
     fn draw_row<Renderer>(&self, brush: &mut Brush<'_, Renderer>, row: &Row, y: f32)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let (_, pane_is_active) = self.pane();
         self.draw_text(brush, row, self.row_start(brush.advance), y, !pane_is_active);
@@ -1010,7 +1088,7 @@ impl Page<'_> {
         y: f32,
         is_active: bool,
     ) where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let (grays, advance) = (&self.look.grays, brush.advance);
         let line = self.look.space.line;
@@ -1063,7 +1141,7 @@ impl Page<'_> {
     /// marks of a cut line next to the text.
     fn draw_fringe<Renderer>(&self, brush: &mut Brush<'_, Renderer>, fringe: Fringe, y: f32)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let Look { grays, space } = self.look;
         let (width, advance) = (brush.area.width, brush.advance);
@@ -1096,7 +1174,7 @@ impl Page<'_> {
     /// Draws the completion list at the cursor, over the text. The list is clipped at `end`.
     fn draw_list<Renderer>(&self, brush: &mut Brush<'_, Renderer>, alpha: f32, shift: f32, end: f32)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let (grays, advance) = (&self.look.grays, brush.advance);
         let line = self.look.space.line;
@@ -1149,7 +1227,7 @@ impl Page<'_> {
         rows: Rectangle,
         mode: Rectangle,
     ) where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let Look { grays, space } = self.look;
         if grays.page == grays.window {
@@ -1166,7 +1244,7 @@ impl Page<'_> {
     /// divider between them.
     fn draw_mode<Renderer>(&self, brush: &mut Brush<'_, Renderer>, area: Rectangle, mode: &ModeLine)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let Look { grays, space } = self.look;
         let (bar, text) =
@@ -1198,7 +1276,7 @@ impl Page<'_> {
     /// its lower part is below the edge of the window.
     fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, areas: &Areas)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let (grays, advance) = (&self.look.grays, brush.advance);
         let (line, inset) = (self.look.space.line, self.look.space.inset());
@@ -1212,6 +1290,7 @@ impl Page<'_> {
             for (index, row) in rows.iter().enumerate() {
                 self.draw_text(brush, row, EDGE, float(index) * line, mode.is_active);
             }
+            self.draw_pictures(brush, rows, EDGE, 0.0, float(pane.height) * line);
             let details = EDGE + float(pane.detail_cell) * advance;
             for (row, detail) in pane.details.iter().enumerate() {
                 let color = if pane.chosen == Some(row) { grays.text } else { grays.quiet };
@@ -1266,7 +1345,7 @@ impl Page<'_> {
     /// Draws the minibuffer. `hint_alpha` is the opacity of the hint, which can fade in.
     fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
     where
-        Renderer: text::Renderer<Font = Font>,
+        Renderer: Draw,
     {
         let (screen, grays, advance) = (self.screen, &self.look.grays, brush.advance);
         let (line_height, y) = (self.look.space.line, self.look.space.inset());
@@ -1367,7 +1446,7 @@ fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
 
 impl<'a, Renderer> From<Page<'a>> for Element<'a, Input, Theme, Renderer>
 where
-    Renderer: text::Renderer<Font = Font> + 'a,
+    Renderer: Draw + 'a,
 {
     fn from(page: Page<'a>) -> Self {
         Self::new(page)
@@ -1384,7 +1463,9 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
+    use text_editor_window::{
+        Found, Grid, Link, Mark, Moves, Part, PictureRow, Piece, Run, ThemeFile,
+    };
 
     use super::*;
     use crate::motion::tests::between;
@@ -1588,6 +1669,7 @@ pub mod tests {
             language: "Rust".into(),
             errors: 1,
             servers: Vec::new(),
+            counts: Vec::new(),
             is_active: true,
         }
     }
@@ -1860,6 +1942,32 @@ pub mod tests {
         }
     }
 
+    /// A picture whose first rows are above the window, one in the middle of the text, and one
+    /// whose last rows are below the window.
+    fn with_pictures() -> Screen {
+        let checks = |width: u32, height: u32| {
+            let pixel = |index: u32| {
+                let (x, y) = (index % width, index / width);
+                let part = |at: u32, all: u32| u8::try_from(at * 255 / all).unwrap();
+                let is_dark = (x / 16 + y / 16) % 2 == 0;
+                [part(x, width), part(y, height), if is_dark { 60 } else { 160 }, 255]
+            };
+            Picture::new(width, height, (0..width * height).flat_map(pixel).collect::<Vec<_>>())
+        };
+        let rows = |width, height, cell| {
+            let picture = checks(width, height).unwrap();
+            let area = text_editor_interface::picture::area(picture.size(), [30, 8]);
+            let row = |picture| Row { picture: Some(picture), ..Row::default() };
+            PictureRow::all(&picture, cell, area).map(row).collect::<Vec<_>>()
+        };
+        let mut all = rows(160, 80, 0).split_off(2);
+        all.push(Row::plain("Between two pictures"));
+        all.extend(rows(84, 40, 4));
+        all.push(Row::plain("Below"));
+        all.extend(rows(400, 200, 20));
+        Screen { above: Vec::new(), below: Vec::new(), rows: all, is_listing: true, ..screen() }
+    }
+
     /// The same listing in a theme with icons, and with a file for each icon.
     fn with_icons() -> Screen {
         let mut screen = with_listing();
@@ -1961,7 +2069,7 @@ pub mod tests {
 
     /// Draws a screen in both tones, puts the pictures into a folder if there is one, and compares
     /// them with those of the tests.
-    fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
+    pub fn assert_picture(name: &str, screen: &Screen, size: (f32, f32), moment: Option<Motion>) {
         assert_picture_in([DARK, LIGHT], name, screen, size, moment);
     }
 
@@ -1986,7 +2094,7 @@ pub mod tests {
 
     #[test]
     fn the_window_looks_as_it_did() {
-        for (name, screen, width, height) in [
+        for (name, screen, width, height) in vec![
             ("commands", screen(), 480.0, 200.0),
             ("terminal", with_terminal(), 480.0, 220.0),
             ("link", with_link(), 480.0, 220.0),
@@ -2003,6 +2111,7 @@ pub mod tests {
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
             ("servers", with_servers(), 760.0, 240.0),
+            ("pictures", with_pictures(), 480.0, 250.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }

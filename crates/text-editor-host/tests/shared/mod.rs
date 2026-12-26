@@ -66,6 +66,9 @@ pub fn trust(folder: &Path) -> Call {
     Call::Trust { project: Project { folder, has_subfolders: true } }
 }
 
+/// The path of the host of this build.
+pub const HOST: &str = env!("CARGO_BIN_EXE_text-editor-host");
+
 /// Greets a host, makes the calls and returns all that it says until it ends.
 pub fn talk(data: &Path, calls: Vec<Call>) -> Vec<FromHost> {
     let mut input = Vec::new();
@@ -74,7 +77,7 @@ pub fn talk(data: &Path, calls: Vec<Call>) -> Vec<FromHost> {
         write(&mut input, &Request { id, call }).unwrap();
     }
     let mut output = Vec::new();
-    text_editor_host::serve(data, &mut input.as_slice(), &mut output).unwrap();
+    text_editor_host::serve(data, Path::new(HOST), &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
     std::iter::from_fn(|| read(&mut reader).unwrap()).collect()
 }

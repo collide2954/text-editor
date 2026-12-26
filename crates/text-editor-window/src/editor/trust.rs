@@ -7,13 +7,16 @@ use crate::path;
 use crate::question::{Question, shown};
 
 impl Editor {
-    /// Opens the `*trust*` pane for a question about a project, and closes it after the answer. The
+    /// Opens the `*trust*` pane for a question about a project or a plugin, and closes it after the answer. The
     /// pane does not open while another pane has the keyboard focus, because it would take the keys.
     /// If the user closes it, it stays closed.
     pub(super) fn follow_trust(&mut self) {
         let text = match self.asking.front() {
             Some(Question::Trust { project, program }) => {
                 Some(Documentation::trust(project, program))
+            }
+            Some(Question::Rights { name, rights, .. }) => {
+                Some(Documentation::rights(name, rights))
             }
             _ => None,
         };

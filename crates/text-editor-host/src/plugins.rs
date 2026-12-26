@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use text_editor_plugin::{ServerProgram, sha256};
+use text_editor_plugin::{Right, ServerProgram, sha256};
 use text_editor_protocol::{
     Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
@@ -223,6 +223,31 @@ impl Plugins {
             for file in self.files_of(|(plugin, _)| plugin == id) {
                 self.serve(file);
             }
+        }
+        Ok(Answer::Done)
+    }
+
+    /// Returns the package with the code of a plugin, if the user has allowed all its rights.
+    pub fn code_of(&self, id: &str) -> Result<[u8; 32], Problem> {
+        let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
+        let code = plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?;
+        let missing = code.rights.iter().filter(|right| !self.allowed.has_right(id, **right));
+        let rights: Vec<_> = missing.map(|right| right.name().to_owned()).collect();
+        if rights.is_empty() {
+            return Ok(plugin.hash);
+        }
+        Err(Problem::RightsMissing { plugin: id.to_owned(), name: plugin.name.clone(), rights })
+    }
+
+    /// Allows the code of a plugin to use parts of the system. A new version of the plugin can need
+    /// others than those that the user has approved.
+    pub fn allow_rights(&self, id: &str, rights: &[String]) -> Result<Answer, Problem> {
+        let code = self.all.get(id).and_then(|plugin| plugin.code.as_ref());
+        let known = &code.ok_or(Problem::UnknownPlugin)?.rights;
+        let find = |name: &String| known.iter().copied().find(|right| right.name() == *name);
+        let rights: Option<Vec<Right>> = rights.iter().map(find).collect();
+        for right in rights.ok_or(Problem::UnknownPlugin)? {
+            self.allowed.add_right(id, right).map_err(system)?;
         }
         Ok(Answer::Done)
     }

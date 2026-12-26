@@ -3,14 +3,15 @@
 pub struct Known {
     pub id: &'static str,
     pub name: &'static str,
+    pub kind: &'static str,
     pub extensions: &'static [&'static str],
 }
 
 pub const ALL: &[Known] = &[
-    Known { id: "adwaita", name: "Adwaita", extensions: &[] },
-    Known { id: "go", name: "Go", extensions: &["go"] },
-    Known { id: "python", name: "Python", extensions: &["py", "pyi"] },
-    Known { id: "rust", name: "Rust", extensions: &["rs"] },
+    Known { id: "adwaita", name: "Adwaita", kind: "theme", extensions: &[] },
+    Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
+    Known { id: "python", name: "Python", kind: "language", extensions: &["py", "pyi"] },
+    Known { id: "rust", name: "Rust", kind: "language", extensions: &["rs"] },
 ];
 
 /// Returns the plugin for the extension of a file name.

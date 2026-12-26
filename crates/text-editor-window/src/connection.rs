@@ -86,7 +86,7 @@ fn talk(
 }
 
 /// Prevents Windows from opening a console window for the program.
-fn quiet(command: &mut Command) -> &mut Command {
+pub fn quiet(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

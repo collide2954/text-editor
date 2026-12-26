@@ -137,7 +137,7 @@ fn a_command_runs_by_its_name() {
     let mut session = Session::with("one");
     session.press("M-x");
     session.write("end-of-f");
-    assert_eq!(session.editor.choices(), [Command::EndOfFile]);
+    assert_eq!(session.editor.offers()[0].0, "end-of-file");
     session.press("RET");
     session.write("!");
     assert_eq!(session.text(), "one!");

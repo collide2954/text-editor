@@ -9,6 +9,7 @@ use crate::question::Question;
 #[derive(Clone, Debug)]
 pub enum Blocked {
     Command(Command),
+    PluginCommand(String),
     Stage { file: FileId, name: String },
     Commit { file: FileId, message: String },
     Environment { file: FileId, folder: Option<String> },
@@ -38,6 +39,9 @@ impl Editor {
             Problem::NotAllowed { plugin, name, program } => {
                 self.block(Question::Run { plugin, name, programs: vec![program] }, action);
             }
+            Problem::RightsMissing { plugin, name, rights } => {
+                self.block(Question::Rights { plugin, name, rights }, action);
+            }
             Problem::NotTrusted { project, program } => {
                 self.block(Question::Trust { project, program }, action);
             }
@@ -50,6 +54,7 @@ impl Editor {
         let blocked = self.after_yes.take_if(|(own, _)| own.is_same(question));
         match blocked.map(|(_, action)| action) {
             Some(Blocked::Command(command)) => self.run(command),
+            Some(Blocked::PluginCommand(name)) => self.run_plugin_command(&name),
             Some(Blocked::Stage { file, name }) => {
                 vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
             }
@@ -95,6 +100,9 @@ impl Editor {
         match question.clone() {
             Question::Run { plugin, programs, .. } => {
                 effects.push(self.send(Call::Allow { plugin, programs }, Waiting::Nothing));
+            }
+            Question::Rights { plugin, rights, .. } => {
+                effects.push(self.send(Call::AllowRights { plugin, rights }, Waiting::Nothing));
             }
             Question::Trust { project, .. } => effects.push(self.trust(project, false)),
             Question::Install { id, .. } => return self.install(id),

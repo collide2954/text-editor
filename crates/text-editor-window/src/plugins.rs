@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use text_editor_plugin::{Package, ThemeFile, Version, sha256};
+use text_editor_plugin::{CodeCommand, Package, Right, ThemeFile, Version, sha256};
 use text_editor_protocol::PluginVersion;
 
 use crate::catalog::name;
@@ -20,8 +20,8 @@ pub enum PluginJob {
     Restore(PluginVersion),
     /// Reads a package for the host.
     Read(PluginVersion),
-    /// Reads the themes of the active plugins.
-    Themes,
+    /// Reads the themes and the commands of the active plugins.
+    Contents,
     /// Saves the ID of the selected theme, or `None` for the look without a theme.
     KeepTheme(Option<String>),
 }
@@ -36,12 +36,39 @@ pub struct Theme {
 }
 
 impl Theme {
-    fn read(bytes: &[u8]) -> Result<Option<Self>, String> {
-        let package = Package::read(bytes)?;
-        let file = package.theme()?;
-        let (id, name) = (package.manifest.id, package.manifest.name);
-        Ok(file.map(|file| Self { id, name, file }))
+    fn read(package: &Package) -> Result<Option<Self>, String> {
+        let (id, name) = (package.manifest.id.clone(), package.manifest.name.clone());
+        Ok(package.theme()?.map(|file| Self { id, name, file }))
     }
+}
+
+/// The commands and the rights of an active plugin with code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Code {
+    /// The ID of the plugin.
+    pub id: String,
+    pub name: String,
+    pub rights: Vec<Right>,
+    pub commands: Vec<CodeCommand>,
+}
+
+impl Code {
+    fn read(package: &Package) -> Option<Self> {
+        let manifest = &package.manifest;
+        Some(Self {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            rights: manifest.code.as_ref()?.rights.clone(),
+            commands: manifest.commands.clone(),
+        })
+    }
+}
+
+/// The parts of the active plugins that the window uses itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub themes: Vec<Theme>,
+    pub code: Vec<Code>,
 }
 
 /// A job that connects to GitHub.
@@ -58,13 +85,13 @@ pub enum Download {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginNews {
-    /// The plugins that are active from now on, and their themes.
+    /// The plugins that are active from now on.
     Active {
         plugins: Vec<PluginVersion>,
-        themes: Vec<Theme>,
+        contents: Contents,
         message: String,
     },
-    Themes(Vec<Theme>),
+    Contents(Contents),
     /// A package for the host.
     Package(Vec<u8>),
     /// The newer releases, each with the active version that it can replace. `plugins` contains
@@ -97,7 +124,7 @@ impl Guest {
 enum Task {
     Restore(PluginVersion),
     Read(PluginVersion),
-    Themes,
+    Contents,
     KeepTheme(Option<String>),
     Fetched(Result<Fetched, String>),
 }
@@ -168,7 +195,13 @@ impl Plugins {
                 let _ = results.send(Task::Fetched(own.fetch(download)));
             }
         });
+        let first = plugins.clone();
         thread::spawn(move || {
+            // The first frame needs only the theme, and a package with code is large.
+            let contents = keeper.contents(&first);
+            if !contents.code.is_empty() {
+                tell(PluginNews::Contents(contents));
+            }
             for task in waiting {
                 tell(keeper.work(task).unwrap_or_else(PluginNews::Failed));
             }
@@ -184,7 +217,7 @@ impl Plugins {
             }
             PluginJob::Restore(plugin) => Task::Restore(plugin),
             PluginJob::Read(plugin) => Task::Read(plugin),
-            PluginJob::Themes => Task::Themes,
+            PluginJob::Contents => Task::Contents,
             PluginJob::KeepTheme(theme) => Task::KeepTheme(theme),
         };
         let _ = self.tasks.send(task);
@@ -203,22 +236,29 @@ impl Keeper {
     /// in the settings.
     fn theme(&self, active: &[PluginVersion]) -> Result<Option<Theme>, String> {
         if let Some(guest) = &self.guest
-            && let Some(theme) = Theme::read(&guest.bytes)?
+            && let Some(theme) = Theme::read(&Package::read(&guest.bytes)?)?
         {
             return Ok(Some(theme));
         }
         let Some(id) = self.settings.theme()? else { return Ok(None) };
         let plugin = active.iter().find(|plugin| plugin.id == id);
         let plugin = plugin.ok_or_else(|| format!("the {} plugin is not installed", name(&id)))?;
-        let theme = Theme::read(&self.read(plugin)?)?;
+        let theme = Theme::read(&Package::read(&self.read(plugin)?)?)?;
         theme.map(Some).ok_or_else(|| format!("the {} plugin lacks a theme", name(&id)))
     }
 
-    /// Returns the themes of the active plugins. A package that cannot be read is left out,
-    /// because the host reports it.
-    fn themes(&self, active: &[PluginVersion]) -> Vec<Theme> {
-        let theme = |plugin| Theme::read(&self.read(plugin).ok()?).ok()?;
-        active.iter().filter_map(theme).collect()
+    /// Returns the themes and the commands of the active plugins. A package that cannot be read is
+    /// left out, because the host reports it.
+    fn contents(&self, active: &[PluginVersion]) -> Contents {
+        let mut contents = Contents::default();
+        for plugin in active {
+            let Ok(package) = self.read(plugin).and_then(|bytes| Package::read(&bytes)) else {
+                continue;
+            };
+            contents.themes.extend(Theme::read(&package).ok().flatten());
+            contents.code.extend(Code::read(&package));
+        }
+        contents
     }
 
     fn active(&self) -> Result<Vec<PluginVersion>, String> {
@@ -258,11 +298,11 @@ impl Keeper {
                 self.tell_active(format!("Restored the {} plugin to {version}", name(id)))
             }
             Task::Read(plugin) => self.read(&plugin).map(PluginNews::Package),
-            Task::Themes => Ok(PluginNews::Themes(self.themes(&self.active()?))),
+            Task::Contents => Ok(PluginNews::Contents(self.contents(&self.active()?))),
             Task::KeepTheme(theme) => {
                 let kept = self.settings.set_theme(theme.as_deref());
                 kept.map_err(|error| format!("Could not save the theme: {error}"))?;
-                Ok(PluginNews::Themes(self.themes(&self.active()?)))
+                Ok(PluginNews::Contents(self.contents(&self.active()?)))
             }
             Task::Fetched(fetched) => match fetched? {
                 Fetched::New(package, bytes, message) => {
@@ -283,7 +323,7 @@ impl Keeper {
 
     fn tell_active(&self, message: String) -> Result<PluginNews, String> {
         let plugins = self.active()?;
-        Ok(PluginNews::Active { themes: self.themes(&plugins), plugins, message })
+        Ok(PluginNews::Active { contents: self.contents(&plugins), plugins, message })
     }
 
     fn not_guest(&self, id: &str) -> Result<(), String> {
@@ -679,9 +719,12 @@ mod tests {
         }
         let session = Session::with_data(Server::start(), data, None);
         assert_eq!(session.theme, None);
-        let PluginNews::Themes(themes) = session.ask(PluginJob::Themes) else { panic!() };
-        assert_eq!(ids(&themes), ["b", "c"]);
-        let PluginNews::Themes(_) = session.ask(PluginJob::KeepTheme(Some("c".into()))) else {
+        let PluginNews::Contents(Contents { themes, code }) = session.ask(PluginJob::Contents)
+        else {
+            panic!()
+        };
+        assert_eq!((ids(&themes), code), (vec!["b", "c"], Vec::new()));
+        let PluginNews::Contents(_) = session.ask(PluginJob::KeepTheme(Some("c".into()))) else {
             panic!()
         };
 

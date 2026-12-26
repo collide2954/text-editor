@@ -8,7 +8,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use proptest::prelude::*;
 use tar::{Builder, EntryType, Header};
-use text_editor_plugin::{Package, hex, pack, pack_folder, sha256, unhex};
+use text_editor_plugin::{Manifest, Package, files_in, hex, pack, sha256, unhex};
 
 const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
     [grammar]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = 'g/a.scm'\n";
@@ -61,9 +61,16 @@ fn a_package_gives_its_files_back() {
 fn the_plugins_of_this_repository_are_packed_the_same_way_twice() {
     for folder in Path::new("../../plugins").read_dir().unwrap() {
         let folder = folder.unwrap().path();
-        let (package, bytes) = pack_folder(&folder).unwrap();
+        let mut files = files_in(&folder).unwrap();
+        let manifest = Manifest::read(str::from_utf8(&files["plugin.toml"]).unwrap()).unwrap();
+        // The folder does not contain the code, which comes from a crate.
+        if let Some(code) = manifest.code {
+            assert_eq!(pack(&files).unwrap_err(), format!("the package lacks {}", code.wasm));
+            files.insert(code.wasm, b"\0asm\x0d\0\x01\0".to_vec());
+        }
+        let (package, bytes) = pack(&files).unwrap();
         assert_eq!(*package.manifest.id, *folder.file_name().unwrap());
-        assert_eq!(pack_folder(&folder).unwrap().1, bytes);
+        assert_eq!(pack(&files).unwrap().1, bytes);
         assert_eq!(bytes[4..8], [0; 4], "a time is in the package");
     }
 }
@@ -96,6 +103,18 @@ fn a_package_has_only_text_and_webassembly() {
     for file in ["", "a text with é", "\0asm\x01\0\0\0"] {
         assert!(Package::read(&with_entry("b", EntryType::Regular, file.as_bytes())).is_ok());
     }
+}
+
+#[test]
+fn the_code_of_a_package_is_webassembly() {
+    let manifest = "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n\
+                    [code]\nwasm = 'a.wasm'\n";
+    let with = |code: &str| {
+        let files = [("plugin.toml", manifest), ("a.wasm", code)];
+        pack(&files.map(|(name, file)| (name.to_owned(), file.as_bytes().to_vec())).into())
+    };
+    assert!(with("\0asm\x0d\0\x01\0").is_ok());
+    assert_eq!(with("print(1)").unwrap_err(), "a.wasm is not WebAssembly");
 }
 
 #[test]

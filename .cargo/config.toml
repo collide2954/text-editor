@@ -23,3 +23,7 @@ CFLAGS_aarch64_pc_windows_msvc = "-DLIBWASM_STATIC"
 # Without this, the programs require the DLL of the Visual C++ runtime, which not every computer has.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The network of `tokio` is not stable yet for the plugins in WebAssembly.
+[target.wasm32-wasip2]
+rustflags = ["--cfg", "tokio_unstable"]

@@ -1,0 +1,213 @@
+//! The messages between the editor and the code of a plugin.
+//!
+//! A plugin is a WebAssembly component for `wasm32-wasip2`. The editor connects it to a stream of
+//! frames, one for each message. The plugin sends its views as data, and the editor draws them, so
+//! the editor contains no code for a single plugin.
+//!
+//! The messages have the version of the plugin interface. A new variant or a new enum goes to the end,
+//! and an editor never sends one to a plugin for an older version.
+
+#[cfg(feature = "tokio")]
+mod calls;
+#[cfg(feature = "tokio")]
+mod exchange;
+mod frame;
+#[cfg(all(target_os = "wasi", feature = "tokio"))]
+mod guest;
+mod mirror;
+pub mod picture;
+mod service;
+pub mod text;
+mod view;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "tokio")]
+pub use calls::{Calls, NewFile, SelectedFile};
+#[cfg(feature = "tokio")]
+pub use exchange::exchange;
+#[cfg(feature = "tokio")]
+pub use frame::stream::{LONGEST_FRAME, receive, send};
+pub use frame::{decode, encode};
+#[cfg(all(target_os = "wasi", feature = "tokio"))]
+pub use guest::{connect, run};
+pub use mirror::Mirror;
+pub use service::{Call, FileId, Opened, Outcome, Problem, RATE, RequestId, ServiceEvent};
+pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, difference};
+#[cfg(target_os = "wasi")]
+#[doc(hidden)]
+pub use wasip2;
+
+/// The ID of a question, which the plugin chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct QuestionId(pub u32);
+
+/// The ID of a picture, which the plugin chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PictureId(pub u64);
+
+/// A message from the editor to a plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToPlugin {
+    /// A window uses the plugin now. The plugin sends its views again, because this can be another
+    /// window than before.
+    Attached {
+        /// The name of the time zone of the user, such as `Europe/Berlin`.
+        zone: String,
+        /// The width of the window in cells.
+        width: u16,
+    },
+    /// The window has closed. Only a plugin with a lasting connection gets this and continues.
+    Detached,
+    /// The user runs a command from the manifest of the plugin.
+    Run {
+        command: String,
+        place: Option<Place>,
+    },
+    /// The user has answered a question. Without an answer, the user has canceled it.
+    Answered {
+        question: QuestionId,
+        answer: Option<Answer>,
+    },
+    /// The lines of a view that the window shows, from `first` to `end`, without `end`. The range is
+    /// empty as soon as the window shows something else.
+    Shown {
+        view: ViewId,
+        first: u32,
+        end: u32,
+        /// Whether the window has the keyboard focus and the cursor is in this view.
+        is_read: bool,
+        /// The number of [`FromPlugin::Change`] messages since the last [`FromPlugin::Open`] of the
+        /// view. With a smaller number than its own, the plugin has newer lines, and another range
+        /// follows for them.
+        changes: u32,
+    },
+    Resized {
+        width: u16,
+    },
+    /// A view has closed.
+    Closed {
+        view: ViewId,
+    },
+    /// The response to a [`Call`].
+    Replied {
+        request: RequestId,
+        result: Result<Outcome, Problem>,
+    },
+    Service(ServiceEvent),
+}
+
+/// A message from a plugin to the editor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FromPlugin {
+    /// Adds a view, or replaces the one with the same ID. The text of the user in an open input stays.
+    Open(View),
+    /// Replaces the lines from `first` to `end`, without `end`. The cursor stays at its item. In a
+    /// view with an input, the visible lines stay too.
+    Change {
+        view: ViewId,
+        first: u32,
+        end: u32,
+        lines: Vec<Line>,
+    },
+    /// Replaces the text for the mode line. `is_unfinished` is whether the view has something that
+    /// would be lost if the user closed it.
+    Status {
+        view: ViewId,
+        status: String,
+        is_unfinished: bool,
+    },
+    /// Replaces the text `old` at the start of an input. If the user has changed that text, nothing
+    /// happens. A line break at the end of `new` counts only if there is text after it. `cursor` is
+    /// the position of the cursor in `new`, in bytes. Without it, the cursor stays at its text.
+    Edit {
+        view: ViewId,
+        old: String,
+        new: String,
+        cursor: Option<u32>,
+    },
+    /// Shows a view in the window.
+    Show {
+        view: ViewId,
+    },
+    /// Moves the cursor to a cell of a line. In a view with an input, this line becomes the first
+    /// visible one. If all lines after it are visible anyway, the cursor goes to the input instead.
+    Go {
+        view: ViewId,
+        line: u32,
+        cell: u16,
+    },
+    /// Closes a view, unless the user has written something in its input.
+    Close {
+        view: ViewId,
+    },
+    /// Shows a line of text below the view.
+    Say(String),
+    /// Asks the user. A question with the same ID is replaced. The question waits while the user does
+    /// something outside the plugin.
+    Ask {
+        question: QuestionId,
+        label: String,
+        form: Form,
+    },
+    /// Removes a question that the user does not have to answer any more.
+    Withdraw {
+        question: QuestionId,
+    },
+    /// The number of new things for the mode line. The editor shows it next to the name of the plugin
+    /// while it is not 0.
+    Count(u32),
+    /// Opens a web page in the browser of the user. This needs the right to use the network.
+    Browse(String),
+    /// Adds a picture for the lines with this ID. The pixels have the order red, green, blue, alpha.
+    Picture {
+        picture: PictureId,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
+    Forget {
+        picture: PictureId,
+    },
+    /// The reason to ask before the window closes, such as a message that is not sent yet.
+    Unfinished(Option<String>),
+    Call {
+        request: RequestId,
+        call: Call,
+    },
+}
+
+/// The kind of answer that a question needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Form {
+    Text {
+        initial: String,
+    },
+    /// A password or a code. The editor shows asterisks, and the text never goes into the history or
+    /// the clipboard.
+    Hidden,
+    /// `y` or `n`.
+    Confirmation,
+    /// The path of a file. The plugin gets access to this file and to no other.
+    File,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Answer {
+    Text(String),
+    Hidden(String),
+    Confirmed(bool),
+    File(Opened),
+}
+
+impl std::fmt::Debug for Answer {
+    /// Leaves out a hidden text.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Hidden(_) => f.write_str("Hidden"),
+            Self::Confirmed(is_yes) => f.debug_tuple("Confirmed").field(is_yes).finish(),
+            Self::File(file) => f.debug_tuple("File").field(file).finish(),
+        }
+    }
+}

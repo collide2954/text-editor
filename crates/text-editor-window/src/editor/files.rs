@@ -154,11 +154,11 @@ impl Editor {
     /// Returns the path of a file, or the description of any other buffer.
     pub(super) fn about(&self, buffer: Buffer) -> &str {
         match buffer {
-            Buffer::File(index) => self.files[index].path(),
+            Buffer::File(index) => self.files[index].about(),
             Buffer::Terminal => "The terminal below the file",
             Buffer::Help => "The last documentation shown",
             Buffer::Completions => "The last list of completions",
-            Buffer::Trust => "The folder that needs an answer",
+            Buffer::Trust => "The question that needs an answer",
         }
     }
 
@@ -197,6 +197,14 @@ impl Editor {
         };
         let waiting = file.filter(|_| self.files[old].waits_to_be_written());
         let mut effects = waiting.map_or_default(|id| self.write(id, false));
+        effects.extend(self.tell_closed(old));
+        self.remove(old);
+        effects.extend(file.map(|file| self.send(Call::Close { file }, Waiting::Nothing)));
+        effects
+    }
+
+    /// Removes a buffer. In place of the current one, this shows the last one before it.
+    pub(super) fn remove(&mut self, old: usize) {
         if self.files.len() == 1 {
             self.files.push(File::default());
         }
@@ -206,8 +214,6 @@ impl Editor {
         }
         self.files.remove(old);
         self.current -= usize::from(self.current > old);
-        effects.extend(file.map(|file| self.send(Call::Close { file }, Waiting::Nothing)));
-        effects
     }
 
     /// Returns the warning about unsaved changes for the quit prompt, if there are any.

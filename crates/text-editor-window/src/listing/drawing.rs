@@ -3,6 +3,7 @@ use std::slice;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use text_editor_interface::text::short;
 use text_editor_protocol::{Item, ItemKind};
 use text_editor_text::{Document, Text};
 
@@ -284,27 +285,6 @@ const fn sign_tone(sign: char) -> Tone {
     }
 }
 
-/// Formats a number of bytes in at most five characters, like `ls -h`.
-fn short(size: u64) -> String {
-    if size < 1024 {
-        return size.to_string();
-    }
-    let mut tenths = u128::from(size) * 10;
-    let mut unit = "";
-    for next in ["k", "M", "G", "T", "P", "E"] {
-        if tenths < 10_240 {
-            break;
-        }
-        tenths = (tenths + 512) / 1024;
-        unit = next;
-    }
-    if tenths < 100 {
-        format!("{}.{}{unit}", tenths / 10, tenths % 10)
-    } else {
-        format!("{}{unit}", (tenths + 5) / 10)
-    }
-}
-
 /// Formats a time like `ls -l`, with the time of day if it is in the last half year, or else with
 /// the year.
 fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
@@ -317,23 +297,6 @@ fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_size_is_short() {
-        for (size, text) in [
-            (0, "0"),
-            (1023, "1023"),
-            (1024, "1.0k"),
-            (10_188, "9.9k"),
-            (10_239, "10k"),
-            (1_048_000, "1023k"),
-            (1_048_576, "1.0M"),
-            (5_000_000_000, "4.7G"),
-            (u64::MAX, "16E"),
-        ] {
-            assert_eq!(short(size), text, "{size}");
-        }
-    }
 
     #[test]
     fn a_date_has_the_time_or_the_year() {
