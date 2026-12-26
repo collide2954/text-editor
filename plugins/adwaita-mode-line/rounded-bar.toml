@@ -1,0 +1,41 @@
+# The order is the one of nano-modeline in Emacs: the name at the left, and the place at the right. The bar
+# has the shape of the current line in the theme.
+
+about = "A rounded bar in the order of nano-modeline."
+left = [
+    [{ field = "editing" }],
+    [
+        { field = "name", bold = true },
+        { field = "changed", text = "•", tone = "accent" },
+        { field = "folder", tone = "quiet" },
+    ],
+    [{ field = "read-only", text = "read-only" }],
+    [{ field = "errors", text = "{} errors", one = "1 error", tone = "error" }],
+    [{ field = "warnings", text = "{} warnings", one = "1 warning", tone = "warning" }],
+    [{ field = "servers", tone = "quiet" }],
+]
+right = [
+    [{ field = "notes" }],
+    [{ field = "counts" }],
+    [{ field = "keys", tone = "quiet" }],
+    [{ field = "place" }],
+    [{ field = "part", tone = "quiet" }],
+    [{ field = "line-ends", text = "CRLF" }],
+    [{ field = "branch", tone = "quiet" }],
+    [{ field = "language", tone = "quiet" }],
+]
+narrow = [
+    "folder",
+    "keys",
+    "language",
+    "part",
+    "branch",
+    "name",
+    "notes",
+    "counts",
+    "servers",
+    "warnings",
+    "place",
+]
+space = { height = 24, text = 13, gap = 16, near = 8 }
+bar = { active = "bar", idle = "idle-bar", inset = true }

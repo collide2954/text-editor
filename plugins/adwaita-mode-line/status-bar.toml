@@ -1,0 +1,42 @@
+# The model is the status bar of GNOME Builder. The library with its style, libpanel, makes it 24 px high
+# with a line at the top and between two fields, and 9 px on each side of a line. Its font size of 0.9 em
+# is 12.6 px here, and a file has only whole numbers. The branch is at the left as there.
+
+about = "A thin bar with lines, as in GNOME Builder."
+left = [
+    [{ field = "editing" }],
+    [{ field = "branch" }],
+    [
+        { field = "changed", text = "•" },
+        { field = "name", bold = true },
+        { field = "folder", tone = "quiet" },
+    ],
+    [{ field = "read-only", text = "read-only" }],
+    [{ field = "errors", text = "{} errors", one = "1 error", tone = "error" }],
+    [{ field = "warnings", text = "{} warnings", one = "1 warning", tone = "warning" }],
+    [{ field = "servers", tone = "quiet" }],
+]
+right = [
+    [{ field = "notes" }],
+    [{ field = "counts" }],
+    [{ field = "keys", tone = "quiet" }],
+    [{ field = "part" }],
+    [{ field = "place", text = "Ln {line}, Col {column}" }],
+    [{ field = "line-ends", text = "CRLF" }],
+    [{ field = "language" }],
+]
+narrow = [
+    "folder",
+    "keys",
+    "language",
+    "part",
+    "branch",
+    "name",
+    "notes",
+    "counts",
+    "servers",
+    "warnings",
+    "place",
+]
+space = { height = 24, text = 12, gap = 18, near = 8 }
+bar = { active = "bar", idle = "idle-bar", top = true, lines = true }

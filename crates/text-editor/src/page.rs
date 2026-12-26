@@ -1591,7 +1591,7 @@ pub mod tests {
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
     use text_editor_window::{
-        Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
+        FileState, Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
     };
 
     use super::*;
@@ -2319,6 +2319,42 @@ pub mod tests {
         let [old, new] = after_an_opening();
         let moment = Some(between(&old, &new, 25));
         assert_picture_in([dark, light], "adwaita-opening", &new, (480.0, 260.0), moment);
+    }
+
+    /// A changed file above its documentation, with a value in each field that is not always
+    /// visible.
+    fn with_full_mode_line() -> Screen {
+        let mut screen = with_documentation();
+        screen.mode = ModeLine {
+            folder: "~/text-editor/crates/text-editor/src".into(),
+            state: FileState { is_changed: true, ..FileState::default() },
+            warnings: 2,
+            notes: vec!["1 outdated".into()],
+            is_active: false,
+            ..mode()
+        };
+        screen
+    }
+
+    #[test]
+    fn the_mode_lines_of_the_plugin_look_as_they_did() {
+        let [dark, light] = &adwaita();
+        let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/adwaita-mode-line");
+        let with = |look: &Look, name: &str| {
+            let text = std::fs::read_to_string(format!("{plugin}/{name}.toml")).unwrap();
+            look.clone().with_mode_line(Arc::new(ModeLineFile::read(&text).unwrap()))
+        };
+        let screen = with_full_mode_line();
+        for (picture, name, looks, width) in [
+            ("mode-line-status-bar", "status-bar", [dark, light], 800.0),
+            ("mode-line-header-bar", "header-bar", [dark, light], 800.0),
+            ("mode-line-rounded-bar", "rounded-bar", [dark, light], 800.0),
+            ("mode-line-narrow", "status-bar", [dark, light], 330.0),
+            ("mode-line-plain", "status-bar", [DARK, LIGHT], 800.0),
+        ] {
+            let [dark, light] = looks.map(|look| with(look, name));
+            assert_picture_in([&dark, &light], picture, &screen, (width, 260.0), None);
+        }
     }
 
     #[test]

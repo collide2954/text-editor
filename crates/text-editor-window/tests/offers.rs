@@ -178,6 +178,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
     press(&mut session, "RET");
     let all = [
         ("adwaita", "theme"),
+        ("adwaita-mode-line", "mode line"),
         ("go", ".go"),
         ("html", ".html .htm"),
         ("irc", "chat client"),

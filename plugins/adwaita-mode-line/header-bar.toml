@@ -1,0 +1,44 @@
+# The middle is the title of GNOME Text Editor: a dot before the name of a changed file, the name in bold,
+# and the folder in a quiet color. The bar has the color of the page, so only the text shows which pane is
+# active.
+
+about = "A centered name, as in GNOME Text Editor."
+left = [
+    [{ field = "editing" }],
+    [{ field = "branch", tone = "quiet" }],
+    [{ field = "language", tone = "quiet" }],
+    [{ field = "line-ends", text = "CRLF" }],
+    [{ field = "servers", tone = "quiet" }],
+]
+center = [
+    [
+        { field = "changed", text = "•" },
+        { field = "name", bold = true },
+        { field = "folder", tone = "quiet" },
+    ],
+    [{ field = "read-only", text = "read-only", tone = "quiet" }],
+]
+right = [
+    [{ field = "notes" }],
+    [{ field = "counts" }],
+    [{ field = "keys", tone = "quiet" }],
+    [{ field = "errors", text = "{} errors", one = "1 error", tone = "error" }],
+    [{ field = "warnings", text = "{} warnings", one = "1 warning", tone = "warning" }],
+    [{ field = "place", text = "{line}, {column}", tone = "quiet" }],
+    [{ field = "part", tone = "quiet" }],
+]
+narrow = [
+    "folder",
+    "keys",
+    "language",
+    "part",
+    "branch",
+    "name",
+    "notes",
+    "counts",
+    "servers",
+    "warnings",
+    "place",
+]
+space = { height = 26, text = 13, gap = 14, near = 8 }
+bar = { active = "page", idle = "page" }

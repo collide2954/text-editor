@@ -275,3 +275,35 @@ proptest! {
         let _ = Package::read(&outside);
     }
 }
+
+#[test]
+fn each_mode_line_of_this_repository_has_all_fields() {
+    let files = files_in(Path::new("../../plugins/adwaita-mode-line")).unwrap();
+    let (package, _) = pack(&files).unwrap();
+    let mode_lines = package.mode_lines().unwrap();
+    assert_eq!(mode_lines.len(), 3);
+    for (name, file) in mode_lines {
+        let sides = [&file.left, &file.center, &file.right].into_iter().flatten().flatten();
+        let mut fields: Vec<_> = sides.map(|item| item.field.to_string()).collect();
+        fields.sort();
+        let expected = [
+            "branch",
+            "changed",
+            "counts",
+            "editing",
+            "errors",
+            "folder",
+            "keys",
+            "language",
+            "line-ends",
+            "name",
+            "notes",
+            "part",
+            "place",
+            "read-only",
+            "servers",
+            "warnings",
+        ];
+        assert_eq!(fields, expected, "{name}");
+    }
+}

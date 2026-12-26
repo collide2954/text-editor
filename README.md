@@ -1,8 +1,8 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language, each theme, each chat client and the list of the next keys
-is a separate plugin with its own version and download. All code of plugins is WebAssembly.
+extension language. Each programming language, each theme, each mode line, each chat client and the list of
+the next keys is a separate plugin with its own version and download. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -195,7 +195,7 @@ read-only and does not start a language server.
 
 ## Window
 
-The mode line below each pane is the one of Emacs:
+The mode line below each pane is the one of Emacs, unless you select [another one](#mode-lines):
 
 ```text
 U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error  [rust-analyzer]
@@ -265,7 +265,7 @@ whether each plugin is installed, and after `g` also whether GitHub has a newer 
 | `RET` | | Shows or hides the file types, programs, rights and commands of the plugin |
 
 The commands also work without the list, and then ask for the name of the plugin. `select-theme` shows the
-installed themes in the window, and keeps one.
+installed themes in the window, and keeps one. `select-mode-line` does the same for the mode lines.
 
 The SHA-256 of each download is verified. The window stores plugins and their old versions in
 `~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
@@ -374,6 +374,68 @@ In the manifest, `theme` is the name of the theme file, which has the sizes in `
 the two versions in `[dark]` and `[light]`. With `icons = true`, a folder listing has an icon before each
 name, for folders, code, pictures, archives and other files. A theme contains only data, and the editor
 draws it.
+
+### Mode lines
+
+A plugin can also replace the mode line. The `adwaita-mode-line` plugin has three, and `M-x select-mode-line`
+shows each one in the window before `RET` keeps it:
+
+| Mode line | Look |
+|:--|:--|
+| `status-bar` | A thin bar with a line between two fields, as in GNOME Builder |
+| `header-bar` | The file name in the middle, as in GNOME Text Editor |
+| `rounded-bar` | A bar with the shape of the current line, and the order of `nano-modeline` in Emacs |
+
+They look right beside the Adwaita theme, but work with any theme and without one, because the colors are
+those of the window. `plain` is the mode line of Emacs. The setting has the ID of the plugin and the name:
+
+```toml
+mode-line = "adwaita-mode-line/status-bar"
+```
+
+With the ID alone, the editor uses the default of the plugin, which is the first name in `mode-lines` of its
+manifest.
+
+The name, branch, language, place and scroll position are always visible, because you look for them at any
+time. The other fields appear only when they matter:
+
+| Field | Visible |
+|:--|:--|
+| `•` | With unsaved changes |
+| `read-only` | If the file cannot be written |
+| Errors and warnings | If there are any |
+| Language server | Until it is ready, or if it does not run |
+| `CRLF` | With Windows line endings |
+| Texts and numbers of plugins | If a plugin has one |
+| Help for the keys | In the active pane |
+
+In a narrow window, the folder gets shorter and then disappears, and the other fields follow in the order of
+`narrow`. The name only gets shorter.
+
+A mode line is a file with data, and the editor draws it. This is a short one:
+
+```toml
+about = "The name and the place."
+left = [
+    [{ field = "changed", text = "*" }, { field = "name", bold = true }],
+    [{ field = "errors", text = "{} errors", one = "1 error", tone = "error" }],
+]
+right = [[{ field = "place", text = "{line}:{column}" }]]
+narrow = ["place"]
+space = { height = 24, text = 12, gap = 18, near = 8 }
+bar = { active = "bar", idle = "idle-bar" }
+```
+
+`left`, `center` and `right` have groups of fields. `gap` is the space between two groups, and `near` the one
+inside a group. `text` contains the value as `{}`, and `one` is the string for the number 1. `tone` is
+`text`, `quiet`, `accent`, `error` or `warning`, and `bar` names the background: `bar`, `idle-bar` or
+`page`. These colors come from the theme. With `top = true` in `bar`, a line separates the bar from the
+text, with `lines = true` also two groups, and with `inset = true` the bar has the shape of the current line.
+
+The fields are `changed`, `read-only`, `name`, `folder`, `place`, `part`, `branch`, `language`, `errors`,
+`warnings`, `servers`, `counts`, `line-ends`, `keys`, `notes` and `editing`. `part` is the scroll position,
+`counts` has the numbers of the plugins, and `notes` their texts about the file. `editing` is for a plugin
+with several editing modes, and stays empty without one.
 
 ### Plugins with code
 

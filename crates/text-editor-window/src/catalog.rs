@@ -11,6 +11,12 @@ pub struct Known {
 
 pub const ALL: &[Known] = &[
     Known { id: "adwaita", name: "Adwaita", kind: "theme", extensions: &[] },
+    Known {
+        id: "adwaita-mode-line",
+        name: "Adwaita mode line",
+        kind: "mode line",
+        extensions: &[],
+    },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
     Known { id: "html", name: "HTML", kind: "language", extensions: &["html", "htm"] },
     Known { id: "irc", name: "IRC", kind: "chat client", extensions: &[] },

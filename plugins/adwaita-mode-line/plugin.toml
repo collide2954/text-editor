@@ -1,0 +1,6 @@
+id = "adwaita-mode-line"
+name = "Adwaita mode line"
+version = "1.0.0"
+interface = "^1.13"
+# The first one is the default.
+mode-lines = ["status-bar.toml", "header-bar.toml", "rounded-bar.toml"]
