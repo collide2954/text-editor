@@ -540,6 +540,7 @@ mod tests {
         let found = vec![
             newest("adwaita", "1.0.0"),
             ("adwaita-mode-line".into(), Ok(Newest::default())),
+            newest("bevel", "1.0.0"),
             newest("bittorrent", "1.0.0"),
             ("go".into(), Ok(Newest { release: None, misfit })),
             ("html".into(), Ok(Newest::default())),
@@ -559,6 +560,7 @@ mod tests {
         let expected = [
             ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
+            ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),

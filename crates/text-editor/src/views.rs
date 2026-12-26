@@ -298,7 +298,7 @@ fn the_list_of_plugins_looks_as_it_did() {
     let news = PluginNews::Active { plugins: plugins.into(), contents, message: String::new() };
     session.editor.hear_plugins(news);
     session.editor.set_size(22, WIDTH);
-    session.press("M-x l i s t - p l u g i n s RET n n n RET M-> p p RET");
+    session.press("M-x l i s t - p l u g i n s RET n n n n RET M-> p p RET");
     let size = (720.0, 488.0);
     assert_picture("plugins", &session.editor.screen(22, WIDTH), size, None);
 }

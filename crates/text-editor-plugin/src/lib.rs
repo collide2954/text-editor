@@ -23,7 +23,7 @@ pub use package::{
     plugin_folder, plugin_folders, sha256, unhex,
 };
 pub use semver::Version;
-pub use theme::{Rgb, ThemeColors, ThemeFile, ThemeSpace};
+pub use theme::{Rgb, ThemeColors, ThemeEdge, ThemeFile, ThemeSpace};
 
 /// Returns the data folder of the editor and its host. Tests set `TEXT_EDITOR_DATA` to keep their
 /// data separate from that of the user.

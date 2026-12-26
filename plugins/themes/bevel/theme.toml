@@ -1,0 +1,64 @@
+# The model is NeXTSTEP: a gray plate with the light from the top left, text in a sunken area, and raised
+# bars. The bar of the active pane is black there, and the light version keeps that. The dark version turns
+# it around. All parts of the window are gray, and only the code has colors.
+
+icons = true
+
+[space]
+gap = 6
+pad = 4
+corner = 0
+round = 0
+line = 20
+bar = 24
+edge = 2
+
+[dark]
+window = "#3c3c3c"
+page = "#141414"
+text = "#f2f2f2"
+quiet = "#a8a8a8"
+line = "#222222"
+selection = "#4a4a4a"
+found = "#342e25"
+found-now = "#432d00"
+bar = "#b4b4b4"
+idle-bar = "#3c3c3c"
+list = "#2e2e2e"
+divider = "#5a5a5a"
+edge = { lit = "#767676", shaded = "#000000" }
+glow = "#8a8a8a"
+error = "#ff8a80"
+warning = "#e8b040"
+accent = "#8ec0f0"
+keyword = "#f0a070"
+type = "#8fb8e8"
+function = "#7fcac4"
+string = "#a8d088"
+constant = "#d6a0dc"
+comment = "#a0a0a0"
+
+[light]
+window = "#b4b4b4"
+page = "#ffffff"
+text = "#000000"
+quiet = "#464646"
+line = "#efefef"
+selection = "#c6c6c6"
+found = "#f8f1e0"
+found-now = "#ffe9b0"
+bar = "#000000"
+idle-bar = "#b4b4b4"
+list = "#dedede"
+divider = "#8c8c8c"
+edge = { lit = "#e8e8e8", shaded = "#5a5a5a" }
+glow = "#a0a0a0"
+error = "#900010"
+warning = "#5a3c00"
+accent = "#003c8a"
+keyword = "#8a1c00"
+type = "#0a4a8f"
+function = "#005a5a"
+string = "#1f5c00"
+constant = "#6a1b7a"
+comment = "#5c5c5c"

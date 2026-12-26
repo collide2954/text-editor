@@ -179,6 +179,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
     let all = [
         ("adwaita", "theme"),
         ("adwaita-mode-line", "mode line"),
+        ("bevel", "theme"),
         ("bittorrent", "torrent client"),
         ("go", ".go"),
         ("html", ".html .htm"),

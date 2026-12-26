@@ -425,9 +425,16 @@ theme = "adwaita"
 In the manifest, `theme` is the name of the theme file, which has the sizes in `[space]` and the colors of
 the two versions in `[dark]` and `[light]`. `shadow` is the size of the shadow below the completion list,
 and `glow` is the color of the light in the minibuffer while a question waits for an answer. A theme can
-leave out both, and they need `interface = "^1.18"`. With `icons = true`, a folder listing has an icon
-before each name, for folders, code, pictures, archives and other files. A theme contains only data, and
-the editor draws it.
+leave out both, and they need `interface = "^1.18"`.
+
+The Bevel plugin has the look of NeXTSTEP: a gray plate, text in a sunken area, and raised mode lines. In
+`[space]`, `edge` is the width of its edges, up to 3. `edge = { lit = "#e8e8e8", shaded = "#5a5a5a" }` in
+`[dark]` and in `[light]` has the colors of the sides towards the light and away from it. A theme with an edge
+needs `interface = "^1.19"`, and a `corner` and a `round` of 0. If a mode line is dark in the light version,
+its text has the colors of the dark version, and the other way round.
+
+With `icons = true`, a folder listing has an icon before each name, for folders, code, pictures, archives and
+other files. A theme contains only data, and the editor draws it.
 
 ### Mode lines
 

@@ -58,6 +58,6 @@ pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::keys::Cursor;
 pub use text_editor_plugin::{
     CodeCommand, KeysFile, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace,
-    ModeTone, Rgb, ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
+    ModeTone, Rgb, ThemeColors, ThemeEdge, ThemeFile, ThemeSpace, data_folder, settings_folder,
 };
 pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

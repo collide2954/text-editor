@@ -1,0 +1,5 @@
+id = "bevel"
+name = "Bevel"
+version = "1.0.0"
+interface = "^1.19"
+theme = "theme.toml"
