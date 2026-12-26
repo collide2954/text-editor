@@ -1,5 +1,5 @@
 id = "vim"
 name = "Vim"
 version = "1.0.0"
-interface = "^1.14"
+interface = "^1.16"
 keys = "keys.toml"

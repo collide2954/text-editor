@@ -846,31 +846,44 @@ mode, and a line below the text in replace mode or after an operator.
 | `x X s S D C Y p P gp gP J gJ ~ r R` | Change the text |
 | `i a I A o O` | Insert text |
 | `v V C-v`, then `o O I A` | Select characters, lines or a block |
+| `gv`, `gi` | Return to the last selection, or to the end of the last typed text |
+| `m`, then `` ` `` or `'`, with a letter | Name a position and go to it. An uppercase letter works in all files |
+| `C-o C-i` | Go back and forward through the jumps |
+| `/ ? n N`, `* #` | Search, also after an operator |
+| `C-d C-u`, `C-f C-b`, `C-e C-y`, `zt zz zb`, `H M L` | Scroll, or go to a visible line |
+| `q` and `@` with a letter, `@@` | Record a macro and run it |
+| `gd C-] C-t`, `K`, `]d` | Go to a definition and back, show the documentation, or go to the next error |
+| `C-w w`, `ZZ`, `ZQ` | Switch between the file and the pane, save and quit, or quit |
 | `u`, `C-r`, `.` | Undo, redo, or repeat the last change |
 | `"` and a letter | Use a register. `"_` drops the text, and `"+` is the clipboard |
 
-A count works before each of them. Sentences are missing, so `(`, `)`, `is` and `as` do nothing. The
-plugin does not have these keys yet:
+A count works before the movements, the changes and `@`. Sentences are missing, so `(`, `)`, `is` and `as` do
+nothing.
 
-- the search with `/`, `?`, `n`, `N`, `*` and `#`
-- marks and macros
-- the scrolling keys such as `C-d` and `zz`
-- the command line after `:`
+`:` opens `M-x`, which then also knows `w`, `wa`, `q`, `qa`, `wq`, `x`, `b`, `e` with or without a path, and
+a line number. `:q!` still asks about unsaved changes. There is no `:s` and no other command of Vim after
+`:`, so `M-x` lists the commands of the editor.
 
-Until then, `C-s` searches, `M-g g` goes to a line, and `C-d`, `C-f` and other keys have their meaning in
-Emacs.
+A search is the one of the editor. It takes the text as it is, and `M-r` in its prompt switches to a regular
+expression. It ignores the case until you type an uppercase letter. `*` and `#` need the same case.
 
-The clipboard is the unnamed register. In insert mode, `ESC` returns to normal mode and `C-o` runs one
-command. All other keys are those of the editor. `C-x`, `C-c` and `M-x` work in each mode, and `\` passes the
-next key sequence to the editor.
+A macro contains keys. It ends when a movement is not possible, when a prompt or a question opens, or when
+the terminal gets the keyboard focus. A search can be a part of it. It cannot answer a question, paste with
+`C-y` or run code. After 100,000 keys or 5 seconds it ends too.
 
-A prompt starts in insert mode. `ESC` leads to normal mode in the prompt, and a second `ESC` closes it. The
-input of a chat starts in insert mode too. A question, a search and the terminal do not have modes.
+The clipboard is the unnamed register. In insert mode, `ESC` returns to normal mode, `C-o` runs one command,
+`C-w` deletes a word, and `C-r` with a letter inserts a register. All other keys are those of the editor, so
+`C-a`, `C-e`, `C-d` and `C-y` have their meaning in Emacs there. `C-x`, `C-c` and `M-x` work in each mode,
+and `\` passes the next key sequence to the editor.
 
-In a listing, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`, `G`, `v`,
-`V`, `y`, `\` and counts. All other keys of the view stay, so `d` still flags a file in `dired`. `gr` stands
-for its `g`, and `\` for each other key that it shares with Vim. The movements that the view does not use,
-such as `w` and `$`, work too.
+A prompt starts in insert mode. `ESC` leads to normal mode in the prompt, where `j` and `k` choose an answer,
+and a second `ESC` closes it. The input of a chat starts in insert mode too. A question, a search and the
+terminal do not have modes, so `C-x o` leaves the terminal.
+
+In a listing, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`, `G`, `/`,
+`?`, `n`, `N`, `C-d`, `C-u`, `v`, `V`, `y`, `:`, `\` and counts. All other keys of the view stay, so `d` still
+flags a file in `dired`. `gr` stands for its `g`, and `\` for each other key that it shares with Vim. The
+movements that the view does not use, such as `w` and `$`, work too.
 
 These differences from Vim are intended or known:
 
@@ -880,6 +893,8 @@ These differences from Vim are intended or known:
 - A text object with a count that is too large does nothing. Vim still moves the cursor.
 - `>` and `<` over a block shift whole lines.
 - A tab counts as one column.
+- `C-d` with a count scrolls by as many lines once, and the next `C-d` by half a page again.
+- `r` does not take `RET`.
 - A count that would make a text larger than 256 MB, the largest file for the editor, inserts nothing.
 
 ## Use

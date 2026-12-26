@@ -5,6 +5,7 @@
 mod session;
 
 use session::{Session, TEXTS, table};
+use text_editor_protocol::Call;
 
 /// Runs keys that real Vim 9.1 ran too. `sample.json` has its text, cursor and unnamed register.
 ///
@@ -17,6 +18,9 @@ use session::{Session, TEXTS, table};
 /// - `.` puts the text again after a put over a selection, but Vim only deletes.
 /// - Vim counts an operator without any change as an undo step.
 /// - Lines that replace a block go below all of it, and not below its first line.
+///
+/// The searches of the sample are plain texts. The script for Vim ignores the case as the editor
+/// does, except for `*` and `#`.
 #[test]
 fn the_sample_has_the_same_result_as_in_vim() {
     let table = table();
@@ -37,6 +41,88 @@ fn the_sample_has_the_same_result_as_in_vim() {
         let own: End = (after, line_after, column_after, session.clipboard);
         assert_eq!(own, end, "{commands:?} at {line}:{column} of {:?}", TEXTS[text]);
     }
+}
+
+/// Runs keys on a text, and returns it with a `|` before the cursor.
+fn run(text: &str, keys: &str) -> String {
+    let mut session = Session::new(text, &table());
+    session.press(keys);
+    let (text, at) = (session.text(), session.editor.document().selections().cursor());
+    let at = text.char_indices().nth(at).map_or(text.len(), |(at, _)| at);
+    format!("{}|{}", &text[..at], &text[at..])
+}
+
+/// The sample does not have these keys.
+#[test]
+fn the_other_keys_work() {
+    for (text, keys, expected) in [
+        ("one\ntwo\nsix", "lG<C-o>", "o|ne\ntwo\nsix"),
+        ("one\ntwo\nsix", "lG<C-o><C-i>", "one\ntwo\n|six"),
+        ("one\ntwo\nsix", "lG<C-o><TAB>", "one\ntwo\n|six"),
+        ("one\ntwo\nsix", ":2<RET>", "one\n|two\nsix"),
+        ("one\ntwo\nsix", "G:0<RET>", "|one\ntwo\nsix"),
+        ("one\ntwo\nsix", ":99<RET>", "one\ntwo\n|six"),
+        // The search takes the text as it is.
+        ("a.b axb a.b", "/a.b<RET>", "a.b axb |a.b"),
+        ("a.b axb a.b", "/<M-r>a.b<RET>", "a.b |axb a.b"),
+        ("one two", "Wi<C-w>1 <ESC>", "1| two"),
+        ("one two", "\"ayeA <C-r>a!<ESC>", "one two one|!"),
+        ("one two", "yeA <C-r>\"<C-r>+<ESC>", "one two oneon|e"),
+        ("1\n2\n3\n4\n", "qaA.<ESC>jq2@a@@", "1.\n2.\n3.\n4|."),
+    ] {
+        assert_eq!(run(text, keys).trim_end(), expected, "{keys}");
+    }
+}
+
+/// Returns the line of the cursor and the first visible line, counted from 1.
+fn lines(session: &mut Session) -> (usize, usize) {
+    (session.place().0, session.editor.screen(24, 80).top + 1)
+}
+
+/// Vim 9.1 has the same lines in a window with 24 lines.
+#[test]
+fn the_view_scrolls_as_in_vim() {
+    let text: Vec<_> = (1..=200).map(|line| line.to_string()).collect();
+    let mut session = Session::new(&text.join("\n"), &table());
+    assert_eq!(session.editor.screen(24, 80).rows.len(), 24);
+    for (keys, expected) in [
+        ("<C-d>", (13, 13)),
+        ("j<C-d>", (26, 25)),
+        ("<C-u>", (14, 13)),
+        ("<C-e>", (14, 14)),
+        ("3<C-e>", (17, 17)),
+        ("5<C-y>", (17, 12)),
+        ("zt", (17, 17)),
+        ("Lzb", (40, 17)),
+        ("H", (17, 17)),
+        ("3L", (38, 17)),
+        ("50Gzz", (50, 39)),
+        ("M", (50, 39)),
+        ("GH", (177, 177)),
+        ("gg<C-f>", (23, 23)),
+        ("2<C-f>", (67, 67)),
+    ] {
+        session.press(keys);
+        assert_eq!(lines(&mut session), expected, "{keys}");
+    }
+}
+
+/// The names after `:` are the ones that Vim users type without a thought.
+#[test]
+fn the_names_after_a_colon_run_commands() {
+    let mut session = Session::new("one", &table());
+    session.press("x:w<RET>");
+    assert!(session.calls.iter().any(|request| matches!(request.call, Call::Format { .. })));
+    // The unsaved text is safe, also with an exclamation mark.
+    for keys in [":q<RET>", ":q!<RET>", "ZQ"] {
+        session.press("x");
+        session.press(keys);
+        assert!(session.bottom().ends_with("Quit anyway? (y/n) "), "{keys}: {}", session.bottom());
+        session.press("n");
+    }
+    session.press(":e b.txt<RET>");
+    let opens = |call: &Call| matches!(call, Call::Open { path, .. } if path.ends_with("b.txt"));
+    assert!(session.calls.iter().any(|request| opens(&request.call)));
 }
 
 type Start = (usize, usize, usize, Vec<String>);

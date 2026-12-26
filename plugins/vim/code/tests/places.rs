@@ -76,6 +76,9 @@ fn a_prompt_has_a_normal_mode_too() {
     assert_eq!(session.clipboard, "Sve ");
     session.press("<M-x>a<C-g>");
     assert_eq!((session.bottom().as_str(), session.text().as_str()), ("", TEXT));
+    // The keys of insert mode work in a prompt too.
+    session.press("\"ayiw<M-x>save file<C-w><C-r>a");
+    assert_eq!(session.bottom(), "M-x save one");
 }
 
 fn listing() -> Session {
@@ -121,6 +124,25 @@ fn a_listing_has_the_movements_and_keeps_its_own_keys() {
     assert_eq!(session.clipboard, "d\n");
     session.press("vjc");
     assert_eq!((session.mode().as_str(), session.text()), ("<N>", before));
+}
+
+#[test]
+fn a_listing_has_the_search_and_the_scrolling() {
+    let mut session = listing();
+    let first = line(&session);
+    for (keys, expected) in [
+        ("/d<RET>", first + 3),
+        ("gg/txt<RET>", 1),
+        ("/[bd]<C-g>", 1),
+        ("?e<RET>", first + 4),
+        ("gg<C-d>", first + 4),
+        ("<C-u>", 1),
+    ] {
+        session.press(keys);
+        assert_eq!((line(&session), session.mode().as_str()), (expected, "<N>"), "{keys}");
+    }
+    session.press(":e b.txt<RET>");
+    assert!(session.calls.iter().any(|request| matches!(request.call, Call::Open { .. })));
 }
 
 fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
@@ -224,6 +246,49 @@ fn a_view_without_an_input_keeps_its_keys() {
         assert_eq!(runs(&mut session).len(), 1, "{keys}");
         assert_eq!(line(&session), 1);
     }
+}
+
+#[test]
+fn a_view_has_the_search_and_the_scrolling() {
+    for has_input in [false, true] {
+        let mut session = room(has_input);
+        session.press("<ESC>gg/message 5<RET>");
+        assert_eq!((line(&session), session.mode().as_str()), (5, "<N>"));
+        session.press("?mess<RET>");
+        assert_eq!(line(&session), 4);
+        session.press("nn");
+        assert_eq!(line(&session), 2);
+        session.press("NNN");
+        assert_eq!(line(&session), 5);
+        session.press("gg<C-d>");
+        println!("{} {}", line(&session), session.text());
+        session.press("<C-u>");
+        assert_eq!(line(&session), 1);
+        assert_eq!(runs(&mut session).len(), 0);
+    }
+}
+
+#[test]
+fn the_documentation_has_the_keys_for_reading() {
+    let mut session = session();
+    session.press("K");
+    assert!(matches!(session.calls.last().unwrap().call, Call::Describe { .. }));
+    let text: Vec<_> = (1..=60).map(|line| format!("line {line}\n\n")).collect();
+    session.answer(Answer::Description { title: "one".into(), text: text.concat() });
+    for (keys, line) in
+        [("", 1), ("/line 7<RET>", 15), ("<C-d>", 19), ("<C-u>", 15), ("n", 15), ("G", 121)]
+    {
+        session.press(keys);
+        let mode = session.editor.screen(24, 80).documentation.unwrap().mode;
+        assert_eq!((mode.place.unwrap().0, mode.editing.as_deref()), (line, Some("<N>")), "{keys}");
+    }
+    // The keys return to the file, and the pane stays open.
+    session.press("<C-w>wx");
+    assert_eq!(session.text(), TEXT[1..]);
+    session.press("<C-w>jx");
+    assert_eq!(session.text(), TEXT[1..]);
+    session.press("q");
+    assert!(session.editor.screen(24, 80).documentation.is_none());
 }
 
 /// Short lines get spaces up to the column of a block, so a block can become much larger than its

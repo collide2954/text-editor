@@ -8,13 +8,25 @@ input = "insert"
 selection = "visual"
 target = "operator"
 
+# `:` opens M-x, which knows these names too.
+[names]
+w = "save"
+wa = "save-all"
+q = "quit"
+"q!" = "quit"
+qa = "quit"
+wq = "save-and-quit"
+x = "save-and-quit"
+e = "open-file"
+b = "switch-file"
+
 [mode.normal]
 tag = "<N>"
 cursor = "block"
 counts = true
 prompt = "prompt"
 view = "view"
-keys = ["motions", "changes", "commands"]
+keys = ["motions", "scrolling", "changes", "commands", "jumps", "names", "panes"]
 after = ["line-motions"]
 
 [mode.insert]
@@ -22,7 +34,7 @@ tag = "<I>"
 types = true
 prompt = "prompt-insert"
 view = "view"
-keys = ["insert"]
+keys = ["insert", "typing"]
 
 [mode.replace]
 tag = "<R>"
@@ -34,35 +46,35 @@ keys = ["insert"]
 tag = "<O>"
 cursor = "underline"
 counts = true
-keys = ["targets", "motions", "line-motions", "objects"]
+keys = ["targets", "motions", "scrolling", "line-motions", "objects"]
 
 # After c, a movement by words leaves the space behind the word.
 [mode.change]
 tag = "<O>"
 cursor = "underline"
 counts = true
-keys = ["change-motions", "targets", "motions", "line-motions", "objects"]
+keys = ["change-motions", "targets", "motions", "scrolling", "line-motions", "objects"]
 
 [mode.visual]
 tag = "<V>"
 cursor = "block"
 counts = true
 moves = "characters"
-keys = ["visual", "characters", "whole-lines", "motions", "line-motions", "objects"]
+keys = ["visual", "characters", "whole-lines", "motions", "scrolling", "line-motions", "objects"]
 
 [mode.visual-lines]
 tag = "<Vl>"
 cursor = "block"
 counts = true
 moves = "lines"
-keys = ["visual", "lines", "whole-lines", "motions", "line-motions", "objects"]
+keys = ["visual", "lines", "whole-lines", "motions", "scrolling", "line-motions", "objects"]
 
 [mode.visual-block]
 tag = "<Vb>"
 cursor = "block"
 counts = true
 moves = "block"
-keys = ["visual", "block", "motions", "line-motions", "objects"]
+keys = ["visual", "block", "motions", "scrolling", "line-motions", "objects"]
 
 # A listing or a view of a plugin without an input. Its own keys come before those in after.
 [mode.view]
@@ -70,7 +82,7 @@ tag = "<N>"
 cursor = "block"
 counts = true
 keys = ["view"]
-after = ["motions"]
+after = ["motions", "scrolling", "jumps", "panes"]
 
 [mode.prompt]
 tag = "<N>"
@@ -81,7 +93,7 @@ keys = ["choices", "motions", "changes"]
 [mode.prompt-insert]
 tag = "<I>"
 types = true
-keys = ["prompt-insert"]
+keys = ["prompt-insert", "typing"]
 
 [set.motions]
 "h" = "go left"
@@ -119,6 +131,8 @@ keys = ["prompt-insert"]
 "T CHAR" = "go find-backward-before"
 ";" = "go find-again"
 "," = "go find-opposite"
+"` CHAR" = "go mark"
+"' CHAR" = "go mark-line"
 "g g" = "go text-start"
 "G" = "go text-end"
 "%" = "go pair"
@@ -128,6 +142,26 @@ keys = ["prompt-insert"]
 "[ {" = "go opening-{"
 "] )" = "go closing-)"
 "] }" = "go closing-}"
+"H" = "go screen-top"
+"M" = "go screen-middle"
+"L" = "go screen-bottom"
+"/" = "go search"
+"?" = "go search-backward"
+"n" = "go match"
+"N" = "go match-opposite"
+"*" = "go word-match"
+"#" = "go word-match-backward"
+
+[set.scrolling]
+"C-d" = "go half-page-down"
+"C-u" = "go half-page-up"
+"C-f" = "go page-down"
+"C-b" = "go page-up"
+"C-e" = "go scroll-down"
+"C-y" = "go scroll-up"
+"z t" = "line-to-top"
+"z z" = "line-to-middle"
+"z b" = "line-to-bottom"
 
 [set.targets]
 "_" = "select lines"
@@ -221,9 +255,39 @@ keys = ["prompt-insert"]
 "u" = "undo"
 "C-r" = "redo"
 "\\" = "literal"
+"m CHAR" = "mark"
+"g v" = "select-again"
+"q CHAR" = "record"
+"@ CHAR" = "play"
+"@ @" = "play-again"
+":" = "run-command"
+"g i" = ["mode insert", "go typed-end"]
+
+[set.jumps]
+"C-o" = "go-back"
+"C-i" = "go-forward"
+"TAB" = "go-forward"
+
+# The commands of the editor for a name in the code.
+[set.names]
+"g d" = "go-to-definition"
+"C-]" = "go-to-definition"
+"C-t" = "go-back"
+"K" = "describe-name"
+"] d" = "next-error"
+
+[set.panes]
+"C-w w" = "other-pane"
+"C-w C-w" = "other-pane"
+"C-w j" = "other-pane"
+"C-w k" = "other-pane"
+"Z Z" = "save-and-quit"
+"Z Q" = "quit"
 
 [set.visual]
 "ESC" = "mode normal"
+":" = "run-command"
+"m CHAR" = "mark"
 "o" = "swap-ends"
 "O" = "swap-columns"
 "d" = ["delete", "mode normal"]
@@ -282,11 +346,22 @@ keys = ["prompt-insert"]
 "ESC" = ["go left", "mode normal"]
 "C-o" = "once normal"
 
+[set.typing]
+"C-w" = "delete-word-left"
+"C-r CHAR" = ["register", "put-before", "go change-end"]
+
 [set.view]
 "j" = "go down"
 "k" = "go up"
 "g g" = "go text-start"
 "G" = "go text-end"
+"/" = "go search"
+"?" = "go search-backward"
+"n" = "go match"
+"N" = "go match-opposite"
+"C-d" = "go half-page-down"
+"C-u" = "go half-page-up"
+":" = "run-command"
 "g r" = "press g"
 "\\" = "literal"
 "v" = "mode visual"

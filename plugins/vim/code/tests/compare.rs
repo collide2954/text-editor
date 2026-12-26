@@ -26,10 +26,12 @@ struct Case {
     commands: Vec<String>,
 }
 
-/// The parts of generated sequences. A `#` stands for a character of the text.
+/// The parts of generated sequences. A `#` stands for a character of the text, and `§` for `#`.
 const MOTIONS: &[&str] = &[
     "h", "j", "k", "l", "w", "W", "b", "B", "e", "E", "ge", "gE", "0", "^", "$", "g_", "f#", "F#",
     "t#", "T#", ";", ",", "gg", "G", "%", "{", "}", "|", "_", "+", "-", "[(", "])", "[{", "]}",
+    "`a", "'a", "``", "''", "`[", "'[", "`]", "']", "`<<", "'<<", "`>", "'>", "n", "N", "*", "§",
+    "/on<RET>", "/e<RET>", "?t<RET>", "/a <RET>",
 ];
 const OBJECTS: &[&str] = &[
     "iw", "aw", "iW", "aW", "ip", "ap", "i\"", "a\"", "i'", "a'", "i`", "a`", "i(", "a(", "i[",
@@ -40,8 +42,55 @@ const OPERATORS: &[&str] = &["d", "c", "y", "gu", "gU", "g~", ">", "<<"];
 const REGISTERS: &[&str] = &["\"a", "\"b", "\"A", "\"_"];
 const FILLED: &[&str] = &["\"a", "\"b", "\"A", "\"1", "\"-"];
 const CHANGES: &[&str] = &[
-    "x", "X", "D", "C", "s", "S", "p", "P", "gp", "gP", "J", "gJ", "~", "r#", "i", "I", "a", "A",
-    "o", "O", "R", ".", ".", "u", "<C-r>", "yy", "dd", "cc", "Y", "guu", "gUU", ">>", "<<<<",
+    "x",
+    "X",
+    "D",
+    "C",
+    "s",
+    "S",
+    "p",
+    "P",
+    "gp",
+    "gP",
+    "J",
+    "gJ",
+    "~",
+    "r#",
+    "i",
+    "I",
+    "a",
+    "A",
+    "o",
+    "O",
+    "R",
+    ".",
+    ".",
+    "u",
+    "<C-r>",
+    "yy",
+    "dd",
+    "cc",
+    "Y",
+    "guu",
+    "gUU",
+    ">>",
+    "<<<<",
+    "ma",
+    "ma",
+    "ib<ESC>Wgi",
+    "gv",
+    "gvd",
+    "gv<ESC>",
+    "<C-o>",
+    "<TAB>",
+    "qxxjq",
+    "qyfeihi<ESC>q",
+    "qzddq",
+    "qzwdwq",
+    "@x",
+    "@y",
+    "@z",
+    "@x@@",
 ];
 const VISUAL: &[&str] = &[
     "d", "c", "y", "u", "U", "~", "J", "gJ", "r#", "p", "P", "<ESC>", "o", "I", "A", "C", "S", "R",
@@ -89,7 +138,11 @@ impl Random {
             }
             5..7 => {
                 let change = self.of(CHANGES);
-                let types = "CsSiIaAoOR".contains(change) || change == "cc";
+                // Without enough positions, Vim stays, and the editor goes to the first one.
+                let count =
+                    if ["<C-o>", "<TAB>"].contains(&change) { String::new() } else { count };
+                let types =
+                    "CsSiIaAoOR".contains(change) || change == "cc" || change.ends_with("gi");
                 let register = match change {
                     "p" | "P" | "gp" | "gP" if has_register => self.of(FILLED),
                     "x" | "X" | "D" | "C" | "s" | "S" | "yy" | "dd" | "cc" | "Y"
@@ -115,7 +168,8 @@ impl Random {
                     change => change,
                 };
                 let types = "cIACSR".contains(change);
-                self.typed(keys + change, types).replace("<RET>", "") + "<ESC>"
+                // Text with a new line in a block has its own rules.
+                keys + &self.typed(change.to_owned(), types).replace("<RET>", "") + "<ESC>"
             }
         }
     }
@@ -155,7 +209,7 @@ fn raw(keys: &str) -> String {
 
 const SCRIPT: &str = r#"
 set nocompatible encoding=utf-8 backspace=indent,eol,start autoindent copyindent nosmartindent expandtab
-set shiftwidth=4 tabstop=8 nojoinspaces virtualedit= whichwrap= nostartofline noswapfile cpoptions=aABceFs
+set shiftwidth=4 tabstop=8 nojoinspaces virtualedit= whichwrap= noswapfile smartcase cpoptions=aABceFs
 set timeoutlen=0 ttimeoutlen=0 undolevels=1000 matchpairs=(:),{:},[:] startofline
 let results = []
 for case in json_decode(join(readfile($CASES), "\n"))
@@ -170,9 +224,17 @@ for case in json_decode(join(readfile($CASES), "\n"))
   set undolevels=1000
   silent! call feedkeys("iQ\<Esc>u", 'xt')
   call setreg('"', 'Reg')
-  call cursor(case.line, case.column)
+  for name in split('xyz', '\zs')
+    call setreg(name, [])
+  endfor
+  let @/ = ''
+  let v:searchforward = 1
+  clearjumps
+  execute 'normal! ' .. case.line .. 'G' .. case.column .. '|'
   for keys in case.commands
     let own = getreginfo('"')
+    " The editor searches for a word with its case.
+    let &ignorecase = keys !~# '[*#]' && (@/ !~# '^\\<' || keys =~# '[/?]')
     silent! call feedkeys(keys, 'xt')
     " The clipboard of the editor does not change with another register.
     if keys[0] ==# '"' && !empty(own)
@@ -236,6 +298,7 @@ fn cases() -> Vec<Case> {
                 let name = if character == '<' { "<<".into() } else { character.to_string() };
                 *keys = keys.replacen('#', &name, 1);
             }
+            *keys = keys.replace('§', "#");
         }
         cases.push(Case { text: place, line: line + 1, column: column + 1, commands });
     }
