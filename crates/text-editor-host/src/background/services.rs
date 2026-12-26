@@ -104,7 +104,9 @@ impl Services {
     /// Reads what the calls depend on from a message to the plugin.
     pub fn notice(&self, message: &ToPlugin) {
         match message {
-            ToPlugin::RunIn { project, .. } => self.projects.add(project.clone()),
+            ToPlugin::RunIn { project, .. } | ToPlugin::RunAt { project: Some(project), .. } => {
+                self.projects.add(project.clone());
+            }
             ToPlugin::Attached { .. } => self.has_window.set(true),
             ToPlugin::Detached => self.has_window.set(false),
             _ => {}

@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use text_editor_interface::{Call as PluginCall, FromPlugin, Project, ToPlugin, encode};
+use text_editor_interface::{
+    Call as PluginCall, DocumentId, DocumentPlace, FromPlugin, Project, ToPlugin, encode,
+};
 use text_editor_protocol::{Answer, Call, Problem, Project as Trust, Reply};
 use text_editor_window::News;
 
@@ -117,6 +119,20 @@ fn a_plugin_gets_a_project_only_after_the_user_trusts_it() {
     window.call(other);
     assert_eq!(window.next(), Err(Problem::UnknownPlugin));
     window.close();
+}
+
+#[test]
+fn a_command_in_a_file_also_opens_its_project_to_the_plugin() {
+    let place = Place::new("git");
+    let message = ToPlugin::RunAt {
+        command: format!("list {}", place.folder.join("src").display()),
+        place: DocumentPlace { document: DocumentId(1), position: 0 },
+        project: Some(place.project()),
+    };
+    let message = encode(&message).unwrap();
+    place.window.call(Call::ToPlugin { plugin: PLUGIN.into(), message });
+    assert_eq!(place.window.say(), "a.txt");
+    place.window.stop();
 }
 
 #[test]

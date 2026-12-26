@@ -109,10 +109,13 @@ async fn serve() -> io::Result<()> {
                 }
                 _ => FromPlugin::Say(format!("{windows} {command}")),
             },
-            ToPlugin::RunIn { command, project } => match in_project(&command, &project.folder) {
-                Some(call) => FromPlugin::Call { request: PROGRAM, call },
-                None => FromPlugin::Say(format!("{command} {project:?}")),
-            },
+            ToPlugin::RunIn { command, project }
+            | ToPlugin::RunAt { command, project: Some(project), .. } => {
+                match in_project(&command, &project.folder) {
+                    Some(call) => FromPlugin::Call { request: PROGRAM, call },
+                    None => FromPlugin::Say(format!("{command} {project:?}")),
+                }
+            }
             ToPlugin::Service(ServiceEvent::Printed { stream, text, .. }) => {
                 let text = String::from_utf8_lossy(&text);
                 FromPlugin::Say(format!("{stream:?} {text}"))

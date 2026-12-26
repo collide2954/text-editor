@@ -10,8 +10,9 @@ use serde::{Deserialize, Deserializer};
 use crate::code::{self, CodeCommand, CodeFile};
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
-/// version, and a change that breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 13, 0);
+/// version, a correction that a plugin can depend on increases the last number, and a change that
+/// breaks existing plugins increases the major version.
+pub const INTERFACE: Version = Version::new(1, 13, 1);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
