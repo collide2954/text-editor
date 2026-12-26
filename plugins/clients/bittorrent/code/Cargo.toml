@@ -20,10 +20,9 @@ fastrand.workspace = true
 # Its decoder also reads the torrent files and the messages of the peers.
 frostwire-dht.workspace = true
 futures-util.workspace = true
-httparse.workspace = true
 sha1.workspace = true
 sha2.workspace = true
-text-editor-interface = { workspace = true, features = ["tokio"] }
+text-editor-interface = { workspace = true, features = ["http", "tokio"] }
 tokio = { workspace = true, features = ["io-util", "net"] }
 url.workspace = true
 
