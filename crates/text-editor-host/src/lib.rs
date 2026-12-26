@@ -90,6 +90,7 @@ pub fn serve(
                 tell(),
                 comparer.clone(),
                 Trusted::new(data),
+                git::Stores { discarded: git::Discarded::new(data), bin: Bin::of_system() },
             ),
             comparer,
             works: Works::new(Bin::of_system()),
@@ -229,7 +230,7 @@ impl Host {
                 self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
                 return Ok(None);
             }
-            Call::Repository { .. } => {
+            Call::Repository { .. } | Call::Arrange { .. } => {
                 self.git.view(call.clone(), Later::new(id, self.sender.clone()));
                 return Ok(None);
             }

@@ -1,8 +1,11 @@
+mod arrange;
+mod discarded;
 mod look;
 mod patch;
 
 use std::collections::BTreeMap;
 use std::env;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -14,6 +17,8 @@ use crate::compare::Comparer;
 use crate::files::decode;
 use crate::later::Later;
 use crate::trusted::{Trusted, repository};
+pub use arrange::Stores;
+pub use discarded::Discarded;
 use look::Look;
 
 /// The maximum size in bytes of a staged version that is compared.
@@ -52,12 +57,14 @@ impl Git {
         tell: impl Fn(Event) + Send + 'static,
         comparer: Comparer,
         trusted: Trusted,
+        stores: Stores,
     ) -> Self {
         let (jobs, waiting) = channel();
         let watch = Watch {
             tell,
             comparer,
             trusted,
+            stores,
             open: BTreeMap::new(),
             looks: BTreeMap::new(),
             staged: BTreeMap::new(),
@@ -95,6 +102,7 @@ struct Watch<Tell> {
     tell: Tell,
     comparer: Comparer,
     trusted: Trusted,
+    stores: Stores,
     /// The open files whose Git state was requested.
     open: BTreeMap<FileId, PathBuf>,
     /// The files whose branch and staged version must be read again.
@@ -133,11 +141,36 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                     later.answer(Ok(Answer::Standings { branch, standings }));
                 }
                 Ok(Job::View(call, later)) => {
-                    later.answer(view(&call));
+                    later.answer(self.view(&call));
+                    if !matches!(call, Call::Repository { .. }) {
+                        self.looks.clone_from(&self.open);
+                    }
                 }
                 Err(TryRecvError::Empty) => self.look_into_a_folder(),
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+    }
+
+    /// Runs a call of the Git view. All of them except a look need the trust of the user, because the
+    /// repository can define hooks and filters.
+    fn view(&self, call: &Call) -> Result<Answer, Problem> {
+        let look = |folder: &str| {
+            let look = Look::new(Path::new(folder))?;
+            if self.trusted.covers(&look.project) {
+                return Ok(look);
+            }
+            Err(Problem::NotTrusted { project: look.project, program: "Git".into() })
+        };
+        match call {
+            Call::Repository { folder, open } => {
+                let repository = Look::new(Path::new(folder))?.repository(open);
+                repository.map(Answer::Repository).map_err(Problem::System)
+            }
+            Call::Arrange { folder, act, parts } => {
+                arrange::arrange(&look(folder)?, *act, parts, &self.stores).map(|()| Answer::Done)
+            }
+            _ => Err(Problem::BadChange),
         }
     }
 
@@ -172,17 +205,6 @@ impl<Tell: Fn(Event)> Watch<Tell> {
 
 fn folder(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
-}
-
-/// Runs a call of the Git view.
-fn view(call: &Call) -> Result<Answer, Problem> {
-    match call {
-        Call::Repository { folder, open } => {
-            let repository = Look::new(Path::new(folder))?.repository(open);
-            repository.map(Answer::Repository).map_err(Problem::System)
-        }
-        _ => Ok(Answer::Done),
-    }
 }
 
 /// Returns the blob IDs of the staged versions of some files in a folder, by file name. A file with
@@ -325,6 +347,23 @@ fn git(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Str
 fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<Vec<u8>, String> {
     let output = fill(&mut command(folder)).output();
     let output = output.map_err(|error| format!("Could not start Git: {error}"))?;
+    if output.status.success() { Ok(output.stdout) } else { Err(first_line(&output)) }
+}
+
+/// Runs a Git command that reads an input, and returns its output, or the first line of its error
+/// message.
+fn run_with_input(git: &mut Command, input: Vec<u8>) -> Result<Vec<u8>, String> {
+    let git = git.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let start = |error| format!("Could not start Git: {error}");
+    let mut git = git.spawn().map_err(start)?;
+    // A hook can write more than Git takes at once, before Git reads the input.
+    let writing = git.stdin.take().map(|mut stdin| {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
+    let output = git.wait_with_output().map_err(start)?;
+    let _ = writing.map(thread::JoinHandle::join);
     if output.status.success() { Ok(output.stdout) } else { Err(first_line(&output)) }
 }
 

@@ -122,3 +122,23 @@ impl HunkLineKind {
         matches!(self, Self::Old | Self::New)
     }
 }
+
+/// The part of a changed file that the user has chosen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenPart {
+    pub area: Area,
+    pub path: String,
+    /// The `id` of the file in the answer that the window shows.
+    pub id: u64,
+    /// The indexes of the chosen lines, counted over all blocks of the diff. `None` is the whole
+    /// file.
+    pub lines: Option<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageAct {
+    Stage,
+    Unstage,
+    /// Removes the changes from the working tree. The host keeps them for 30 days.
+    Discard,
+}

@@ -143,6 +143,11 @@ impl FilePatch {
         Diff { notes, hunks, is_divisible: self.is_divisible() }
     }
 
+    /// Returns the indexes of all lines.
+    pub fn all(&self) -> BTreeSet<usize> {
+        (0..self.hunks.iter().map(|hunk| hunk.lines.len()).sum()).collect()
+    }
+
     /// Whether these indexes contain every changed line.
     pub fn is_whole(&self, chosen: &BTreeSet<usize>) -> bool {
         let lines = self.hunks.iter().flat_map(|hunk| &hunk.lines).enumerate();
@@ -236,30 +241,50 @@ impl RawHunk {
     }
 
     /// Returns the lines of a patch with the chosen changes. `start` is the index of the first line.
+    ///
+    /// A chosen new line takes the place of the chosen old lines in the same change. In the order of
+    /// the diff, it would come after the old lines that stay, so that the first of two changed lines
+    /// could not go alone.
     fn part(&self, start: usize, chosen: &BTreeSet<usize>, direction: Direction) -> Vec<Line<'_>> {
         // The version at the start of the patch has the lines of one kind also without the change.
         let (there, missing) = match direction {
             Direction::Forward => (HunkLineKind::Old, HunkLineKind::New),
             Direction::Backward => (HunkLineKind::New, HunkLineKind::Old),
         };
-        let mut lines: Vec<Line<'_>> = Vec::new();
-        let mut was_kept = false;
+        let mut lines: Vec<(bool, Line<'_>)> = Vec::new();
         for (index, line) in (start..).zip(&self.lines) {
-            if line.kind == HunkLineKind::Note {
-                if let Some(last) = lines.last_mut().filter(|_| was_kept) {
-                    last.has_break = false;
-                }
-                continue;
-            }
-            let is_chosen = chosen.contains(&index);
-            was_kept = is_chosen || line.kind != missing;
-            if was_kept {
-                let kind = if is_chosen { line.kind } else { HunkLineKind::Kept };
-                lines.push(Line { kind, text: &line.text, has_break: true });
+            if line.kind != HunkLineKind::Note {
+                let line = Line { kind: line.kind, text: &line.text, has_break: true };
+                lines.push((chosen.contains(&index), line));
+            } else if let Some((_, last)) = lines.last_mut() {
+                last.has_break = false;
             }
         }
-        with_breaks(lines, there, missing)
+        let mut part = Vec::new();
+        let is_change = |(_, line): &(bool, Line<'_>)| line.kind.is_change();
+        for block in lines.chunk_by(|one, other| is_change(one) == is_change(other)) {
+            let mut olds = block.iter().filter(|(_, line)| line.kind != missing);
+            let news = block.iter().filter(|(is_chosen, line)| *is_chosen && line.kind == missing);
+            let news = news.map(|(_, line)| line.clone());
+            let own = block.iter().filter(|(_, line)| line.kind == there).enumerate();
+            let last = own.filter(|(_, (is_chosen, _))| *is_chosen).map(|(at, _)| at).last();
+            // Without a chosen old line, the order is the one of the diff.
+            let count = last.map_or_else(
+                || if direction == Direction::Forward { olds.clone().count() } else { 0 },
+                |last| last + 1,
+            );
+            part.extend(olds.by_ref().take(count).map(stays_or_goes));
+            part.extend(news);
+            part.extend(olds.map(stays_or_goes));
+        }
+        with_breaks(part, there, missing)
     }
+}
+
+/// Returns a line that the start version has. It stays if the user has not chosen it.
+fn stays_or_goes<'a>((is_chosen, line): &(bool, Line<'a>)) -> Line<'a> {
+    let kind = if *is_chosen { line.kind } else { HunkLineKind::Kept };
+    Line { kind, ..line.clone() }
 }
 
 /// Adds the line break that a line needs as soon as another one follows it in the version at the end
@@ -450,36 +475,51 @@ mod tests {
         chosen: &BTreeSet<usize>,
         direction: Direction,
     ) -> String {
-        let (there, missing) = match direction {
-            Direction::Forward => (HunkLineKind::Old, HunkLineKind::New),
-            Direction::Backward => (HunkLineKind::New, HunkLineKind::Old),
-        };
         let mut rest = text.split_inclusive('\n').map(str::to_owned);
         let mut lines: Vec<String> = Vec::new();
-        let mut at = 0;
-        let mut index = 0;
+        let (mut at, mut index) = (0, 0);
         for hunk in &patch.hunks {
-            let side = if direction == Direction::Forward { hunk.old } else { hunk.new };
+            let is_forward = direction == Direction::Forward;
+            let side = if is_forward { hunk.old } else { hunk.new };
             lines.extend(rest.by_ref().take(side.first - at));
             at = side.first + side.count;
-            for (place, line) in hunk.lines.iter().enumerate() {
+            // The place for the chosen lines that the text does not have yet.
+            let mut place = None;
+            let mut waiting = Vec::new();
+            for (number, line) in hunk.lines.iter().enumerate() {
                 let is_chosen = chosen.contains(&index);
                 index += 1;
-                let from_text = if line.kind == there || line.kind == HunkLineKind::Kept {
-                    rest.next()
-                } else {
-                    None
+                let is_there = match line.kind {
+                    HunkLineKind::Note => continue,
+                    HunkLineKind::Kept => {
+                        let end = place.take().unwrap_or(lines.len());
+                        lines.splice(end..end, std::mem::take(&mut waiting));
+                        lines.push(rest.next().unwrap());
+                        continue;
+                    }
+                    HunkLineKind::Old => is_forward,
+                    HunkLineKind::New => !is_forward,
                 };
-                let note = hunk.lines.get(place + 1);
+                let note = hunk.lines.get(number + 1);
                 let has_break = note.is_none_or(|note| note.kind != HunkLineKind::Note);
                 let own = String::from_utf8(line.text.clone()).unwrap();
-                let own = if has_break { own + "\n" } else { own };
-                if line.kind == there && !is_chosen || line.kind == HunkLineKind::Kept {
-                    lines.push(from_text.unwrap());
-                } else if line.kind == missing && is_chosen {
-                    lines.push(own);
+                match (is_there, is_chosen) {
+                    (true, true) => {
+                        rest.next().unwrap();
+                        place = Some(lines.len());
+                    }
+                    (true, false) => {
+                        if !is_forward && place.is_none() {
+                            place = Some(lines.len());
+                        }
+                        lines.push(rest.next().unwrap());
+                    }
+                    (false, true) => waiting.push(if has_break { own + "\n" } else { own }),
+                    (false, false) => {}
                 }
             }
+            let end = place.unwrap_or(lines.len());
+            lines.splice(end..end, waiting);
         }
         lines.extend(rest);
         let last = lines.len().saturating_sub(1);
@@ -520,6 +560,23 @@ mod tests {
                 prop_assert_eq!(&applied(&patch, &new, &all, Direction::Backward), &old);
             }
         });
+    }
+
+    #[test]
+    fn a_new_line_takes_the_place_of_its_old_line() {
+        let (old, new) = ("1\n2\n3\n", "one\ntwo\nthree\n");
+        let patch = patch(old, new);
+        for (chosen, forward, backward) in [
+            ([0, 3], "one\n2\n3\n", "1\ntwo\nthree\n"),
+            ([1, 4], "1\ntwo\n3\n", "one\n2\nthree\n"),
+            ([2, 5], "1\n2\nthree\n", "one\ntwo\n3\n"),
+        ] {
+            let chosen = chosen.into();
+            assert_eq!(applied(&patch, old, &chosen, Direction::Forward), forward);
+            assert_eq!(applied(&patch, new, &chosen, Direction::Backward), backward);
+        }
+        assert_eq!(applied(&patch, old, &[4].into(), Direction::Forward), "1\n2\n3\ntwo\n");
+        assert_eq!(applied(&patch, new, &[1].into(), Direction::Backward), "2\none\ntwo\nthree\n");
     }
 
     fn lines(patch: &FilePatch) -> Vec<String> {

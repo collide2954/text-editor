@@ -1,6 +1,8 @@
 //! What a real host tells about the changes in a repository, and what it does with them.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+#[path = "repository/arrange.rs"]
+mod arrange;
 #[path = "repository/look.rs"]
 mod look;
 mod shared;

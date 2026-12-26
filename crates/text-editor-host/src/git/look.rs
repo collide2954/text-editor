@@ -25,7 +25,7 @@ const LONGEST_ANSWER: usize = 16 * 1024 * 1024;
 const LONGEST_DIFF: usize = 1024 * 1024;
 
 /// Arguments that make the output of `git diff` independent of the settings and of other programs.
-const PLAIN_DIFF: [&str; 20] = [
+pub const PLAIN_DIFF: [&str; 20] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -67,7 +67,7 @@ pub struct Entry {
     /// Whether the path has no replacement character for a byte that is not UTF-8.
     pub has_exact_path: bool,
     /// A number for the fields of the entry.
-    id: u64,
+    pub id: u64,
 }
 
 impl Entry {
