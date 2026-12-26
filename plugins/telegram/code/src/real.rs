@@ -743,6 +743,26 @@ impl Telegram for Connection {
         result.map_err(|error| self.explain(&error))
     }
 
+    async fn reactions(
+        &self,
+        chat: ChatId,
+        messages: &[MessageId],
+    ) -> Result<Vec<(MessageId, Vec<Reaction>)>, Failure> {
+        let id = messages.iter().map(|message| message.0).collect();
+        let peer = self.peer(chat)?.into();
+        let request = tl::functions::messages::GetMessagesReactions { peer, id };
+        let updates = match self.invoke(&request).await? {
+            tl::enums::Updates::Updates(all) => all.updates,
+            tl::enums::Updates::Combined(all) => all.updates,
+            _ => Vec::new(),
+        };
+        let found = updates.iter().filter_map(|update| match news_of(update)? {
+            News::Reactions { message, reactions, .. } => Some((message, reactions)),
+            _ => None,
+        });
+        Ok(found.collect())
+    }
+
     async fn download(
         &self,
         chat: ChatId,

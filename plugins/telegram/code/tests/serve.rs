@@ -405,6 +405,45 @@ async fn a_message_of_the_user_is_changed_and_deleted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_reactions_to_visible_messages_are_requested_again() {
+    let (fake, _news) = Fake::new(vec![anna(5)]);
+    let old = vec![Reaction { emoji: "a".into(), count: 1, is_own: Some(false) }];
+    let message = Message { reactions: old, ..from("Anna", 5) };
+    fake.world.borrow_mut().messages.insert(ANNA, vec![message]);
+    with(&fake, &Computer::with_secrets(), async |window| {
+        window.start().await;
+        assert!(window.call(Call::Read { chat: ANNA, before: None }).await.is_ok());
+        let start = Instant::now();
+        let watch = |messages: &[i32]| {
+            let messages = messages.iter().map(|id| MessageId(*id)).collect();
+            Call::Watch { chat: ANNA, messages }
+        };
+        let two = || {
+            let new = vec![Reaction { emoji: "a".into(), count: 2, is_own: Some(false) }];
+            vec![(MessageId(5), new)]
+        };
+        window.send(watch(&[5]));
+        // Without a change, there is no event.
+        sleep(Duration::from_secs(50)).await;
+        assert_eq!(fake.calls(), ["reactions to [5] of 1", "reactions to [5] of 1"]);
+        fake.world.borrow_mut().reactions = two();
+        let Event::Reactions { reactions, .. } = window.event().await else { panic!() };
+        assert_eq!((reactions[0].count, start.elapsed().as_secs()), (2, 60));
+        assert_eq!(fake.calls().len(), 1);
+
+        window.send(watch(&[]));
+        sleep(Duration::from_hours(1)).await;
+        assert_eq!(fake.calls().len(), 0);
+        fake.fail("reactions", Failure::Refused("too many requests".into()));
+        window.send(watch(&[5]));
+        sleep(Duration::from_hours(1)).await;
+        assert!(fake.world.borrow().failures.is_empty(), "there was a request");
+        assert_eq!(fake.calls().len(), 0, "a refused request is not repeated");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_text_that_telegram_would_refuse_does_not_go_out() {
     let (fake, _news) = Fake::new(vec![anna(5)]);
     with(&fake, &Computer::with_secrets(), async |window| {

@@ -20,7 +20,7 @@ use crate::messages::{
 };
 use crate::secrets::{self, Kept};
 use crate::sign_in::{Ask, sign_in, sign_out};
-use crate::telegram::{Connect, Failure, Message, News, Page, Telegram};
+use crate::telegram::{Connect, Failure, Message, News, Page, Reaction, Telegram};
 use crate::transfer::{Jobs, LONGEST_CAPTION, is_long, long_caption, unsure};
 
 /// The number of messages in one response.
@@ -38,6 +38,9 @@ const LIST_LIMIT: Duration = Duration::from_secs(120);
 const PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(60)];
 /// The longest time between two checks of the clock, because the computer can be suspended.
 const LOOK: Duration = Duration::from_secs(60);
+/// The time between two requests for the reactions to visible messages. Telegram recommends
+/// 15 to 30 seconds.
+const WATCH: Duration = Duration::from_secs(20);
 
 /// The reason why a connection ends.
 enum End {
@@ -54,6 +57,9 @@ pub struct Client<'a, T, F> {
     shown: RefCell<Option<Vec<Chat>>>,
     /// The read messages that Telegram does not have yet.
     owed: RefCell<HashMap<ChatId, MessageId>>,
+    /// The visible messages whose reactions can change without an update.
+    watched: RefCell<Option<(ChatId, Vec<MessageId>)>>,
+    watching: Notify,
     pub clock: &'a Clock,
     pub calls: &'a Calls,
     pub jobs: Jobs,
@@ -113,6 +119,8 @@ async fn talk(
         account: RefCell::default(),
         shown: RefCell::default(),
         owed: RefCell::default(),
+        watched: RefCell::default(),
+        watching: Notify::new(),
         clock,
         calls,
         jobs,
@@ -157,7 +165,11 @@ async fn wait_for_sign_in(
 /// Replies to a request of a user who is not signed in.
 fn refuse(id: u64, call: &Call, tell: &impl Fn(FromTelegram)) {
     // The others are without a reply.
-    if !matches!(call, Call::Answer { .. } | Call::Cancel { .. } | Call::Seen { .. }) {
+    let is_silent = matches!(
+        call,
+        Call::Answer { .. } | Call::Cancel { .. } | Call::Seen { .. } | Call::Watch { .. }
+    );
+    if !is_silent {
         tell(FromTelegram::Reply(Reply { id, result: Err(Problem::SignedOut) }));
     }
 }
@@ -304,7 +316,12 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
     async fn run(&self, requests: &mut UnboundedReceiver<Request>) -> End {
         let stop = Notify::new();
         let mut work = pin!(self.work(requests, &stop));
-        let mut listen = pin!(self.listen());
+        let mut listen = pin!(async {
+            select! {
+                failure = self.listen() => failure,
+                failure = self.follow_reactions() => failure,
+            }
+        });
         select! {
             end = &mut work => end.unwrap_or(End::Closed),
             failure = &mut listen => {
@@ -337,6 +354,10 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Call::Delete { chat, message } => self.delete(id, chat, message).await.err(),
                 Call::React { chat, message, emoji } => {
                     self.react(id, chat, message, emoji.as_deref()).await.err()
+                }
+                Call::Watch { chat, messages } => {
+                    self.watch(chat, messages);
+                    None
                 }
                 Call::Seen { chat, message } => {
                     let seen = self.see(chat, message).await;
@@ -526,6 +547,46 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         *old = up_to.max(*old);
     }
 
+    fn watch(&self, chat: ChatId, messages: Vec<MessageId>) {
+        *self.watched.borrow_mut() = Some((chat, messages)).filter(|(_, list)| !list.is_empty());
+        self.watching.notify_one();
+    }
+
+    /// Requests the reactions to the visible messages until the connection fails.
+    async fn follow_reactions(&self) -> Failure {
+        loop {
+            if self.watched.borrow().is_none() {
+                self.watching.notified().await;
+                continue;
+            }
+            sleep(WATCH).await;
+            let Some((chat, messages)) = self.watched.borrow().clone() else { continue };
+            let result = match within(LIMIT, self.telegram.reactions(chat, &messages)).await {
+                Ok(found) => self.hear_reactions(chat, found).await,
+                Err(Failure::Refused(_)) => {
+                    // The next list can be of another chat.
+                    self.watched.borrow_mut().take_if(|(refused, _)| *refused == chat);
+                    Ok(())
+                }
+                Err(failure) => Err(failure),
+            };
+            if let Err(failure) = result {
+                return failure;
+            }
+        }
+    }
+
+    async fn hear_reactions(
+        &self,
+        chat: ChatId,
+        found: Vec<(MessageId, Vec<Reaction>)>,
+    ) -> Result<(), Failure> {
+        for (message, reactions) in found {
+            self.hear(News::Reactions { chat, message, reactions }).await?;
+        }
+        Ok(())
+    }
+
     /// Handles the updates until the connection fails.
     async fn listen(&self) -> Failure {
         let mut news = pin!(self.telegram.news());
@@ -585,11 +646,13 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 request = requests.recv() => request,
             };
             let Some(Request { id, call }) = request else { return false };
-            if let Call::Seen { chat, message } = call {
-                self.owe(chat, message);
-            } else {
-                self.jobs.forget(id);
-                self.reply(id, Err(Problem::Offline));
+            match call {
+                Call::Seen { chat, message } => self.owe(chat, message),
+                Call::Watch { chat, messages } => self.watch(chat, messages),
+                _ => {
+                    self.jobs.forget(id);
+                    self.reply(id, Err(Problem::Offline));
+                }
             }
         }
     }

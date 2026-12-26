@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use wasm_plugin_telegram::messages::{ChatId, ChatKind, Content, FileKind, MessageId, Original};
 use wasm_plugin_telegram::telegram::{
     Attachment, Connect, Dialog, Download, Failure, Listing, Media, Message, Muted, News, Page,
-    Part, Source, Step, Telegram,
+    Part, Reaction, Source, Step, Telegram,
 };
 use wasm_plugin_telegram::{Clock, Identity, Secrets, Session};
 
@@ -92,6 +92,8 @@ pub struct World {
     pub slow: Option<(&'static str, Duration)>,
     /// The time for each part of a transfer.
     pub delay: Duration,
+    /// The reactions for the next request.
+    pub reactions: Vec<(MessageId, Vec<Reaction>)>,
     news: Option<UnboundedReceiver<Result<News, Failure>>>,
 }
 
@@ -375,6 +377,17 @@ impl Telegram for Fake {
         let mut world = self.work("react").await?;
         world.calls.push(format!("react {emoji:?} to {} of {}", message.0, chat.0));
         Ok(())
+    }
+
+    async fn reactions(
+        &self,
+        chat: ChatId,
+        messages: &[MessageId],
+    ) -> Result<Vec<(MessageId, Vec<Reaction>)>, Failure> {
+        let mut world = self.work("reactions").await?;
+        let list: Vec<_> = messages.iter().map(|message| message.0).collect();
+        world.calls.push(format!("reactions to {list:?} of {}", chat.0));
+        Ok(std::mem::take(&mut world.reactions))
     }
 
     async fn mark_read(&self, chat: ChatId, up_to: MessageId) -> Result<(), Failure> {

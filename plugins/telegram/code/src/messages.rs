@@ -38,6 +38,10 @@ pub enum Call {
     /// Replaces the reaction of the user to a message, or removes it. The new reactions follow as an
     /// event.
     React { chat: ChatId, message: MessageId, emoji: Option<String> },
+    /// The visible messages of other people that have reactions. Telegram does not announce changes to
+    /// them, so the client requests them again and again until the next list. The client does not
+    /// reply to this.
+    Watch { chat: ChatId, messages: Vec<MessageId> },
     /// The window shows a chat up to this message.
     Seen { chat: ChatId, message: MessageId },
     /// Starts the sign-in, after [`State::SignedOut`]. The client requests each answer with

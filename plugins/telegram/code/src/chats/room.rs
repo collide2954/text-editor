@@ -638,6 +638,20 @@ impl Room {
     }
 
     /// Returns the last message that ends above a line.
+    /// Returns the messages of other people with reactions that some lines show.
+    pub fn with_reactions(&self, lines: Range<usize>) -> Vec<MessageId> {
+        let count = self.lines.len();
+        let lines = &self.lines[lines.start.min(count)..lines.end.min(count)];
+        let messages = lines.iter().filter_map(|line| Item::new(line.item?).message());
+        let messages = messages.filter_map(|message| self.messages.get(&message));
+        let mut found: Vec<_> = messages
+            .filter(|message| !message.is_own && !message.reactions.is_empty())
+            .map(|message| message.id)
+            .collect();
+        found.dedup();
+        found
+    }
+
     pub fn last_above(&self, line: usize) -> Option<MessageId> {
         items_before(&self.lines, line).find_map(|item| match Item::new(item) {
             Item::Message(message) => Some(message),

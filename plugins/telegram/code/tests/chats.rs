@@ -226,7 +226,10 @@ impl Telegram {
     /// Returns the ID of the last request that needs a reply.
     fn last(&self) -> u64 {
         let has_reply = |request: &&Request| {
-            !matches!(request.call, Call::Seen { .. } | Call::Cancel { .. } | Call::Answer { .. })
+            !matches!(
+                request.call,
+                Call::Seen { .. } | Call::Watch { .. } | Call::Cancel { .. } | Call::Answer { .. }
+            )
         };
         self.requests.iter().rfind(has_reply).unwrap().id
     }
@@ -557,6 +560,9 @@ fn a_reaction_is_found_by_its_name() {
     telegram.tell(Event::Reactions { chat: ANNA, message: MessageId(2), reactions });
 
     // The first choice is the present reaction, and it removes this one.
+    let watch = Call::Watch { chat: ANNA, messages: vec![MessageId(2)] };
+    assert_eq!(telegram.calls().last(), Some(&watch));
+    telegram.requests.clear();
     telegram.press("up up C-c ! RET");
     assert_eq!(telegram.calls(), react(2, None));
     telegram.answer(Err(Problem::Refused("This chat does not allow this reaction".into())));
@@ -570,6 +576,33 @@ fn a_reaction_is_found_by_its_name() {
     telegram.tell(Event::State(State::Offline("the cable is out".into())));
     telegram.press("C-c !");
     assert_eq!(telegram.message(), "There is no connection to Telegram");
+}
+
+#[test]
+fn the_reactions_to_visible_messages_stay_current() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let reactions = vec![Reaction { emoji: "a".into(), count: 1, is_own: false }];
+    let messages = vec![
+        Message { reactions: reactions.clone(), ..message(1, "Anna", "one") },
+        // Telegram announces the reactions to a message of the user.
+        Message { reactions: reactions.clone(), ..message(2, "", "two") },
+        message(3, "Anna", "three"),
+    ];
+    telegram.answer(Ok(Answer::Messages { messages, is_start: true }));
+    let watch = |messages: &[i32]| {
+        let messages = messages.iter().map(|id| MessageId(*id)).collect();
+        [Call::Watch { chat: ANNA, messages }]
+    };
+    assert_eq!(telegram.calls().last(), watch(&[1]).last());
+    telegram.requests.clear();
+    telegram.tell(Event::Reactions { chat: ANNA, message: MessageId(3), reactions });
+    assert_eq!(telegram.calls(), watch(&[1, 3]));
+    telegram.requests.clear();
+    telegram.press("up down");
+    assert_eq!(telegram.calls(), []);
+    telegram.press("C-x b RET");
+    assert_eq!(telegram.calls(), watch(&[]), "the chat is hidden");
 }
 
 #[test]
@@ -968,7 +1001,7 @@ fn new_reactions_do_not_load_a_picture_again() {
     telegram.tell(Event::Reactions { chat: ANNA, message: MessageId(1), reactions });
     assert_eq!(telegram.lines().len(), count + 1);
     assert_eq!(telegram.lines()[count - 1].trim_start(), "\u{1f44d} 3");
-    assert_eq!(telegram.calls(), []);
+    assert_eq!(telegram.calls(), [Call::Watch { chat: ANNA, messages: vec![MessageId(1)] }]);
 }
 
 #[test]

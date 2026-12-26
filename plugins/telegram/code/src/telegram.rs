@@ -249,6 +249,13 @@ pub trait Telegram {
         emoji: Option<&str>,
     ) -> Result<(), Failure>;
 
+    /// Returns the present reactions to messages.
+    async fn reactions(
+        &self,
+        chat: ChatId,
+        messages: &[MessageId],
+    ) -> Result<Vec<(MessageId, Vec<Reaction>)>, Failure>;
+
     /// Starts the download of an attachment.
     async fn download(
         &self,

@@ -141,6 +141,8 @@ pub struct Chats {
     attaching: Option<(ChatId, Option<Form>)>,
     /// The message that gets the next reaction.
     reacting: Option<(ChatId, MessageId)>,
+    /// The visible messages whose reactions the client requests again.
+    watched: Option<(ChatId, Vec<MessageId>)>,
     /// The message that the user wants to delete.
     deleting: Option<(ChatId, MessageId)>,
     /// The list in the editor, if it is open.
@@ -178,6 +180,7 @@ impl Chats {
             attaching: None,
             reacting: None,
             deleting: None,
+            watched: None,
             list: None,
             rooms: Vec::new(),
             next_view: LIST.0 + 1,
@@ -460,6 +463,9 @@ impl Chats {
     /// visible, this also requests the messages before it.
     fn look(&mut self) {
         let is_online = self.is_online();
+        if self.shown.as_ref().is_none_or(|shown| shown.lines.is_empty()) {
+            self.watch(None);
+        }
         let Some(Shown { view, lines, is_read, changes }) = &self.shown else { return };
         let (view, lines, is_read, changes) = (*view, lines.clone(), *is_read, *changes);
         let Some(room) = self.rooms.iter_mut().find(|room| room.view == view) else { return };
@@ -480,6 +486,7 @@ impl Chats {
         let last = room.last_above(lines.end).filter(|_| is_read && room.loaded == Loaded::Newest);
         let before = room.first().filter(|_| lines.start == 0 && !room.is_start);
         let originals = room.request_originals(lines.clone());
+        let watched = room.with_reactions(lines.clone());
         let missing = room.missing_pictures(lines);
         for (message, area) in &missing {
             room.request_picture(*message, *area);
@@ -489,6 +496,7 @@ impl Chats {
             let asked = Asked::Picture { chat, message };
             self.call(Call::Picture { chat, message, size }, Some(asked));
         }
+        self.watch(Some((chat, watched)).filter(|(_, messages)| !messages.is_empty()));
         if !originals.is_empty() {
             let asked = Asked::Originals { chat, messages: originals.clone() };
             self.call(Call::Find { chat, messages: originals }, Some(asked));
@@ -506,6 +514,17 @@ impl Chats {
         if let Some(before) = before.filter(|_| !is_reading) {
             let call = Call::Read { chat, before: Some(before) };
             self.call(call, Some(Asked::Earlier { chat, new: 0 }));
+        }
+    }
+
+    /// Changes the messages whose reactions the client requests again.
+    fn watch(&mut self, messages: Option<(ChatId, Vec<MessageId>)>) {
+        if self.watched == messages || !self.is_online() {
+            return;
+        }
+        let old = std::mem::replace(&mut self.watched, messages.clone());
+        if let Some((chat, messages)) = messages.or(old.map(|(chat, _)| (chat, Vec::new()))) {
+            self.call(Call::Watch { chat, messages }, None);
         }
     }
 
@@ -571,6 +590,7 @@ impl Chats {
             }
             State::SignedOut => {
                 self.forget_chats();
+                self.watched = None;
                 if std::mem::take(&mut self.needs_sign_in) {
                     self.sign_in();
                 }
