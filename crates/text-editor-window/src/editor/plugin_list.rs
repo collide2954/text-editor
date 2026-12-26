@@ -538,6 +538,7 @@ mod tests {
             newest("rust", "1.1.0"),
             ("telegram".into(), Ok(Newest::default())),
             newest("typescript", "1.0.0"),
+            ("which-key".into(), Ok(Newest::default())),
         ];
         editor.hear_plugins(PluginNews::Newest(found));
         assert_eq!(editor.message(), "1 plugin has a newer version");
@@ -552,6 +553,7 @@ mod tests {
             ("installed, 1.1.0 is available", Tone::New),
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, 1.0.0 is available", Tone::Quiet),
+            ("not installed, no release yet", Tone::Quiet),
         ];
         assert_eq!(states(&editor), expected.map(|(text, tone)| (text.to_owned(), tone)));
 
@@ -562,6 +564,6 @@ mod tests {
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
         assert_eq!(states(&editor)[7].0, "installed, GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 10 plugins");
+        assert_eq!(editor.message(), "Could not check 1 of 11 plugins");
     }
 }

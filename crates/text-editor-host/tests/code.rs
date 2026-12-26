@@ -15,27 +15,35 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use text_editor_interface::{FromPlugin, ToPlugin, decode, encode};
-use text_editor_plugin::pack;
-use text_editor_protocol::{Call, Event, Problem, Reply, Request};
+use text_editor_interface::{Binding, FromPlugin, Pending, ToPlugin, decode, encode};
+use text_editor_plugin::{GUIDE, Manifest, pack};
+use text_editor_protocol::{Answer, Call, Event, Problem, Reply, Request};
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
 const PLUGIN: &str = "fixture";
 const LONG: Duration = Duration::from_secs(60);
 
+/// Returns the root folder of the repository.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Builds a crate of this repository, and returns its code.
+fn build(package: &str) -> Vec<u8> {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args(["build", "--locked", "--package", package, "--target", "wasm32-wasip2"]);
+    assert!(cargo.current_dir(root()).status().unwrap().success());
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let target = root().join(target.unwrap_or_else(|| "target".into()));
+    let name = package.replace('-', "_");
+    fs::read(target.join(format!("wasm32-wasip2/debug/{name}.wasm"))).unwrap()
+}
+
 /// Builds the plugin once for all tests, and returns its code.
 fn code() -> &'static [u8] {
     static CODE: OnceLock<Vec<u8>> = OnceLock::new();
-    CODE.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo.args(["build", "--locked", "--package", "text-editor-fixture"]);
-        cargo.args(["--target", "wasm32-wasip2"]).current_dir(&root);
-        assert!(cargo.status().unwrap().success());
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
-        let target = root.join(target.unwrap_or_else(|| "target".into()));
-        fs::read(target.join("wasm32-wasip2/debug/text_editor_fixture.wasm")).unwrap()
-    })
+    CODE.get_or_init(|| build("text-editor-fixture"))
 }
 
 /// Returns a package with the plugin. `lines` is the rest of the manifest.
@@ -121,6 +129,21 @@ impl Window {
         self.say()
     }
 
+    /// Makes a call, and returns its answer. The plugin must be silent until then.
+    fn answer(&self, call: Call) -> Answer {
+        self.connection.send(Request { id: 8, call });
+        loop {
+            match self.news.recv_timeout(LONG).unwrap() {
+                News::Reply(Reply { id: 8, result }) => return result.unwrap(),
+                News::Event(event @ (Event::FromPlugin { .. } | Event::PluginEnded { .. })) => {
+                    panic!("{event:?}")
+                }
+                News::Closed(reason) => panic!("{reason}"),
+                _ => {}
+            }
+        }
+    }
+
     /// Waits for the end of the plugin, and returns the reason.
     fn end(&self) -> String {
         match self.next() {
@@ -191,6 +214,44 @@ fn the_last_window_has_the_plugin() {
     second.stop();
 }
 
+/// The real code of each plugin that lists the keys after an incomplete key sequence.
+#[test]
+fn a_plugin_lists_the_keys_that_can_follow() {
+    let mut count = 0;
+    for folder in fs::read_dir(root().join("plugins")).unwrap() {
+        let text = fs::read_to_string(folder.unwrap().path().join("plugin.toml")).unwrap();
+        let Manifest { id, code, commands, .. } = Manifest::read(&text).unwrap();
+        if !commands.iter().any(|command| command.views.iter().any(|view| view == GUIDE)) {
+            continue;
+        }
+        count += 1;
+        let wasm = (code.unwrap().wasm, build(&format!("wasm-plugin-{id}")));
+        let package = pack(&[("plugin.toml".into(), text.into_bytes()), wasm].into()).unwrap().1;
+        let data = tempfile::tempdir().unwrap();
+        let window = Window::open(data.path(), &package);
+        window.call(Call::StartPlugin { plugin: id.clone(), zone: "UTC".into(), width: 80 });
+        let next = ["C-s", "v"].map(|keys| Binding {
+            keys: keys.into(),
+            command: format!("command-{keys}"),
+            help: String::new(),
+        });
+        let (keys, next) = ("C-x".into(), next.into());
+        let pending = Pending { number: 3, keys, next, width: 80, lines: 6 };
+        let message = encode(&ToPlugin::Pending(Some(pending))).unwrap();
+        window.call(Call::ToPlugin { plugin: id.clone(), message });
+        let Ok(Event::FromPlugin { plugin, message }) = window.next() else { panic!("{id}") };
+        let FromPlugin::Guide(guide) = decode(&message).unwrap() else { panic!("{id}") };
+        assert_eq!((plugin, guide.number), (id, 3));
+        let pieces = guide.lines.iter().flat_map(|line| &line.pieces);
+        let texts: Vec<_> = pieces.map(|piece| piece.text.as_str()).collect();
+        for part in ["C-s", "command-C-s", "v", "command-v"] {
+            assert!(texts.contains(&part), "{part} is not in {texts:?}");
+        }
+        window.close();
+    }
+    assert!(count > 0);
+}
+
 #[test]
 fn a_new_version_of_a_plugin_replaces_the_one_that_runs() {
     let data = tempfile::tempdir().unwrap();
@@ -238,6 +299,34 @@ fn a_plugin_that_never_waits_can_be_stopped() {
         assert!(start.elapsed() < LONG);
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The keys C-x C-s, with a plugin that is in an endless loop and never reads its messages.
+#[test]
+fn a_save_never_waits_for_a_plugin() {
+    let (data, package) = (tempfile::tempdir().unwrap(), package("1.0.0", ""));
+    let window = Window::open(data.path(), &package);
+    let path = data.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let opened = window.answer(Call::Open { path: path.to_str().unwrap().into() });
+    let Answer::Opened { file, .. } = opened else { panic!("{opened:?}") };
+    window.start();
+    window.say();
+    window.run("wait");
+    let help = "Formats the file, if its language has a formatter, and saves it.".into();
+    let save = Binding { keys: "C-s".into(), command: "save".into(), help };
+    let next = vec![save; 100];
+    let pending = Pending { number: 1, keys: "C-x".into(), next, width: 80, lines: 6 };
+    let message = encode(&ToPlugin::Pending(Some(pending))).unwrap();
+    // Together, the messages are larger than the buffers of all pipes and sockets.
+    for _ in 0..300 {
+        window.call(Call::ToPlugin { plugin: PLUGIN.into(), message: message.clone() });
+    }
+    let change = Change::new(vec![Edit::new(0..3, "two")]).unwrap();
+    window.call(Call::Edit { file, change });
+    assert_eq!(window.answer(Call::Save { file, overwrite: false }), Answer::Done);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+    window.stop();
 }
 
 #[test]

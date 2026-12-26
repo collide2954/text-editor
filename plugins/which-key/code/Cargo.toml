@@ -1,0 +1,26 @@
+[package]
+name = "wasm-plugin-which-key"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The plugin is a component for `wasm32-wasip2`. The tests use the library on this computer.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+text-editor-interface = { workspace = true, features = ["tokio"] }
+tokio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+text-editor-plugin.workspace = true
+text-editor-protocol.workspace = true
+text-editor-window.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

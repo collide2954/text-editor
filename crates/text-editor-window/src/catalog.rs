@@ -28,6 +28,7 @@ pub const ALL: &[Known] = &[
         kind: "language",
         extensions: &["ts", "mts", "cts", "tsx"],
     },
+    Known { id: "which-key", name: "which-key", kind: "key hints", extensions: &[] },
 ];
 
 /// Returns the plugin for the extension of a file name.

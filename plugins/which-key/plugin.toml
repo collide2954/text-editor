@@ -1,0 +1,25 @@
+id = "which-key"
+name = "which-key"
+version = "1.0.0"
+interface = "^1.10"
+
+[code]
+wasm = "which-key.wasm"
+
+[[command]]
+name = "which-key-next-page"
+help = "Shows the next page of the keys that can follow."
+views = ["guide"]
+keys = ["C-h n", "C-h C-n"]
+
+[[command]]
+name = "which-key-previous-page"
+help = "Shows the previous page of the keys that can follow."
+views = ["guide"]
+keys = ["C-h p", "C-h C-p"]
+
+[[command]]
+name = "which-key-descriptions"
+help = "Adds the descriptions of the commands to the keys that can follow, or removes them."
+views = ["guide"]
+keys = ["C-h d", "C-h C-d"]

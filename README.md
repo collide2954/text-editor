@@ -1,8 +1,8 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language, each theme and each chat client is a separate plugin with its
-own version and download. All code of plugins is WebAssembly.
+extension language. Each programming language, each theme, each chat client and the list of the next keys
+is a separate plugin with its own version and download. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -292,9 +292,9 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.9.0 of the interface, and installs the newest
-compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
-without an internet connection.
+versions of the plugin interface. `INTERFACE` in `crates/text-editor-plugin/src/manifest.rs` is the version
+that this editor has. It installs the newest compatible release of a plugin. `text-editor-window` contains a
+list of the plugins, so the editor can offer a plugin without an internet connection.
 
 The code of a plugin is WebAssembly, so the same package works on Linux and on Windows. The editor refuses
 a package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
@@ -419,6 +419,12 @@ environment of the project, and run in the terminal or without one. A program wi
 the plugin and with the host, also after a crash. On Linux, a process that starts its own session with
 `setsid` continues. A program can do everything that you can do, so allow only what you know.
 
+The kind `guide` is the list above the minibuffer with the keys that can follow an incomplete sequence,
+such as `C-x`. A plugin with a command for `guide` gets these keys with their commands, and sends the
+list. The editor closes the list as soon as the sequence ends, even if the plugin does not respond. This
+needs no right, because the plugin gets only the names and the keys of commands, and never your text, a key
+in a prompt or a key for the terminal.
+
 The code cannot use anything of the system except what `rights` lists. The pane `*trust*` shows the list,
 and the first command of the plugin waits until you allow it. A new version with more rights asks again.
 
@@ -437,10 +443,10 @@ A plugin can also read a file that you select in one of its prompts. It can stor
 `plugin-data/ID` next to the installed plugins. This needs no right, because the folder has only the data of
 the plugin itself. All other files are closed to it.
 
-The code runs in a background process of the host, which starts with the first command of a plugin. With
-`stays = true`, the plugin and its connections continue after the window closes, and the next window
-connects to it again. Other plugins end with the last window. The background process ends with its last
-plugin.
+The code runs in a background process of the host, which starts with the first command of a plugin, or with
+the first incomplete key sequence if the plugin has a command for `guide`. With `stays = true`, the plugin
+and its connections continue after the window closes, and the next window connects to it again. Other
+plugins end with the last window. The background process ends with its last plugin.
 
 The host compiles the code at the first start of a new version, which can take five seconds for a large
 plugin. It keeps the result, so each later start takes less than a second.
@@ -608,6 +614,28 @@ in memory and does not write them to the disk. Older messages come from the serv
 
 The networks are in `~/.local/share/text-editor/plugin-data/irc/networks.toml`, which you can also edit. The
 plugin reads the file when it starts. The passwords are only in the keyring.
+
+## Which-key
+
+`M-x install-plugin` installs the plugin `which-key`, which has the name of its model in Emacs. After a
+pause of half a second in a key sequence, it lists the keys that can follow above the minibuffer. This is
+the list for `C-x`:
+
+```text
+b  switch-file    o  other-pane       v    2 keys        C-s  save
+d  dired          p  1 key            C-c  quit          C-w  save-as
+h  select-all     s  save-all         C-f  open-file
+k  close-file     t  open-terminal    C-j  dired-jump
+```
+
+`2 keys` is the number of commands that start with `C-x v`. The list also has the keys of the current
+listing or of the current buffer of a plugin. It takes at most a quarter of the window, and closes with the
+last key of the sequence or with `C-g`. While it is open, it has these keys:
+
+| Key | Action |
+|:--|:--|
+| `C-h n`, `C-h p` | Show the next or the previous page, if the list has more than one |
+| `C-h d` | Add the descriptions of the commands, or remove them |
 
 ## Use
 
