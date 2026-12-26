@@ -2,6 +2,8 @@
 //! with `Say`.
 #![cfg(target_os = "wasi")]
 
+mod documents;
+
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
@@ -14,6 +16,8 @@ use text_editor_interface::{
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
+
+use documents::Documents;
 
 /// The time in which something has to arrive from the network.
 const ARRIVAL: Duration = Duration::from_secs(5);
@@ -28,15 +32,20 @@ async fn serve() -> io::Result<()> {
     let (mut input, mut output) = connect().await?.into_split();
     let (mut windows, mut total) = (0, 0);
     let (mut listener, mut socket) = (None, None);
+    let mut documents = Documents::default();
     while let Some(body) = receive(&mut input).await? {
-        let answer = match decode(&body)? {
+        let message = decode(&body)?;
+        for answer in documents.hear(&message) {
+            send(&mut output, &answer).await?;
+        }
+        let answer = match message {
             ToPlugin::Attached { zone, width } => {
                 windows += 1;
                 FromPlugin::Say(format!("window {windows} in {zone} with {width} cells"))
             }
             // This is for the next window, but the host does not keep it.
             ToPlugin::Detached => FromPlugin::Say("no window".into()),
-            ToPlugin::Run { command, .. } => match command.split_once(' ') {
+            ToPlugin::Run { command, place: None } => match command.split_once(' ') {
                 None if command == "end" => return Ok(()),
                 None if command == "fail" => return Err(io::Error::other("no reason")),
                 None if command == "wait" => loop {
