@@ -16,13 +16,13 @@ use text_editor_plugin::Manifest;
 use text_editor_protocol::{
     Answer as HostAnswer, Call as HostCall, Event as HostEvent, PluginVersion,
 };
-use text_editor_telegram::Chats;
-use text_editor_telegram::messages::{
+use text_editor_window::{Code, Contents, Effect, PluginNews, Row, Tone};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use wasm_plugin_telegram::Chats;
+use wasm_plugin_telegram::messages::{
     Answer, Call, Chat, ChatId, ChatKind, Content, Event, FileKind, Form, FromTelegram, Message,
     MessageId, Problem, Question, Reply, Request, Secret, State, Time,
 };
-use text_editor_window::{Code, Contents, Effect, PluginNews, Row, Tone};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 const ANNA: ChatId = ChatId(1);
 const TEAM: ChatId = ChatId(-2);

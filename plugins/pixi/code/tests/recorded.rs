@@ -4,7 +4,7 @@
 mod shared;
 
 use shared::{Recorded, now};
-use text_editor_pixi::{
+use wasm_plugin_pixi::{
     Argument, Change, Environment, Finding, Found, Group, Package, Plan, Project, Severity, Source,
     State, Table, Task, install, update,
 };

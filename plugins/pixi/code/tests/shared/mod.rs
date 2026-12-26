@@ -11,7 +11,7 @@ use std::pin::pin;
 use std::process::Command;
 use std::task::{Context, Poll, Waker};
 
-use text_editor_pixi::{Call, Output, System};
+use wasm_plugin_pixi::{Call, Output, System};
 
 /// Returns the result of a function that never waits, because its system has each result at once.
 pub fn now<T>(work: impl Future<Output = T>) -> T {

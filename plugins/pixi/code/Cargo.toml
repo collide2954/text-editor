@@ -1,5 +1,5 @@
 [package]
-name = "text-editor-pixi"
+name = "wasm-plugin-pixi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

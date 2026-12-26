@@ -11,16 +11,16 @@ use std::time::Duration;
 use text_editor_interface::{
     Call, Calls, FileId, FromPlugin, Outcome, Problem, RATE, RequestId, ServiceEvent, ToPlugin,
 };
-use text_editor_telegram::messages::{ChatId, ChatKind, Content, FileKind, MessageId};
-use text_editor_telegram::telegram::{
-    Attachment, Connect, Dialog, Download, Failure, Listing, Media, Message, Muted, News, Page,
-    Part, Source, Step, Telegram,
-};
-use text_editor_telegram::{Clock, Identity, Secrets, Session};
 use tokio::io::AsyncReadExt as _;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, sleep_until};
+use wasm_plugin_telegram::messages::{ChatId, ChatKind, Content, FileKind, MessageId};
+use wasm_plugin_telegram::telegram::{
+    Attachment, Connect, Dialog, Download, Failure, Listing, Media, Message, Muted, News, Page,
+    Part, Source, Step, Telegram,
+};
+use wasm_plugin_telegram::{Clock, Identity, Secrets, Session};
 
 /// Friday, 25 December 2026, 20:02.
 pub const NOW: i64 = 1_798_228_920;

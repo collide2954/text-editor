@@ -5,7 +5,7 @@ mod shared;
 
 use proptest::prelude::*;
 use shared::{Recorded, now};
-use text_editor_pixi::{Completion, Dependency, Group, Manifest, Project, Source, Table};
+use wasm_plugin_pixi::{Completion, Dependency, Group, Manifest, Project, Source, Table};
 
 const FILE: &str = "/p/pixi.toml";
 

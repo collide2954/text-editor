@@ -1,5 +1,5 @@
 //! The crate with a real `pixi`, which downloads small packages:
-//! `cargo test -p text-editor-pixi --test pixi -- --ignored`
+//! `cargo test -p wasm-plugin-pixi --test pixi -- --ignored`
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 mod shared;
@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use shared::{Computer, now};
-use text_editor_pixi::{
+use wasm_plugin_pixi::{
     Change, Environment, Group, Manifest, Plan, Project, Severity, Source, State, System, Task,
     install, update,
 };
@@ -71,7 +71,7 @@ impl Folder {
         let text = self.text();
         let file = self.project.manifest();
         let findings = now(self.project.check(file, &text, &self.computer)).unwrap();
-        let row = |found: text_editor_pixi::Finding| {
+        let row = |found: wasm_plugin_pixi::Finding| {
             (found.severity, text[found.range].to_owned(), found.message)
         };
         findings.into_iter().map(row).collect()

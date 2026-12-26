@@ -5381,20 +5381,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "text-editor-pixi"
-version = "2026.12.2"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "tempfile",
- "text-editor-interface",
- "tokio",
- "toml_parser",
- "unicode-width",
-]
-
-[[package]]
 name = "text-editor-plugin"
 version = "2026.12.2"
 dependencies = [
@@ -5416,25 +5402,6 @@ dependencies = [
  "proptest",
  "serde",
  "text-editor-text",
-]
-
-[[package]]
-name = "text-editor-telegram"
-version = "2026.12.2"
-dependencies = [
- "futures-util",
- "grammers-client",
- "grammers-mtproto",
- "opus-pure",
- "postcard",
- "proptest",
- "serde",
- "text-editor-interface",
- "text-editor-plugin",
- "text-editor-protocol",
- "text-editor-window",
- "tokio",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -6014,6 +5981,39 @@ dependencies = [
  "indexmap",
  "wasm-encoder",
  "wasmparser",
+]
+
+[[package]]
+name = "wasm-plugin-pixi"
+version = "2026.12.2"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-editor-interface",
+ "tokio",
+ "toml_parser",
+ "unicode-width",
+]
+
+[[package]]
+name = "wasm-plugin-telegram"
+version = "2026.12.2"
+dependencies = [
+ "futures-util",
+ "grammers-client",
+ "grammers-mtproto",
+ "opus-pure",
+ "postcard",
+ "proptest",
+ "serde",
+ "text-editor-interface",
+ "text-editor-plugin",
+ "text-editor-protocol",
+ "text-editor-window",
+ "tokio",
+ "zune-jpeg",
 ]
 
 [[package]]

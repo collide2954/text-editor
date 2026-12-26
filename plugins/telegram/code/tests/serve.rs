@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use shared::{Computer, Fake, NOW, NewsSender, anna, clock, dialog, from, offline, with_calls};
 use text_editor_interface::{Calls, FileId, Opened, RATE, SelectedFile};
-use text_editor_telegram::messages::{
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, sleep, timeout};
+use wasm_plugin_telegram::messages::{
     Answer, Call, Chat, ChatId, Event, Form, FromTelegram, MessageId, Problem, Question, Reply,
     Request, Secret, State,
 };
-use text_editor_telegram::telegram::{Attachment, Dialog, Failure, News};
-use text_editor_telegram::voice::{Decoder, Encoder};
-use text_editor_telegram::{LONGEST_CAPTION, LONGEST_TEXT, PAGE, serve};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{Instant, sleep, timeout};
+use wasm_plugin_telegram::telegram::{Attachment, Dialog, Failure, News};
+use wasm_plugin_telegram::voice::{Decoder, Encoder};
+use wasm_plugin_telegram::{LONGEST_CAPTION, LONGEST_TEXT, PAGE, serve};
 
 const ANNA: ChatId = ChatId(1);
 

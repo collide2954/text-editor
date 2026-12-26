@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use shared::{Computer, Fake, anna, clock, from};
 use text_editor_interface::{Answer, Form, FromPlugin, Place, QuestionId, ToPlugin, View, ViewId};
-use text_editor_telegram::messages::ChatId;
-use text_editor_telegram::run;
-use text_editor_telegram::telegram::{Failure, News};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
+use wasm_plugin_telegram::messages::ChatId;
+use wasm_plugin_telegram::run;
+use wasm_plugin_telegram::telegram::{Failure, News};
 
 /// A window that keeps the views of the plugin.
 struct Window {

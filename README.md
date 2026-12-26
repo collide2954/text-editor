@@ -36,7 +36,7 @@ The tests with a real `pixi` download small packages. They use the `pixi` in `PA
 variable `TEXT_EDITOR_PIXI`:
 
 ```sh
-cargo test --package text-editor-pixi --test pixi -- --ignored
+cargo test --package wasm-plugin-pixi --test pixi -- --ignored
 ```
 
 On Linux, these commands install the editor, its launcher and its icon in the home folder:

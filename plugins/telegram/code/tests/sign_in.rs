@@ -3,10 +3,10 @@ mod shared;
 use std::collections::VecDeque;
 
 use shared::{Computer, Fake, offline, secrets, with_calls};
-use text_editor_telegram::messages::Question;
-use text_editor_telegram::telegram::{Connect, Failure};
-use text_editor_telegram::{Ask, Secrets};
 use tokio::task::yield_now;
+use wasm_plugin_telegram::messages::Question;
+use wasm_plugin_telegram::telegram::{Connect, Failure};
+use wasm_plugin_telegram::{Ask, Secrets};
 
 /// A user with prepared answers.
 struct User {
@@ -51,11 +51,11 @@ fn kept(computer: &Computer) -> Secrets {
 }
 
 async fn sign_in(fake: &Fake, computer: &Computer, user: &mut User) -> Result<(), String> {
-    with_calls(computer, async |calls| text_editor_telegram::sign_in(fake, calls, user).await).await
+    with_calls(computer, async |calls| wasm_plugin_telegram::sign_in(fake, calls, user).await).await
 }
 
 async fn sign_out(fake: &Fake, computer: &Computer) -> Result<(), Failure> {
-    with_calls(computer, async |calls| text_editor_telegram::sign_out(fake, calls).await).await
+    with_calls(computer, async |calls| wasm_plugin_telegram::sign_out(fake, calls).await).await
 }
 
 #[tokio::test(start_paused = true)]

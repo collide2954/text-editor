@@ -8,9 +8,9 @@ use text_editor_interface::{
     Answer, Call, Choice, Form, FromPlugin, Outcome, Problem, Program, Project, QuestionId,
     ServiceEvent, Stream, ToPlugin, View, ViewId,
 };
-use text_editor_pixi::{System, run};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
+use wasm_plugin_pixi::{System, run};
 
 /// A window that keeps the views of the plugin.
 pub struct Window {
@@ -156,7 +156,7 @@ async fn host(
             Call::ListFolder { path } => Ok(Outcome::Names(system.names(&path).await)),
             Call::Start { program: Program { name, arguments, folder }, variables } => {
                 assert_eq!(name, "pixi");
-                let call = text_editor_pixi::Call { arguments, folder, variables };
+                let call = wasm_plugin_pixi::Call { arguments, folder, variables };
                 system.run(&call).await.map_err(Problem::Failed).map(|output| {
                     let parts = [(Stream::Output, output.output), (Stream::Errors, output.errors)];
                     for (stream, text) in parts {

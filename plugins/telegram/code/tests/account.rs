@@ -2,9 +2,9 @@ mod shared;
 
 use proptest::prelude::*;
 use shared::{NOW, anna, clock, dialog, from, group, own};
-use text_editor_telegram::messages::{Chat, ChatId, Content, MessageId};
-use text_editor_telegram::telegram::{Dialog, Listing, Muted, News, Whom};
-use text_editor_telegram::{Account, Told};
+use wasm_plugin_telegram::messages::{Chat, ChatId, Content, MessageId};
+use wasm_plugin_telegram::telegram::{Dialog, Listing, Muted, News, Whom};
+use wasm_plugin_telegram::{Account, Told};
 
 fn account(dialogs: Vec<Dialog>) -> Account {
     let mut account = Account::default();
@@ -104,7 +104,7 @@ fn a_deleted_message_is_not_new_any_more() {
 #[test]
 fn a_changed_message_keeps_its_place() {
     let mut account = account(vec![anna(5)]);
-    let edited = text_editor_telegram::telegram::Message {
+    let edited = wasm_plugin_telegram::telegram::Message {
         text: "new".into(),
         content: Content::Text,
         ..from("Anna", 5)

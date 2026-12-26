@@ -12,7 +12,7 @@ const TARGET: &str = "wasm32-wasip2";
 const LICENSES: &str = "LICENSES";
 
 /// Writes the release files of a plugin and returns the file name of its package. The code of a plugin
-/// is the crate `text-editor-ID` in its folder.
+/// is the crate `wasm-plugin-ID` in its folder.
 pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
     grammar::check_all(plugins)?;
     let folder = plugins.join(id);
@@ -41,7 +41,7 @@ pub fn release(plugins: &Path, id: &str, out: &Path) -> Result<String> {
 /// Returns the code of a plugin.
 fn build(root: &Path, id: &str) -> Result<Vec<u8>> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    let package = format!("text-editor-{id}");
+    let package = format!("wasm-plugin-{id}");
     cargo.args(["build", "--locked", "--release", "--package", &package, "--target", TARGET]);
     if !cargo.current_dir(root).status()?.success() {
         return Err(format!("the build of {package} failed").into());
