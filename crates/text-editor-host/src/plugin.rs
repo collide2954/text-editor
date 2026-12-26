@@ -2,9 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use text_editor_plugin::{
-    CodeFile, GrammarFiles, Package, ServerProgram, TagSyntax, TestCommands, sha256,
+    CodeFile, GrammarFiles, Manifest, Package, Rules, ServerProgram, TagSyntax, TestCommands,
+    sha256,
 };
-use text_editor_protocol::PluginVersion;
+use text_editor_protocol::{Language, PluginVersion};
 use text_editor_text::Tags;
 
 use crate::allowed::holder;
@@ -21,9 +22,14 @@ pub struct Grammar {
     /// The query that finds code in the languages of the `inner` grammars.
     pub injections: Option<String>,
     pub inner: Vec<Arc<Self>>,
-    pub tags: Option<Tags>,
-    /// The extensions of the files that the grammar is for, or `None` for all files of its plugin.
+    /// Whether the parser starts again after a fault that ends the tree.
+    pub resumes: bool,
+    /// The language of the files that the grammar is for.
+    pub language: Language,
+    /// The extensions of these files. Without extensions and names, the grammar is for all files of
+    /// its plugin.
     extensions: Option<Vec<String>>,
+    filenames: Vec<String>,
 }
 
 impl Grammar {
@@ -42,17 +48,47 @@ impl Grammar {
             tests: tests.map(ToOwned::to_owned),
             injections: injections.map(ToOwned::to_owned),
             inner,
-            tags: files.tags.map(|tags| match tags {
-                TagSyntax::Html => Tags::Html,
-                TagSyntax::Jsx => Tags::Jsx,
-            }),
+            resumes: files.resume,
+            language: language(&package.manifest, Some(files)),
             extensions: files.extensions.clone(),
+            filenames: files.filenames.clone(),
         })
     }
 
-    fn takes(&self, extension: &str) -> bool {
-        self.extensions.as_ref().is_none_or(|own| own.iter().any(|own| own == extension))
+    fn takes(&self, extension: Option<&str>) -> bool {
+        match &self.extensions {
+            Some(own) => own.iter().any(|own| Some(own.as_str()) == extension),
+            None => self.filenames.is_empty(),
+        }
     }
+}
+
+fn language(manifest: &Manifest, grammar: Option<&GrammarFiles>) -> Language {
+    let Rules { name, comment, comment_end, indent, block, block_text, item } =
+        manifest.rules(grammar);
+    let tags = grammar.and_then(|grammar| grammar.tags);
+    Language {
+        name: name.to_owned(),
+        comment: comment.map(ToOwned::to_owned),
+        comment_end: comment_end.map(ToOwned::to_owned),
+        indent: indent.map(ToOwned::to_owned),
+        block,
+        block_text: block_text.to_vec(),
+        item,
+        tags: tags.map(|tags| match tags {
+            TagSyntax::Html => Tags::Html,
+            TagSyntax::Jsx => Tags::Jsx,
+        }),
+    }
+}
+
+fn extension(path: &Path) -> Option<&str> {
+    path.extension()?.to_str()
+}
+
+fn has_name(names: &[String], path: &Path) -> bool {
+    let own = path.file_name().and_then(|name| name.to_str());
+    own.is_some_and(|own| names.iter().any(|name| name == own))
 }
 
 #[derive(Clone, Debug)]
@@ -64,10 +100,9 @@ pub struct Plugin {
     /// The name under which the approvals of the user are stored.
     pub holder: String,
     extensions: Vec<String>,
-    pub comment: Option<String>,
-    pub comment_end: Option<String>,
-    pub indent: Option<String>,
-    pub block: Option<char>,
+    filenames: Vec<String>,
+    /// The language of a file without a grammar.
+    language: Language,
     pub grammars: Vec<Arc<Grammar>>,
     pub servers: Vec<ServerProgram>,
     pub runner: Option<Arc<Runner>>,
@@ -85,17 +120,18 @@ impl Plugin {
         let tests = tests.map(|tests| package.text(&tests.query)).transpose()?;
         let read = |files: &GrammarFiles, inner| {
             // The query for tests is not for code inside another language.
-            let is_inner = files.extensions.as_ref().is_some_and(Vec::is_empty);
-            Grammar::read(&package, files, tests.filter(|_| !is_inner), inner).map(Arc::new)
+            Grammar::read(&package, files, tests.filter(|_| !files.is_inner()), inner).map(Arc::new)
         };
         let files = &package.manifest.grammars;
         let plain = files.iter().filter(|files| files.injections.is_none());
         let inner = plain.map(|files| read(files, Vec::new())).collect::<Result<Vec<_>, _>>()?;
+        let mut plain = inner.iter();
         let grammars = files.iter().map(|files| {
-            let own = inner.iter().find(|own| files.injections.is_none() && own.name == files.name);
+            let own = if files.injections.is_none() { plain.next() } else { None };
             own.map_or_else(|| read(files, inner.clone()), |own| Ok(Arc::clone(own)))
         });
         let grammars = grammars.collect::<Result<_, _>>()?;
+        let language = language(&package.manifest, None);
         let manifest = package.manifest;
         let runner = manifest
             .interpreter
@@ -106,10 +142,8 @@ impl Plugin {
             hash: sha256(bytes),
             holder: holder(version),
             extensions: manifest.extensions,
-            comment: manifest.comment,
-            comment_end: manifest.comment_end,
-            indent: manifest.indent,
-            block: manifest.block,
+            filenames: manifest.filenames,
+            language,
             grammars,
             servers: manifest.servers,
             runner,
@@ -118,15 +152,26 @@ impl Plugin {
         })
     }
 
+    /// Whether the plugin is for files with the extension of a path.
     pub fn takes(&self, path: &Path) -> bool {
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
+        extension(path).is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
     }
 
-    /// Returns the index of the grammar for a file.
+    /// Whether the plugin is for files with exactly this name.
+    pub fn takes_name(&self, path: &Path) -> bool {
+        has_name(&self.filenames, path)
+    }
+
+    /// Returns the index of the grammar for a file. The name of the file takes precedence over its
+    /// extension.
     pub fn grammar(&self, path: &Path) -> Option<usize> {
-        let extension = path.extension().and_then(|extension| extension.to_str())?;
-        self.grammars.iter().position(|grammar| grammar.takes(extension))
+        let mut grammars = self.grammars.iter();
+        let named = grammars.clone().position(|grammar| has_name(&grammar.filenames, path));
+        named.or_else(|| grammars.position(|grammar| grammar.takes(extension(path))))
+    }
+
+    pub fn language(&self, path: &Path) -> &Language {
+        self.grammar(path).map_or(&self.language, |index| &self.grammars[index].language)
     }
 
     /// Returns the names of the files that mark the root folder of a project.

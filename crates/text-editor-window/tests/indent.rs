@@ -154,6 +154,25 @@ fn a_tab_keeps_the_blocks_of_a_language_without_brackets_around_them() {
 }
 
 #[test]
+fn a_new_line_follows_the_names_and_the_items_of_a_list() {
+    let mut session = Session::with("");
+    let (indent, block_text) = (Some("  ".into()), vec!["|".into()]);
+    let (block, item) = (Some(':'), Some('-'));
+    let language = Language { indent, block, block_text, item, ..Language::default() };
+    session.editor.hear(Event::Language { file: FILE, language: Some(language) });
+    for (line, back) in [("steps:", 0), ("- run: |", 0), ("echo", 1), ("with:", 0), ("a: 1", 2)] {
+        session.write(line);
+        session.press("RET");
+        for _ in 0..back {
+            session.press("S-TAB");
+        }
+    }
+    session.write("- b");
+    let expected = "steps:\n  - run: |\n      echo\n    with:\n      a: 1\n  - b";
+    assert_eq!(session.text(), expected);
+}
+
+#[test]
 fn a_tab_in_a_file_without_a_language_inserts_one_unit() {
     let mut session = Session::with("a {\nb");
     session.press("M-> TAB");

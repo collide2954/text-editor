@@ -14,7 +14,7 @@ use crate::interpreter::{Interpreter, PositionFormat};
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 20, 0);
+pub const INTERFACE: Version = Version::new(1, 21, 0);
 
 /// The parts of version 1.0.0 of the Python plugin that its manifest does not have.
 const PYTHON: &str = include_str!("python.toml");
@@ -26,6 +26,7 @@ const WIDEST_INDENT: usize = 8;
 const MOST_SERVERS: usize = 4;
 const MOST_ARGUMENTS: usize = 4;
 const MOST_GRAMMARS: usize = 8;
+const MOST_BLOCK_TEXTS: usize = 8;
 
 /// The fields of a manifest that every version of the editor can read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -70,6 +71,9 @@ pub struct Manifest {
     /// The extensions of the files that the plugin is for. A theme does not have any.
     #[serde(default)]
     pub extensions: Vec<String>,
+    /// The whole names of other files, such as `Cargo.lock`. They take precedence over an extension.
+    #[serde(default)]
+    pub filenames: Vec<String>,
     /// The line comment prefix, such as `//`, or the start of a block comment.
     pub comment: Option<String>,
     /// The end of a block comment, such as `-->`, for a language without line comments.
@@ -79,6 +83,13 @@ pub struct Manifest {
     /// The last character of a line before an indented block, such as `:`. A language with brackets
     /// around its blocks does not have it.
     pub block: Option<char>,
+    /// The last words of a line before an indented text, such as `|`. Only a language with `block` can
+    /// have them.
+    #[serde(default)]
+    pub block_text: Vec<String>,
+    /// The sign of a list item, such as `-`, for a language with `block`. The lines of an item have the
+    /// indentation of the text after the sign.
+    pub item: Option<char>,
     /// The grammars. A manifest has one `[grammar]` or a list of `[[grammar]]`.
     #[serde(default, rename = "grammar", deserialize_with = "one_or_more")]
     pub grammars: Vec<GrammarFiles>,
@@ -118,12 +129,38 @@ pub struct GrammarFiles {
     /// The extensions of the files that the grammar is for. Without them, it is for all files of the
     /// plugin. A grammar with an empty list is only for code inside another language.
     pub extensions: Option<Vec<String>>,
+    /// The whole names of other files that the grammar is for.
+    #[serde(default)]
+    pub filenames: Vec<String>,
+    /// The name of the language, if the plugin has several. The default is the name of the plugin.
+    pub language: Option<String>,
+    /// The comment signs. They replace both signs of the plugin.
+    pub comment: Option<String>,
+    pub comment_end: Option<String>,
+    /// The indentation unit, which replaces the one of the plugin.
+    pub indent: Option<String>,
+    /// The start of a block. It replaces `block`, `block_text` and `item` of the plugin.
+    pub block: Option<char>,
+    #[serde(default)]
+    pub block_text: Vec<String>,
+    pub item: Option<char>,
     /// The file with the query for code in the languages of the other grammars, such as a script in
     /// HTML. It captures the code as `@injection.content`, and sets `injection.language` to the name
     /// of a grammar.
     pub injections: Option<String>,
+    /// Whether the highlighting starts again at the next line after a fault that ends the syntax tree.
+    /// Without it, the rest of the file is plain.
+    #[serde(default)]
+    pub resume: bool,
     /// The tags that indentation and comments follow.
     pub tags: Option<TagSyntax>,
+}
+
+impl GrammarFiles {
+    /// Whether the grammar is only for code inside another language.
+    pub fn is_inner(&self) -> bool {
+        self.filenames.is_empty() && self.extensions.as_ref().is_some_and(Vec::is_empty)
+    }
 }
 
 /// The syntax of the tags in a language.
@@ -215,26 +252,16 @@ impl Manifest {
             return Err(misfit);
         }
         let manifest = Self::parse(text).map_err(|error| error.message().to_owned())?;
-        if !is_plain(&manifest.name) || manifest.name.chars().count() > LONGEST_NAME {
-            return Err("its name is empty, too long or has special characters".into());
-        }
-        if manifest.comment.as_ref().is_some_and(|sign| !is_sign(sign)) {
-            return Err("its comment prefix must be short ASCII without spaces".into());
-        }
-        if manifest.comment_end.as_ref().is_some_and(|sign| !is_sign(sign))
-            || manifest.comment_end.is_some() && manifest.comment.is_none()
-        {
-            return Err("the end of a comment must be short ASCII and needs a start".into());
-        }
-        if manifest.indent.as_ref().is_some_and(|unit| !is_indent(unit)) {
-            return Err("its indentation must be one tab or 1 to 8 spaces".into());
-        }
-        if manifest.block.is_some_and(|sign| !sign.is_ascii_punctuation()) {
-            return Err("the start of its blocks must be an ASCII punctuation character".into());
+        if manifest.filenames.iter().any(|name| !is_file_name(name)) {
+            return Err("a file name must be short ASCII, and not a path".into());
         }
         let grammars = &manifest.grammars;
         if grammars.len() > MOST_GRAMMARS {
             return Err(format!("it has more than {MOST_GRAMMARS} grammars"));
+        }
+        manifest.rules(None).check()?;
+        for grammar in grammars {
+            manifest.rules(Some(grammar)).check()?;
         }
         if grammars.iter().any(|grammar| !is_word(&grammar.name)) {
             return Err("its grammar name is not a valid identifier".into());
@@ -242,6 +269,10 @@ impl Manifest {
         let own = grammars.iter().filter_map(|grammar| grammar.extensions.as_ref()).flatten();
         if let Some(extension) = own.into_iter().find(|own| !manifest.extensions.contains(own)) {
             return Err(format!("it has a grammar for .{extension}, but not for these files"));
+        }
+        let mut own = grammars.iter().flat_map(|grammar| &grammar.filenames);
+        if let Some(name) = own.find(|own| !manifest.filenames.contains(own)) {
+            return Err(format!("it has a grammar for {name}, but not for this file"));
         }
         let servers = &manifest.servers;
         if servers.len() > MOST_SERVERS {
@@ -277,6 +308,33 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Returns the rules for the files with a grammar of this manifest, or for those without one. The
+    /// comment signs of a grammar replace both signs of the plugin, and so do the signs for blocks.
+    pub fn rules<'a>(&'a self, grammar: Option<&'a GrammarFiles>) -> Rules<'a> {
+        let mut rules = Rules {
+            name: &self.name,
+            comment: self.comment.as_deref(),
+            comment_end: self.comment_end.as_deref(),
+            indent: self.indent.as_deref(),
+            block: self.block,
+            block_text: &self.block_text,
+            item: self.item,
+        };
+        let Some(own) = grammar else { return rules };
+        rules.name = own.language.as_deref().unwrap_or(rules.name);
+        rules.indent = own.indent.as_deref().or(rules.indent);
+        if own.comment.is_some() || own.comment_end.is_some() {
+            rules.comment = own.comment.as_deref();
+            rules.comment_end = own.comment_end.as_deref();
+        }
+        if own.block.is_some() || own.item.is_some() || !own.block_text.is_empty() {
+            rules.block = own.block;
+            rules.block_text = &own.block_text;
+            rules.item = own.item;
+        }
+        rules
+    }
+
     /// Returns the names of the files that the plugin needs, without the one of its code.
     pub fn files(&self) -> Vec<&str> {
         let grammars = self.grammars.iter().flat_map(|own| {
@@ -285,6 +343,54 @@ impl Manifest {
         let files = grammars.chain(self.tests.iter().map(|tests| &tests.query)).chain(&self.theme);
         let files = files.chain(&self.mode_lines).chain(&self.keys);
         files.map(String::as_str).collect()
+    }
+}
+
+/// The name, the comments and the indentation of a language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules<'a> {
+    pub name: &'a str,
+    pub comment: Option<&'a str>,
+    pub comment_end: Option<&'a str>,
+    pub indent: Option<&'a str>,
+    pub block: Option<char>,
+    pub block_text: &'a [String],
+    pub item: Option<char>,
+}
+
+impl Rules<'_> {
+    fn check(self) -> Result<(), String> {
+        if !is_plain(self.name) || self.name.len() > LONGEST_NAME {
+            return Err("its name is empty, too long or has special characters".into());
+        }
+        if self.comment.is_some_and(|sign| !is_sign(sign)) {
+            return Err("its comment prefix must be short ASCII without spaces".into());
+        }
+        if self.comment_end.is_some_and(|sign| !is_sign(sign))
+            || self.comment_end.is_some() && self.comment.is_none()
+        {
+            return Err("the end of a comment must be short ASCII and needs a start".into());
+        }
+        if self.indent.is_some_and(|unit| !is_indent(unit)) {
+            return Err("its indentation must be one tab or 1 to 8 spaces".into());
+        }
+        if self.block.is_some_and(|sign| !sign.is_ascii_punctuation()) {
+            return Err("the start of its blocks must be an ASCII punctuation character".into());
+        }
+        if self.item.is_some_and(|sign| !sign.is_ascii_punctuation()) {
+            return Err("the sign of its items must be an ASCII punctuation character".into());
+        }
+        if self.block_text.len() > MOST_BLOCK_TEXTS
+            || self.block_text.iter().any(|own| !is_sign(own))
+        {
+            return Err(format!(
+                "its block_text must have at most {MOST_BLOCK_TEXTS} short ASCII words"
+            ));
+        }
+        if self.block.is_none() && (self.item.is_some() || !self.block_text.is_empty()) {
+            return Err("its item and block_text need a block".into());
+        }
+        Ok(())
     }
 }
 
@@ -367,6 +473,10 @@ fn word_or_more<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<String>,
     }
 
     deserializer.deserialize_any(Words)
+}
+
+fn is_file_name(text: &str) -> bool {
+    is_plain(text) && text.len() <= LONGEST_NAME && !text.contains(['/', '\\'])
 }
 
 fn is_sign(text: &str) -> bool {
@@ -565,5 +675,79 @@ mod tests {
             assert_eq!(error, "its grammar name is not a valid identifier", "{name}");
         }
         assert!(Manifest::read(&RUST.replace("name = \"rust\"", "name = \"c_sharp2\"")).is_ok());
+    }
+
+    /// A manifest with this text for the plugin, and one grammar with the other text.
+    fn with_grammar(plugin: &str, grammar: &str) -> Result<Manifest, String> {
+        Manifest::read(&format!(
+            "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n{plugin}\n\
+             [[grammar]]\nname = 'a'\nwasm = 'a.wasm'\nhighlights = 'a.scm'\n{grammar}\n"
+        ))
+    }
+
+    #[test]
+    fn a_grammar_has_its_own_language_or_the_one_of_its_plugin() {
+        let plugin =
+            "comment = '<!--'\ncomment_end = '-->'\nindent = '  '\nblock = ':'\nitem = '-'";
+        let rules = |grammar: &str| {
+            let manifest = with_grammar(plugin, grammar).unwrap();
+            let own = manifest.rules(manifest.grammars.first());
+            let signs =
+                [own.comment, own.comment_end, own.indent].map(|sign| sign.map(String::from));
+            (own.name.to_owned(), signs, own.block, own.block_text.to_vec(), own.item)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let signs = [some("<!--"), some("-->"), some("  ")];
+        assert_eq!(rules(""), ("A".into(), signs.clone(), Some(':'), vec![], Some('-')));
+        assert_eq!(rules("language = 'B'").0, "B");
+        assert_eq!(rules("comment = '#'").1, [some("#"), None, some("  ")]);
+        assert_eq!(rules("indent = '\t'").1, [some("<!--"), some("-->"), some("\t")]);
+        let own = rules("block = '='\nblock_text = ['|']");
+        assert_eq!(own, ("A".into(), signs, Some('='), vec!["|".into()], None));
+    }
+
+    #[test]
+    fn a_grammar_is_checked_like_its_plugin() {
+        for (own, expected) in [
+            ("comment = 'é'", "its comment prefix must be short ASCII without spaces"),
+            ("comment_end = '#'", "the end of a comment must be short ASCII and needs a start"),
+            ("indent = 'a'", "its indentation must be one tab or 1 to 8 spaces"),
+            ("block = 'a'", "the start of its blocks must be an ASCII punctuation character"),
+            (
+                "block = ':'\nitem = 'a'",
+                "the sign of its items must be an ASCII punctuation character",
+            ),
+            ("item = '-'", "its item and block_text need a block"),
+            ("block_text = ['|']", "its item and block_text need a block"),
+        ] {
+            assert_eq!(with_grammar(own, "").unwrap_err(), expected);
+            assert_eq!(with_grammar("", own).unwrap_err(), expected);
+        }
+        let many = ["'|'"; 9].join(", ");
+        for words in ["''", "'a b'", &many] {
+            let own = format!("block = ':'\nblock_text = [{words}]");
+            let expected = "its block_text must have at most 8 short ASCII words";
+            assert_eq!(with_grammar(&own, "").unwrap_err(), expected);
+        }
+        let error = with_grammar("", "language = ''").unwrap_err();
+        assert_eq!(error, "its name is empty, too long or has special characters");
+    }
+
+    #[test]
+    fn a_plugin_can_name_whole_files() {
+        let files = "filenames = ['Cargo.lock']";
+        let manifest = with_grammar(files, files).unwrap();
+        assert_eq!(manifest.filenames, ["Cargo.lock"]);
+        assert!(!manifest.grammars[0].is_inner());
+        let error = with_grammar("", files).unwrap_err();
+        assert_eq!(error, "it has a grammar for Cargo.lock, but not for this file");
+        for name in ["", "a/b", "a\\b", "é", &"a".repeat(65)] {
+            let error = with_grammar(&format!("filenames = ['{name}']"), "").unwrap_err();
+            assert_eq!(error, "a file name must be short ASCII, and not a path", "{name}");
+        }
+        let is_inner =
+            |grammar| with_grammar("extensions = ['a']", grammar).unwrap().grammars[0].is_inner();
+        assert!(is_inner("extensions = []"));
+        assert!(!is_inner("") && !is_inner("extensions = ['a']"));
     }
 }

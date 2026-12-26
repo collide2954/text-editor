@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use text_editor_text::{
-    Blocks, Change, Document, Place, Selection, Selections, Syntax, Text, indent_unit,
+    Blocks, Change, Document, Place, Selection, Selections, Starts, Syntax, Text, indent_unit,
 };
 
 const UNIT: &str = "    ";
@@ -90,7 +90,26 @@ fn enter_in_code(text: &str) -> String {
 }
 
 fn enter_after_colon(text: &str) -> String {
-    after(text, |document, syntax| document.new_line(UNIT, Blocks::After(':'), syntax))
+    after(text, |document, syntax| document.new_line(UNIT, Blocks::After(Starts::new(':')), syntax))
+}
+
+/// Breaks a line at `^` in a language with list items and indented texts, such as YAML. A character
+/// in `closing` is typed after that.
+fn enter_in_list(text: &str, closing: Option<char>) -> String {
+    let words = ["|", ">-"].map(String::from);
+    let blocks = Blocks::After(Starts { block: ':', text: &words, item: Some('-') });
+    let mut document = Document::new(Text::from(text.replace('^', "").as_str()));
+    let cursor = text.chars().position(|character| character == '^').unwrap();
+    document.select(&Selections::new(vec![Selection::cursor(cursor)]));
+    let own = syntax(document.text());
+    document.new_line("  ", blocks, own);
+    if let Some(closing) = closing {
+        let own = syntax(document.text());
+        document.insert_closing(closing, blocks, own);
+    }
+    let mut result: Vec<char> = document.text().to_string().chars().collect();
+    result.insert(document.selections().primary().head, '^');
+    result.into_iter().collect()
 }
 
 fn close(text: &str, bracket: char) -> String {
@@ -135,6 +154,46 @@ fn a_new_line_after_the_start_of_an_indented_block_is_deeper() {
     assert_eq!(enter_after_colon("a \":\"|"), "a \":\"\n|");
     assert_eq!(enter_after_colon("a # b:|"), "a # b:\n|");
     assert_eq!(enter_in_code("  a:|"), "  a:\n  |");
+}
+
+#[test]
+fn the_lines_of_a_list_item_are_below_its_first_name() {
+    for (text, expected) in [
+        ("- name: x^", "- name: x\n  ^"),
+        ("  -   name: x  # y^", "  -   name: x  # y\n      ^"),
+        ("- - name: x^", "- - name: x\n    ^"),
+        ("- name:^", "- name:\n    ^"),
+        ("- a: {^}", "- a: {\n    ^\n  }"),
+        ("- [^", "- [\n    ^"),
+        // These are no names, so the next line is another item.
+        ("- x^", "- x\n^"),
+        ("- http://x^", "- http://x\n^"),
+        ("- \"a: b\"^", "- \"a: b\"\n^"),
+        ("- x  # a: b^", "- x  # a: b\n^"),
+        ("-x: y^", "-x: y\n^"),
+        ("- na^me: x", "- na\n^me: x"),
+        ("^- name: x", "\n^- name: x"),
+        ("- \n^", "- \n\n^"),
+    ] {
+        assert_eq!(enter_in_list(text, None), expected, "{text}");
+    }
+    assert_eq!(enter_in_list("- a: [b,^", Some(']')), "- a: [b,\n  ]^");
+    assert_eq!(enter_in_list("- a: [\n    b,^]", None), "- a: [\n    b,\n  ^]");
+}
+
+#[test]
+fn an_indented_text_starts_after_a_word_of_its_own() {
+    for (text, expected) in [
+        ("a: |^", "a: |\n  ^"),
+        ("  a: >-  # b^", "  a: >-  # b\n    ^"),
+        ("- a: |^", "- a: |\n    ^"),
+        ("- |^", "- |\n  ^"),
+        ("a: b|^", "a: b|\n^"),
+        ("a: >^", "a: >\n^"),
+        ("a: \"|\"^", "a: \"|\"\n^"),
+    ] {
+        assert_eq!(enter_in_list(text, None), expected, "{text}");
+    }
 }
 
 #[test]
@@ -285,7 +344,12 @@ proptest! {
         text in "([ \t]{0,3}[a{}()\"#]{0,3}\n?){0,8}",
         places in prop::collection::vec((0..40_usize, 0..40_usize), 1..4),
         which in 0..5,
-        blocks in prop::sample::select(vec![Blocks::None, Blocks::Brackets, Blocks::After('a')]),
+        blocks in prop::sample::select(vec![
+            Blocks::None,
+            Blocks::Brackets,
+            Blocks::After(Starts::new('a')),
+            Blocks::After(Starts { block: 'a', text: &[], item: Some('{') }),
+        ]),
     ) {
         let mut document = Document::new(Text::from(text.as_str()));
         let list = places.into_iter().map(|(anchor, head)| Selection { anchor, head }).collect();

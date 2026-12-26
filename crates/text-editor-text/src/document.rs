@@ -216,7 +216,7 @@ impl Document {
     pub fn toggle_comment(
         &mut self,
         signs: Signs<'_>,
-        blocks: Blocks,
+        blocks: Blocks<'_>,
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let lines = comment::lines(&self.text, self.selections.iter());
@@ -236,7 +236,7 @@ impl Document {
     pub fn new_line(
         &mut self,
         unit: &str,
-        blocks: Blocks,
+        blocks: Blocks<'_>,
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let ranges = self.selections.iter().map(Selection::range);
@@ -264,7 +264,7 @@ impl Document {
     pub fn insert_closing(
         &mut self,
         bracket: char,
-        blocks: Blocks,
+        blocks: Blocks<'_>,
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let own = |text: &Text, position| match blocks {
@@ -292,7 +292,7 @@ impl Document {
     pub fn indent(
         &mut self,
         unit: &str,
-        blocks: Blocks,
+        blocks: Blocks<'_>,
         syntax: impl Fn(Place) -> Syntax,
     ) -> Change {
         let text = &self.text;

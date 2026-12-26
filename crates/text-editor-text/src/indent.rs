@@ -25,18 +25,54 @@ pub enum Syntax {
 
 /// The syntax of the blocks in a language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Blocks {
+pub enum Blocks<'a> {
     /// The text is not code.
     None,
     Brackets,
-    /// Indentation, which starts after a line with this last character, such as `:` in Python. Only
-    /// the user can end such a block.
-    After(char),
+    /// Indentation. Only the user can end such a block.
+    After(Starts<'a>),
     /// Tags, and brackets in code.
     Tags(Tags),
 }
 
-impl Blocks {
+/// The signs in a language where the indentation of the lines marks the blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Starts<'a> {
+    /// The last character of a line before a block, such as `:` in Python. It also separates the name
+    /// from the value in a list item.
+    pub block: char,
+    /// The last words of a line before an indented text, such as `|` in YAML.
+    pub text: &'a [String],
+    /// The sign of a list item, such as `-` in YAML.
+    pub item: Option<char>,
+}
+
+impl Starts<'static> {
+    pub const fn new(block: char) -> Self {
+        Self { block, text: &[], item: None }
+    }
+}
+
+impl Starts<'_> {
+    /// Whether a line with this last word starts a block.
+    fn opens(self, word: &str) -> bool {
+        word.ends_with(self.block) || self.text.iter().any(|own| own == word)
+    }
+
+    /// Returns the length of the item signs before the first letter of a line, such as `- ` in
+    /// `- name: x`.
+    fn signs(self, letters: &str) -> usize {
+        let mut rest = letters;
+        while let Some(after) = self.item.and_then(|item| rest.strip_prefix(item))
+            && after.starts_with(' ')
+        {
+            rest = after.trim_start_matches(' ');
+        }
+        letters.len() - rest.len()
+    }
+}
+
+impl Blocks<'_> {
     /// Returns the tags of a document, if its language has some.
     pub(crate) fn markup<'a>(
         self,
@@ -45,6 +81,36 @@ impl Blocks {
     ) -> Option<Markup<'a>> {
         let Self::Tags(tags) = self else { return None };
         Some(Markup::read(text, tags, syntax))
+    }
+
+    /// Returns the indentation of a line together with the signs of its list items. The lines of an
+    /// item with a name or with an open bracket have this indentation, and the next item has the one of
+    /// the line. Only the part before `end` counts.
+    fn level(
+        self,
+        text: &Text,
+        syntax: &impl Fn(Place) -> Syntax,
+        line: usize,
+        end: usize,
+        has_bracket: bool,
+    ) -> String {
+        let own = indentation(text, line);
+        let first = text.first_letter(line);
+        let Self::After(starts) = self else { return own };
+        if end <= first || syntax(text.place(first)) != Syntax::Code {
+            return own;
+        }
+        let letters = text.slice(first..end);
+        let signs = starts.signs(&letters);
+        let mut next = letters.chars().skip(signs).enumerate().peekable();
+        let mut is_name = false;
+        while let Some((index, character)) = next.next() {
+            let is_end = next.peek().is_none_or(|(_, next)| next.is_whitespace());
+            is_name |= character == starts.block
+                && is_end
+                && syntax(text.place(first + signs + index)) == Syntax::Code;
+        }
+        if is_name || has_bracket { own + &" ".repeat(signs) } else { own }
     }
 }
 
@@ -86,7 +152,7 @@ pub fn new_line(
     syntax: &impl Fn(Place) -> Syntax,
     range: &Range<usize>,
     unit: &str,
-    blocks: Blocks,
+    blocks: Blocks<'_>,
     markup: Option<&Markup<'_>>,
 ) -> Edit {
     let line = text.place(range.start).line;
@@ -95,15 +161,15 @@ pub fn new_line(
     let start = range.start - (length(&before) - length(before.trim_end()));
     let end = range.end + (length(&after) - length(after.trim_start()));
 
+    let is_code = markup.is_none_or(|markup| markup.has_brackets(range.start));
+    let opening = last_opening(text, syntax, range.start, blocks).filter(|_| is_code);
     let is_empty = before.is_empty() && after.is_empty();
     let has_brackets = matches!(blocks, Blocks::Brackets | Blocks::Tags(_));
     let own = if has_brackets && is_empty && !starts_in_prose(text, syntax, line) {
         wanted(text, syntax, line, unit, &BTreeMap::new(), markup)
     } else {
-        indentation(text, line)
+        blocks.level(text, syntax, line, range.start, opening.is_some_and(is_opening))
     };
-    let is_code = markup.is_none_or(|markup| markup.has_brackets(range.start));
-    let opening = last_opening(text, syntax, range.start, blocks).filter(|_| is_code);
     let own_or = |other| if other == line { own.clone() } else { indentation(text, other) };
     match markup.and_then(|markup| markup.line_break(line, start, end)) {
         Some(Break::Pair(line)) => {
@@ -125,7 +191,8 @@ pub fn new_line(
         (Some(_), _) => format!("\n{own}{unit}"),
         (None, Some(closing)) if syntax(text.place(end)) == Syntax::Code => {
             let opening = opening_line(text, syntax, closing, start);
-            format!("\n{}", opening.map_or(own, |line| indentation(text, line)))
+            let level = |line| blocks.level(text, syntax, line, text.line_end(line), true);
+            format!("\n{}", opening.map_or(own, level))
         }
         _ => format!("\n{own}"),
     };
@@ -145,7 +212,7 @@ pub fn before_closing(
     syntax: &impl Fn(Place) -> Syntax,
     position: usize,
     closing: char,
-    blocks: Blocks,
+    blocks: Blocks<'_>,
 ) -> Option<Edit> {
     let line = text.place(position).line;
     let start = text.line_start(line);
@@ -157,7 +224,8 @@ pub fn before_closing(
         return None;
     }
     let opening = opening_line(text, syntax, closing, start)?;
-    replace(start, &before, &indentation(text, opening))
+    let level = blocks.level(text, syntax, opening, text.line_end(opening), true);
+    replace(start, &before, &level)
 }
 
 /// Returns the edit that indents a line for the `>` of a tag, which the user types at `position`.
@@ -287,17 +355,21 @@ fn last_opening(
     text: &Text,
     syntax: &impl Fn(Place) -> Syntax,
     position: usize,
-    blocks: Blocks,
+    blocks: Blocks<'_>,
 ) -> Option<char> {
     let Place { line, column } = text.place(position);
     let before = text.slice(position - column..position);
-    let mut before = (0..column).rev().zip(before.chars().rev());
-    let (column, last) = before.find(|(column, character)| {
+    let mut letters = (0..column).rev().zip(before.char_indices().rev());
+    let (column, (index, last)) = letters.find(|(column, (_, character))| {
         !character.is_whitespace() && syntax(Place { line, column: *column }) != Syntax::Comment
     })?;
     let is_code = syntax(Place { line, column }) == Syntax::Code;
-    let is_start = matches!(last, '{' | '(' | '[') || blocks == Blocks::After(last);
-    (is_code && is_start).then_some(last)
+    let word = before[..index + last.len_utf8()].rsplit(char::is_whitespace).next();
+    let is_start = match blocks {
+        Blocks::After(starts) => word.is_some_and(|word| starts.opens(word)),
+        _ => false,
+    };
+    (is_code && (is_opening(last) || is_start)).then_some(last)
 }
 
 /// Returns the line of the opening bracket that matches a closing bracket at a position.
@@ -326,6 +398,10 @@ fn opening_line(
         }
     }
     None
+}
+
+const fn is_opening(character: char) -> bool {
+    matches!(character, '{' | '(' | '[')
 }
 
 const fn opening_of(closing: char) -> Option<char> {

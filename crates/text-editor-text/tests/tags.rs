@@ -4,8 +4,8 @@ use text_editor_text::{
 };
 
 const UNIT: &str = "  ";
-const HTML: Blocks = Blocks::Tags(Tags::Html);
-const JSX: Blocks = Blocks::Tags(Tags::Jsx);
+const HTML: Blocks<'_> = Blocks::Tags(Tags::Html);
+const JSX: Blocks<'_> = Blocks::Tags(Tags::Jsx);
 const NOTE: Signs<'_> = Signs { start: "<!--", end: "-->" };
 
 /// The syntax of code with strings in double quotes and comments in `/*` and `*/`.
@@ -54,16 +54,16 @@ fn after(text: &str, edit: impl Fn(&mut Document, &dyn Fn(Place) -> Syntax) -> C
     result.into_iter().collect()
 }
 
-fn new_line(blocks: Blocks, text: &str) -> String {
+fn new_line(blocks: Blocks<'_>, text: &str) -> String {
     after(text, |document, syntax| document.new_line(UNIT, blocks, syntax))
 }
 
-fn close(blocks: Blocks, text: &str) -> String {
+fn close(blocks: Blocks<'_>, text: &str) -> String {
     after(text, |document, syntax| document.insert_closing('>', blocks, syntax))
 }
 
 /// The document after all its lines were indented again.
-fn indented(blocks: Blocks, text: &str) -> String {
+fn indented(blocks: Blocks<'_>, text: &str) -> String {
     let marked = format!("|{text}|");
     let mut document = read(&marked);
     let syntax = syntax(document.text());
@@ -71,7 +71,7 @@ fn indented(blocks: Blocks, text: &str) -> String {
     document.text().to_string()
 }
 
-fn commented(blocks: Blocks, signs: Signs<'_>, text: &str) -> String {
+fn commented(blocks: Blocks<'_>, signs: Signs<'_>, text: &str) -> String {
     let mut document = read(text);
     let syntax = syntax(document.text());
     document.toggle_comment(signs, blocks, syntax);
@@ -80,7 +80,7 @@ fn commented(blocks: Blocks, signs: Signs<'_>, text: &str) -> String {
 
 /// Checks a document with the right indentation: it stays the same, and it comes back after its
 /// indentation is lost.
-fn check(blocks: Blocks, text: &str) {
+fn check(blocks: Blocks<'_>, text: &str) {
     assert_eq!(indented(blocks, text), text);
     let flat: Vec<_> = text.split('\n').map(str::trim_start).collect();
     assert_eq!(indented(blocks, &flat.join("\n")), text);

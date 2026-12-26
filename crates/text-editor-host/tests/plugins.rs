@@ -8,6 +8,7 @@ use std::path::Path;
 use shared::{
     bare, bring, bring_file, environment, go, plugin, python, rust, talk, trust, variant, version,
 };
+use text_editor_plugin::pack;
 use text_editor_protocol::{
     Answer, Call, Event, FileId, FromHost, Kind, Language, Problem, Project, Reply, Span,
 };
@@ -243,6 +244,31 @@ fn a_file_has_the_tags_of_its_own_grammar() {
         assert_eq!(signs, (Some(start), end));
         assert_eq!(questions(&said), [] as [&str; 0]);
     }
+}
+
+#[test]
+fn a_whole_name_takes_precedence_over_the_extension_of_another_plugin() {
+    let named = |id: &str, files: &str| {
+        let manifest =
+            format!("id = '{id}'\nname = '{id}'\nversion = '1.0.0'\ninterface = '1'\n{files}\n");
+        pack(&[("plugin.toml".to_owned(), manifest.into_bytes())].into()).unwrap().1
+    };
+    let packages = [
+        named("first", "extensions = ['lock', 'json']"),
+        named("second", "extensions = ['json']\nfilenames = ['a.lock', 'Makefile']"),
+    ];
+    let data = tempfile::tempdir().unwrap();
+    let active = packages.iter().map(|package| version(package)).collect();
+    let mut calls = vec![Call::Plugins { active }];
+    calls.extend(packages.map(|bytes| Call::Package { bytes }));
+    for name in ["a.lock", "b.lock", "a.json", "Makefile", "makefile"] {
+        let path = data.path().join(name);
+        fs::write(&path, "").unwrap();
+        calls.push(Call::Open { path: path.to_str().unwrap().into() });
+    }
+    let said = talk(data.path(), calls);
+    let own = languages(&said).into_iter().flatten().map(|language| language.name);
+    assert_eq!(own.collect::<Vec<_>>(), ["second", "first", "first", "second"]);
 }
 
 #[test]

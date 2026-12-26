@@ -16,7 +16,7 @@ pub use repository::{
     HunkLineKind, LastCommit, Repository, StageAct, Upstream,
 };
 
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -556,6 +556,10 @@ pub struct Language {
     /// The last character of a line before an indented block, if the language does not have brackets
     /// around its blocks.
     pub block: Option<char>,
+    /// The last words of a line before an indented text.
+    pub block_text: Vec<String>,
+    /// The sign of a list item, whose lines are indented like the text after the sign.
+    pub item: Option<char>,
     /// The syntax of the tags, if the language has some.
     pub tags: Option<Tags>,
 }

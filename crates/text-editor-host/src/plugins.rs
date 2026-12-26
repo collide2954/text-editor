@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use text_editor_plugin::{ServerProgram, sha256};
 use text_editor_protocol::{
-    Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
+    Answer, Call, Code, Event, FileId, PluginVersion, Problem, Project, ServerId, Service,
 };
 use text_editor_text::{Change, Text};
 
@@ -460,9 +460,10 @@ impl Plugins {
         let file = self.files.get(&id).ok_or(Problem::UnknownFile)?;
         let (plugin, key) = self.plugin(file).ok_or(Problem::NoInterpreter)?;
         let interpreter = &plugin.runner.as_ref().ok_or(Problem::NoInterpreter)?.interpreter;
+        let language = plugin.language(&file.path);
         let syntax = Syntax {
-            comment: plugin.comment.as_deref(),
-            block: plugin.block,
+            comment: language.comment.as_deref(),
+            block: language.block,
             unfinished: &interpreter.unfinished,
         };
         let Excerpt { text, line } = excerpt(&file.text, selection, syntax)?;
@@ -634,7 +635,10 @@ impl Plugins {
 
     /// Returns the ID of the plugin that supports a file.
     fn owner(&self, path: &Path) -> Option<String> {
-        self.all.values().find(|plugin| plugin.takes(path)).map(|plugin| plugin.id.clone())
+        let mut plugins = self.all.values();
+        let named = plugins.clone().find(|plugin| plugin.takes_name(path));
+        let plugin = named.or_else(|| plugins.find(|plugin| plugin.takes(path)));
+        plugin.map(|plugin| plugin.id.clone())
     }
 
     /// Assigns a file to the plugin that supports it.
@@ -653,17 +657,8 @@ impl Plugins {
     }
 
     fn tell_language(&self, id: FileId) {
-        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
-        let plugin = key.map(|(plugin, _)| &self.all[plugin]);
-        let grammar = self.brush(id).map(|(plugin, index)| &self.all[&plugin].grammars[index]);
-        let language = plugin.map(|plugin| Language {
-            name: plugin.name.clone(),
-            comment: plugin.comment.clone(),
-            comment_end: plugin.comment_end.clone(),
-            indent: plugin.indent.clone(),
-            block: plugin.block,
-            tags: grammar.and_then(|grammar| grammar.tags),
-        });
+        let own = self.files.get(&id).and_then(|file| Some((self.plugin(file)?.0, &file.path)));
+        let language = own.map(|(plugin, path)| plugin.language(path).clone());
         (self.tell)(Event::Language { file: id, language });
     }
 

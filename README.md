@@ -381,13 +381,43 @@ the names of their language servers, which you install yourself: `gopls`, `ty` a
 `rust-analyzer`. The HTML, JavaScript and TypeScript plugins have no language server. If a server ends
 unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes.
 
+`extensions` has the files that the plugin is for, and `filenames` the whole names of others, such as
+`Cargo.lock`. A whole name takes precedence over the extension of any plugin.
+
 `comment` is the line comment prefix, or the start of a block comment that ends with `comment_end`.
 `indent` is the indentation unit for files without indented lines, either one tab or 1 to 8 spaces. `block`
 is the last character of a line before an indented block, for a language without brackets around its blocks.
+With `block`, `block_text` can have the words at the end of a line before an indented text, and `item` the
+sign of a list item. A new line in an item has the indentation of the text after the sign.
 
-`[grammar]` can be a list. Then `extensions` has the files that each grammar is for, and an empty list
-stands for code inside another language. The query in `injections` finds such code, for example the scripts
-and the styles in HTML. `tags = "html"` or `tags = "jsx"` adds the tags to the indentation.
+`[grammar]` can be a list. Then `extensions` and `filenames` have the files that each grammar is for, and an
+empty list of `extensions` stands for code inside another language. The query in `injections` finds such code,
+for example the scripts and the styles in HTML. `tags = "html"` or `tags = "jsx"` adds the tags to the
+indentation.
+
+A grammar can have a `language`, the name in the mode line, and its own `comment`, `comment_end`, `indent`,
+`block`, `block_text` and `item` in place of those of the plugin. This is a grammar
+for YAML:
+
+```toml
+[[grammar]]
+name = "yaml"
+language = "YAML"
+wasm = "yaml/tree-sitter-yaml.wasm"
+highlights = "yaml.scm"
+extensions = ["yaml", "yml", "cff"]
+filenames = ["pixi.lock"]
+comment = "#"
+indent = "  "
+block = ":"
+block_text = ["|", ">"]
+item = "-"
+resume = true
+```
+
+Some grammars stop at a fault and leave the rest of the file without colors. With `resume = true`, the
+highlighting starts again at the next line. These fields of a grammar, and `filenames`, `block_text` and
+`item` of a plugin, need `interface = "^1.21"`.
 
 A lock file has the version, the URL and the SHA-256 of each file from another project. The tests verify the
 files against it, and `cargo xtask grammars fetch` downloads them again. If the URL is the one of a `.tgz`

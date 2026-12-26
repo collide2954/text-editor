@@ -19,6 +19,8 @@ use crate::plugin::Grammar;
 
 /// The maximum time to parse one file.
 const LONGEST_READ: Duration = Duration::from_secs(10);
+/// The maximum number of bytes that the parser reads again after the faults of one file.
+const LONGEST_REST: usize = 16 << 20;
 /// The maximum time that the last highlights can delay the exit of the host.
 const LONGEST_END: Duration = Duration::from_secs(30);
 
@@ -94,6 +96,8 @@ struct Painted {
     /// The code in other languages from the last highlighting.
     inner: Vec<Inner>,
     is_new: bool,
+    /// Whether the last highlighting needed more than one tree.
+    has_parts: bool,
     /// The number of lines at the start (`above`) and at the end (`below`) that are unchanged since
     /// the last highlighting.
     above: usize,
@@ -110,6 +114,7 @@ impl Painted {
             base: None,
             inner: Vec::new(),
             is_new: true,
+            has_parts: false,
             above: 0,
             below: 0,
         }
@@ -129,6 +134,8 @@ struct Brush {
     kinds: Vec<Option<Kind>>,
     tests: Option<Tests>,
     injections: Option<Injections>,
+    /// Whether the parser starts again after a fault that ends the tree.
+    resumes: bool,
     limit: Duration,
 }
 
@@ -263,7 +270,8 @@ impl Brush {
         let injections = grammar.injections.as_ref();
         let injections = injections.map(|rules| Injections::new(&language, rules, &grammar.inner));
         let injections = injections.transpose()?;
-        Ok(Self { parser, query, kinds, tests, injections, limit: LONGEST_READ })
+        let (resumes, limit) = (grammar.resumes, LONGEST_READ);
+        Ok(Self { parser, query, kinds, tests, injections, resumes, limit })
     }
 
     /// Returns the names of the tests that contain a position, from the outermost to the innermost one.
@@ -310,7 +318,9 @@ impl Brush {
     fn lines(&mut self, file: &mut Painted) -> Option<Lines> {
         let text = file.text.to_string();
         let count = text.split('\n').count();
-        let old = file.tree.take();
+        // After a fault that ended the tree, the next one usually has it too. Then an incremental parse
+        // is only extra work.
+        let old = file.tree.take().filter(|_| !file.has_parts);
         let mut tree = self.read(&text, old.as_ref())?;
         // Near a syntax error, the tree of an incremental parse can differ from that of a full
         // parse.
@@ -325,6 +335,12 @@ impl Brush {
                 below = below.min((count - 1).saturating_sub(range.end_point.row));
             }
         }
+        let parts = if self.resumes { self.resume(&tree, &text) } else { Vec::new() };
+        // The changed ranges are only those of the first tree.
+        if !parts.is_empty() {
+            (above, below) = (0, 0);
+        }
+        file.has_parts = !parts.is_empty();
         (file.above, file.below) = (usize::MAX, usize::MAX);
         let old = file.base.as_ref().unwrap_or(&file.lines);
         if above.saturating_add(below) >= count.min(old.len()) {
@@ -335,7 +351,12 @@ impl Brush {
             0 => text.len(),
             _ => file.text.byte(file.text.line_start(count - below)) - 1,
         };
-        let middle = self.part(&tree, &text, start..end);
+        let end = parts.first().map_or(end, |(next, _)| next - 1);
+        let mut middle = self.part(&tree, &text, start..end);
+        let ends = parts.iter().skip(1).map(|(next, _)| next - 1).chain([text.len()]);
+        for ((start, tree), end) in parts.iter().zip(ends) {
+            middle.extend(self.part(tree, &text[*start..], 0..end - start));
+        }
         let mut lines = [&old[..above], &middle, &old[old.len() - below..]].concat();
         if let Some(injections) = &mut self.injections {
             file.base = Some(lines.clone());
@@ -343,6 +364,25 @@ impl Brush {
         }
         file.tree = Some(tree);
         Some(lines)
+    }
+
+    /// Parses the rest of a text again after each fault that ends the tree, from the next line on.
+    /// Returns the byte where each part starts, with its tree.
+    fn resume(&mut self, tree: &Tree, text: &str) -> Vec<(usize, Tree)> {
+        let (mut start, mut tree, mut length) = (0, tree.clone(), 0);
+        let mut parts = Vec::new();
+        while let Some(end) = end_of(&tree, &text[start..]) {
+            let Some(line) = text[start + end..].find('\n') else { break };
+            start += end + line + 1;
+            length += text.len() - start;
+            if length > LONGEST_REST {
+                break;
+            }
+            let Some(next) = self.read(&text[start..], None) else { break };
+            parts.push((start, next.clone()));
+            tree = next;
+        }
+        parts
     }
 
     /// Returns the highlights of a range of whole lines.
@@ -377,6 +417,19 @@ impl Brush {
             spans
         });
         lines.collect()
+    }
+}
+
+/// Returns the end of the tree if the parser skipped the rest of the text after a fault.
+fn end_of(tree: &Tree, text: &str) -> Option<usize> {
+    let mut node = tree.root_node();
+    loop {
+        let last = node.child_count().checked_sub(1).and_then(|last| node.child(last));
+        let end = last.map_or(node.start_byte(), |last| last.end_byte());
+        if node.is_error() && !text[end..].trim().is_empty() {
+            return Some(end);
+        }
+        node = last?;
     }
 }
 

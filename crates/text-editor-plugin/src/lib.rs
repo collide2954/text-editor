@@ -17,7 +17,8 @@ pub use code::{CodeCommand, CodeFile, GUIDE, Right, help};
 pub use interpreter::{Interpreter, PositionFormat};
 pub use keys::KeysFile;
 pub use manifest::{
-    Feature, GrammarFiles, Head, INTERFACE, Manifest, ServerProgram, TagSyntax, TestCommands, is_id,
+    Feature, GrammarFiles, Head, INTERFACE, Manifest, Rules, ServerProgram, TagSyntax,
+    TestCommands, is_id,
 };
 pub use mode_line::{ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace, ModeTone};
 pub use package::{
