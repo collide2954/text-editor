@@ -1,10 +1,12 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::{env, fs};
 
-use text_editor_plugin::{Package, pack, pack_folder, sha256};
+use text_editor_plugin::{INTERFACE, Package, pack, pack_folder, sha256};
 use text_editor_protocol::{Call, FromHost, PluginVersion, Project, Request, VERSION, read, write};
 
 const FOLDER: &str = "../../plugins/rust";
@@ -75,6 +77,38 @@ pub fn bring_file(package: &[u8]) -> [Call; 2] {
 pub fn trust(folder: &Path) -> Call {
     let folder = folder.to_str().unwrap().into();
     Call::Trust { project: Project { folder, has_subfolders: true } }
+}
+
+/// Returns the root folder of the repository.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Builds a crate of this repository, and returns its code.
+pub fn build(package: &str) -> Vec<u8> {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args(["build", "--locked", "--package", package, "--target", "wasm32-wasip2"]);
+    assert!(cargo.current_dir(root()).status().unwrap().success());
+    let target = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let target = root().join(target.unwrap_or_else(|| "target".into()));
+    let name = package.replace('-', "_");
+    fs::read(target.join(format!("wasm32-wasip2/debug/{name}.wasm"))).unwrap()
+}
+
+/// Builds the plugin once for all tests, and returns its code.
+fn fixture_code() -> &'static [u8] {
+    static CODE: OnceLock<Vec<u8>> = OnceLock::new();
+    CODE.get_or_init(|| build("text-editor-fixture"))
+}
+
+/// The package of the plugin in the folder `fixture`. `lines` is the rest of the manifest.
+pub fn fixture(version: &str, lines: &str) -> Vec<u8> {
+    let manifest = format!(
+        "id = 'fixture'\nname = 'Fixture'\nversion = '{version}'\ninterface = '^{INTERFACE}'\n\
+         [code]\nwasm = 'code.wasm'\n{lines}\n"
+    );
+    let files = [("plugin.toml", manifest.into_bytes()), ("code.wasm", fixture_code().to_vec())];
+    pack(&files.map(|(name, file)| (name.to_owned(), file)).into()).unwrap().1
 }
 
 /// The path of the host of this build.

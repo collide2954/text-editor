@@ -15,7 +15,6 @@ use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,40 +24,10 @@ use text_editor_protocol::{Answer, Call, Event, Problem, Reply, Request};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
+use shared::{build, fixture as package, root};
+
 const PLUGIN: &str = "fixture";
 const LONG: Duration = Duration::from_secs(60);
-
-/// Returns the root folder of the repository.
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Builds a crate of this repository, and returns its code.
-fn build(package: &str) -> Vec<u8> {
-    let mut cargo = Command::new(env!("CARGO"));
-    cargo.args(["build", "--locked", "--package", package, "--target", "wasm32-wasip2"]);
-    assert!(cargo.current_dir(root()).status().unwrap().success());
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
-    let target = root().join(target.unwrap_or_else(|| "target".into()));
-    let name = package.replace('-', "_");
-    fs::read(target.join(format!("wasm32-wasip2/debug/{name}.wasm"))).unwrap()
-}
-
-/// Builds the plugin once for all tests, and returns its code.
-fn code() -> &'static [u8] {
-    static CODE: OnceLock<Vec<u8>> = OnceLock::new();
-    CODE.get_or_init(|| build("text-editor-fixture"))
-}
-
-/// Returns a package with the plugin. `lines` is the rest of the manifest.
-fn package(version: &str, lines: &str) -> Vec<u8> {
-    let manifest = format!(
-        "id = '{PLUGIN}'\nname = 'Fixture'\nversion = '{version}'\ninterface = '^1.5'\n\
-         [code]\nwasm = 'code.wasm'\n{lines}\n"
-    );
-    let files = [("plugin.toml", manifest.into_bytes()), ("code.wasm", code().to_vec())];
-    pack(&files.map(|(name, file)| (name.to_owned(), file)).into()).unwrap().1
-}
 
 struct Window {
     connection: Connection,
@@ -73,7 +42,7 @@ impl Window {
 
     fn with(data: &Path, plugin: [Call; 2], variables: &[(&str, &Path)]) -> Self {
         let (sender, news) = channel();
-        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        let mut host = Command::new(shared::HOST);
         host.env("TEXT_EDITOR_DATA", data).envs(variables.iter().copied());
         let connection = Connection::start(|| Ok(host), move |news| drop(sender.send(news)));
         let window = Self { connection, news };
