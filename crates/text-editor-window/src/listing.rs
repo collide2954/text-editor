@@ -318,7 +318,7 @@ impl Listing {
         let typed = self.typed.iter().flatten();
         let pairs = self.lines.iter().zip(typed);
         let new = pairs.filter(|(line, name)| shown(&line.item.name) != **name);
-        new.map(|(line, name)| (line.path.clone(), name.clone())).collect()
+        new.map(|(line, name)| (line.path.clone(), typed_name(name, &line.item.name))).collect()
     }
 
     /// Returns the item on a line. The first line shows the path of the folder instead.
@@ -430,9 +430,32 @@ impl Listing {
     }
 }
 
-/// Escapes the line breaks in a name, so that it fits on one line.
+/// Escapes the line breaks in a name, so that it fits on one line. In such a name, each backslash is
+/// also escaped.
 pub fn shown(name: &str) -> String {
-    name.replace('\n', "\\n")
+    if !name.contains('\n') {
+        return name.to_owned();
+    }
+    name.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+/// Returns the edited name of a file. The edited text has escapes only if the old name has them.
+fn typed_name(text: &str, old: &str) -> String {
+    if !old.contains('\n') {
+        return text.to_owned();
+    }
+    let mut name = String::new();
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        match (character, characters.as_str().chars().next()) {
+            ('\\', Some(next @ ('n' | '\\'))) => {
+                characters.next();
+                name.push(if next == 'n' { '\n' } else { next });
+            }
+            _ => name.push(character),
+        }
+    }
+    name
 }
 
 /// Compares two names without regard to case. Numbers in the names are compared by their value.

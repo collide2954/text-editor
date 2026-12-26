@@ -433,6 +433,27 @@ fn names_change_as_text() {
 }
 
 #[test]
+fn a_line_break_in_a_name_is_kept_and_can_be_deleted() {
+    let old = "a\\n\nb";
+    let new = |keys: &str| {
+        let mut session = Session::new();
+        show(&mut session, "/w", vec![file(old, 1, 0)]);
+        assert_eq!(session.text(), "/w:\na\\\\n\\nb");
+        session.press(keys);
+        session.press("C-c C-c");
+        let plan = session.calls.iter().rev().find_map(|request| match &request.call {
+            Call::Plan { work: Work::Rename { names } } => Some(names.clone()),
+            _ => None,
+        });
+        let [(path, name)] = plan.unwrap().try_into().unwrap();
+        assert_eq!(path, format!("/w/{old}"));
+        name
+    };
+    assert_eq!(new("C-x C-q C-e c"), "a\\n\nbc");
+    assert_eq!(new("C-x C-q C-e C-b DEL DEL"), "a\\nb");
+}
+
+#[test]
 fn new_names_are_shown_first_and_given_after_a_second_time() {
     let mut session = rename();
     session.press("C-c C-c");
