@@ -6,7 +6,10 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use text_editor_protocol::Problem;
+
 use crate::bin::Kept;
+use crate::files::system;
 
 const KEPT_FOR: Duration = Duration::from_hours(30 * 24);
 
@@ -40,8 +43,27 @@ impl Discarded {
         Self { folder: data.join("discarded") }
     }
 
+    /// Writes the changes in a repository to a new file, and returns its ID. If this fails, no file stays.
+    pub fn write(
+        &self,
+        repository: &str,
+        is_staged: bool,
+        add: impl FnOnce(&mut File) -> Result<(), Problem>,
+    ) -> Result<(String, File), Problem> {
+        self.forget_old();
+        let (id, mut file) = self.create(repository, is_staged).map_err(system)?;
+        let result = add(&mut file).and_then(|()| file.sync_all().map_err(system));
+        if let Err(problem) = result {
+            // Windows deletes a file only after its end of use.
+            drop(file);
+            self.delete(&id);
+            return Err(problem);
+        }
+        Ok((id, file))
+    }
+
     /// Creates a file for the changes in a repository, and returns its ID.
-    pub fn create(&self, repository: &str, is_staged: bool) -> io::Result<(String, File)> {
+    fn create(&self, repository: &str, is_staged: bool) -> io::Result<(String, File)> {
         self.make_folder()?;
         let now = seconds();
         for number in 1.. {
@@ -105,7 +127,7 @@ impl Discarded {
     }
 
     /// Deletes the patches that are older than 30 days.
-    pub fn forget_old(&self) {
+    fn forget_old(&self) {
         let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
         for file in files {
             let name = file.file_name();

@@ -264,35 +264,44 @@ fn keep(
     discarded: &Discarded,
     is_staged: bool,
 ) -> Result<(String, File), Problem> {
-    discarded.forget_old();
-    let (id, mut file) = discarded.create(&look.project.folder, is_staged).map_err(system)?;
-    for (entry, removal) in removals {
-        if let Removal::Lines { patch, .. } = removal {
-            file.write_all(patch).map_err(system)?;
-            continue;
+    discarded.write(&look.project.folder, is_staged, |file| {
+        for (entry, removal) in removals {
+            if let Removal::Lines { patch, .. } = removal {
+                file.write_all(patch).map_err(system)?;
+                continue;
+            }
+            if entry.state == ChangeState::NewFolder {
+                writeln!(file, "The folder {} went to the recycle bin\n", entry.path)
+                    .map_err(system)?;
+                continue;
+            }
+            let mut arguments = match entry.area {
+                Area::Untracked => vec!["--no-index", "--", "/dev/null"],
+                Area::Unstaged => vec!["--"],
+                Area::Staged => vec!["--cached", "--"],
+            };
+            match entry.area {
+                Area::Untracked => arguments.push(&entry.path),
+                _ => arguments.extend(entry.paths()),
+            }
+            add_diff(look, file, &arguments)?;
         }
-        if entry.state == ChangeState::NewFolder {
-            writeln!(file, "The folder {} went to the recycle bin\n", entry.path)
-                .map_err(system)?;
-            continue;
-        }
-        // The repository is trusted, so its filters run here as they do when the patch comes back.
-        let mut git = command(&look.top);
-        git.args(PLAIN_DIFF).arg("--binary");
-        match entry.area {
-            Area::Untracked => git.args(["--no-index", "--", "/dev/null", &entry.path]),
-            Area::Unstaged => git.arg("--").args(entry.paths()),
-            Area::Staged => git.args(["--cached", "--"]).args(entry.paths()),
-        };
-        let output = git.stdout(Stdio::from(file.try_clone().map_err(system)?)).output();
-        let output = output.map_err(system)?;
-        // Two files without a repository differ with the code 1.
-        if !output.status.success() && output.status.code() != Some(1) {
-            return Err(Problem::System(first_line(&output)));
-        }
+        Ok(())
+    })
+}
+
+/// Adds the output of a `git diff` to a copy. The repository is trusted, so its filters run here as they
+/// do when the patch comes back.
+pub fn add_diff(look: &Look, copy: &File, arguments: &[&str]) -> Done {
+    let mut git = command(&look.top);
+    git.args(PLAIN_DIFF).arg("--binary").args(arguments);
+    let output = git.stdout(Stdio::from(copy.try_clone().map_err(system)?)).output();
+    let output = output.map_err(system)?;
+    // Two files without a repository differ with the code 1.
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(Problem::System(first_line(&output)));
     }
-    file.sync_all().map_err(system)?;
-    Ok((id, file))
+    Ok(())
 }
 
 /// Removes one change. `copy` gets the place of a new file or folder in the recycle bin.

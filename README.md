@@ -391,9 +391,13 @@ of the new base, and the lower one is from your commit.
 After the last conflict, save the file and stage it in `*git*` with `s`. Then `m m` opens the message of the
 merge, or `r r` continues the rebase with its next commit.
 
-`m a` and `r a` ask first, and then return to the state before the merge or the rebase. `r s` leaves the commit
-out that has the conflict. The keys also work for a cherry-pick or a revert that you have started in the
-terminal.
+`m a` and `r a` return to the state before the merge or the rebase, and `r s` leaves the commit out that has
+the conflict. The keys also work for a cherry-pick or a revert that you have started in the terminal.
+
+The question before them names the files that lose your changes. A rebase discards all changes in files that
+Git tracks. A merge keeps the ones that are not staged, except in the files with a conflict. The editor keeps
+a copy of your changes in these files for 30 days, and `C-/` brings them back. If a file is different now,
+nothing changes, and a pane shows where the copy is.
 
 ### Commits
 

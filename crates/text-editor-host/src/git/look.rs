@@ -16,7 +16,7 @@ use text_editor_protocol::{
 };
 
 use super::patch::{FilePatch, quoted};
-use super::{command, first_line, log, only_look, own_filters, stash};
+use super::{command, first_line, log, losses, only_look, own_filters, stash};
 use crate::files::system;
 use crate::trusted::repository;
 
@@ -197,12 +197,17 @@ impl Look {
         let last = head.has_commit.then(|| self.commit_line("HEAD")).flatten();
         let distance = head.upstream.as_ref().and_then(|upstream| upstream.distance);
         let [unpushed, unpulled] = log::sides(self, distance.unwrap_or_default())?;
+        let stopped = self.stopped();
+        // The abort and the skip look again, and refuse after an error.
+        let at_risk =
+            stopped.as_ref().and_then(|own| losses::at_risk(self, own.kind, &entries).ok());
         Ok(Repository {
             folder: self.project.folder.clone(),
             branch: head.branch,
             last,
             upstream: head.upstream,
-            stopped: self.stopped(),
+            stopped,
+            at_risk: at_risk.into_iter().flat_map(|own| own.paths).collect(),
             stashes: stash::list(self)?,
             unpushed,
             unpulled,

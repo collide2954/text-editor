@@ -976,7 +976,11 @@ pub enum Answer {
     Log(Box<Log>),
     Commit(Box<WholeCommit>),
     Stashed(Stashed),
-    Resumed(Resumed),
+    Resumed {
+        done: Resumed,
+        /// The copy of the changes that an abort or a skip has discarded, if there were any.
+        kept: Option<Discard>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

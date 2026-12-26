@@ -11,6 +11,8 @@ mod commit;
 mod log;
 #[path = "repository/look.rs"]
 mod look;
+#[path = "repository/losses.rs"]
+mod losses;
 #[path = "repository/remote.rs"]
 mod remote;
 mod shared;

@@ -11,14 +11,14 @@ use super::{Session, write_program};
 
 use StopAct::{Abort, Continue, Skip};
 
-fn reason(result: Result<Resumed, Problem>) -> String {
+pub fn reason(result: Result<Resumed, Problem>) -> String {
     match result {
         Err(Problem::System(reason) | Problem::GitFailed { reason, .. }) => reason,
         other => panic!("{other:?}"),
     }
 }
 
-fn conflicts(paths: &[&str]) -> Resumed {
+pub fn conflicts(paths: &[&str]) -> Resumed {
     Resumed::Conflicts { paths: paths.iter().map(|path| (*path).to_owned()).collect() }
 }
 
@@ -36,19 +36,19 @@ impl Session {
     fn resume(&mut self, act: StopAct) -> Result<Resumed, Problem> {
         let stopped = self.stopped().unwrap();
         match self.step(GitStep::Resume { stopped, act })? {
-            Answer::Resumed(done) => Ok(done),
+            Answer::Resumed { done, .. } => Ok(done),
             other => panic!("{other:?}"),
         }
     }
 
     /// Runs a command of Git that stops with a conflict.
-    fn stop(&self, arguments: &[&str]) {
+    pub fn stop(&self, arguments: &[&str]) {
         let mut git = Command::new("git");
         let output = git.arg("-C").arg(self.folder.path()).args(arguments).output().unwrap();
         assert!(!output.status.success(), "{arguments:?}: {output:?}");
     }
 
-    fn solve(&self, name: &str, text: &str) {
+    pub fn solve(&self, name: &str, text: &str) {
         self.write(name, text);
         self.git(&["add", name]);
     }
@@ -61,7 +61,7 @@ impl Session {
 
 /// Two branches with a common commit. `topic` has three commits, and the first and the last of them
 /// conflict with the one of `main`, which is the current branch.
-fn divided() -> Session {
+pub fn divided() -> Session {
     let session = Session::new(&[("a", "1\n2\n3\n"), ("b", "1\n"), ("c", "1\n")]);
     session.git(&["switch", "--quiet", "--create", "topic"]);
     session.commit_file("a", "one\n2\n3\n");

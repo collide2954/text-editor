@@ -5,7 +5,7 @@ mod session;
 
 use session::{Session, line};
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChangedFile, CommitContent, Draft, FileId, GitStep,
+    Answer, Area, Call, ChangeState, ChangedFile, CommitContent, Discard, Draft, FileId, GitStep,
     LastCommit, Problem, Repository, Resumed, StepKind, StopAct, Stopped,
 };
 
@@ -42,8 +42,15 @@ fn repository(stopped: Option<Stopped>) -> Repository {
 
 /// Gives the last request for the state of the repository its answer.
 fn refresh(session: &mut Session, stopped: Option<Stopped>) {
+    refresh_with(session, stopped, &[]);
+}
+
+/// The same with changes of the user in some files.
+fn refresh_with(session: &mut Session, stopped: Option<Stopped>, at_risk: &[&str]) {
+    let at_risk = at_risk.iter().map(|path| (*path).to_owned()).collect();
     let call = session.last(|call| matches!(call, Call::Repository { .. }));
-    session.reply(call, Ok(Answer::Repository(Box::new(repository(stopped)))));
+    let state = Repository { at_risk, ..repository(stopped) };
+    session.reply(call, Ok(Answer::Repository(Box::new(state))));
 }
 
 fn status(kind: Option<StepKind>) -> Session {
@@ -68,8 +75,13 @@ fn resume(kind: StepKind, act: StopAct) -> Call {
 }
 
 fn answer(session: &mut Session, result: Result<Resumed, Problem>) {
+    answer_with(session, result, None);
+}
+
+/// The same with a copy of the discarded changes in some files.
+fn answer_with(session: &mut Session, result: Result<Resumed, Problem>, kept: Option<Discard>) {
     let call = session.last(|call| matches!(call, Call::Git { .. }));
-    session.reply(call, result.map(Answer::Resumed));
+    session.reply(call, result.map(|done| Answer::Resumed { done, kept }));
 }
 
 fn label(session: &Session) -> &str {
@@ -115,8 +127,7 @@ fn a_merge_ends_with_a_commit_or_goes_back() {
     let count = session.calls.len();
     for keys in ["m a", "r a"] {
         session.press(keys);
-        let question = "Abort the merge of origin/main? This discards the solved conflicts. (y/n) ";
-        assert_eq!(label(&session), question);
+        assert_eq!(label(&session), "Abort the merge of origin/main? (y/n) ");
         session.press("n");
     }
     assert_eq!(session.calls.len(), count);
@@ -152,10 +163,62 @@ fn a_rebase_continues_skips_or_goes_back() {
     session.press("y");
     assert_eq!(last(&session), &resume(StepKind::Rebase, StopAct::Skip));
     session.press("r a");
-    let question = "Abort the rebase of topic onto origin/main? This discards all changes in tracked files. (y/n) ";
-    assert_eq!(label(&session), question);
+    assert_eq!(label(&session), "Abort the rebase of topic onto origin/main? (y/n) ");
     session.press("y");
     assert_eq!(last(&session), &resume(StepKind::Rebase, StopAct::Abort));
+}
+
+#[test]
+fn the_questions_name_the_files_that_lose_changes() {
+    let mut session = status(Some(StepKind::Rebase));
+    session.press("g");
+    let at_risk = ["Cargo.toml", "src/a.rs"];
+    refresh_with(&mut session, Some(stopped(StepKind::Rebase)), &at_risk);
+    session.press("r s");
+    let question = "Skip 26f35a1 and discard the changes in Cargo.toml and src/a.rs? (y/n) ";
+    assert_eq!(label(&session), question);
+    session.press("n r a");
+    let question = "Abort the rebase and discard the changes in Cargo.toml and src/a.rs? (y/n) ";
+    assert_eq!(label(&session), question);
+}
+
+#[test]
+fn discarded_text_comes_back_after_an_abort_or_a_skip() {
+    let kept =
+        |id: &str| Some(Discard { id: id.into(), paths: vec!["a.txt".into(), "b".into()], age: 0 });
+    let back = |id: &str| {
+        let step = GitStep::UndoDiscard { id: id.into() };
+        Call::Git { folder: "/work".into(), step }
+    };
+    let mut session = status(Some(StepKind::Merge));
+    session.press("m a y");
+    answer_with(&mut session, Ok(Resumed::Finished), kept("1-1"));
+    let message = "Aborted the merge of origin/main. C-/ brings the old text back";
+    assert_eq!(session.editor.message(), message);
+    session.press("C-/");
+    assert_eq!(last(&session), &back("1-1"));
+    session.answer(Ok(Answer::Restored { paths: vec!["a.txt".into(), "b".into()] }));
+    assert_eq!(session.editor.message(), "Brought back a.txt and b");
+
+    let mut session = status(Some(StepKind::Rebase));
+    session.press("r s y");
+    let next = Resumed::Conflicts { paths: vec!["a.txt".into()] };
+    answer_with(&mut session, Ok(next), kept("1-1"));
+    let message = "The rebase has conflicts in a.txt. C-/ brings the old text back";
+    assert_eq!(session.editor.message(), message);
+    refresh(&mut session, Some(stopped(StepKind::Rebase)));
+    session.press("r s y");
+    answer_with(&mut session, Ok(Resumed::Finished), kept("1-2"));
+    let message = "Skipped 26f35a1 and finished the rebase. C-/ brings the old text back";
+    assert_eq!(session.editor.message(), message);
+    session.press("C-/");
+    assert_eq!(last(&session), &back("1-2"));
+    let place = "The old text stays here for 30 days after the discard:\n\n/data/1-2.patch";
+    let reason = "a.txt is different now, so the old text does not fit";
+    let problem =
+        Problem::GitFailed { reason: reason.into(), output: place.into(), is_clear: false };
+    session.answer(Err(problem));
+    assert_eq!(session.editor.message(), reason);
 }
 
 #[test]

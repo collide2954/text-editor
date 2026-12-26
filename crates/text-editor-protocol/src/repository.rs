@@ -19,6 +19,9 @@ pub struct Repository {
     pub upstream: Option<Upstream>,
     /// The step that has stopped before its end, such as a merge with conflicts.
     pub stopped: Option<Stopped>,
+    /// The files that the user has changed since this step has stopped, if an abort or a skip discards
+    /// the changes.
+    pub at_risk: Vec<String>,
     /// The changes in the stash, with the newest first.
     pub stashes: Vec<Stash>,
     /// The last commits that the upstream does not have. `Upstream::distance` counts all of them.

@@ -4,10 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use text_editor_protocol::{Area, ChangeState, Problem, Resumed, StepKind, StopAct, Stopped};
+use text_editor_protocol::{
+    Area, ChangeState, Discard, Problem, Resumed, StepKind, StopAct, Stopped,
+};
 
+use super::arrange::Stores;
 use super::look::{Entry, Look};
-use super::{act, list_of, refuse};
+use super::{act, list_of, losses, refuse};
 
 /// The folder in which Git keeps the state of the current working tree.
 struct State<'a> {
@@ -116,8 +119,14 @@ impl Look {
     }
 }
 
-/// Continues or aborts a stopped step. `own` is the state that the window shows.
-pub fn resume(look: &Look, own: &Stopped, how: StopAct) -> Result<Resumed, Problem> {
+/// Continues or aborts a stopped step. `own` is the state that the window shows. Before Git discards
+/// changes, this writes a copy of them, and returns it for the undo.
+pub fn resume(
+    look: &Look,
+    own: &Stopped,
+    how: StopAct,
+    stores: &Stores,
+) -> Result<(Resumed, Option<Discard>), Problem> {
     if look.stopped().as_ref() != Some(own) {
         return Err(Problem::Outdated);
     }
@@ -128,22 +137,42 @@ pub fn resume(look: &Look, own: &Stopped, how: StopAct) -> Result<Resumed, Probl
             ("--continue", "Not continued")
         }
         StopAct::Skip => ("--skip", "Not skipped"),
-        StopAct::Abort => {
-            check_abort(own.kind, &entries)?;
-            ("--abort", "Not aborted")
-        }
+        StopAct::Abort => ("--abort", "Not aborted"),
     };
     if own.kind == StepKind::Merge && how != StopAct::Abort {
         return Err(Problem::BadChange);
     }
-    let result = act(look, what, &[own.kind.name(), option]);
-    let paths = conflicts(look)?;
-    match result {
-        Err(problem) if paths.is_empty() || how == StopAct::Abort => Err(problem),
-        Err(_) => Ok(Resumed::Conflicts { paths }),
-        Ok(()) if look.stopped_kind().is_some() => Ok(Resumed::Stopped),
-        Ok(()) => Ok(Resumed::Finished),
+    let mut kept = None;
+    if how != StopAct::Continue {
+        losses::check(look, own.kind, &entries)?;
+        kept = losses::keep(look, own.kind, &entries, stores).map_err(|problem| match problem {
+            Problem::System(text) => {
+                let text = format!("{what}, because a copy of the changes is not possible: {text}");
+                Problem::System(text)
+            }
+            other => other,
+        })?;
     }
+    let result = act(look, what, &[own.kind.name(), option]);
+    let now = look.entries().map_err(Problem::System)?;
+    if let Err(problem) = &result
+        && now == entries
+        && look.stopped().as_ref() == Some(own)
+    {
+        // Git has changed nothing, so an undo would only fail.
+        if let Some(own) = kept {
+            stores.discarded.delete(&own.id);
+        }
+        return Err(problem.clone());
+    }
+    let paths = with_conflicts(now);
+    let done = match result {
+        Err(problem) if paths.is_empty() || how == StopAct::Abort => return Err(problem),
+        Err(_) => Resumed::Conflicts { paths },
+        Ok(()) if look.stopped_kind().is_some() => Resumed::Stopped,
+        Ok(()) => Resumed::Finished,
+    };
+    Ok((done, kept))
 }
 
 /// Returns the names of some files for an error message, or `None` without any.
@@ -183,20 +212,12 @@ fn check_continue(own: &Stopped, entries: &[Entry]) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Checks that Git can take a merge back. It refuses if a staged file has other changes too.
-fn check_abort(kind: StepKind, entries: &[Entry]) -> Result<(), Problem> {
-    let is_staged =
-        |path: &str| entries.iter().any(|other| other.area == Area::Staged && other.path == path);
-    let is_mixed = |own: &&Entry| own.area == Area::Unstaged && is_staged(&own.path);
-    match names(entries.iter().filter(is_mixed)).filter(|_| kind == StepKind::Merge) {
-        Some(names) => refuse(format!("Stage or discard the unstaged changes in {names} first")),
-        None => Ok(()),
-    }
-}
-
 /// Returns the files with conflicts.
 pub fn conflicts(look: &Look) -> Result<Vec<String>, Problem> {
-    let entries = look.entries().map_err(Problem::System)?;
+    look.entries().map(with_conflicts).map_err(Problem::System)
+}
+
+fn with_conflicts(entries: Vec<Entry>) -> Vec<String> {
     let own = entries.into_iter().filter(|own| matches!(own.state, ChangeState::Conflict { .. }));
-    Ok(own.map(|own| own.path).collect())
+    own.map(|own| own.path).collect()
 }

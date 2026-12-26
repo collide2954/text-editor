@@ -5,6 +5,7 @@ mod commit;
 mod discarded;
 mod log;
 mod look;
+mod losses;
 mod network;
 mod patch;
 mod place;
@@ -241,7 +242,8 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 GitStep::Stash(step) => stash::change(&look(folder)?, step).map(Answer::Stashed),
                 GitStep::Resume { stopped, act } => {
-                    stopped::resume(&look(folder)?, stopped, *act).map(Answer::Resumed)
+                    let done = stopped::resume(&look(folder)?, stopped, *act, &self.stores);
+                    done.map(|(done, kept)| Answer::Resumed { done, kept })
                 }
                 GitStep::Switch(_)
                 | GitStep::CreateBranch { .. }

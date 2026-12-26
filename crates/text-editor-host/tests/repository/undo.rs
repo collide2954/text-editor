@@ -25,14 +25,14 @@ impl Session {
         id
     }
 
-    fn last(&mut self) -> Option<Discard> {
+    pub fn last(&mut self) -> Option<Discard> {
         let answer = self.ask(Call::Git { folder: self.folder(), step: LastDiscard });
         let Ok(Answer::LastDiscard(last)) = answer else { panic!("{answer:?}") };
         last
     }
 
     /// Brings the last discard back, and returns the names of its files or the reason why not.
-    fn undo(&mut self) -> Result<Vec<String>, String> {
+    pub fn undo(&mut self) -> Result<Vec<String>, String> {
         let id = self.last().unwrap().id;
         match self.ask(Call::Git { folder: self.folder(), step: UndoDiscard { id } }) {
             Ok(Answer::Restored { paths }) => Ok(paths),

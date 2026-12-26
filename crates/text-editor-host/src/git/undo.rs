@@ -19,7 +19,12 @@ use crate::work::is_there;
 
 /// Returns the last discard of the repository that is not back yet.
 pub fn last(look: &Look, stores: &Stores) -> Result<Option<Discard>, Problem> {
-    let Some(id) = stores.discarded.last(&look.project.folder) else { return Ok(None) };
+    let id = stores.discarded.last(&look.project.folder);
+    id.map(|id| describe(look, id, stores)).transpose()
+}
+
+/// Returns the names of the files in a discard, and its age.
+pub fn describe(look: &Look, id: String, stores: &Stores) -> Result<Discard, Problem> {
     let record = read(stores, &id)?;
     let mut paths = names(look, &record.patches.concat());
     for own in record.in_bin.iter().filter_map(|kept| relative(look, kept)) {
@@ -27,7 +32,7 @@ pub fn last(look: &Look, stores: &Stores) -> Result<Option<Discard>, Problem> {
             paths.push(own);
         }
     }
-    Ok(Some(Discard { id, paths, age: record.age.as_secs() }))
+    Ok(Discard { id, paths, age: record.age.as_secs() })
 }
 
 /// Brings the changes of a discard back, and returns the names of their files.
