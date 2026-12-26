@@ -1,6 +1,7 @@
 mod actions;
 mod choices;
 mod completion;
+mod conflicts;
 mod definition;
 mod description;
 mod dired;
@@ -141,6 +142,8 @@ enum Opening {
         position: usize,
     },
     Link(Place),
+    /// Moves to the first merge conflict in the file.
+    Conflict,
     /// The file belongs to a change of several files.
     Rewrite {
         path: String,
@@ -738,6 +741,7 @@ impl Editor {
         let mut rows = self.file().rows(shown, &self.code.pictures);
         self.mark_matches(&mut rows);
         self.label_rows(&mut rows);
+        self.show_conflicts(&mut rows);
         self.add_buttons(&mut rows);
         rows
     }
@@ -1277,6 +1281,7 @@ impl Editor {
             Opening::Show => self.show(index),
             Opening::Definition { here, position } => self.jump(here, index, position, 0),
             Opening::Link(place) => self.go_to_place(index, place),
+            Opening::Conflict => self.go_to_conflict(index),
             Opening::Rewrite { change, rewrite, .. } => {
                 effects.extend(self.rewrite_opened(index, &change, &rewrite));
             }
@@ -1665,6 +1670,7 @@ impl Editor {
             Command::SearchSymbols => self.search_symbols(),
             Command::GoBack | Command::GoForward => self.go_along(command == Command::GoBack),
             Command::NextFault => self.next_fault(),
+            Command::SolveConflict => self.ask_about_conflict(),
             Command::CursorAbove => self.add_cursor(true),
             Command::CursorBelow => self.add_cursor(false),
             Command::Copy => {

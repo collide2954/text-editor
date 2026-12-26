@@ -135,6 +135,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-c r` | Rename in every file |
 | `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. The pane shows the changes of the selected one, and `RET` applies it |
 | `C-c f` | Apply the fix for the error at the cursor. If there are several, list them |
+| `C-c m` | Move to the next [merge conflict](#conflicts) in the file, and take one version or both |
 | `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error or warning |
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
@@ -372,8 +373,23 @@ Unstaged changes (1)
 conflict   src/count.rs
 ```
 
-`RET` on the file opens it at the conflict. Solve all conflicts, save the file, and stage it with `s`. After
-the last file, `m m` opens the message of the merge, or `r r` continues the rebase with its next commit.
+`RET` on the file opens it at the first conflict. The file has both versions, one below the other, in two
+colors and with the names of their branches in place of the marks of Git. The line with the cursor shows the
+marks. `C-c m` asks which version stays, and one letter answers:
+
+| Key | Action |
+| --- | --- |
+| `u` | Take the upper version |
+| `l` | Take the lower version |
+| `b` | Take both, the upper one first |
+| `n`, `p` | Go to the next or the previous conflict |
+| `C-g` | Close the question, for example to edit the lines yourself |
+
+Each answer moves to the next conflict, and `C-/` undoes one answer. In a rebase, the upper version is the one
+of the new base, and the lower one is from your commit.
+
+After the last conflict, save the file and stage it in `*git*` with `s`. Then `m m` opens the message of the
+merge, or `r r` continues the rebase with its next commit.
 
 `m a` and `r a` ask first, and then return to the state before the merge or the rebase. `r s` leaves the commit
 out that has the conflict. The keys also work for a cherry-pick or a revert that you have started in the

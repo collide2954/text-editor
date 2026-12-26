@@ -73,6 +73,10 @@ pub enum Target {
         line: usize,
         column: usize,
     },
+    /// A file in which both sides have changed the same lines.
+    Conflict {
+        path: String,
+    },
     Folder {
         path: String,
     },
@@ -525,7 +529,12 @@ impl Status {
             _ => {}
         }
         let Some((hunk, line)) = place else {
-            return Some(Target::File { path, line: 0, column: 0 });
+            let is_conflict = matches!(file.state, ChangeState::Conflict { .. });
+            return Some(if is_conflict {
+                Target::Conflict { path }
+            } else {
+                Target::File { path, line: 0, column: 0 }
+            });
         };
         let hunk = file.diff.as_ref()?.hunks.get(hunk)?;
         // The line above the block stands for the first change.

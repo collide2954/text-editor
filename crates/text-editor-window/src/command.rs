@@ -67,6 +67,7 @@ commands! {
     Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
     Actions "code-actions" "Lists the fixes and refactorings for the cursor or the selection, and applies one."
     NextFault "next-error" "Moves to the next error or warning."
+    SolveConflict "solve-conflict" "Moves to the next merge conflict in the file, and takes one version or both."
     Commit "git-commit" "Commits the staged changes."
     StageFile "git-stage" "Stages the saved file."
     OpenTerminal "open-terminal" "Opens a terminal below the file, or moves to it."
@@ -222,6 +223,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("scroll-up-command", Command::PageDown),
     ("set-mark-command", Command::SetMark),
     ("shell", Command::OpenTerminal),
+    ("smerge-next", Command::SolveConflict),
     ("switch-to-buffer", Command::SwitchFile),
     ("undo-redo", Command::Redo),
     ("vc-next-action", Command::Commit),
@@ -582,6 +584,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c y", Command::Accept),
     ("C-c n", Command::Refuse),
     ("M-g n", Command::NextFault),
+    ("C-c m", Command::SolveConflict),
     ("M-g l", Command::OpenLink),
     ("C-x g", Command::GitStatus),
     ("C-x v a", Command::StageFile),

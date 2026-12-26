@@ -23,7 +23,7 @@ use text_editor_window::{
     Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
     ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon,
     Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeEdge,
-    ThemeSpace, Tone, cells, cut, cut_start, rest,
+    ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1255,6 +1255,8 @@ const GIT: f32 = 3.0;
 const DELETED: f32 = 8.0;
 /// The opacity of the light at the bottom of the minibuffer.
 const GLOW: f32 = 0.22;
+/// The opacity of the background of a version in a merge conflict. The comments keep a contrast of 4.5:1.
+const VERSION: f32 = 0.4;
 /// Padding on the left and the right of the completion list.
 const PAD: f32 = 6.0;
 
@@ -1391,6 +1393,15 @@ impl Page<'_> {
                 let light = grays.selection.scale_alpha(brush.pulse);
                 brush.fill_round(area, self.look.space.round, light);
             }
+        }
+        if let Some(version) = row.version {
+            // The colors of a match and of a selection, but weaker, so that both stand out here.
+            let color = match version {
+                Version::Upper => grays.found,
+                Version::Lower => grays.selection,
+            };
+            let x = start - EDGE;
+            brush.fill(x, y, brush.area.width - x, line, color.scale_alpha(VERSION));
         }
         let covered = || row.selected.iter().chain(row.found.iter().map(|found| &found.cells));
         let swatches: Vec<&Swatch> = row
@@ -2545,6 +2556,31 @@ pub mod tests {
         Screen { bottom_cursor: Some(bottom.len()), bottom, note, hint: None, ..screen }
     }
 
+    /// A merge conflict with the names of the branches, a selection and a match in it.
+    fn with_conflict() -> Screen {
+        let row = |line, text: &str, kind, version| Row {
+            line,
+            parts: vec![Part { cell: 0, text: text.into(), kind }],
+            version,
+            ..Row::default()
+        };
+        let (upper, lower) = (Some(Version::Upper), Some(Version::Lower));
+        let mut rows = vec![
+            row(4, "        main", Some(Kind::Comment), upper),
+            row(5, "let limit = 40;", None, upper),
+            row(6, "", None, None),
+            row(7, "let limit = 25;", None, lower),
+            row(8, "let first = true;", None, lower),
+            row(9, "        origin/main", Some(Kind::Comment), lower),
+        ];
+        (rows[1].is_current, rows[1].cursors) = (true, vec![0]);
+        rows[1].found = vec![Found { cells: 4..9, index: 0, is_current: false }];
+        rows[3].selected.push(4..9);
+        let bottom = "Conflict 1 of 1. Take main (u), origin/main (l) or both (b)? ".to_owned();
+        let bottom_cursor = Some(bottom.len());
+        Screen { rows, bottom_label: bottom.len(), bottom, bottom_cursor, hint: None, ..screen() }
+    }
+
     /// Labels of one and of two letters, where the text below them is gray.
     /// A document with a cell that can run, a running one, a waiting one, and one with a long first line.
     fn with_buttons() -> Screen {
@@ -2718,6 +2754,7 @@ pub mod tests {
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
             ("labels", with_labels(), 480.0, 200.0),
+            ("conflict", with_conflict(), 600.0, 200.0),
             ("swatches", with_swatches(), 480.0, 200.0),
             ("servers", with_servers(), 760.0, 240.0),
             ("pictures", with_pictures(), 480.0, 250.0),
@@ -3083,6 +3120,23 @@ pub mod tests {
             for back in [look.grays.bar, look.grays.idle_bar] {
                 let ink = look.on_bar(back);
                 for color in [ink.quiet, ink.accent, ink.error, ink.warning] {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_color_of_a_text_can_be_read_in_a_conflict() {
+        for Look { grays, .. } in looks() {
+            let Grays { text, keyword, kind, function, string, constant, comment, .. } = grays;
+            for (row, color) in [grays.page, grays.line]
+                .into_iter()
+                .flat_map(|row| [(row, grays.found), (row, grays.selection)])
+            {
+                let back = mix(row, color, VERSION);
+                for color in [text, keyword, kind, function, string, constant, comment] {
                     let contrast = color.relative_contrast(back);
                     assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
                 }

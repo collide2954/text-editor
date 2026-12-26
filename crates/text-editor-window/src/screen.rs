@@ -10,6 +10,7 @@ use crate::blocks::{Blocks, Heights};
 use crate::buttons::RowButton;
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
+use crate::conflicts::Version;
 use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
 use crate::listing::{Piece, RowIcon};
@@ -91,6 +92,8 @@ pub struct Row {
     /// The cells of the bracket at the cursor and of its partner.
     pub brackets: Vec<Range<usize>>,
     pub is_current: bool,
+    /// The version of a merge conflict that the line belongs to.
+    pub version: Option<Version>,
     pub fringe: Fringe,
     /// The pieces of a line in a listing or in a block, which replace `parts`.
     pub pieces: Vec<Piece>,

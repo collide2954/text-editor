@@ -12,6 +12,7 @@ use text_editor_text::{
 use crate::blocks::Blocks;
 use crate::buttons::Buttons;
 use crate::colors::Colors;
+use crate::conflicts::Conflicts;
 use crate::diff::smallest;
 use crate::differences::Differences;
 use crate::git_view::GitBuffer;
@@ -115,6 +116,8 @@ pub struct File {
     /// All diagnostics of each language server.
     all_faults: BTreeMap<usize, Vec<Fault>>,
     differences: Differences,
+    /// The conflicts of a merge in the text.
+    pub conflicts: Conflicts,
     /// The number of changes since the file was opened.
     pub revision: u64,
     pub saving: Option<Saving>,
@@ -150,9 +153,11 @@ pub struct File {
 
 impl File {
     pub fn new(file: FileId, path: String, text: &str) -> Self {
+        let conflicts = Conflicts::find(text);
         let text = Text::from(text);
         Self {
             host: Some(Host { file, path }),
+            conflicts,
             colors: Colors::new(text.clone()),
             document: Document::new(text),
             ..Self::default()
@@ -218,6 +223,7 @@ impl File {
         let now = self.document.text().to_string();
         self.host = Some(Host { file, path });
         self.colors = Colors::new(Text::from(text));
+        self.conflicts = Conflicts::find(text);
         self.faults.clear();
         self.all_faults.clear();
         self.differences = Differences::default();
@@ -649,7 +655,9 @@ impl File {
         }
         self.revision += 1;
         self.differences.follow(self.colors.text(), change);
+        let old = self.colors.text().clone();
         self.colors.change(change);
+        self.conflicts.follow(&old, self.colors.text(), change);
         move_faults(&mut self.faults, change);
         self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
         self.blocks.follow(change);

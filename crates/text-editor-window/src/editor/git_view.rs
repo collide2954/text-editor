@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
     Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, FileId,
-    GitStep, Problem, Repository, StageAct, StopAct,
+    GitStep, Problem, Repository, StageAct, StopAct, Stopped,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
@@ -28,6 +28,7 @@ pub use stash::Stashing;
 use step::LocalStep;
 use undo::Undo;
 
+use super::conflicts::Solving;
 use super::dired::Reading;
 use super::options::Pick;
 use super::prompts::Purpose;
@@ -183,6 +184,8 @@ pub enum GitQuestion {
     Local(LocalStep),
     /// Opens the prompt for the message of new changes in the stash.
     Stash(Stashing),
+    /// Keeps one version of a conflict in a file, or goes to another conflict.
+    Conflict(Solving),
     /// The same after the files with unsaved text are saved.
     SaveFirst(LocalStep),
 }
@@ -249,6 +252,13 @@ impl Editor {
 
     fn status(&self) -> Option<&Status> {
         self.files.iter().find_map(File::git_status)
+    }
+
+    /// Returns the stopped step that has changed a file, if `*git*` shows it.
+    pub(super) fn step_around(&self, path: &str) -> Option<&Stopped> {
+        let repository = self.status()?.repository();
+        let is_own = |file: &ChangedFile| full(&repository.folder, &file.path) == path;
+        repository.stopped.as_ref().filter(|_| repository.files.iter().any(is_own))
     }
 
     /// Runs a command of the Git view.
@@ -509,6 +519,7 @@ impl Editor {
                 self.ask_with_stash(own);
                 Vec::new()
             }
+            GitQuestion::Conflict(act) => self.solve_conflict(act),
             GitQuestion::Server(own) => self.start_step(own),
             GitQuestion::Join(own) => self.join(own),
             GitQuestion::Elsewhere(own) => {
@@ -617,6 +628,14 @@ impl Editor {
                 let call = Call::List { path: full(folder, &path) };
                 vec![self.send(call, Waiting::Folder(Reading::Show { on: None }))]
             }
+            Some(Target::Conflict { path }) => {
+                let path = full(folder, &path);
+                let Some(index) = self.with_path(&path) else {
+                    return vec![self.send(Call::Open { path }, Waiting::Open(Opening::Conflict))];
+                };
+                self.go_to_conflict(index);
+                Vec::new()
+            }
             Some(Target::File { path, line, column }) => {
                 let (path, place) = (full(folder, &path), Place { line, column });
                 let Some(index) = self.with_path(&path) else {
@@ -648,7 +667,7 @@ impl File {
     }
 }
 
-fn many(count: u64, noun: &str) -> String {
+pub(super) fn many(count: u64, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
