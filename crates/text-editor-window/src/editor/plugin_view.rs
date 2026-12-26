@@ -107,7 +107,9 @@ impl File {
         let new = if rest.is_empty() { new.strip_suffix('\n').unwrap_or(new) } else { new };
         let (start, at) = (self.input_start(), self.cursor());
         let (length, new_length) = (old.chars().count(), new.chars().count());
-        if let Ok(change) = Change::new(vec![Edit::new(start..start + length, new)]) {
+        if new != old
+            && let Ok(change) = Change::new(vec![Edit::new(start..start + length, new)])
+        {
             self.document.change(&change, None);
         }
         let at = match (cursor, at.checked_sub(start)) {

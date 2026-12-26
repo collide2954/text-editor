@@ -164,6 +164,7 @@ fn refusal(error: &RpcError) -> String {
         "CHAT_WRITE_FORBIDDEN" | "CHAT_SEND_PLAIN_FORBIDDEN" | "CHAT_RESTRICTED" => {
             "You cannot write in this chat".into()
         }
+        "REPLY_MESSAGE_ID_INVALID" | "MESSAGE_ID_INVALID" => "The message was deleted".into(),
         "USER_IS_BLOCKED" | "YOU_BLOCKED_USER" => "One of you has blocked the other".into(),
         "INPUT_USER_DEACTIVATED" => "This account was deleted".into(),
         "CHANNEL_PRIVATE" | "CHAT_FORBIDDEN" => "You are no longer in this group".into(),
@@ -704,8 +705,14 @@ impl Telegram for Connection {
         Ok(found.iter().flatten().filter_map(message_of).collect())
     }
 
-    async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure> {
-        self.deliver(chat, InputMessage::new().text(text)).await
+    async fn send(
+        &self,
+        chat: ChatId,
+        text: &str,
+        original: Option<MessageId>,
+    ) -> Result<Option<Message>, Failure> {
+        let original = original.map(|original| original.0);
+        self.deliver(chat, InputMessage::new().text(text).reply_to(original)).await
     }
 
     async fn download(
@@ -763,8 +770,9 @@ impl Telegram for Connection {
         file: Uploaded,
         media: Media,
         text: &str,
+        original: Option<MessageId>,
     ) -> Result<Option<Message>, Failure> {
-        let message = InputMessage::new().text(text);
+        let message = InputMessage::new().text(text).reply_to(original.map(|original| original.0));
         let message = match media {
             Media::Picture => message.photo(file),
             Media::File => message.file(file),

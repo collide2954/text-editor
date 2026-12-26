@@ -26,68 +26,41 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     /// Requests the newest messages of a chat, or the ones before another message.
-    Read {
-        chat: ChatId,
-        before: Option<MessageId>,
-    },
+    Read { chat: ChatId, before: Option<MessageId> },
     /// Requests single messages, such as the originals of replies.
-    Find {
-        chat: ChatId,
-        messages: Vec<MessageId>,
-    },
-    Send {
-        chat: ChatId,
-        text: String,
-    },
+    Find { chat: ChatId, messages: Vec<MessageId> },
+    /// Sends a message, or a reply to the message `original`.
+    Send { chat: ChatId, text: String, original: Option<MessageId> },
     /// The window shows a chat up to this message.
-    Seen {
-        chat: ChatId,
-        message: MessageId,
-    },
+    Seen { chat: ChatId, message: MessageId },
     /// Starts the sign-in, after [`State::SignedOut`]. The client requests each answer with
     /// [`Event::Question`], and the reply follows at the end. `Cancel` ends it.
     SignIn,
     /// Answers the last question of the sign-in. There is no reply.
-    Answer {
-        text: Secret,
-    },
+    Answer { text: Secret },
     /// Ends the Telegram session and deletes the secrets on this computer.
     SignOut,
     /// Requests the pixels of a picture. The width and the height of the result are at most `size`.
-    Picture {
-        chat: ChatId,
-        message: MessageId,
-        size: [u32; 2],
-    },
+    Picture { chat: ChatId, message: MessageId, size: [u32; 2] },
     /// Saves the picture or the file of a message in the folder for downloads.
-    Save {
-        chat: ChatId,
-        message: MessageId,
-    },
+    Save { chat: ChatId, message: MessageId },
     /// Plays a voice message. The reply follows when it ends.
-    Play {
-        chat: ChatId,
-        message: MessageId,
-    },
+    Play { chat: ChatId, message: MessageId },
     /// Sends a file of the user. The text is its caption.
     SendFile {
         chat: ChatId,
         file: Rc<SelectedFile>,
         form: Form,
         text: String,
+        original: Option<MessageId>,
     },
     /// Starts to record a voice message. The reply follows at the end of the recording.
     Record,
     /// Ends the recording that the request with this ID started, and sends it.
-    SendVoice {
-        chat: ChatId,
-        recording: u64,
-    },
+    SendVoice { chat: ChatId, recording: u64, original: Option<MessageId> },
     /// Cancels the request with this ID, which gets the reply [`Problem::Canceled`]. A recording is
     /// deleted, also after its end. There is no reply to the cancellation.
-    Cancel {
-        id: u64,
-    },
+    Cancel { id: u64 },
 }
 
 /// The form in which Telegram shows a file.
@@ -261,6 +234,13 @@ pub struct Original {
     pub id: MessageId,
     /// The part that the reply quotes, or an empty string for the whole message.
     pub quote: String,
+}
+
+impl Original {
+    /// Returns the original of a reply to a whole message.
+    pub const fn whole(id: MessageId) -> Self {
+        Self { id, quote: String::new() }
+    }
 }
 
 /// The content of a message besides its text.

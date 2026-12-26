@@ -15,7 +15,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, sleep_until};
-use wasm_plugin_telegram::messages::{ChatId, ChatKind, Content, FileKind, MessageId};
+use wasm_plugin_telegram::messages::{ChatId, ChatKind, Content, FileKind, MessageId, Original};
 use wasm_plugin_telegram::telegram::{
     Attachment, Connect, Dialog, Download, Failure, Listing, Media, Message, Muted, News, Page,
     Part, Source, Step, Telegram,
@@ -100,11 +100,18 @@ const PART: usize = 1000;
 
 impl World {
     /// Adds the message of the user to a chat.
-    fn deliver(&mut self, chat: ChatId, content: Content, text: &str) -> Message {
+    fn deliver(
+        &mut self,
+        chat: ChatId,
+        content: Content,
+        text: &str,
+        original: Option<MessageId>,
+    ) -> Message {
         let listed = self.listing.dialogs.iter().filter_map(|dialog| dialog.last.as_ref());
         let known = self.messages.values().flatten().chain(listed).map(|message| message.id.0);
         let id = known.max().unwrap_or(0) + 1;
-        let message = Message { content, text: text.into(), ..own(id) };
+        let original = original.map(Original::whole);
+        let message = Message { content, text: text.into(), original, ..own(id) };
         self.messages.entry(chat).or_default().push(message.clone());
         message
     }
@@ -239,6 +246,7 @@ impl Telegram for Fake {
         (name, bytes): (String, Vec<u8>),
         media: Media,
         text: &str,
+        original: Option<MessageId>,
     ) -> Result<Option<Message>, Failure> {
         let mut world = self.work("send_file").await?;
         let content = match &media {
@@ -257,7 +265,7 @@ impl Telegram for Fake {
             Media::Voice { .. } => "voice message",
         };
         world.calls.push(format!("send the {form} {name} to {}: {text}", chat.0));
-        let message = world.deliver(chat, content, text);
+        let message = world.deliver(chat, content, text, original);
         let (media_type, size) = (String::new(), bytes.len() as u64);
         let attachment = Attachment { name, media_type, size, time: NOW };
         world.files.insert(message.id, (attachment, bytes));
@@ -335,10 +343,15 @@ impl Telegram for Fake {
         Ok(all.filter(|message| messages.contains(&message.id)).cloned().collect())
     }
 
-    async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure> {
+    async fn send(
+        &self,
+        chat: ChatId,
+        text: &str,
+        original: Option<MessageId>,
+    ) -> Result<Option<Message>, Failure> {
         let mut world = self.work("send").await?;
         world.calls.push(format!("send to {}: {text}", chat.0));
-        Ok(Some(world.deliver(chat, Content::Text, text)))
+        Ok(Some(world.deliver(chat, Content::Text, text, original)))
     }
 
     async fn mark_read(&self, chat: ChatId, up_to: MessageId) -> Result<(), Failure> {

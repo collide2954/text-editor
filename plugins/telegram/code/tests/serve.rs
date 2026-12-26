@@ -299,7 +299,8 @@ async fn messages_go_out_in_their_order() {
     let (fake, _news) = Fake::new(vec![anna(5)]);
     with(&fake, &Computer::with_secrets(), async |window| {
         window.start().await;
-        let send = |text: &str| window.send(Call::Send { chat: ANNA, text: text.into() });
+        let send =
+            |text: &str| window.send(Call::Send { chat: ANNA, text: text.into(), original: None });
         let ids = ["one", "two", "three"].map(send);
         for id in ids {
             assert!(matches!(window.answer(id).await, Ok(Answer::Sent(Some(_)))));
@@ -310,11 +311,33 @@ async fn messages_go_out_in_their_order() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reply_goes_out_with_its_original() {
+    let (fake, _news) = Fake::new(vec![anna(5)]);
+    with(&fake, &Computer::with_secrets(), async |window| {
+        window.start().await;
+        let original = Some(MessageId(5));
+        let whole = original.map(Original::whole);
+        let reply = Call::Send { chat: ANNA, text: "yes".into(), original };
+        let answer = window.call(reply).await;
+        let Ok(Answer::Sent(Some(message))) = answer else { panic!("{answer:?}") };
+        assert_eq!(message.original, whole);
+        let recording = window.send(Call::Record);
+        sleep(Duration::from_secs(1)).await;
+        let voice = window.send(Call::SendVoice { chat: ANNA, recording, original });
+        assert_eq!(window.answer(recording).await, Ok(Answer::Done));
+        let answer = window.answer(voice).await;
+        let Ok(Answer::Sent(Some(message))) = answer else { panic!("{answer:?}") };
+        assert_eq!(message.original, whole);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_text_that_telegram_would_refuse_does_not_go_out() {
     let (fake, _news) = Fake::new(vec![anna(5)]);
     with(&fake, &Computer::with_secrets(), async |window| {
         window.start().await;
-        let send = |text: String| Call::Send { chat: ANNA, text };
+        let send = |text: String| Call::Send { chat: ANNA, text, original: None };
         // Each of these characters has two code units.
         let long = "😀".repeat(LONGEST_TEXT / 2);
         assert!(window.call(send(long.clone())).await.is_ok());
@@ -350,7 +373,7 @@ async fn a_message_that_may_be_lost_is_not_called_sent() {
     fake.fail("send", offline());
     with(&fake, &Computer::with_secrets(), async |window| {
         window.start().await;
-        let send = |text: &str| Call::Send { chat: ANNA, text: text.into() };
+        let send = |text: &str| Call::Send { chat: ANNA, text: text.into(), original: None };
         assert_eq!(window.call(send("one")).await, Err(Problem::Unsure));
         assert!(matches!(window.event().await, Event::State(State::Offline(_))));
         // The client is offline now, so it does not send anything.
@@ -470,7 +493,7 @@ async fn a_message_still_goes_out_when_the_window_closes() {
     let (fake, _news) = Fake::new(vec![anna(5)]);
     with(&fake, &Computer::with_secrets(), async |window| {
         window.start().await;
-        window.send(Call::Send { chat: ANNA, text: "bye".into() });
+        window.send(Call::Send { chat: ANNA, text: "bye".into(), original: None });
         assert_eq!(window.close().await.len(), 2);
     })
     .await;
@@ -535,7 +558,12 @@ async fn a_file_is_saved_under_its_name() {
         window.start().await;
         let id = window.send(Call::Save { chat: ANNA, message: FILE });
         // The other requests do not wait for the file.
-        assert!(window.call(Call::Send { chat: ANNA, text: "one".into() }).await.is_ok());
+        assert!(
+            window
+                .call(Call::Send { chat: ANNA, text: "one".into(), original: None })
+                .await
+                .is_ok()
+        );
         assert_eq!(window.answer(id).await, Ok(Answer::Saved { path: "plan.pdf".into() }));
         let progress = window.events.iter().filter_map(|event| match event {
             Event::Progress { id: one, done, total: Some(2500) } if *one == id => Some(*done),
@@ -583,7 +611,7 @@ async fn a_file_of_the_user_is_sent_with_its_caption() {
         let file = plan(window);
         let send = |form, text: String| {
             let file = Rc::clone(&file);
-            Call::SendFile { chat: ANNA, file, form, text }
+            Call::SendFile { chat: ANNA, file, form, text, original: None }
         };
         let long = "a".repeat(LONGEST_CAPTION + 1);
         assert!(matches!(window.call(send(Form::File, long)).await, Err(Problem::Refused(_))));
@@ -610,7 +638,7 @@ async fn an_upload_that_fails_is_not_sent() {
         let file = plan(window);
         let send = || {
             let (file, text) = (Rc::clone(&file), String::new());
-            Call::SendFile { chat: ANNA, file, form: Form::File, text }
+            Call::SendFile { chat: ANNA, file, form: Form::File, text, original: None }
         };
         fake.fail("upload", offline());
         assert_eq!(window.call(send()).await, Err(Problem::Offline));
@@ -673,7 +701,7 @@ async fn a_recording_is_sent_as_a_voice_message() {
         let busy = Err(Problem::Refused("A voice message is being recorded".into()));
         assert_eq!(window.call(Call::Record).await, busy);
         fake.fail("upload", offline());
-        let send = || Call::SendVoice { chat: ANNA, recording };
+        let send = || Call::SendVoice { chat: ANNA, recording, original: None };
         let id = window.send(send());
         assert_eq!(window.answer(recording).await, Ok(Answer::Done));
         assert_eq!(window.answer(id).await, Err(Problem::Offline));
@@ -703,7 +731,10 @@ async fn a_canceled_recording_is_deleted() {
         window.send(Call::Cancel { id: recording });
         assert_eq!(window.answer(recording).await, Err(Problem::Canceled));
         let missing = Err(Problem::Refused("The recording does not exist".into()));
-        assert_eq!(window.call(Call::SendVoice { chat: ANNA, recording }).await, missing);
+        assert_eq!(
+            window.call(Call::SendVoice { chat: ANNA, recording, original: None }).await,
+            missing
+        );
         computer.sound_error.set(Some("There is no microphone"));
         let error = Err(Problem::System("There is no microphone".into()));
         assert_eq!(window.call(Call::Record).await, error);
@@ -725,7 +756,7 @@ async fn a_recording_continues_without_a_connection() {
         let recording = window.send(Call::Record);
         news.send(Err(offline())).unwrap();
         while !matches!(window.event().await, Event::State(State::Offline(_))) {}
-        let send = || Call::SendVoice { chat: ANNA, recording };
+        let send = || Call::SendVoice { chat: ANNA, recording, original: None };
         assert_eq!(window.call(send()).await, Err(Problem::Offline));
         while !matches!(window.event().await, Event::State(State::Online)) {}
         let id = window.send(send());
@@ -765,7 +796,13 @@ async fn a_message_after_its_upload_is_not_canceled() {
     with(&fake, &computer, async |window| {
         window.start().await;
         let (file, text) = (plan(window), String::new());
-        let id = window.send(Call::SendFile { chat: ANNA, file, form: Form::File, text });
+        let id = window.send(Call::SendFile {
+            chat: ANNA,
+            file,
+            form: Form::File,
+            text,
+            original: None,
+        });
         sleep(Duration::from_secs(5)).await;
         window.send(Call::Cancel { id });
         assert!(matches!(window.answer(id).await, Ok(Answer::Sent(Some(_)))));
@@ -785,7 +822,9 @@ async fn a_recording_is_kept_when_the_microphone_fails() {
         computer.sound_error.set(Some("The microphone is gone"));
         let reason = "The microphone is gone".into();
         assert_eq!(window.answer(recording).await, Ok(Answer::Stopped { reason }));
-        assert!(window.call(Call::SendVoice { chat: ANNA, recording }).await.is_ok());
+        assert!(
+            window.call(Call::SendVoice { chat: ANNA, recording, original: None }).await.is_ok()
+        );
         assert_eq!(fake.calls(), ["send the voice message voice.ogg to 1: "]);
     })
     .await;
@@ -797,7 +836,7 @@ async fn a_text_waits_for_the_parts_of_an_upload() {
     fake.world.borrow_mut().slow = Some(("send", Duration::from_mins(1)));
     with(&fake, &Computer::with_secrets(), async |window| {
         window.start().await;
-        let send = Call::Send { chat: ANNA, text: "one".into() };
+        let send = Call::Send { chat: ANNA, text: "one".into(), original: None };
         assert!(matches!(window.call(send).await, Ok(Answer::Sent(Some(_)))));
     })
     .await;

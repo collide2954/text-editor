@@ -369,7 +369,7 @@ fn a_text_goes_out_from_the_end_of_the_chat() {
     // The cursor can be in the messages, and a typed character moves it back to the input.
     telegram.press("up up h i S-RET y o u RET");
     let text = "hi\nyou";
-    assert_eq!(telegram.calls(), [Call::Send { chat: ANNA, text: text.into() }]);
+    assert_eq!(telegram.calls(), [Call::Send { chat: ANNA, text: text.into(), original: None }]);
     let lines = ["...    You   hi", "             you", "> "];
     assert_eq!(telegram.lines()[3..], lines);
     telegram.press("o k RET");
@@ -393,6 +393,93 @@ fn a_text_that_did_not_arrive_comes_back() {
     assert_eq!(telegram.message(), "There is no connection to Telegram");
     assert_eq!(telegram.lines()[2..], ["> hi", "  you"]);
     assert_eq!(telegram.mode(), "U:---  Anna  All  (Telegram, offline)");
+}
+
+#[test]
+fn a_reply_quotes_its_original_above_the_input() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let own = message(4, "", "mine");
+    let messages = vec![message(2, "Anna", "two"), message(3, "Anna", "three\nlines"), own];
+    telegram.answer(Ok(Answer::Messages { messages, is_start: true }));
+    let last = |telegram: &mut Telegram| {
+        telegram.lines().iter().rev().take(2).rev().cloned().collect::<Vec<_>>()
+    };
+    // From the input, each repetition goes to an earlier message of another person.
+    telegram.press("h i C-c C-r");
+    assert_eq!(last(&mut telegram), ["Reply to Anna: three lines", "> hi"]);
+    telegram.press("C-c C-r");
+    assert_eq!(last(&mut telegram)[0], "Reply to Anna: two");
+    telegram.press("C-c C-r");
+    assert_eq!(last(&mut telegram)[0], "Reply to Anna: two", "there are no earlier ones");
+    telegram.press("C-c C-k");
+    assert_eq!(last(&mut telegram), ["18:02  You   mine", "> hi"]);
+    telegram.press("C-c C-k");
+    assert_eq!(telegram.message(), "There is no reply, attachment, recording or transfer");
+
+    // The message at the cursor can also be one of the user. The next letter goes to the input.
+    telegram.press("up C-c C-r !");
+    assert_eq!(last(&mut telegram), ["Reply to You: mine", "> hi!"]);
+    telegram.press("C-/");
+    assert_eq!(last(&mut telegram)[1], "> hi", "only the letter is undone");
+    telegram.press("RET");
+    let original = Some(MessageId(4));
+    assert_eq!(telegram.calls(), [Call::Send { chat: ANNA, text: "hi".into(), original }]);
+    let sending = [
+        "18:02        three",
+        "             lines",
+        "18:02  You   mine",
+        "...          \u{2502} You: mine",
+        "             hi",
+        "> ",
+    ];
+    assert!(telegram.lines().ends_with(&sending.map(str::to_owned)), "{:?}", telegram.lines());
+
+    // A message that did not arrive is a reply again.
+    telegram.answer(Err(Problem::Unsure));
+    assert_eq!(last(&mut telegram), ["Reply to You: mine", "> hi"]);
+    telegram.press("RET");
+    let sent = Message { original: original.map(Original::whole), ..message(5, "", "hi") };
+    telegram.answer(Ok(Answer::Sent(Some(sent))));
+    assert_eq!(last(&mut telegram), ["             hi", "> "]);
+}
+
+#[test]
+fn a_file_can_be_a_reply() {
+    let mut telegram = Telegram::with(0, 1..=2);
+    telegram.press("C-c C-r");
+    telegram.attach("C-c C-f", "plan.pdf");
+    let lines = telegram.lines();
+    let end = ["Reply to Anna: number 2", "Attachment: [File plan.pdf, 47k]", "> "];
+    assert!(lines.ends_with(&end.map(str::to_owned)), "{lines:?}");
+    // The first cancellation is for the attachment.
+    telegram.press("C-c C-k");
+    let lines = telegram.lines();
+    assert!(lines.ends_with(&["Reply to Anna: number 2".into(), "> ".into()]), "{lines:?}");
+    telegram.attach("C-c C-f", "plan.pdf");
+    telegram.press("RET");
+    let original = Some(MessageId(2));
+    let calls = telegram.calls();
+    let is_reply =
+        |call: &Call| matches!(call, Call::SendFile { original: to, .. } if *to == original);
+    assert!(calls.last().is_some_and(is_reply), "{calls:?}");
+    telegram.answer(Err(Problem::Canceled));
+    telegram.press("up up C-c C-k");
+    let lines = telegram.lines();
+    let end = ["Attachment: [File plan.pdf, 47k]", "> "];
+    assert!(lines.ends_with(&end.map(str::to_owned)), "at the reply: {lines:?}");
+}
+
+#[test]
+fn an_empty_chat_has_no_message_to_reply_to() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let notice = Message { content: Content::Notice, ..message(1, "Anna", "joined Telegram") };
+    telegram.answer(Ok(Answer::Messages { messages: vec![notice], is_start: true }));
+    for keys in ["C-c C-r", "up C-c C-r"] {
+        telegram.press(keys);
+        assert_eq!(telegram.message(), "There is no message to reply to");
+    }
 }
 
 #[test]
@@ -809,7 +896,8 @@ fn a_file_goes_out_with_the_text_as_its_caption() {
     assert_eq!(telegram.lines()[2..], ["Attachment: [File plan, 47k]", "> hi"]);
     telegram.press("RET");
     let calls = telegram.calls();
-    let [Call::SendFile { chat: ANNA, file, form: Form::File, text }] = &calls[..] else {
+    let [Call::SendFile { chat: ANNA, file, form: Form::File, text, original: None }] = &calls[..]
+    else {
         panic!("{calls:?}")
     };
     assert_eq!((file.id(), text.as_str()), (FileId(7), "hi"));
@@ -819,7 +907,10 @@ fn a_file_goes_out_with_the_text_as_its_caption() {
     assert_eq!(telegram.lines()[2..], lines);
     // Another message does not wait for the file.
     telegram.press("o k RET");
-    assert_eq!(telegram.calls().last(), Some(&Call::Send { chat: ANNA, text: "ok".into() }));
+    assert_eq!(
+        telegram.calls().last(),
+        Some(&Call::Send { chat: ANNA, text: "ok".into(), original: None })
+    );
 
     telegram.reply(id, Err(Problem::Refused("The file is too large".into())));
     assert_eq!(telegram.message(), "The file is too large");
@@ -828,7 +919,7 @@ fn a_file_goes_out_with_the_text_as_its_caption() {
     telegram.press("C-c C-k");
     assert_eq!(telegram.lines()[2..], ["...    You   ok", "> hi"]);
     telegram.press("C-c C-k");
-    assert_eq!(telegram.message(), "There is no attachment, recording or transfer");
+    assert_eq!(telegram.message(), "There is no reply, attachment, recording or transfer");
 }
 
 #[test]
@@ -874,7 +965,10 @@ fn a_recording_is_sent_or_discarded() {
     telegram.press("C-c C-v");
     assert_eq!(telegram.message(), "The recording in Anna is not sent yet");
     telegram.press("RET");
-    assert_eq!(telegram.calls().last(), Some(&Call::SendVoice { chat: ANNA, recording }));
+    assert_eq!(
+        telegram.calls().last(),
+        Some(&Call::SendVoice { chat: ANNA, recording, original: None })
+    );
     assert_eq!(telegram.lines()[2..], ["...    You   [Voice 0:05]", "> hi"]);
     let id = telegram.last();
     telegram.reply(recording, Ok(Answer::Done));
@@ -1033,7 +1127,10 @@ fn a_recording_stays_when_the_microphone_fails() {
     assert_eq!(telegram.message(), text);
     assert_eq!(telegram.lines()[2..], ["Recording: 0:05", "> "]);
     telegram.press("RET");
-    assert_eq!(telegram.calls().last(), Some(&Call::SendVoice { chat: ANNA, recording }));
+    assert_eq!(
+        telegram.calls().last(),
+        Some(&Call::SendVoice { chat: ANNA, recording, original: None })
+    );
 }
 
 #[test]
@@ -1223,6 +1320,7 @@ fn step() -> impl Strategy<Value = Step> {
         "C-g",
         "C-c C-v",
         "C-c C-k",
+        "C-c C-r",
         "C-c C-a a RET",
     ];
     prop_oneof![

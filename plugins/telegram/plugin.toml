@@ -43,8 +43,14 @@ views = ["telegram-chat"]
 keys = ["C-c C-v"]
 
 [[command]]
+name = "telegram-reply"
+help = "Replies to the message at the cursor. In the input, each repetition goes to an earlier one."
+views = ["telegram-chat"]
+keys = ["C-c C-r"]
+
+[[command]]
 name = "telegram-cancel"
-help = "Cancels the transfer at the cursor, or discards the attachment or the recording."
+help = "Cancels the transfer at the cursor, or discards the attachment, the recording or the reply."
 views = ["telegram-chat"]
 keys = ["C-c C-k"]
 

@@ -226,8 +226,14 @@ pub trait Telegram {
     /// Returns single messages. The deleted ones are missing.
     async fn find(&self, chat: ChatId, messages: &[MessageId]) -> Result<Vec<Message>, Failure>;
 
-    /// Sends a message. If the result is `None`, the message follows as an update.
-    async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure>;
+    /// Sends a message, or a reply to the message `original`. If the result is `None`, the message
+    /// follows as an update.
+    async fn send(
+        &self,
+        chat: ChatId,
+        text: &str,
+        original: Option<MessageId>,
+    ) -> Result<Option<Message>, Failure>;
 
     /// Starts the download of an attachment.
     async fn download(
@@ -252,6 +258,7 @@ pub trait Telegram {
         file: Self::Uploaded,
         media: Media,
         text: &str,
+        original: Option<MessageId>,
     ) -> Result<Option<Message>, Failure>;
 
     /// Marks a voice message as played, also on other devices and for the sender.

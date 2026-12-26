@@ -50,6 +50,8 @@ impl Extra {
 pub struct Outgoing {
     pub text: String,
     pub extra: Option<Extra>,
+    /// The message that this one is a reply to.
+    pub original: Option<MessageId>,
     /// The part of a file that is sent.
     pub done: Option<String>,
 }
@@ -64,11 +66,14 @@ pub enum Item {
     Outgoing(u64),
     /// The attachment or the recording of the next message.
     Draft,
+    /// The line above the input that quotes the message for the reply.
+    Target,
 }
 
 /// The items of the lines in the view. A number of a message has 32 bits.
 const OUTGOING: u64 = 1 << 40;
 const DRAFT: u64 = 1 << 41;
+const TARGET: u64 = DRAFT + 1;
 const QUOTE: u64 = 1 << 42;
 
 impl Item {
@@ -78,6 +83,7 @@ impl Item {
             Self::Quote(message) => QUOTE + u64::from(message.0.cast_unsigned()),
             Self::Outgoing(id) => OUTGOING + id,
             Self::Draft => DRAFT,
+            Self::Target => TARGET,
         }
     }
 
@@ -89,8 +95,18 @@ impl Item {
             Self::Quote(message)
         } else if number == DRAFT {
             Self::Draft
+        } else if number == TARGET {
+            Self::Target
         } else {
             Self::Outgoing(number - OUTGOING)
+        }
+    }
+
+    /// Returns the message of Telegram that a line belongs to.
+    pub const fn message(self) -> Option<MessageId> {
+        match self {
+            Self::Message(message) | Self::Quote(message) => Some(message),
+            _ => None,
         }
     }
 }
@@ -155,6 +171,8 @@ pub struct Room {
     sending: BTreeMap<u64, Outgoing>,
     /// The attachment or the recording of the next message.
     draft: Option<Extra>,
+    /// The message that the next one is a reply to.
+    target: Option<MessageId>,
     pictures: HashMap<MessageId, Shown>,
     /// The pictures that the editor does not need any more.
     pub forgotten: Vec<PictureId>,
@@ -185,6 +203,7 @@ impl Room {
             first_new: None,
             sending: BTreeMap::new(),
             draft: None,
+            target: None,
             pictures: HashMap::new(),
             forgotten: Vec::new(),
             transfers: HashMap::new(),
@@ -303,6 +322,27 @@ impl Room {
         self.arrange();
     }
 
+    pub const fn target(&self) -> Option<MessageId> {
+        self.target
+    }
+
+    /// Makes the next message a reply to this one.
+    pub fn set_target(&mut self, target: Option<MessageId>) {
+        self.target = target;
+        self.arrange();
+    }
+
+    /// Returns the last message from another person before `end`, or the last one of the user if there
+    /// are no others.
+    pub fn last_before(&self, end: Option<MessageId>) -> Option<MessageId> {
+        let has_words = |message: &&Message| message.content != Content::Notice;
+        let all = self.messages.values().rev().filter(has_words);
+        let is_before = |message: &&Message| end.is_none_or(|end| message.id < end);
+        let is_all_own = all.clone().all(|message| message.is_own);
+        let mut all = all.filter(|message| is_all_own || !message.is_own);
+        all.find(is_before).map(|message| message.id)
+    }
+
     /// Removes a recording that has failed.
     pub fn drop_recording(&mut self, id: u64) {
         if self.has_recording(id) {
@@ -373,6 +413,7 @@ impl Room {
     pub fn forget_messages(&mut self) {
         self.messages.clear();
         self.originals.clear();
+        self.target = None;
         self.forget_pictures();
         self.first_new = None;
         (self.loaded, self.is_start) = (Loaded::Nothing, false);
@@ -384,7 +425,8 @@ impl Room {
         self.mirror = Mirror::default();
         self.pictures.clear();
         self.forgotten.clear();
-        self.set_draft(None);
+        (self.draft, self.target) = (None, None);
+        self.arrange();
     }
 
     pub fn forget_pictures(&mut self) {
@@ -433,8 +475,13 @@ impl Room {
         let lines = &self.lines[lines.start.min(count)..lines.end.min(count)];
         let mut missing = Vec::new();
         for item in lines.iter().filter_map(|line| line.item) {
-            let Item::Quote(reply) = Item::new(item) else { continue };
-            let Some(original) = self.original(reply) else { continue };
+            let original = match Item::new(item) {
+                Item::Quote(reply) => self.original(reply),
+                Item::Outgoing(id) => self.sending.get(&id).and_then(|message| message.original),
+                Item::Target => self.target,
+                _ => None,
+            };
+            let Some(original) = original else { continue };
             if !self.messages.contains_key(&original)
                 && let Entry::Vacant(entry) = self.originals.entry(original)
             {
@@ -640,10 +687,13 @@ impl Room {
             let content = self.message_lines(message, &talk);
             talk.add(Item::Message(message.id).number(), &message.time.clock, from, content);
         }
-        for (id, Outgoing { text, extra, done }) in &self.sending {
+        for (id, Outgoing { text, extra, original, done }) in &self.sending {
             let label = extra.as_ref().map(|extra| extra.label(done.as_deref()));
             let words = label.iter().chain(Some(text).filter(|text| !text.is_empty()));
-            let content = words.flat_map(|text| talk.text(text, Tone::Quiet)).collect();
+            let words = words.flat_map(|text| talk.text(text, Tone::Quiet));
+            let quote =
+                original.map(|original| talk.quote(&self.quote(&Original::whole(original))));
+            let content = quote.into_iter().chain(words).collect();
             talk.add(Item::Outgoing(*id).number(), "...", Some(("You", Tone::Quiet)), content);
         }
         let mut lines = talk.into_lines();
@@ -653,6 +703,11 @@ impl Room {
                 _ => "No messages yet",
             };
             lines.push(line(0, text, Tone::Quiet));
+        }
+        if let Some(target) = self.target {
+            let text = format!("Reply to {}", self.quote(&Original::whole(target)));
+            let text = cut(&plain(&text).replace('\n', " "), self.width.max(1));
+            lines.push(Line { item: Some(Item::Target.number()), ..line(0, text, Tone::Plain) });
         }
         if let Some(draft) = &self.draft {
             let text = match draft {
@@ -927,6 +982,7 @@ Friday, 25 December 2026
             Item::Outgoing(1),
             Item::Outgoing(1 << 30),
             Item::Draft,
+            Item::Target,
         ];
         for item in items {
             assert_eq!(Item::new(item.number()), item);

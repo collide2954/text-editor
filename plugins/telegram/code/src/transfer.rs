@@ -204,11 +204,13 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
             Call::Picture { chat, message, size } => self.picture(chat, message, size).await,
             Call::Save { chat, message } => self.save(id, chat, message).await,
             Call::Play { chat, message } => self.play(id, chat, message).await,
-            Call::SendFile { chat, file, form, text } => {
-                self.send_file(id, chat, file, form, &text).await
+            Call::SendFile { chat, file, form, text, original } => {
+                self.send_file(id, (chat, original), file, form, &text).await
             }
             Call::Record => self.record(id).await,
-            Call::SendVoice { chat, recording } => self.send_voice(id, chat, recording).await,
+            Call::SendVoice { chat, recording, original } => {
+                self.send_voice(id, (chat, original), recording).await
+            }
             _ => Err(refused("This request is not a long one")),
         }
     }
@@ -277,11 +279,11 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         Ok(Answer::Saved { path: file.finish().await.map_err(system)? })
     }
 
-    /// Uploads and sends a file.
+    /// Uploads and sends a file. `original` is the message that it is a reply to.
     async fn deliver(
         &self,
         id: u64,
-        chat: ChatId,
+        (chat, original): (ChatId, Option<MessageId>),
         (content, name, size): (Content, String, u64),
         media: Media,
         text: &str,
@@ -303,7 +305,8 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         let file = result.map_err(|failure| problem(&failure))?;
         // From now on, Telegram can receive the message, so the user can no longer cancel it.
         self.jobs.running.borrow_mut().remove(&id);
-        let sent = within(SEND_LIMIT, self.telegram.send_file(chat, file, media, text)).await;
+        let sent = self.telegram.send_file(chat, file, media, text, original);
+        let sent = within(SEND_LIMIT, sent).await;
         let message = sent.map_err(|failure| unsure(&failure))?;
         Ok(self.sent(chat, message))
     }
@@ -345,12 +348,12 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
     async fn send_file(
         &self,
         id: u64,
-        chat: ChatId,
+        place: (ChatId, Option<MessageId>),
         file: Rc<SelectedFile>,
         form: Form,
         text: &str,
     ) -> Result<Answer, Problem> {
-        self.check(chat)?;
+        self.check(place.0)?;
         if text.encode_utf16().count() > LONGEST_CAPTION {
             return Err(refused("The caption of a file can have at most 1024 characters"));
         }
@@ -360,7 +363,7 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
             Form::File => Media::File,
         };
         let (name, size) = (file.name().to_owned(), file.size());
-        self.deliver(id, chat, (Content::File(file), name, size), media, text).await
+        self.deliver(id, place, (Content::File(file), name, size), media, text).await
     }
 
     async fn play(&self, id: u64, chat: ChatId, message: MessageId) -> Result<Answer, Problem> {
@@ -471,8 +474,13 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         Ok((encoder.finish()?, problem))
     }
 
-    async fn send_voice(&self, id: u64, chat: ChatId, recording: u64) -> Result<Answer, Problem> {
-        self.check(chat)?;
+    async fn send_voice(
+        &self,
+        id: u64,
+        place: (ChatId, Option<MessageId>),
+        recording: u64,
+    ) -> Result<Answer, Problem> {
+        self.check(place.0)?;
         let missing = || refused("The recording does not exist");
         let mut voice = {
             let current = self.jobs.recording.borrow();
@@ -486,7 +494,7 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         let _permit = self.jobs.files.acquire().await;
         let size = bytes.len() as u64;
         let source = (Content::Voice(bytes), "voice.ogg".to_owned(), size);
-        let sent = self.deliver(id, chat, source, Media::Voice { length, waveform }, "").await?;
+        let sent = self.deliver(id, place, source, Media::Voice { length, waveform }, "").await?;
         self.jobs.recording.borrow_mut().take_if(|current| current.id == recording);
         Ok(sent)
     }

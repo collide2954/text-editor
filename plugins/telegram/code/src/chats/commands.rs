@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use text_editor_interface::{self as interface, FromPlugin, Place, QuestionId, SelectedFile};
+use text_editor_interface::{
+    self as interface, FromPlugin, Place, QuestionId, SelectedFile, ViewId,
+};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::label::{duration, with_plain_names};
@@ -156,7 +158,7 @@ impl Chats {
         if self.room(chat).is_none() {
             let known = self.all.iter().find(|other| other.id == chat);
             let name = known.map_or_else(String::new, |chat| chat.name.clone());
-            let view = interface::ViewId(self.next_view);
+            let view = ViewId(self.next_view);
             self.next_view += 1;
             self.rooms.push(Room::new(chat, view, name, self.width));
         }
@@ -179,6 +181,7 @@ impl Chats {
             "telegram-attach" => self.ask_for_attachment(chat, None),
             "telegram-attach-file" => self.ask_for_attachment(chat, Some(Form::File)),
             "telegram-record" => self.record(chat),
+            "telegram-reply" => self.reply(chat, &place),
             "telegram-cancel" => self.cancel_in_chat(chat, place.item.map(Item::new)),
             _ => {}
         }
@@ -289,10 +292,42 @@ impl Chats {
         }
     }
 
+    /// Makes the next message a reply to the message at the cursor. In the input, this is the last
+    /// message of another person, and each repetition goes to the one before it.
+    fn reply(&mut self, chat: ChatId, place: &Place) {
+        let Some(room) = self.room(chat) else { return };
+        let target = match place.item.map(Item::new) {
+            None | Some(Item::Draft | Item::Target) => {
+                room.last_before(room.target()).or(room.target())
+            }
+            Some(item) => {
+                let message = item.message();
+                message.filter(|message| room.content(*message) != Some(&Content::Notice))
+            }
+        };
+        if target.is_none() {
+            self.say("There is no message to reply to");
+            return;
+        }
+        let view = room.view;
+        self.change_room(chat, |room| room.set_target(target));
+        self.go_to_input(view, place);
+    }
+
+    /// Moves the cursor from the messages to the end of the input.
+    fn go_to_input(&mut self, view: ViewId, place: &Place) {
+        if place.cursor.is_none() {
+            let old = place.input.clone().unwrap_or_default();
+            let cursor = Some(u32::try_from(old.len()).unwrap_or(u32::MAX));
+            self.later.push(FromPlugin::Edit { view, new: old.clone(), old, cursor });
+        }
+    }
+
     /// Cancels the transfer at the cursor, or else discards the attachment or the recording, or else
-    /// cancels the last file that is being sent.
+    /// the reply, or else cancels the last file that is being sent.
     fn cancel_in_chat(&mut self, chat: ChatId, item: Option<Item>) {
         let Some(room) = self.room(chat) else { return };
+        let is_reply = item == Some(Item::Target) || room.draft().is_none();
         let here = match item {
             Some(Item::Message(message)) => room.transfer(message),
             Some(Item::Outgoing(id)) => Some(id),
@@ -300,6 +335,10 @@ impl Chats {
         };
         let id = match (here, room.draft()) {
             (Some(id), _) => Some(id),
+            (None, _) if is_reply && room.target().is_some() => {
+                self.change_room(chat, |room| room.set_target(None));
+                return;
+            }
             (None, Some(draft)) => {
                 let recording = match draft {
                     Extra::Voice { id, .. } => Some(*id),
@@ -312,7 +351,7 @@ impl Chats {
             (None, None) => {
                 let last = room.last_file();
                 if last.is_none() {
-                    self.say("There is no attachment, recording or transfer");
+                    self.say("There is no reply, attachment, recording or transfer");
                 }
                 last
             }
@@ -363,17 +402,19 @@ impl Chats {
                 let (view, old) = (room.view, text.clone());
                 self.tell(FromPlugin::Edit { view, old, new: String::new(), cursor: Some(0) });
             }
+            let original = room.target();
             let call = match draft.clone() {
-                None => Call::Send { chat, text: text.clone() },
+                None => Call::Send { chat, text: text.clone(), original },
                 Some(Extra::File { file, form }) => {
-                    Call::SendFile { chat, file, form, text: text.clone() }
+                    Call::SendFile { chat, file, form, text: text.clone(), original }
                 }
-                Some(Extra::Voice { id, .. }) => Call::SendVoice { chat, recording: id },
+                Some(Extra::Voice { id, .. }) => Call::SendVoice { chat, recording: id, original },
             };
             let id = self.next_call;
             self.change_room(chat, |room| {
                 room.set_draft(None);
-                room.send(id, Outgoing { text, extra: draft, done: None });
+                room.set_target(None);
+                room.send(id, Outgoing { text, extra: draft, original, done: None });
             });
             self.call(call, Some(Asked::Send { chat, recording }));
         }
@@ -437,7 +478,11 @@ impl Chats {
         let is_attached = self.is_attached;
         let recording = self.recording;
         let Some(room) = self.rooms.iter_mut().find(|room| room.id == chat) else { return reason };
-        let Some(Outgoing { text, extra, .. }) = room.end_sending(id) else { return reason };
+        let Some(sent) = room.end_sending(id) else { return reason };
+        let Outgoing { text, extra, original, .. } = sent;
+        if room.target().is_none() {
+            room.set_target(original);
+        }
         let extra = extra.filter(|extra| match extra {
             Extra::File { .. } => true,
             Extra::Voice { id, .. } => recording == Some(*id),

@@ -328,7 +328,9 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
             let failure = match call {
                 Call::Read { chat, before } => self.read(id, chat, before).await.err(),
                 Call::Find { chat, messages } => self.find(id, chat, &messages).await.err(),
-                Call::Send { chat, text } => self.send(id, chat, &text).await.err(),
+                Call::Send { chat, text, original } => {
+                    self.send(id, chat, &text, original).await.err()
+                }
                 Call::Seen { chat, message } => {
                     let seen = self.see(chat, message).await;
                     self.show();
@@ -389,7 +391,13 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
         found.map(drop)
     }
 
-    async fn send(&self, id: u64, chat: ChatId, text: &str) -> Result<(), Failure> {
+    async fn send(
+        &self,
+        id: u64,
+        chat: ChatId,
+        text: &str,
+        original: Option<MessageId>,
+    ) -> Result<(), Failure> {
         let refusal = if !self.account.borrow().has(chat) {
             Some(Problem::UnknownChat)
         } else if text.trim().is_empty() {
@@ -403,7 +411,7 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
             self.reply(id, Err(refusal));
             return Ok(());
         }
-        match within(SEND_LIMIT, self.telegram.send(chat, text)).await {
+        match within(SEND_LIMIT, self.telegram.send(chat, text, original)).await {
             Ok(message) => {
                 let answer = self.sent(chat, message);
                 self.reply(id, Ok(answer));
