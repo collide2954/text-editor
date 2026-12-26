@@ -17,12 +17,12 @@ pub struct ModeLine {
     pub branch: Option<String>,
     pub language: String,
     pub errors: usize,
-    pub server: Option<ServerMark>,
+    pub servers: Vec<ServerMark>,
     /// Whether the pane has the keyboard focus.
     pub is_active: bool,
 }
 
-/// The language server in the mode line, such as `[rust-analyzer: loading]`. A server that is ready
+/// A language server in the mode line, such as `[rust-analyzer: loading]`. A server that is ready
 /// is shown without a state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerMark {
@@ -75,7 +75,7 @@ impl fmt::Display for ModeLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}  {}  {}", self.signs, self.name, self.details())?;
         self.errors().map_or(Ok(()), |errors| write!(f, "  {errors}"))?;
-        self.server.as_ref().map_or(Ok(()), |server| write!(f, "  {}", server.text))
+        self.servers.iter().try_for_each(|server| write!(f, "  {}", server.text))
     }
 }
 

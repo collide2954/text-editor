@@ -1,26 +1,31 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use text_editor_plugin::{ServerProgram, sha256};
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
+    Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
 use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
-use crate::files::system;
+use crate::code::{Excerpt, excerpt};
+use crate::environment::{Environment, Environments};
+use crate::files::{from_home, system};
 use crate::later::Later;
 use crate::outlet::Tell;
 use crate::packages::Packages;
 use crate::painter::{self, Painter};
 use crate::plugin::Plugin;
-use crate::server::{self, Question, Server};
-use crate::trusted::{Trusted, has_inner_projects, project};
+use crate::server::{self, Question, Server, Start};
+use crate::trusted::{Trusted, has_home, has_inner_projects, project};
 
-/// The plugin ID and the root folder of the project, which identify a language server.
+/// The plugin ID and the root folder of the project, which identify the language servers of a file.
 type Key = (String, PathBuf);
+/// One of these servers, with its index in the manifest of the plugin.
+type ServerKey = (Key, usize);
 
 struct File {
     path: PathBuf,
@@ -34,6 +39,18 @@ struct File {
 impl File {
     fn is_of(&self, plugin: &str) -> bool {
         self.key.as_ref().is_some_and(|(own, _)| own == plugin)
+    }
+
+    /// Returns the job that opens the file in a server of a project, or `None` for a file without a
+    /// plugin.
+    fn open(&self, id: FileId, project: &Key) -> Option<server::Job> {
+        let key = self.key.as_ref()?;
+        let (path, text) = (self.path.clone(), self.text.clone());
+        Some(if key == project {
+            server::Job::Open(id, path, text, self.edits)
+        } else {
+            server::Job::OpenElsewhere(id, path, text)
+        })
     }
 }
 
@@ -60,7 +77,7 @@ impl Restarts {
     }
 }
 
-/// The plugins of one window. The highlighter and the language server of a plugin start with its
+/// The plugins of one window. The highlighter and the language servers of a plugin start with its
 /// first file.
 pub struct Plugins {
     all: BTreeMap<String, Plugin>,
@@ -70,11 +87,12 @@ pub struct Plugins {
     tell: Tell,
     allowed: Allowed,
     trusted: Trusted,
+    environments: Environments,
     painters: BTreeMap<String, Painter>,
-    servers: BTreeMap<Key, Server>,
+    servers: BTreeMap<ServerKey, Server>,
     /// The ID of the last server.
     last: ServerId,
-    restarts: BTreeMap<Key, Restarts>,
+    restarts: BTreeMap<ServerKey, Restarts>,
     /// All open files, because a plugin for them can be installed later.
     files: BTreeMap<FileId, File>,
 }
@@ -88,6 +106,7 @@ impl Plugins {
             tell: Arc::new(tell),
             allowed: Allowed::new(data),
             trusted: Trusted::new(data),
+            environments: Environments::new(data),
             painters: BTreeMap::new(),
             servers: BTreeMap::new(),
             last: ServerId(0),
@@ -152,61 +171,57 @@ impl Plugins {
     /// Replaces a plugin with a new version, or removes it, and updates the open files. The
     /// language servers keep running if their configuration is the same.
     fn replace(&mut self, id: &str, new: Option<Plugin>) {
-        let server = new.as_ref().and_then(|plugin| plugin.server.clone());
+        let configuration = |plugin: &Plugin| (plugin.servers.clone(), plugin.interpreter);
+        let next = new.as_ref().map(configuration);
         let old = match new {
             Some(plugin) => self.all.insert(id.to_owned(), plugin),
             None => self.all.remove(id),
         };
-        let keeps_server = old.is_some_and(|old| old.server == server);
+        let keeps_servers = old.as_ref().map(configuration) == next;
+        let count = old.map_or(0, |old| old.servers.len());
         if let Some(painter) = self.painters.remove(id) {
             for (file, removed) in painter.end() {
                 let Some(edits) = self.files.get(&file).map(|file| file.edits) else { continue };
                 (self.tell)(Event::Colors { file, edits, first: 0, removed, lines: Vec::new() });
             }
         }
-        if !keeps_server {
-            self.restarts.retain(|(plugin, _), _| plugin != id);
-            self.servers.retain(|(plugin, _), server| {
-                let stays = plugin != id;
-                if !stays {
-                    server.silence();
-                }
-                stays
-            });
+        if !keeps_servers {
+            self.end_servers(|(plugin, _)| plugin == id);
         }
         let files: Vec<_> = self.files.keys().copied().collect();
         for file in files {
             let Some(open) = self.files.get(&file) else { continue };
             let (is_old, is_new) = (open.is_of(id), self.owner(&open.path).as_deref() == Some(id));
-            if is_old && is_new && keeps_server {
+            if is_old && is_new && keeps_servers {
                 self.tell_language(file);
                 self.color(file);
                 self.ask_first(file);
             } else if is_old || is_new {
-                self.leave(file);
+                self.leave(file, count);
                 self.join(file);
             }
         }
     }
 
-    /// Allows a plugin to run a program. If the program is its language server, the server starts
-    /// for the open files.
-    pub fn allow(&mut self, id: &str, program: &str) -> Result<Answer, Problem> {
+    /// Allows a plugin to run programs. Its language servers start for the open files if they are
+    /// among them.
+    pub fn allow(&mut self, id: &str, programs: &[String]) -> Result<Answer, Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
-        let is_server = plugin.server.as_ref().is_some_and(|server| server.program == program);
-        // A new version of the plugin can need another program than the one that the user has
-        // approved.
-        if !is_server && plugin.tests.as_ref().is_none_or(|tests| tests.program != program) {
+        let mut known: Vec<_> = plugin.servers.iter().map(ServerProgram::line).collect();
+        let has_server = programs.iter().any(|program| known.contains(program));
+        known.extend(plugin.tests.iter().map(|tests| tests.program.clone()));
+        known.extend(plugin.interpreter.map(|interpreter| interpreter.name().to_owned()));
+        // A new version of the plugin can need other programs than those that the user has approved.
+        if !programs.iter().all(|program| known.contains(program)) {
             return Err(Problem::UnknownPlugin);
         }
-        self.allowed.add(id, program).map_err(system)?;
-        if !is_server {
-            return Ok(Answer::Done);
+        for program in programs {
+            self.allowed.add(id, program).map_err(system)?;
         }
-        let files = self.files.iter().filter(|(_, file)| file.is_of(id));
-        let files: Vec<_> = files.map(|(file, _)| *file).collect();
-        for file in files {
-            self.serve(file);
+        if has_server {
+            for file in self.files_of(|(plugin, _)| plugin == id) {
+                self.serve(file);
+            }
         }
         Ok(Answer::Done)
     }
@@ -214,38 +229,54 @@ impl Plugins {
     /// Trusts a project, and starts the language servers of its open files.
     pub fn trust(&mut self, project: &Project) -> Result<Answer, Problem> {
         let folder = self.trusted.add(project).map_err(system)?;
-        let waits = |key: &Key| {
-            !self.servers.contains_key(key) && self.is_allowed(key) && self.obstacle(key).is_none()
-        };
-        let files = self.files.iter().filter(|(_, file)| file.key.as_ref().is_some_and(waits));
-        let files: Vec<_> = files.map(|(file, _)| *file).collect();
-        for file in files {
+        let waits = |key: &Key| !self.lacking(key).is_empty() && self.obstacle(key).is_none();
+        for file in self.files_of(waits) {
             self.serve(file);
         }
         Ok(Answer::Path(folder))
     }
 
-    fn is_allowed(&self, (plugin, _): &Key) -> bool {
-        let server = self.all[plugin].server.as_ref();
-        server.is_some_and(|server| self.allowed.has(plugin, &server.program))
+    /// Returns the indexes of the language servers that must start for a project. These are the ones
+    /// that the user has allowed and that have not ended too often.
+    fn lacking(&self, key: &Key) -> Vec<usize> {
+        let is_lacking = |index: &usize| {
+            let own = (key.clone(), *index);
+            self.is_allowed(&own)
+                && !self.servers.contains_key(&own)
+                && self.restarts.get(&own).is_none_or(|restarts| !restarts.is_off)
+        };
+        (0..self.all[&key.0].servers.len()).filter(is_lacking).collect()
     }
 
-    /// Returns the event for the window if the user must trust a folder before the language server
-    /// starts, because a server can run the code of its project.
-    fn obstacle(&self, (plugin, root): &Key) -> Option<Event> {
-        let ServerProgram { program, roots, .. } = self.all[plugin].server.as_ref()?;
-        let project = project(root, roots);
+    fn is_allowed(&self, ((plugin, _), index): &ServerKey) -> bool {
+        self.allowed.has(plugin, &self.all[plugin].servers[*index].line())
+    }
+
+    /// Returns the event for the window if the user must trust a folder before the language servers
+    /// start, because a server can run the code of its project.
+    fn obstacle(&self, key: &Key) -> Option<Event> {
+        let (plugin, root) = key;
+        let plugin = &self.all[plugin];
+        let project = self.project(key);
+        let programs = || {
+            let lacking = self.lacking(key);
+            let names = lacking.iter().map(|index| plugin.servers[*index].program.as_str());
+            names.collect::<Vec<_>>()
+        };
         if !self.trusted.covers(&project) {
-            return Some(Event::AsksTrust { project, program: program.clone() });
+            return Some(Event::AsksTrust { project, program: programs().join(" and ") });
         }
-        if project.has_subfolders || !has_inner_projects(root, roots) {
+        if project.has_subfolders || !has_inner_projects(root, plugin.roots()) {
             return None;
         }
         let all = Project { has_subfolders: true, ..project };
         let notice = || {
+            let programs = programs();
             format!(
-                "{program} is off for the files in {}, because a subfolder has a project that is \
-                 not trusted. Run trust-folder to trust the subfolders too",
+                "{} {} off for the files in {}, because a subfolder has a project that is not \
+                 trusted. Run trust-folder to trust the subfolders too",
+                programs.join(" and "),
+                if programs.len() == 1 { "is" } else { "are" },
                 all.folder
             )
         };
@@ -276,43 +307,181 @@ impl Plugins {
         }
     }
 
-    /// Sends a request to the language server of a file. Without a server, `later` is dropped,
-    /// which sends an error.
-    pub fn ask(&self, file: FileId, question: Question, later: Later) {
-        let key = self.files.get(&file).and_then(|file| file.key.as_ref());
-        if let Some(server) = key.and_then(|key| self.servers.get(key)) {
-            server.send(server::Job::Ask(file, question, later));
+    /// Restarts the language servers of the projects whose environment is not the same as before,
+    /// for example because a program in the terminal has created one, or has added a server to it.
+    pub fn look(&mut self) {
+        let is_old = |((project, _), Server { start, .. }): (&ServerKey, &Server)| {
+            let environment = self.environment(project);
+            let program = Environment::resolve(environment.as_ref(), &start.server.program);
+            let is_same = start.environment == environment && start.program == program;
+            (!is_same).then(|| project.clone())
+        };
+        let projects: BTreeSet<_> = self.servers.iter().filter_map(is_old).collect();
+        for project in projects {
+            self.restart_all(&project);
         }
+    }
+
+    /// Returns the environments of a project in order of priority. This only reads files. The user
+    /// must trust the project before a program from an environment runs.
+    fn environments_of(&self, key: &Key) -> Vec<Environment> {
+        self.environments.found(&key.1, Path::new(&self.project(key).folder))
+    }
+
+    /// Returns the environment for the programs of a project, if its plugin has an interpreter.
+    fn environment(&self, key: &Key) -> Option<Environment> {
+        self.all[&key.0].interpreter?;
+        self.environments_of(key).into_iter().next()
+    }
+
+    /// Returns the project whose environments a file uses, and the plugin with the interpreter. A
+    /// file of another language uses the environments of the code in the same project.
+    fn project_with_interpreter(&self, file: FileId) -> Result<Key, Problem> {
+        let File { path, key, .. } = self.files.get(&file).ok_or(Problem::UnknownFile)?;
+        let has_interpreter = |plugin: &Plugin| plugin.interpreter.is_some();
+        if let Some(key) = key.as_ref().filter(|(plugin, _)| has_interpreter(&self.all[plugin])) {
+            return Ok(key.clone());
+        }
+        let plugin = self.all.values().find(|plugin| has_interpreter(plugin));
+        let plugin = plugin.ok_or(Problem::NoInterpreter)?;
+        Ok((plugin.id.clone(), root(path, plugin.roots())))
+    }
+
+    /// Returns the code of a file in a range, or without a selection the code at the cursor. The user
+    /// must allow the interpreter and trust the project first.
+    pub fn code(&self, id: FileId, selection: Range<usize>) -> Result<Answer, Problem> {
+        let file = self.files.get(&id).ok_or(Problem::UnknownFile)?;
+        let (plugin, key) = self.plugin(file).ok_or(Problem::NoInterpreter)?;
+        let interpreter = plugin.interpreter.ok_or(Problem::NoInterpreter)?.name();
+        let Excerpt { text, line } = excerpt(&file.text, selection)?;
+        self.check(file, interpreter)?;
+        let own = self.environment(key).and_then(|own| own.program(interpreter));
+        // Many systems do not have a program with the name `python`.
+        let other =
+            if cfg!(windows) { interpreter.into() } else { format!("{interpreter}3").into() };
+        let interpreter = own.unwrap_or(other).display().to_string();
+        Ok(Answer::Code(Code { text, line, path: file.path.display().to_string(), interpreter }))
+    }
+
+    /// Returns the environment that the user has selected for the project of a file, if the user
+    /// trusts the project.
+    pub fn chosen_environment(&self, file: FileId) -> Option<Environment> {
+        let key = self.project_with_interpreter(file).ok()?;
+        let is_trusted = self.trusted.covers(&self.project(&key));
+        is_trusted.then(|| self.environments.chosen(&key.1)).flatten()
+    }
+
+    /// Returns the environments for a file.
+    pub fn environments(&self, file: FileId) -> Result<Answer, Problem> {
+        let key = self.project_with_interpreter(file)?;
+        let root = &key.1;
+        let name = |environment: Environment| {
+            let inner = environment.folder.strip_prefix(root).ok();
+            let inner = inner.filter(|inner| !inner.as_os_str().is_empty());
+            inner.unwrap_or(&environment.folder).display().to_string()
+        };
+        let folders = self.environments_of(&key).into_iter().map(name).collect();
+        Ok(Answer::Environments { folders, is_chosen: self.environments.chosen(root).is_some() })
+    }
+
+    /// Stores the environment that the user has selected for the project of a file, and restarts its
+    /// language servers. This is also useful for the same environment, which can have new packages.
+    pub fn use_environment(
+        &mut self,
+        file: FileId,
+        folder: Option<&str>,
+    ) -> Result<Answer, Problem> {
+        let key = self.project_with_interpreter(file)?;
+        let interpreter = self.all[&key.0].interpreter.ok_or(Problem::NoInterpreter)?;
+        self.check_trust(&key, interpreter.name())?;
+        let root = &key.1;
+        let read = |folder: &str| {
+            let folder = std::path::absolute(root.join(from_home(folder))).map_err(system)?;
+            // The components do not have a separator at the end.
+            let folder: PathBuf = folder.components().collect();
+            let lacking = || Problem::NoEnvironment { folder: folder.display().to_string() };
+            Environment::read(&folder).ok_or_else(lacking)
+        };
+        let choice = folder.map(read).transpose()?;
+        self.environments.choose(root, choice.as_ref()).map_err(system)?;
+        if self.runs(&key) {
+            self.restart_all(&key);
+        }
+        self.environments(file)
+    }
+
+    /// Sends a request to the first language server of a file that has the feature. Without a
+    /// server, `later` is dropped, which sends an error.
+    pub fn ask(&self, id: FileId, question: Question, later: Later) {
+        let own = self.files.get(&id).and_then(|file| self.plugin(file));
+        let Some((plugin, key)) = own else { return };
+        let is_able = |server: &ServerProgram| server.features.contains(&question.feature());
+        let able = plugin.servers.iter().enumerate().filter(|(_, server)| is_able(server));
+        let server =
+            able.map(|(index, _)| (key.clone(), index)).find_map(|own| self.servers.get(&own));
+        if let Some(server) = server {
+            server.send(server::Job::Ask(id, question, later));
+        }
+    }
+
+    /// Returns the plugin of a file with the key of its language servers.
+    fn plugin<'a>(&'a self, file: &'a File) -> Option<(&'a Plugin, &'a Key)> {
+        file.key.as_ref().map(|key| (&self.all[&key.0], key))
+    }
+
+    /// Returns an error unless the user has allowed the plugin of a file to run a program, and trusts
+    /// the project of the file.
+    fn check(&self, file: &File, program: &str) -> Result<(), Problem> {
+        let (plugin, key) = self.plugin(file).ok_or(Problem::UnknownPlugin)?;
+        if !self.allowed.has(&plugin.id, program) {
+            let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
+            return Err(Problem::NotAllowed { plugin, name, program: program.to_owned() });
+        }
+        // The servers of a library file can belong to another project.
+        self.check_trust(&(plugin.id.clone(), root(&file.path, plugin.roots())), program)?;
+        self.check_trust(key, program)
+    }
+
+    /// Returns the project that the user must trust for a root folder.
+    fn project(&self, (plugin, root): &Key) -> Project {
+        project(root, self.all[plugin].roots())
+    }
+
+    fn check_trust(&self, key: &Key, program: &str) -> Result<(), Problem> {
+        let project = self.project(key);
+        if self.trusted.covers(&project) {
+            return Ok(());
+        }
+        Err(Problem::NotTrusted { project, program: program.to_owned() })
     }
 
     /// Replies with the command that runs the test at a position, or all tests in the folder.
     pub fn test(&self, id: FileId, at: Option<usize>, later: Later) {
         let tested = self.files.get(&id).and_then(|file| {
-            let plugin = &self.all[&file.key.as_ref()?.0];
-            Some((file, plugin, plugin.tests.clone()?))
+            let (plugin, key) = self.plugin(file)?;
+            Some((file, key, plugin.tests.clone()?))
         });
-        let Some((file, plugin, tests)) = tested else {
+        let Some((file, key, tests)) = tested else {
             let none = "No plugin defines a test command for this file";
             return later.answer(Err(Problem::System(none.into())));
         };
-        let program = tests.program;
-        if !self.allowed.has(&plugin.id, &program) {
-            let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
-            return later.answer(Err(Problem::NotAllowed { plugin, name, program }));
+        if let Err(problem) = self.check(file, &tests.program) {
+            return later.answer(Err(problem));
         }
-        let roots = plugin.server.as_ref().map_or(&[][..], |server| &server.roots);
-        let project = project(&root(&file.path, roots), roots);
-        if !self.trusted.covers(&project) {
-            return later.answer(Err(Problem::NotTrusted { project, program }));
-        }
+        let program = Environment::resolve(self.environment(key).as_ref(), &tests.program);
+        let program = program.display().to_string();
         let command =
             |words: Vec<String>| Answer::Command(std::iter::once(program).chain(words).collect());
         let Some(position) = at else { return later.answer(Ok(command(tests.all))) };
         let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
         let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let found = Box::new(move |test: Result<&str, String>| {
-            later.answer(test.map_err(Problem::System).map(|test| {
-                let put = |word: &String| word.replace("{file}", &name).replace("{name}", test);
+        let found = Box::new(move |names: Result<&[&str], String>| {
+            later.answer(names.map_err(Problem::System).map(|names| {
+                let test = match &tests.separator {
+                    Some(separator) => names.join(separator),
+                    None => names.last().copied().unwrap_or_default().to_owned(),
+                };
+                let put = |word: &String| word.replace("{file}", &name).replace("{name}", &test);
                 command(tests.one.iter().map(put).collect())
             }));
         });
@@ -333,18 +502,15 @@ impl Plugins {
     fn join(&mut self, id: FileId) {
         let Some(path) = self.files.get(&id).map(|file| file.path.clone()) else { return };
         let Some(plugin) = self.owner(&path) else { return };
-        let roots = self.all[&plugin].server.as_ref().map_or(&[][..], |server| &server.roots);
-        let root = self.home(&plugin, &path, root(&path, roots));
+        let root = self.home(&plugin, &path, root(&path, self.all[&plugin].roots()));
         if let Some(file) = self.files.get_mut(&id) {
             file.key = Some((plugin, root));
         }
         self.tell_language(id);
         self.color(id);
-        if self.ask_first(id) {
-            self.tell_service(id);
-        } else {
-            self.serve(id);
-        }
+        self.share(id);
+        self.ask_first(id);
+        self.serve(id);
     }
 
     fn tell_language(&self, id: FileId) {
@@ -354,54 +520,63 @@ impl Plugins {
             name: plugin.name.clone(),
             comment: plugin.comment.clone(),
             indent: plugin.indent.clone(),
+            block: plugin.block,
         });
         (self.tell)(Event::Language { file: id, language });
     }
 
-    /// Reports the language server of a file to the window, or the reason why it is off.
-    fn tell_service(&self, id: FileId) {
-        let Some(key) = self.files.get(&id).and_then(|file| file.key.as_ref()) else { return };
-        let Some(ServerProgram { program, .. }) = &self.all[&key.0].server else { return };
-        let service = if let Some(server) = self.servers.get(key) {
-            Service::Server(server.id)
-        } else if !self.is_allowed(key) {
-            Service::NotAllowed
-        } else if self.obstacle(key).is_some() {
-            Service::NotTrusted
-        } else {
-            Service::Off
-        };
-        (self.tell)(Event::Service { file: id, program: program.clone(), service });
-    }
-
-    /// Asks the user whether the language server of a file may run, unless its program is already
-    /// allowed. Returns whether it asked. The window discards the question of an old plugin
-    /// version, so a new version asks again.
-    fn ask_first(&self, id: FileId) -> bool {
-        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
-        let Some(Plugin { id: plugin, name, server: Some(server), .. }) =
-            key.map(|(plugin, _)| &self.all[plugin])
-        else {
-            return false;
-        };
-        let must_ask = !self.allowed.has(plugin, &server.program);
-        if must_ask {
-            let (plugin, name) = (plugin.clone(), name.clone());
-            (self.tell)(Event::Asks { plugin, name, program: server.program.clone() });
+    /// Reports each language server of a file to the window, or the reason why it is off.
+    fn tell_services(&self, id: FileId) {
+        let own = self.files.get(&id).and_then(|file| self.plugin(file));
+        let Some((plugin, project)) = own else { return };
+        for (index, server) in plugin.servers.iter().enumerate() {
+            let key = (project.clone(), index);
+            let service = if let Some(server) = self.servers.get(&key) {
+                Service::Server(server.start.id)
+            } else if !self.is_allowed(&key) {
+                Service::NotAllowed
+            } else if self.obstacle(project).is_some() {
+                Service::NotTrusted
+            } else {
+                Service::Off
+            };
+            let program = server.program.clone();
+            (self.tell)(Event::Service { file: id, index, program, service });
         }
-        must_ask
     }
 
-    /// Removes a file from its plugin, and clears its highlights, diagnostics and language in the
-    /// window.
-    fn leave(&mut self, id: FileId) {
+    /// Asks the user whether the language servers of a file may run, unless their programs are
+    /// already allowed. The window discards the question of an old plugin version, so a new version
+    /// asks again.
+    fn ask_first(&self, id: FileId) {
+        let own = self.files.get(&id).and_then(|file| self.plugin(file));
+        let Some((Plugin { id: plugin, name, servers, .. }, _)) = own else { return };
+        let mut programs: Vec<_> = servers.iter().map(ServerProgram::line).collect();
+        programs.retain(|program| !self.allowed.has(plugin, program));
+        if !programs.is_empty() {
+            let (plugin, name) = (plugin.clone(), name.clone());
+            (self.tell)(Event::Asks { plugin, name, programs });
+        }
+    }
+
+    /// Removes a file from its plugin, which had this number of language servers. Clears the
+    /// highlights, diagnostics and language of the file in the window.
+    fn leave(&mut self, id: FileId, servers: usize) {
         self.paint(id, painter::Job::Close(id));
         self.tell_servers(|| server::Job::Close(id));
         if let Some(file) = self.files.get_mut(&id)
             && file.key.take().is_some()
         {
-            (self.tell)(Event::Faults { file: id, edits: file.edits, faults: Vec::new() });
+            let edits = file.edits;
+            self.clear_faults(id, edits, servers);
             self.tell_language(id);
+        }
+    }
+
+    /// Clears the diagnostics of a file from this number of language servers.
+    fn clear_faults(&self, file: FileId, edits: u64, servers: usize) {
+        for index in 0..servers {
+            (self.tell)(Event::Faults { file, index, edits, faults: Vec::new() });
         }
     }
 
@@ -417,24 +592,30 @@ impl Plugins {
         self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
     }
 
-    /// Returns the project root of the server for a file. If no server runs in `own`, but another
+    /// Returns the project root of the servers for a file. If no server runs in `own`, but another
     /// one has returned a position in this file, it returns the root of that server, because a
     /// library does not need its own server.
     fn home(&mut self, plugin: &str, path: &Path, own: PathBuf) -> PathBuf {
-        if self.servers.contains_key(&(plugin.to_owned(), own.clone())) {
+        if self.runs(&(plugin.to_owned(), own.clone())) {
             return own;
         }
-        let mut servers = self.servers.iter_mut().filter(|((id, _), _)| id == plugin);
-        let found = servers.find_map(|((_, root), server)| server.has_found(path).then_some(root));
+        let mut servers = self.servers.iter_mut().filter(|(((id, _), _), _)| id == plugin);
+        let found =
+            servers.find_map(|(((_, root), _), server)| server.has_found(path).then_some(root));
         found.cloned().unwrap_or(own)
     }
 
-    /// Stops the servers without open files, except one. The user can return to the last project,
-    /// and a server takes a long time to start.
+    /// Whether one of the servers of a project runs.
+    fn runs(&self, project: &Key) -> bool {
+        self.servers.keys().any(|(key, _)| key == project)
+    }
+
+    /// Stops the servers without open files, except those of one project. The user can return to the
+    /// last project, and a server takes a long time to start.
     fn end_unused(&mut self, except: &Key) {
         let files = &self.files;
         let is_used = |key: &_| files.values().any(|file| file.key.as_ref() == Some(key));
-        self.servers.retain(|key, _| key == except || is_used(key));
+        self.servers.retain(|(key, _), _| key == except || is_used(key));
     }
 
     /// Reports to the servers that a document is the same as its file on the disk.
@@ -464,54 +645,93 @@ impl Plugins {
         self.paint(id, painter::Job::Edit(id, change));
     }
 
+    /// Sends a file to all running servers.
+    fn share(&self, id: FileId) {
+        let Some(file) = self.files.get(&id) else { return };
+        for ((project, _), server) in &self.servers {
+            file.open(id, project).into_iter().for_each(|job| server.send(job));
+        }
+    }
+
+    /// Returns the open files of the projects that pass the filter.
+    fn files_of(&self, is_concerned: impl Fn(&Key) -> bool) -> Vec<FileId> {
+        let files = self.files.iter();
+        let files = files.filter(|(_, file)| file.key.as_ref().is_some_and(&is_concerned));
+        files.map(|(id, _)| *id).collect()
+    }
+
+    /// Starts the missing servers of a file if the user trusts its project, and reports all of them
+    /// to the window.
     fn serve(&mut self, id: FileId) {
         let Some(key) = self.files.get(&id).and_then(|file| file.key.clone()) else { return };
-        if self.all[&key.0].server.is_none() {
-            return;
-        }
-        if !self.servers.contains_key(&key)
-            && let Some(event) = self.obstacle(&key)
-        {
+        let lacking = self.lacking(&key);
+        let obstacle = if lacking.is_empty() { None } else { self.obstacle(&key) };
+        if let Some(event) = obstacle {
             (self.tell)(event);
-            return self.tell_service(id);
+        } else {
+            for index in lacking {
+                self.start((key.clone(), index));
+            }
+            if self.runs(&key) {
+                self.end_unused(&key);
+            }
         }
-        let is_off = self.restarts.get(&key).is_some_and(|restarts| restarts.is_off);
-        if !is_off && !self.servers.contains_key(&key) {
-            self.start(&key);
-        }
-        let Some(file) = self.files.get(&id) else { return };
-        for (other, server) in &self.servers {
-            let (path, text) = (file.path.clone(), file.text.clone());
-            server.send(if *other == key {
-                server::Job::Open(id, path, text, file.edits)
-            } else {
-                server::Job::OpenElsewhere(id, path, text)
-            });
-        }
-        self.end_unused(&key);
-        self.tell_service(id);
+        self.tell_services(id);
     }
 
-    /// Starts a language server, which receives the open files of all other servers.
-    fn start(&mut self, key: &Key) {
-        let Some(server) = self.all[&key.0].server.clone() else { return };
-        let tell = Arc::clone(&self.tell);
+    /// Starts a language server, which receives all open files.
+    fn start(&mut self, key: ServerKey) {
+        let ((plugin, root), index) = &key;
         self.last.0 += 1;
-        let new = Server::start(self.last, server, key.1.clone(), tell);
-        let is_elsewhere = |file: &File| file.key.as_ref().is_some_and(|other| other != key);
-        for (id, file) in self.files.iter().filter(|(_, file)| is_elsewhere(file)) {
-            new.send(server::Job::OpenElsewhere(*id, file.path.clone(), file.text.clone()));
-        }
-        self.servers.insert(key.clone(), new);
+        let server = self.all[plugin].servers[*index].clone();
+        let environment = self.environment(&key.0);
+        let program = Environment::resolve(environment.as_ref(), &server.program);
+        let (id, index, root) = (self.last, *index, root.clone());
+        let start = Start { id, index, server, program, root, environment };
+        let new = Server::start(start, Arc::clone(&self.tell));
+        let jobs = self.files.iter().filter_map(|(id, file)| file.open(*id, &key.0));
+        jobs.for_each(|job| new.send(job));
+        self.servers.insert(key, new);
     }
 
-    /// Restarts the language server of a file with all of its files, if it has ended unexpectedly.
-    /// After [`Restarts::MOST`] restarts in a short time, the server stays off.
+    /// Stops the servers of the projects that pass the filter, and discards their last events.
+    fn end_servers(&mut self, is_concerned: impl Fn(&Key) -> bool) {
+        self.restarts.retain(|(project, _), _| !is_concerned(project));
+        self.servers.retain(|(project, _), server| {
+            let stays = !is_concerned(project);
+            if !stays {
+                server.silence();
+            }
+            stays
+        });
+    }
+
+    /// Restarts all servers of a project and clears their diagnostics.
+    fn restart_all(&mut self, project: &Key) {
+        self.end_servers(|own| own == project);
+        let count = self.all[&project.0].servers.len();
+        let own = self.files.iter().filter(|(_, file)| file.key.as_ref() == Some(project));
+        own.for_each(|(id, file)| self.clear_faults(*id, file.edits, count));
+        for file in self.files_of(|key| key == project) {
+            self.serve(file);
+        }
+    }
+
+    /// Restarts the language servers of a file that have ended unexpectedly, with all of their files.
     fn restart(&mut self, id: FileId) {
-        let key = self.files.get(&id).and_then(|file| file.key.as_ref());
-        let key = key.filter(|key| self.servers.get(*key).is_some_and(Server::has_ended)).cloned();
-        let Some(key) = key else { return };
-        let Some(ServerProgram { program, .. }) = &self.all[&key.0].server else { return };
+        let Some(project) = self.files.get(&id).and_then(|file| file.key.clone()) else { return };
+        for index in 0..self.all[&project.0].servers.len() {
+            let key = (project.clone(), index);
+            if self.servers.get(&key).is_some_and(Server::has_ended) {
+                self.restart_one(key);
+            }
+        }
+    }
+
+    /// Restarts a language server. After [`Restarts::MOST`] restarts in a short time, it stays off.
+    fn restart_one(&mut self, key: ServerKey) {
+        let ((plugin, _), index) = &key;
+        let program = &self.all[plugin].servers[*index].program;
         let restarts = self.restarts.entry(key.clone()).or_default();
         if restarts.is_off {
             return;
@@ -524,13 +744,10 @@ impl Plugins {
             )));
         }
         (self.tell)(Event::Notice(format!("{program} ended and was restarted")));
-        self.start(&key);
-        let own = self.files.iter().filter(|(_, file)| file.key.as_ref() == Some(&key));
-        for (id, file) in own {
-            let (path, text) = (file.path.clone(), file.text.clone());
-            self.servers[&key].send(server::Job::Open(*id, path, text, file.edits));
-            self.tell_service(*id);
-        }
+        let project = key.0.clone();
+        self.start(key);
+        let own = self.files.iter().filter(|(_, file)| file.key.as_ref() == Some(&project));
+        own.for_each(|(id, _)| self.tell_services(*id));
     }
 
     fn paint(&self, id: FileId, job: painter::Job) {
@@ -550,10 +767,14 @@ impl Plugins {
 }
 
 /// Returns the nearest parent folder with one of these names in it, or else the folder of the file.
-/// An earlier name takes precedence over a nearer folder.
+/// An earlier name takes precedence over a nearer folder. The home folder is only the root of the
+/// files directly in it, because a yes for one of them would otherwise include every download.
 fn root(path: &Path, names: &[String]) -> PathBuf {
     let folder = path.parent().unwrap_or(path);
-    let nearest = |name: &String| folder.ancestors().find(|folder| folder.join(name).exists());
+    let nearest = |name: &String| {
+        let found = folder.ancestors().find(|folder| folder.join(name).exists());
+        found.filter(|folder| !has_home(folder))
+    };
     names.iter().find_map(nearest).unwrap_or(folder).to_owned()
 }
 
@@ -562,9 +783,13 @@ mod tests {
     use std::fs;
 
     #[cfg(unix)]
+    use text_editor_plugin::{Feature, Interpreter};
+    #[cfg(unix)]
     use text_editor_protocol::{FromHost, ServerState, Spot};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::environment::tests::make;
     use crate::plugin::tests::{hanging, rust};
 
     #[test]
@@ -594,6 +819,16 @@ mod tests {
         assert_eq!(root(&inner.join("lib.rs"), &names), work.path());
         assert_eq!(root(&inner.join("lib.rs"), &names[1..]), work.path().join("crates/a"));
         assert_eq!(root(&inner.join("lib.rs"), &[]), inner);
+    }
+
+    #[test]
+    fn a_build_file_in_the_home_folder_is_only_for_the_files_next_to_it() {
+        let home = dunce::canonicalize(std::env::home_dir().unwrap()).unwrap();
+        // The folder above the home folder contains this name.
+        let names = [home.file_name().unwrap().to_str().unwrap().to_owned()];
+        let clone = home.join("downloads-of-a-test/clone");
+        assert_eq!(root(&clone.join("a.py"), &names), clone);
+        assert_eq!(root(&home.join("a.py"), &names), home);
     }
 
     /// Folders with one file each, and a server that finds each name in one of them.
@@ -654,9 +889,9 @@ done
             let mut rust = rust();
             rust.grammar = None;
             let program = program.to_str().unwrap().to_owned();
-            rust.server.as_mut().unwrap().program.clone_from(&program);
+            rust.servers[0].program.clone_from(&program);
             plugins.replace("rust", Some(rust));
-            plugins.allow("rust", &program).unwrap();
+            plugins.allow("rust", &[program]).unwrap();
             Self { folder, plugins }
         }
 
@@ -760,10 +995,10 @@ done
         let mut old = rust();
         old.grammar = None;
         let mut new = old.clone();
-        old.server.as_mut().unwrap().program = program.to_str().unwrap().into();
-        new.server.as_mut().unwrap().program = "other".into();
+        old.servers[0].program = program.to_str().unwrap().into();
+        new.servers[0].program = "other".into();
         plugins.replace("rust", Some(old));
-        plugins.allow("rust", program.to_str().unwrap()).unwrap();
+        plugins.allow("rust", &[program.to_str().unwrap().into()]).unwrap();
         let here = path(&folder, ".").to_str().unwrap().to_owned();
         plugins.trust(&Project { folder: here, has_subfolders: false }).unwrap();
         plugins.open(FileId(0), file, "a");
@@ -939,7 +1174,7 @@ done
         let program = projects.folder.path().join("server").to_str().unwrap().to_owned();
         let services = || -> Vec<_> {
             let services = told.try_iter().filter_map(|event| match event {
-                Event::Service { file, program: own, service } => {
+                Event::Service { file, program: own, service, .. } => {
                     assert_eq!(own, program);
                     Some((file.0, service))
                 }
@@ -957,8 +1192,8 @@ done
         assert_eq!(services(), [(1, Service::Server(ServerId(2)))]);
         let mut other = rust();
         other.grammar = None;
-        other.server.as_mut().unwrap().program.clone_from(&program);
-        other.server.as_mut().unwrap().language = "other".into();
+        other.servers[0].program.clone_from(&program);
+        other.servers[0].language = "other".into();
         projects.plugins.replace("rust", Some(other));
         let new = [(0, Service::Server(ServerId(3))), (1, Service::Server(ServerId(4)))];
         assert_eq!(services(), new);
@@ -997,7 +1232,7 @@ done
         projects.open(2, "b/lib.rs");
         projects.open(3, "a/lib.rs");
         let program = projects.folder.path().join("server").to_str().unwrap().to_owned();
-        wait(&Event::Service { file: FileId(3), program, service: Service::Off });
+        wait(&Event::Service { file: FileId(3), index: 0, program, service: Service::Off });
     }
 
     /// Rust Analyzer loads the projects in the folders below a loose file, and runs their build
@@ -1022,6 +1257,239 @@ done
         assert!(projects.plugins.servers.is_empty());
         projects.trust("", true).unwrap();
         assert_ne!(projects.find(0), Err(Problem::NoServer));
+    }
+
+    /// A plugin with two servers in a trusted project. Only the first one describes names, and only
+    /// the second one formats. The diagnostic of each server contains the number of opened files. Each
+    /// start adds a line with the environment to a log.
+    #[cfg(unix)]
+    struct Pair {
+        folder: tempfile::TempDir,
+        plugins: Plugins,
+        told: std::sync::mpsc::Receiver<Event>,
+        programs: [String; 2],
+    }
+
+    #[cfg(unix)]
+    impl Pair {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = tempfile::tempdir().unwrap();
+            let place = r#"{"line":0,"character":0}"#;
+            let script = format!(
+                r#"#!/bin/sh
+say() {{ printf 'Content-Length: %d\r\n\r\n%s' "${{#1}}" "$1"; }}
+echo "$1 $VIRTUAL_ENV" >> "$0.log"
+range='"range":{{"start":{place},"end":{place}}}'
+opened=0
+while read -r _ length; do
+    read -r _
+    body=$(dd bs=1 count="${{length%?}}" 2>/dev/null)
+    id=${{body#*:}} id=${{id%%,*}} uri=${{body#*'"uri":"'}} uri=${{uri%%\"*}}
+    case $body in
+    *'"initialize"'*) say '{{"id":0,"result":{{"capabilities":{{}}}}}}' ;;
+    *'/hover"'*) say '{{"id":'$id',"result":{{"contents":"'$1'"}}}}' ;;
+    *'/formatting"'*) say '{{"id":'$id',"result":[{{'$range',"newText":"'$1'"}}]}}' ;;
+    *'/didOpen"'*)
+        opened=$((opened + 1))
+        fault='{{'$range',"message":"'"$1 $opened"'"}}'
+        say '{{"method":"textDocument/publishDiagnostics","params":{{"uri":"'$uri'","diagnostics":['"$fault"']}}}}' ;;
+    esac
+done
+"#
+            );
+            let program = folder.path().join("server");
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let (sender, told) = std::sync::mpsc::channel();
+            let mut plugins = Plugins::new(&folder.path().join("data"), move |event| {
+                let _ = sender.send(event);
+            });
+            let mut rust = rust();
+            rust.grammar = None;
+            let mut types = rust.servers.remove(0);
+            types.program = program.to_str().unwrap().into();
+            types.arguments = vec!["types".into()];
+            let mut rules = types.clone();
+            rules.arguments = vec!["rules".into()];
+            types.features.retain(|feature| *feature != Feature::Format);
+            rules.features.retain(|feature| *feature != Feature::Hover);
+            rust.servers = vec![types, rules];
+            rust.interpreter = Some(Interpreter::Python);
+            let programs = [&rust.servers[0], &rust.servers[1]].map(ServerProgram::line);
+            plugins.replace("rust", Some(rust));
+            let here = path(&folder, ".").to_str().unwrap().to_owned();
+            plugins.trust(&Project { folder: here, has_subfolders: true }).unwrap();
+            Self { folder, plugins, told, programs }
+        }
+
+        fn open(&mut self, file: u32, name: &str) {
+            let path = path(&self.folder, ".").join(name);
+            self.plugins.open(FileId(file), path, "a");
+        }
+
+        fn allow(&mut self, programs: &[usize]) {
+            let programs: Vec<_> = programs.iter().map(|&at| self.programs[at].clone()).collect();
+            self.plugins.allow("rust", &programs).unwrap();
+        }
+
+        /// Returns the next diagnostics by server and file.
+        fn faults(&self, count: usize) -> Vec<(usize, u32, String)> {
+            let faults = std::iter::from_fn(|| {
+                let long = Duration::from_secs(20);
+                Some(self.told.recv_timeout(long).unwrap())
+            });
+            let faults = faults.filter_map(|event| match event {
+                Event::Faults { file, index, faults, .. } => {
+                    let texts: Vec<_> = faults.into_iter().map(|fault| fault.message).collect();
+                    Some((index, file.0, texts.concat()))
+                }
+                _ => None,
+            });
+            let mut faults: Vec<_> = faults.take(count).collect();
+            faults.sort();
+            faults
+        }
+
+        /// Returns the last start of each server.
+        fn starts(&self) -> Vec<String> {
+            let log = fs::read_to_string(self.folder.path().join("server.log")).unwrap();
+            let mut starts: Vec<_> = log.lines().rev().take(2).map(str::to_owned).collect();
+            starts.sort();
+            starts
+        }
+
+        fn ask(&self, question: Question) -> Result<Answer, Problem> {
+            let (sender, replies) = std::sync::mpsc::channel();
+            self.plugins.ask(FileId(0), question, Later::new(1, sender));
+            match replies.recv().unwrap() {
+                FromHost::Reply(reply) => reply.result,
+                FromHost::Event(event) => panic!("{event:?}"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn fault(index: usize, file: u32, text: &str) -> (usize, u32, String) {
+        (index, file, text.to_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_server_answers_the_requests_for_its_features() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        let asks: Vec<_> = pair.told.try_iter().collect();
+        let (plugin, name) = ("rust".into(), "Rust".into());
+        let programs = pair.programs.to_vec();
+        assert!(asks.contains(&Event::Asks { plugin, name, programs }), "{asks:?}");
+        pair.allow(&[0, 1]);
+        assert_eq!(pair.faults(2), [fault(0, 0, "types 1"), fault(1, 0, "rules 1")]);
+        let title = "types".to_owned();
+        let text = title.clone();
+        let description = Ok(Answer::Description { title, text });
+        assert_eq!(pair.ask(Question::Describe(0)), description);
+        let change = Change::new(vec![text_editor_text::Edit::new(0..0, "rules")]).unwrap();
+        assert_eq!(pair.ask(Question::Format), Ok(Answer::Change(change)));
+        pair.plugins.replace("rust", None);
+        assert_eq!(pair.faults(2), [fault(0, 0, ""), fault(1, 0, "")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_is_allowed_later_does_not_restart_the_other() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[1]);
+        assert_eq!(pair.faults(1), [fault(1, 0, "rules 1")]);
+        assert_eq!(pair.ask(Question::Describe(0)), Err(Problem::NoServer));
+        pair.told.try_iter().for_each(drop);
+        pair.open(1, "b.rs");
+        assert_eq!(pair.faults(1), [fault(1, 1, "rules 2")]);
+        pair.allow(&[0]);
+        assert_eq!(pair.faults(2), [fault(0, 0, "types 1"), fault(0, 1, "types 2")]);
+        pair.open(2, "c.rs");
+        assert_eq!(pair.faults(2), [fault(0, 2, "types 3"), fault(1, 2, "rules 3")]);
+        assert_eq!(pair.plugins.servers.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn servers_restart_for_a_new_environment() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        pair.plugins.look();
+        assert_eq!(pair.told.try_iter().filter(is_fault).count(), 0);
+        let folder = path(&pair.folder, ".").join(".venv");
+        make(&folder, true);
+        for _ in 0..2 {
+            pair.plugins.look();
+        }
+        let again =
+            [fault(0, 0, ""), fault(0, 0, "types 1"), fault(1, 0, ""), fault(1, 0, "rules 1")];
+        assert_eq!(pair.faults(4), again);
+        assert_eq!(pair.told.try_iter().filter(is_fault).count(), 0);
+        assert_eq!(pair.starts(), starts(&folder));
+    }
+
+    #[cfg(unix)]
+    const fn is_fault(event: &Event) -> bool {
+        matches!(event, Event::Faults { .. })
+    }
+
+    #[cfg(unix)]
+    fn starts(folder: &Path) -> [String; 2] {
+        ["rules", "types"].map(|server| format!("{server} {}", folder.display()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn servers_restart_after_each_selection() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        let folder = path(&pair.folder, ".").join("other");
+        make(&folder, true);
+        for _ in 0..2 {
+            let answer = pair.plugins.use_environment(FileId(0), Some("other/"));
+            let folders = vec!["other".to_owned()];
+            assert_eq!(answer, Ok(Answer::Environments { folders, is_chosen: true }));
+            pair.faults(4);
+            assert_eq!(pair.starts(), starts(&folder));
+        }
+        pair.plugins.look();
+        assert_eq!(pair.told.try_iter().filter(is_fault).count(), 0);
+        fs::remove_file(folder.join("pyvenv.cfg")).unwrap();
+        pair.plugins.look();
+        assert_eq!(pair.faults(4).len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_in_the_environment_takes_precedence_over_path() {
+        let mut pair = Pair::new();
+        let server = pair.folder.path().join("server");
+        let mut rust = pair.plugins.all["rust"].clone();
+        rust.servers[0].program = "server-in-no-path".into();
+        rust.servers.truncate(1);
+        pair.programs[0] = rust.servers[0].line();
+        pair.plugins.replace("rust", Some(rust));
+        let folder = path(&pair.folder, ".").join(".venv");
+        make(&folder, true);
+        pair.open(0, "a.rs");
+        pair.allow(&[0]);
+        let program =
+            |pair: &Pair| pair.plugins.servers.values().next().unwrap().start.program.clone();
+        assert_eq!(program(&pair), Path::new("server-in-no-path"));
+        let own = folder.join("bin/server-in-no-path");
+        fs::copy(server, &own).unwrap();
+        pair.plugins.look();
+        assert_eq!(program(&pair), own);
+        let types = fault(0, 0, "types 1");
+        assert!(std::iter::from_fn(|| pair.faults(1).pop()).any(|fault| fault == types));
     }
 
     #[cfg(unix)]

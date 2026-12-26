@@ -1,0 +1,45 @@
+id = "python"
+name = "Python"
+version = "1.0.0"
+interface = "^1.4"
+extensions = ["py", "pyi"]
+comment = "#"
+indent = "    "
+block = ":"
+interpreter = "python"
+
+[grammar]
+name = "python"
+wasm = "grammar/tree-sitter-python.wasm"
+highlights = "highlights.scm"
+
+[[server]]
+program = "ty"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "completion", "definition", "hover", "rename"]
+# Otherwise a project can make ty run uv, which the user has not allowed.
+options = { untrustedWorkspace = true }
+roots = [
+    "uv.lock",
+    "pixi.lock",
+    "pixi.toml",
+    "pyproject.toml",
+    "setup.py",
+    "requirements.txt",
+    ".venv",
+    ".git",
+]
+
+[[server]]
+program = "ruff"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "format"]
+
+[tests]
+program = "pytest"
+query = "tests.scm"
+one = ["-v", "{file}::{name}"]
+separator = "::"
+all = ["."]

@@ -1,4 +1,4 @@
-use text_editor_text::{Change, indent_unit};
+use text_editor_text::{Blocks, Change, indent_unit};
 
 use crate::file::File;
 
@@ -19,17 +19,21 @@ impl File {
         self.document.insert(character.encode_utf8(&mut [0; 4]))
     }
 
-    pub fn new_line(&mut self) -> Change {
-        let unit = self.indent_unit();
-        let is_code = self.language.is_some();
-        self.document.new_line(&unit, is_code, |place| self.colors.syntax(place))
+    fn blocks(&self) -> Blocks {
+        let Some(language) = &self.language else { return Blocks::None };
+        language.block.map_or(Blocks::Brackets, Blocks::After)
     }
 
-    /// Indents the lines of the selections. A file without a language is not code, so this adds one
-    /// unit instead.
+    pub fn new_line(&mut self) -> Change {
+        let (unit, blocks) = (self.indent_unit(), self.blocks());
+        self.document.new_line(&unit, blocks, |place| self.colors.syntax(place))
+    }
+
+    /// Indents the lines of the selections by the brackets of the code. Without brackets around the
+    /// blocks, only the user knows the right indentation, so this adds one unit instead.
     pub fn indent(&mut self) -> Change {
         let unit = self.indent_unit();
-        if self.language.is_none() {
+        if self.blocks() != Blocks::Brackets {
             return self.document.add_indent(&unit);
         }
         self.document.indent(&unit, |place| self.colors.syntax(place))

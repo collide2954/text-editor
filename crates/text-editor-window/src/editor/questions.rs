@@ -1,6 +1,6 @@
-use text_editor_protocol::{Call, FileId};
+use text_editor_protocol::{Call, FileId, Problem};
 
-use super::{Editor, Effect, Waiting};
+use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
@@ -11,6 +11,7 @@ pub enum Blocked {
     Command(Command),
     Stage { file: FileId, name: String },
     Commit { file: FileId, message: String },
+    Environment { file: FileId, folder: Option<String> },
 }
 
 impl Editor {
@@ -25,10 +26,23 @@ impl Editor {
 
     /// Shows a question before all others, and keeps the action that it blocks. The user has just
     /// requested the action, so an earlier refusal does not count.
-    pub(super) fn block(&mut self, question: Question, action: Blocked) {
+    fn block(&mut self, question: Question, action: Blocked) {
         self.asking.retain(|other| !other.is_same(&question));
         self.asking.push_front(question.clone());
         self.after_yes = Some((question, action));
+    }
+
+    /// Shows the question of a refusal and keeps the action, or shows the error.
+    pub(super) fn receive_refusal(&mut self, problem: Problem, action: Blocked) {
+        match problem {
+            Problem::NotAllowed { plugin, name, program } => {
+                self.block(Question::Run { plugin, name, programs: vec![program] }, action);
+            }
+            Problem::NotTrusted { project, program } => {
+                self.block(Question::Trust { project, program }, action);
+            }
+            problem => self.message = explain(&problem),
+        }
     }
 
     /// Runs the action that a question has blocked.
@@ -40,6 +54,7 @@ impl Editor {
                 vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
             }
             Some(Blocked::Commit { file, message }) => self.commit(Some(file), &message),
+            Some(Blocked::Environment { file, folder }) => self.use_environment(file, folder),
             None => Vec::new(),
         }
     }
@@ -78,8 +93,8 @@ impl Editor {
         let Some(question) = self.take_question() else { return Vec::new() };
         let mut effects = Vec::new();
         match question.clone() {
-            Question::Run { plugin, program, .. } => {
-                effects.push(self.send(Call::Allow { plugin, program }, Waiting::Nothing));
+            Question::Run { plugin, programs, .. } => {
+                effects.push(self.send(Call::Allow { plugin, programs }, Waiting::Nothing));
             }
             Question::Trust { project, .. } => effects.push(self.trust(project, false)),
             Question::Install { id, .. } => return self.install(id),

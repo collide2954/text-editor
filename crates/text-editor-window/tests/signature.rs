@@ -116,7 +116,7 @@ fn a_diagnostic_comes_first_unless_the_user_types_the_argument() {
     session.write("f(");
     answer(&mut session, Ok(signature(LABEL, "a: u8")));
     let fault = Fault { start: 0, end: 2, is_error: true, message: "no".into() };
-    session.editor.hear(Event::Faults { file: FILE, edits: 2, faults: vec![fault] });
+    session.editor.hear(Event::Faults { file: FILE, index: 0, edits: 2, faults: vec![fault] });
     assert_eq!(bottom(&mut session), shown(LABEL, "a: u8"));
     session.press("left right");
     assert_eq!(bottom(&mut session), shown("no", ""));

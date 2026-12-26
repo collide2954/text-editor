@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use text_editor_protocol::{Answer, Event, Problem, TerminalId};
 
+use crate::environment::Environment;
 use crate::terminal::{Size, Terminal};
 
 /// The terminals of one window.
@@ -19,12 +20,20 @@ impl Terminals {
         Self { tell: Arc::new(tell), running: BTreeMap::new(), next: 0 }
     }
 
-    pub fn start(&mut self, folder: Option<&Path>, size: Size) -> Result<Answer, Problem> {
+    /// Starts a shell in a folder. With an environment, the shell finds the programs of the
+    /// environment first.
+    pub fn start(
+        &mut self,
+        folder: Option<&Path>,
+        environment: Option<&Environment>,
+        size: Size,
+    ) -> Result<Answer, Problem> {
         let home = env::home_dir().unwrap_or_default();
         let tell = Arc::clone(&self.tell);
         let terminal = TerminalId(self.next);
         let folder = folder.filter(|folder| folder.is_dir()).unwrap_or(&home);
-        let started = Terminal::start(terminal, folder, size, move |event| tell(event));
+        let started =
+            Terminal::start(terminal, folder, environment, size, move |event| tell(event));
         self.running.insert(terminal, started.map_err(|error| Problem::System(error.to_string()))?);
         self.next += 1;
         Ok(Answer::Terminal { terminal })

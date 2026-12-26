@@ -7,7 +7,10 @@ mod theme;
 use std::path::PathBuf;
 use std::{env, io};
 
-pub use manifest::{GrammarFiles, Head, INTERFACE, Manifest, ServerProgram, TestCommands, is_id};
+pub use manifest::{
+    Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TestCommands,
+    is_id,
+};
 pub use package::{LONGEST_PACKAGE, Package, file_name, hex, pack, pack_folder, sha256, unhex};
 pub use semver::Version;
 pub use theme::{Rgb, ThemeColors, ThemeFile, ThemeSpace};

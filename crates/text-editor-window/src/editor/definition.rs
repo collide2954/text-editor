@@ -1,7 +1,7 @@
 use text_editor_protocol::{Answer, Call, FileId, Problem, Spot};
 use text_editor_text::{Selection, Selections, Side};
 
-use super::{Editor, Effect, Opening, Waiting, explain};
+use super::{Editor, Effect, Lookup, Opening, Waiting, explain};
 
 /// The position of the cursor in a revision of a file. If two values are equal, neither the cursor
 /// nor the document has changed.
@@ -38,11 +38,11 @@ impl Editor {
             return Vec::new();
         };
         let call = Call::Define { file: here.file, position: here.position };
-        let waiting = Waiting::Spots { here, revisions: self.revisions() };
+        let waiting = Waiting::Lookup(Lookup::Definition { here, revisions: self.revisions() });
         vec![self.send(call, waiting)]
     }
 
-    pub(super) fn receive_spots(
+    pub(super) fn receive_definition(
         &mut self,
         here: Here,
         revisions: &Revisions,

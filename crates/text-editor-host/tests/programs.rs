@@ -3,16 +3,20 @@
 mod shared;
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use shared::{bring, go, trust};
+use shared::{bring, environment, go, python as python_plugin, trust};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
 };
+#[cfg(unix)]
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
 
 /// Go builds its library for the first test, which can take minutes on Windows.
@@ -29,20 +33,20 @@ struct Session {
 
 impl Session {
     fn open(path: &Path) -> Self {
-        Self::start(path, Command::new(env!("CARGO_BIN_EXE_text-editor-host")))
+        Self::with(path, &[])
     }
 
     #[cfg(unix)]
     fn with_shell(path: &Path, shell: &Path) -> Self {
-        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
-        host.env("SHELL", shell);
-        Self::start(path, host)
+        Self::with(path, &[("SHELL", shell.to_str().unwrap())])
     }
 
-    fn start(path: &Path, mut host: Command) -> Self {
+    /// Opens a file in a host with these environment variables.
+    fn with(path: &Path, variables: &[(&str, &str)]) -> Self {
         let (sender, news) = channel();
         let data = tempfile::tempdir().unwrap();
-        host.env("TEXT_EDITOR_DATA", data.path());
+        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+        host.envs(variables.iter().copied()).env("TEXT_EDITOR_DATA", data.path());
         let connection = Connection::start(
             || Ok(host),
             move |news| {
@@ -226,6 +230,146 @@ fn the_text_of_a_terminal_has_the_lines_above_the_screen() {
     assert!(text.contains(last) && text.lines().all(|line| line.trim_end_matches(' ') == line));
     let missing = session.ask(Call::Scrollback { terminal: TerminalId(9) });
     assert_eq!(missing, Err(Problem::UnknownTerminal));
+}
+
+#[test]
+fn a_new_terminal_has_the_programs_of_the_selected_environment() {
+    let folder = tempfile::tempdir().unwrap();
+    let programs = environment(&folder.path().join("own"));
+    if cfg!(windows) {
+        fs::write(programs.join("greet.cmd"), "@echo a42b").unwrap();
+    } else {
+        fs::write(programs.join("greet"), "echo a$((40+2))b\n").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(programs.join("greet"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let mut session = Session::open(&folder.path().join("a.py"));
+    for call in bring(&python_plugin()) {
+        session.ask(call).unwrap();
+    }
+    session.ask(trust(folder.path())).unwrap();
+    session.ask(Call::UseEnvironment { file: FILE, folder: Some("own".into()) }).unwrap();
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
+    session.wait_for("a42b");
+}
+
+/// A language server in place of `ty` and `ruff`. Its diagnostic contains its name, its argument and
+/// its environment, and its formatter inserts its name.
+#[cfg(unix)]
+const SERVER: &str = r#"#!/bin/sh
+say() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+name=${0##*/}
+range='"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}'
+while read -r _ length; do
+    read -r _
+    body=$(dd bs=1 count="${length%?}" 2>/dev/null)
+    id=${body#*:} id=${id%%,*} uri=${body#*'"uri":"'} uri=${uri%%\"*}
+    case $body in
+    *'"initialize"'*)
+        case $body in *'"untrustedWorkspace":true'*) name="$name with options" ;; esac
+        say '{"id":0,"result":{"capabilities":{}}}' ;;
+    *'/hover"'*) say '{"id":'$id',"result":{"contents":"'"$name"'"}}' ;;
+    *'/formatting"'*) say '{"id":'$id',"result":[{'$range',"newText":"'"$name"'"}]}' ;;
+    *'/didOpen"'*)
+        fault='{'$range',"message":"'"$name $* ${VIRTUAL_ENV##*/}"'"}'
+        say '{"method":"textDocument/publishDiagnostics","params":{"uri":"'$uri'","diagnostics":['"$fault"']}}' ;;
+    esac
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_python_file_has_both_servers_after_the_yes_of_the_user() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = dunce::canonicalize(folder.path()).unwrap();
+    let programs = folder.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    for name in ["ty", "ruff"] {
+        fs::write(programs.join(name), SERVER).unwrap();
+        fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    environment(&folder.join(".venv"));
+    let path = folder.join("a.py");
+    fs::write(&path, "a = 1\n").unwrap();
+    let all = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    let mut session = Session::with(&path, &[("PATH", &all)]);
+    let [plugins, package] = bring(&python_plugin());
+    session.ask(plugins).unwrap();
+    session.send(package);
+    let programs = loop {
+        match session.next_news() {
+            News::Event(Event::Asks { programs, .. }) => break programs,
+            News::Event(Event::Faults { faults, .. }) => assert_eq!(faults, []),
+            _ => {}
+        }
+    };
+    assert_eq!(programs, ["ty server", "ruff server"]);
+    session.send(Call::Allow { plugin: "python".into(), programs });
+    session.send(trust(&folder));
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        if let News::Event(Event::Faults { index, faults, .. }) = session.next_news() {
+            told.extend(faults.into_iter().map(|fault| (index, fault.message)));
+        }
+    }
+    told.sort();
+    let expected = [(0, "ty with options server .venv"), (1, "ruff server .venv")];
+    assert_eq!(told, expected.map(|(index, text)| (index, text.to_owned())));
+    let title = "ty with options".to_owned();
+    let description = Answer::Description { text: title.clone(), title };
+    assert_eq!(session.ask(Call::Describe { file: FILE, position: 0 }), Ok(description));
+    let form = Change::new(vec![Edit::new(0..1, "ruff")]).unwrap();
+    assert_eq!(session.ask(Call::Format { file: FILE, imports: true }), Ok(Answer::Change(form)));
+}
+
+/// Runs a cell and a line of a file in a new environment. Without Python on the computer, this does
+/// nothing.
+fn run_code(variables: &[(&str, &str)]) {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let folder = tempfile::tempdir().unwrap();
+    let own = folder.path().join(".venv");
+    let made = Command::new(python).args(["-m", "venv", "--without-pip"]).arg(&own).status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("This test needs Python");
+        return;
+    }
+    let path = folder.path().join("é.py");
+    let cell = "# %%\nimport sys\ndef f(a):\n    b = a * 2\n\n    return b / (a - 1)\nfor a in 20, 21:\n    \
+                print(f'é={f(a) * 0 + a * 2}')\n\nsys.prefix == sys.base_prefix\n";
+    fs::write(&path, format!("{cell}# %%\nf(1)\n")).unwrap();
+    let mut session = Session::with(&path, variables);
+    for call in bring(&python_plugin()) {
+        session.ask(call).unwrap();
+    }
+    let end = cell.chars().count();
+    let mut code = |start, end| session.ask(Call::Code { file: FILE, start, end });
+    assert!(matches!(code(9, 9), Err(Problem::NotAllowed { .. })));
+    session.ask(Call::Allow { plugin: "python".into(), programs: vec!["python".into()] }).unwrap();
+    let mut code = |start, end| session.ask(Call::Code { file: FILE, start, end });
+    assert!(matches!(code(9, 9), Err(Problem::NotTrusted { .. })));
+    session.ask(trust(folder.path())).unwrap();
+    let terminal = TerminalId(0);
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 40, cells: 100 }).unwrap();
+    for (start, end) in [(9, 9), (end + 5, end + 9)] {
+        let answer = session.ask(Call::Code { file: FILE, start, end });
+        let Ok(Answer::Code(code)) = answer else { panic!("{answer:?}") };
+        session.send(Call::RunCode { terminal, code });
+    }
+    session.wait_for("é=42.0");
+    session.wait_for("False");
+    session.wait_for("\n6");
+    session.wait_for("ZeroDivisionError");
+}
+
+#[test]
+fn code_runs_in_the_environment_of_the_project() {
+    run_code(&[]);
+}
+
+#[test]
+fn code_runs_in_the_basic_prompt_of_python() {
+    run_code(&[("PYTHON_BASIC_REPL", "1")]);
 }
 
 #[test]
@@ -427,7 +571,7 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
     for call in bring(&go()) {
         session.ask(call).unwrap();
     }
-    session.ask(Call::Allow { plugin: "go".into(), program: "go".into() }).unwrap();
+    session.ask(Call::Allow { plugin: "go".into(), programs: vec!["go".into()] }).unwrap();
     session.ask(trust(folder.path())).unwrap();
     let position = Some(text.find("t.Error").unwrap());
     let Ok(Answer::Command(words)) = session.ask(Call::Test { file: FILE, position }) else {

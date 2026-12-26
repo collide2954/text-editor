@@ -5,7 +5,7 @@ extension language. Each programming language is a separate WebAssembly plugin w
 download.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
-multiple cursors, an undo tree, syntax highlighting for Go and Rust, Git staging and commits, and a
+multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
 terminal. Language servers provide diagnostics, completion, go to definition, documentation, rename and
 formatting. Split panes, settings and SSH are still missing.
 
@@ -84,6 +84,7 @@ editing, these are the main ones:
 | `C-s`, `C-r` | Search forward or backward |
 | `M-g g` | Go to a line such as `120`, or to a line and a column such as `120:8` |
 | `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
+| `C-RET` | Run the selection in the Python prompt of the terminal, or else the cell or the line at the cursor |
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
 | `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
@@ -112,9 +113,10 @@ but new output does not change the text. A click or `RET` on a file and line, su
 the file.
 
 Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
-bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In a file
-without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or else the unit
-of its plugin, or four spaces.
+bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In
+Python, a line that ends with `:` counts as an opening bracket, and only `S-TAB` ends the block. In Python
+and in a file without a plugin, `TAB` inserts one unit. The unit is the one that the file already uses, or
+else the unit of its plugin, or four spaces.
 
 When another program changes an open file, the editor loads the new version, as one undo step. A file with
 unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
@@ -180,7 +182,8 @@ U:**-  count.rs  Bot  (18,50)  Git:main  (Rust)  1 error  [rust-analyzer]
 
 The first field is `U`, or `U(DOS)` for Windows line endings. `**` marks unsaved changes, `--` a file
 without them, and `%%` a read-only file. After that come the file name, the scroll position, the line and
-the column (both count from 1), the branch, the language, the number of errors, and the language server.
+the column (both count from 1), the branch, the language, the number of errors, and the language servers.
+A Python file has two of them, `[ty] [ruff]`.
 
 | Language server | State |
 |:--|:--|
@@ -232,8 +235,9 @@ The SHA-256 of each download is verified. The window stores plugins and their ol
 `~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
 
 The host asks before it runs a program for a plugin, and asks again when a new version needs another
-program. If you refuse, that lasts until you close the editor. Since the manifest names the program
-without a path, it is never a program from the opened project.
+program or other arguments. If you refuse, that lasts until you close the editor. Since the manifest names
+the program without a path, it is never a program from the opened project, except the Python interpreter
+of a project that you trust.
 
 `--plugin` loads a package for one session instead of the installed plugin:
 
@@ -244,16 +248,47 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.3.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.4.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
-The Go and Rust plugins contain a tree-sitter grammar in WebAssembly and the name of a language server,
-`gopls` or `rust-analyzer`, which you install yourself. If the server ends unexpectedly, it restarts at the
-next edit or save, at most 3 times in 10 minutes. `comment` is the line comment prefix, and `indent` the
-indentation unit for files without indented lines, either one tab or 1 to 8 spaces. A lock file has the
-version, the URL and the SHA-256 of each file from another project. The tests verify the files against it,
-and `cargo xtask grammars fetch` downloads them again.
+A plugin with code is WebAssembly, so the same package works on Linux and on Windows. The editor refuses a
+package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
+only programs of the editor, and `xtask/tests/programs.rs` fails if the workspace gets another one.
+
+The Go, Python and Rust plugins contain a tree-sitter grammar in WebAssembly and the names of their
+language servers, which you install yourself: `gopls`, `ty` and `ruff`, or `rust-analyzer`. If a server ends
+unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes. `comment` is the line
+comment prefix, and `indent` the indentation unit for files without indented lines, either one tab or 1 to
+8 spaces. `block` is the last character of a line before an indented block, for a language without brackets
+around its blocks.
+
+A lock file has the version, the URL and the SHA-256 of each file from another project. The tests verify the
+files against it, and `cargo xtask grammars fetch` downloads them again.
+
+A plugin has one language server in `[server]`, or up to 4 in a list. The Python plugin has two:
+
+```toml
+[[server]]
+program = "ty"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "completion", "definition", "hover", "rename"]
+options = { untrustedWorkspace = true }
+roots = ["pyproject.toml", ".git"]
+
+[[server]]
+program = "ruff"
+arguments = ["server"]
+language = "python"
+features = ["diagnostics", "format"]
+```
+
+`features` limits what the editor uses from a server. If two servers have a feature, the first one
+handles its requests. The diagnostics of all servers are shown together, but for the same range only those
+of one server. `options` has the `initializationOptions` for the start of the server, each `true` or
+`false`. The one above prevents that `ty` runs `uv`, which you have not allowed. `roots` has the names of
+the files and folders that mark the project folder.
 
 A plugin with a grammar can also define test commands. The Go plugin has these:
 
@@ -267,7 +302,11 @@ all = ["test"]
 
 The tree-sitter query captures each test as `@test` and its name as `@name`. `one` has the arguments that
 run the test at the cursor, where `{name}` is the test name and `{file}` the file name. `all` has the
-arguments that run every test in the folder of the file.
+arguments that run every test in the folder of the file. With a `separator`, `{name}` also has the names of
+the tests around it. The Python plugin has `::`, for a name such as `TestA::test_b`.
+
+`interpreter = "python"` lets a plugin run code with `C-RET`. Its language servers and its test program
+then come from the Python environment of the project.
 
 A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
 the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected
@@ -287,16 +326,39 @@ A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each 
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file
 extension of a plugin.
 
+## Python
+
+The Python plugin uses `ty` for types, completion, definitions, documentation and rename, and `ruff` for
+lint rules and formatting. `C-c t` and `C-c T` run `pytest`, and `C-RET` runs code. All of them use the
+environment of the project, which is the first of these:
+
+1. The environment that you have selected
+2. A Pixi environment in `.pixi/envs`, with `default` before the others
+3. `.venv`
+
+The editor looks for the last two in the project folder, and then in its parent folders up to the one with
+`.git`. Programs that the environment does not have come from `PATH`. `M-x select-environment` lists the
+environments of the project, and accepts any other folder too. The host stores the selection in
+`~/.local/share/text-editor/environments.json`. A new terminal starts with the programs of the selected
+environment.
+
+`C-RET` runs the selection. Without one, it runs the cell between two `# %%` lines, or else the line at the
+cursor. If only the shell runs in the terminal, the Python of the project starts first. While Python is
+busy, the code waits.
+
+A single line is typed at the prompt. Longer code runs from a temporary file, but its errors have the line
+numbers of the open file. `M-g l` or a click opens a line of a traceback.
+
 ## Trust
 
 A project can contain code that runs without a command from you. A language server can run the build
-scripts and macros of a project, and Git can run its hooks and filters. The editor asks once for each
-project, before the first language server, test, staged file or commit. Until you answer yes, you can read
-and edit the files, which have colors. A listing of a folder and the bars for the differences never run
-code from a project.
+scripts and macros of a project, and Git can run its hooks and filters. The Python environment of a project
+is also code. The editor asks once for each project, before the first language server, test, Python code,
+staged file or commit. Until you answer yes, you can read and edit the files, which have colors. A listing
+of a folder and the bars for the differences never run code from a project.
 
 The minibuffer shows the name of the project, and the pane `*trust*` its full path. If you refuse, that
-lasts until you close the editor, or until you run a test, stage a file or commit.
+lasts until you close the editor, or until you run a test or code, stage a file or commit.
 
 A project starts at the nearest folder with a `.git`. Without one, it is the folder with the build file,
 such as `Cargo.toml`, and a yes includes the subfolders. For a file without a project, a yes applies only

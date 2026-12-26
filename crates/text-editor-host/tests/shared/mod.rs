@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use text_editor_plugin::{Package, pack, pack_folder, sha256};
 use text_editor_protocol::{Call, FromHost, PluginVersion, Project, Request, VERSION, read, write};
@@ -17,6 +17,11 @@ pub fn rust() -> Vec<u8> {
 /// The package of the Go plugin of this repository.
 pub fn go() -> Vec<u8> {
     pack_folder(Path::new("../../plugins/go")).unwrap().1
+}
+
+/// The package of the Python plugin of this repository.
+pub fn python() -> Vec<u8> {
+    pack_folder(Path::new("../../plugins/python")).unwrap().1
 }
 
 /// A Rust plugin with another version, program and rules for its colors.
@@ -72,4 +77,16 @@ pub fn talk(data: &Path, calls: Vec<Call>) -> Vec<FromHost> {
     text_editor_host::serve(data, &mut input.as_slice(), &mut output).unwrap();
     let mut reader = output.as_slice();
     std::iter::from_fn(|| read(&mut reader).unwrap()).collect()
+}
+
+/// Creates a Python environment with an empty file as its interpreter, and returns the folder with
+/// its programs.
+pub fn environment(folder: &Path) -> PathBuf {
+    let (programs, python) =
+        if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };
+    let programs = folder.join(programs);
+    fs::create_dir_all(&programs).unwrap();
+    fs::write(programs.join(python), "").unwrap();
+    fs::write(folder.join("pyvenv.cfg"), "").unwrap();
+    programs
 }

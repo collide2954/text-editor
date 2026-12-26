@@ -5455,6 +5455,7 @@ version = "2026.12.1"
 dependencies = [
  "kurbo 0.13.2",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "text-editor-plugin",

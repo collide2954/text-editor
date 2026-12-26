@@ -1,0 +1,16 @@
+name = "tree-sitter-python"
+version = "0.25.0"
+commit = "293fdc02038ee2bf0e2e206711b69c90ac0d413f"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-python.wasm"
+url = "https://github.com/tree-sitter/tree-sitter-python/releases/download/v0.25.0/tree-sitter-python.wasm"
+size = 457883
+sha256 = "16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47"
+
+[[file]]
+name = "LICENSE"
+url = "https://raw.githubusercontent.com/tree-sitter/tree-sitter-python/293fdc02038ee2bf0e2e206711b69c90ac0d413f/LICENSE"
+size = 1080
+sha256 = "d724405ce238a22c0d35769c5a36b386ad5958192efe8bbb304fb2896254575f"

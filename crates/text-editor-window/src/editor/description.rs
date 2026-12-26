@@ -1,7 +1,7 @@
 use text_editor_protocol::{Answer, Call, Problem};
 
 use super::reading::Cover;
-use super::{Editor, Effect, Here, Waiting, explain};
+use super::{Editor, Effect, Here, Lookup, Waiting, explain};
 use crate::documentation::Documentation;
 
 impl Editor {
@@ -32,7 +32,8 @@ impl Editor {
             return Vec::new();
         }
         let call = Call::Describe { file: here.file, position: here.position };
-        let title = self.can_show_title().then(|| self.send(call, Waiting::Title(here)));
+        let title =
+            self.can_show_title().then(|| self.send(call, Waiting::Lookup(Lookup::Title(here))));
         title.into_iter().chain(self.ask_for_signature()).collect()
     }
 
@@ -54,7 +55,7 @@ impl Editor {
             return Vec::new();
         };
         let call = Call::Describe { file: here.file, position: here.position };
-        vec![self.send(call, Waiting::Documentation(here))]
+        vec![self.send(call, Waiting::Lookup(Lookup::Documentation(here)))]
     }
 
     pub(super) fn receive_documentation(&mut self, here: Here, result: Result<Answer, Problem>) {

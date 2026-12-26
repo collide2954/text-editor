@@ -1,4 +1,4 @@
-use text_editor_protocol::{FileId, Grid, TerminalId};
+use text_editor_protocol::{Call, Code, FileId, Grid, TerminalId};
 
 use crate::link::{Link, links};
 use crate::mode::ModeLine;
@@ -14,11 +14,30 @@ pub struct Terminal {
     pub followed: Option<usize>,
     /// The input that waits until the shell runs.
     pub early: Vec<u8>,
-    /// The command that waits until the shell runs, and the file whose folder it runs in.
-    pub command: Option<(FileId, Vec<String>)>,
+    /// The command or the code that waits until the shell runs.
+    pub waiting: Option<Input>,
     /// The size on the host.
     pub rows: u16,
     pub cells: u16,
+}
+
+/// Input that the editor creates from a file.
+#[derive(Clone, Debug)]
+pub enum Input {
+    /// A command that runs in the folder of the file.
+    Command { file: FileId, words: Vec<String> },
+    /// Code for the interpreter.
+    Code(Code),
+}
+
+impl Input {
+    /// Returns the call that sends the input to a terminal.
+    pub fn call(self, terminal: TerminalId) -> Call {
+        match self {
+            Self::Command { file, words } => Call::Run { terminal, file, words },
+            Self::Code(code) => Call::RunCode { terminal, code },
+        }
+    }
 }
 
 impl Terminal {

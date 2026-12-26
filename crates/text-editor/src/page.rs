@@ -15,8 +15,8 @@ use iced::{
 };
 use text_editor_window::{
     DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine, Novelty, Pane, Rgb,
-    Row, RowIcon, Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace,
-    Tone, cells, cut, cut_start, rest,
+    Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane, Theme as WindowTheme, ThemeColors,
+    ThemeSpace, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -925,7 +925,8 @@ const fn glyph(icon: Icon) -> &'static str {
 
 /// Splits a string into pieces, each with its first cell. A character that does not take exactly
 /// one cell is a separate piece, because the glyphs of its fallback font are not as wide as the
-/// cells.
+/// cells. A character that ends a paragraph is a separate piece too, because `cosmic-text` panics if
+/// the paragraphs of a line have different directions.
 fn pieces(text: &str) -> Vec<(usize, &str)> {
     if text.is_ascii() {
         return vec![(0, text)];
@@ -934,7 +935,7 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
     let (mut cell, mut start, mut start_cell) = (0, 0, 0);
     for (at, letter) in text.grapheme_indices(true) {
         let width = cells(letter);
-        if width != 1 {
+        if width != 1 || letter.contains(|end: char| end.is_control() || end == '\u{2029}') {
             pieces.extend([(start_cell, &text[start..at]), (cell, letter)]);
             (start, start_cell) = (at + letter.len(), cell + width);
         }
@@ -1176,18 +1177,18 @@ impl Page<'_> {
         if space.gap == 0.0 {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
-        let server = mode.server.as_ref();
-        let server_color =
-            if server.is_some_and(|mark| mark.is_off) { grays.warning } else { text };
+        let servers = mode.servers.iter().map(|ServerMark { text: mark, is_off }| {
+            (FONT, mark.clone(), if *is_off { grays.warning } else { text })
+        });
         let parts = [
             (FONT, mode.signs.clone(), text),
             (BOLD, mode.name.clone(), text),
             (FONT, mode.details(), text),
             (FONT, mode.errors().unwrap_or_default(), grays.error),
-            (FONT, server.map_or_default(|mark| mark.text.clone()), server_color),
         ];
         let mut x = space.pad + EDGE;
-        for (font, part, color) in parts.into_iter().filter(|(_, part, _)| !part.is_empty()) {
+        let parts = parts.into_iter().chain(servers).filter(|(_, part, _)| !part.is_empty());
+        for (font, part, color) in parts {
             brush.write_in(font, &part, x, space.inset(), color);
             x += float(cells(&part) + 2) * brush.advance;
         }
@@ -1372,9 +1373,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{
-        Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
-    };
+    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1557,18 +1556,18 @@ pub mod tests {
             branch: Some("main".into()),
             language: "Rust".into(),
             errors: 1,
-            server: None,
+            servers: Vec::new(),
             is_active: true,
         }
     }
 
     /// Two panes, one with a server that is loading and one with a server that is off.
     fn with_servers() -> Screen {
-        let mark = |text: &str, is_off| Some(ServerMark { text: text.into(), is_off });
+        let mark = |text: &str, is_off| vec![ServerMark { text: text.into(), is_off }];
         let mut screen = with_documentation();
-        screen.mode.server = mark("[rust-analyzer: not trusted]", true);
+        screen.mode.servers = mark("[rust-analyzer: not trusted]", true);
         let pane = screen.documentation.as_mut().unwrap();
-        pane.mode = ModeLine { server: mark("[rust-analyzer: loading]", false), ..mode() };
+        pane.mode = ModeLine { servers: mark("[rust-analyzer: loading]", false), ..mode() };
         screen
     }
 
@@ -2095,6 +2094,17 @@ pub mod tests {
         ];
         assert_eq!(pieces(text), expected);
         assert_eq!(pieces("let a = 1;"), [(0, "let a = 1;")]);
+    }
+
+    #[test]
+    fn a_paragraph_separator_before_a_letter_from_right_to_left_is_drawn() {
+        for end in ["\n", "\r", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let mut screen = screen();
+            screen.bottom = format!("Hello{end}\u{5d0}\u{5d1}{end}end");
+            let page = Page::new(&screen, DARK, 2.0);
+            let mut window = simulator_of(page, Size::new(480.0, 200.0));
+            assert!(window.snapshot(&theme(DARK)).is_ok(), "{end:?}");
+        }
     }
 
     #[test]

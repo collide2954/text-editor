@@ -1,9 +1,11 @@
+use std::ops::Range;
+
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 
 use super::questions::Blocked;
-use super::{Editor, Effect, Waiting, explain};
+use super::{Editor, Effect, Waiting};
 use crate::command::Command;
-use crate::question::Question;
+use crate::terminal::Input;
 
 impl Editor {
     /// Requests the command that runs the test at the cursor, or every test in the folder.
@@ -28,21 +30,37 @@ impl Editor {
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         match result {
-            Ok(Answer::Command(words)) => return self.run_in_terminal(file, words),
+            Ok(Answer::Command(words)) => {
+                return self.run_in_terminal(Input::Command { file, words });
+            }
             Ok(_) => {}
-            Err(Problem::NotAllowed { plugin, name, program }) => {
-                self.block(Question::Run { plugin, name, program }, Blocked::Command(command));
-            }
-            Err(Problem::NotTrusted { project, program }) => {
-                self.block(Question::Trust { project, program }, Blocked::Command(command));
-            }
-            Err(problem) => self.message = explain(&problem),
+            Err(problem) => self.receive_refusal(problem, Blocked::Command(command)),
         }
         Vec::new()
     }
 
-    /// Runs a command in the terminal below a file, without moving the keyboard focus to it.
-    fn run_in_terminal(&mut self, file: FileId, words: Vec<String>) -> Vec<Effect> {
+    /// Requests the selected code, or without a selection the cell or the line at the cursor.
+    pub(super) fn run_code(&mut self) -> Vec<Effect> {
+        let Some(file) = self.file().id() else {
+            self.message = "No file is open".into();
+            return Vec::new();
+        };
+        let Range { start, end } = self.document().selections().primary().range();
+        vec![self.send(Call::Code { file, start, end }, Waiting::Code)]
+    }
+
+    pub(super) fn receive_code(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
+        match result {
+            Ok(Answer::Code(code)) => return self.run_in_terminal(Input::Code(code)),
+            Ok(_) => {}
+            Err(problem) => self.receive_refusal(problem, Blocked::Command(Command::RunCode)),
+        }
+        Vec::new()
+    }
+
+    /// Runs a command or code in the terminal below the file, without moving the keyboard focus to
+    /// it.
+    fn run_in_terminal(&mut self, input: Input) -> Vec<Effect> {
         if self.in_documentation() {
             self.end_search();
             self.in_pane = false;
@@ -51,10 +69,8 @@ impl Editor {
         let mut effects = self.start_terminal();
         let Some(terminal) = &mut self.terminal else { return effects };
         match terminal.id {
-            Some(terminal) => {
-                effects.push(self.send(Call::Run { terminal, file, words }, Waiting::Nothing));
-            }
-            None => terminal.command = Some((file, words)),
+            Some(terminal) => effects.push(self.send(input.call(terminal), Waiting::Nothing)),
+            None => terminal.waiting = Some(input),
         }
         effects
     }

@@ -91,7 +91,7 @@ fn has_any(folder: &Path, names: &[String]) -> bool {
 }
 
 /// Whether this is the home folder of the user, or contains it.
-fn has_home(folder: &Path) -> bool {
+pub fn has_home(folder: &Path) -> bool {
     let home = env::home_dir().and_then(|home| dunce::canonicalize(home).ok());
     home.is_some_and(|home| home.starts_with(folder))
 }

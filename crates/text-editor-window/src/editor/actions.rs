@@ -2,7 +2,7 @@ use text_editor_protocol::{Answer, Call, Problem};
 
 use super::prompts::{Prompt, Purpose};
 use super::rename::Rewrite;
-use super::{Editor, Effect, Here, Waiting, explain};
+use super::{Editor, Effect, Here, Lookup, Waiting, explain};
 
 impl Editor {
     /// Requests the code actions for the selection, or for the cursor.
@@ -12,7 +12,12 @@ impl Editor {
             return Vec::new();
         };
         let range = self.file().document.selections().primary().range();
-        vec![self.send(Call::Actions { file: here.file, range }, Waiting::Actions(here))]
+        vec![
+            self.send(
+                Call::Actions { file: here.file, range },
+                Waiting::Lookup(Lookup::Actions(here)),
+            ),
+        ]
     }
 
     /// Lists the code actions in the `*Completions*` pane, because their titles are not known

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use text_editor_plugin::{Package, ServerProgram, TestCommands, sha256};
+use text_editor_plugin::{Interpreter, Package, ServerProgram, TestCommands, sha256};
 
 /// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
@@ -22,8 +22,10 @@ pub struct Plugin {
     extensions: Vec<String>,
     pub comment: Option<String>,
     pub indent: Option<String>,
+    pub block: Option<char>,
     pub grammar: Option<Arc<Grammar>>,
-    pub server: Option<ServerProgram>,
+    pub servers: Vec<ServerProgram>,
+    pub interpreter: Option<Interpreter>,
     pub tests: Option<TestCommands>,
 }
 
@@ -49,8 +51,10 @@ impl Plugin {
             extensions: manifest.extensions,
             comment: manifest.comment,
             indent: manifest.indent,
+            block: manifest.block,
             grammar,
-            server: manifest.server,
+            servers: manifest.servers,
+            interpreter: manifest.interpreter,
             tests: manifest.tests,
         })
     }
@@ -58,6 +62,12 @@ impl Plugin {
     pub fn takes(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(|extension| extension.to_str());
         extension.is_some_and(|extension| self.extensions.iter().any(|own| own == extension))
+    }
+
+    /// Returns the names of the files that mark the root folder of a project.
+    pub fn roots(&self) -> &[String] {
+        let mut roots = self.servers.iter().map(|server| server.roots.as_slice());
+        roots.find(|roots| !roots.is_empty()).unwrap_or_default()
     }
 }
 

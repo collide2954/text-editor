@@ -413,7 +413,7 @@ fn a_language_server_hears_of_a_loaded_version_and_of_a_replaced_text() {
     for call in shared::bring(&shared::variant("1.0.0", name, "")) {
         session.ask(call).unwrap();
     }
-    session.ask(Call::Allow { plugin: "rust".into(), program: name.into() }).unwrap();
+    session.ask(Call::Allow { plugin: "rust".into(), programs: vec![name.into()] }).unwrap();
     session.ask(shared::trust(&session.path(""))).unwrap();
     session.write("a.rs", "one");
     let path = session.path("a.rs").to_str().unwrap().to_owned();

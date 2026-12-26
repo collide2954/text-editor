@@ -78,7 +78,7 @@ fn a_yes_to_the_program_runs_the_test_that_waited() {
     assert_eq!(bottom, "Allow the Go plugin to run go? C-c y for yes, C-c n for no");
     calls(&mut session);
     session.press("C-c y");
-    let allow = Call::Allow { plugin: "go".into(), program: "go".into() };
+    let allow = Call::Allow { plugin: "go".into(), programs: vec!["go".into()] };
     let again = Call::Test { file: FILE, position: Some(0) };
     assert_eq!(calls(&mut session), [allow, again]);
 }

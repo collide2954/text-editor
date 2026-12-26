@@ -1,8 +1,7 @@
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 
 use super::questions::Blocked;
-use super::{Editor, Effect, Waiting, explain};
-use crate::question::Question;
+use super::{Editor, Effect, Waiting};
 
 impl Editor {
     pub(super) fn stage(&mut self) -> Vec<Effect> {
@@ -49,15 +48,6 @@ impl Editor {
             Ok(Answer::Committed { summary }) => self.message = format!("Committed {summary}"),
             Ok(_) => {}
             Err(problem) => self.receive_refusal(problem, Blocked::Commit { file, message }),
-        }
-    }
-
-    fn receive_refusal(&mut self, problem: Problem, action: Blocked) {
-        match problem {
-            Problem::NotTrusted { project, program } => {
-                self.block(Question::Trust { project, program }, action);
-            }
-            problem => self.message = explain(&problem),
         }
     }
 }

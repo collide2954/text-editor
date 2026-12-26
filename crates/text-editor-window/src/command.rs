@@ -63,10 +63,12 @@ commands! {
     StageFile "git-stage" "Stages the saved file."
     OpenTerminal "open-terminal" "Opens a terminal below the file, or moves to it."
     ReadTerminal "read-terminal" "Shows the terminal output as text for movement, search and copies, or returns to the shell."
+    RunCode "run-code" "Runs the selection, the cell or the line in the Python prompt of the terminal."
     RunTest "run-test" "Runs the test at the cursor in the terminal."
     RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
     OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
     OtherPane "other-pane" "Switches between the file and the pane below it."
+    SelectEnvironment "select-environment" "Lists the Python environments of the project and selects one."
     Accept "answer-yes" "Answers yes to the question in the minibuffer."
     Refuse "answer-no" "Answers no to the question in the minibuffer."
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
@@ -254,6 +256,7 @@ impl Command {
                 | Self::Cancel
                 | Self::StageFile
                 | Self::Commit
+                | Self::SelectEnvironment
                 | Self::OpenTerminal
                 | Self::ReadTerminal
                 | Self::OtherPane
@@ -373,6 +376,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-g l", Command::OpenLink),
     ("C-x v a", Command::StageFile),
     ("C-x v c", Command::Commit),
+    ("C-RET", Command::RunCode),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
     ("C-c t", Command::RunTest),

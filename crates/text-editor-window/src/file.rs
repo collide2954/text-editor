@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
@@ -72,7 +72,10 @@ pub struct File {
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     pub colors: Colors,
-    pub faults: Vec<Fault>,
+    /// The visible diagnostics, in the order of the text.
+    faults: Vec<Fault>,
+    /// All diagnostics of each language server.
+    all_faults: BTreeMap<usize, Vec<Fault>>,
     differences: Differences,
     /// The number of changes since the file was opened.
     pub revision: u64,
@@ -89,8 +92,8 @@ pub struct File {
     pub branch: Option<String>,
     /// The language of the file, as defined by its plugin.
     pub language: Option<Language>,
-    /// The program of the language server, and the server or the reason why it is off.
-    pub service: Option<(String, Service)>,
+    /// The program of each language server, and the server or the reason why it is off.
+    pub services: BTreeMap<usize, (String, Service)>,
     changes: VecDeque<Change>,
 }
 
@@ -112,10 +115,11 @@ impl File {
         self.host = Some(Host { file, path });
         self.colors = Colors::new(Text::from(text));
         self.faults.clear();
+        self.all_faults.clear();
         self.differences = Differences::default();
         // The host sends the language only if a plugin supports the new name.
         self.language = None;
-        self.service = None;
+        self.services.clear();
         self.changes.clear();
         (self.revision, self.saving) = (0, None);
         let change = difference(self.colors.text(), now, self.cursor());
@@ -264,7 +268,7 @@ impl File {
             branch: self.branch.clone(),
             language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
-            server: None,
+            servers: Vec::new(),
             is_active,
         }
     }
@@ -313,6 +317,7 @@ impl File {
         self.differences.follow(self.colors.text(), change);
         self.colors.change(change);
         move_faults(&mut self.faults, change);
+        self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
@@ -357,15 +362,16 @@ impl File {
         }
     }
 
-    /// Stores the diagnostics of a revision, and shifts them with the changes since then.
-    pub fn receive_faults(&mut self, revision: u64, mut faults: Vec<Fault>) {
+    /// Stores the diagnostics of one language server for a revision, and shifts them with the changes
+    /// since then.
+    pub fn receive_faults(&mut self, server: usize, revision: u64, mut faults: Vec<Fault>) {
         let newer = usize::try_from(self.revision.saturating_sub(revision)).unwrap_or(usize::MAX);
         let old = self.changes.len().saturating_sub(newer);
         for change in self.changes.range(old..) {
             move_faults(&mut faults, change);
         }
-        faults.sort_by_key(|fault| (fault.start, !fault.is_error));
-        self.faults = faults;
+        self.all_faults.insert(server, faults);
+        self.faults = without_duplicates(&self.all_faults);
     }
 
     /// Returns the message of the diagnostic under the cursor, or else of the first one on the line,
@@ -400,6 +406,23 @@ fn difference(old: &Text, new: impl Into<String>, cursor: usize) -> Change {
 /// Whether a character can be part of a name.
 pub fn is_part(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
+}
+
+/// Returns the diagnostics of all servers. Two servers often report the same problem in different
+/// words, so each range has only the diagnostics of one server. A server with an error takes
+/// precedence, and then the first one.
+fn without_duplicates(all: &BTreeMap<usize, Vec<Fault>>) -> Vec<Fault> {
+    let of_server = |(server, faults): (&usize, &Vec<Fault>)| {
+        let server = *server;
+        faults.clone().into_iter().map(move |fault| (server, fault))
+    };
+    let mut faults: Vec<(usize, Fault)> = all.iter().flat_map(of_server).collect();
+    faults.sort_by_key(|(_, fault)| (fault.start, !fault.is_error));
+    let mut chosen = BTreeMap::new();
+    faults.retain(|(server, fault)| {
+        chosen.entry((fault.start, fault.end)).or_insert(*server) == server
+    });
+    faults.into_iter().map(|(_, fault)| fault).collect()
 }
 
 fn move_faults(faults: &mut [Fault], change: &Change) {

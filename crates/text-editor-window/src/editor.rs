@@ -4,6 +4,7 @@ mod definition;
 mod description;
 mod dired;
 mod disk;
+mod environments;
 mod files;
 mod git;
 mod links;
@@ -104,13 +105,25 @@ enum Opening {
     },
 }
 
+/// A pending request about the text at the cursor. Its response is dropped if the cursor has moved.
 #[derive(Clone, Debug)]
-enum Waiting {
-    Open(Opening),
-    Spots {
+enum Lookup {
+    /// The type of a name, for the minibuffer.
+    Title(Here),
+    Documentation(Here),
+    /// The signature of the call around an argument.
+    Signature(Argument),
+    Definition {
         here: Here,
         revisions: Revisions,
     },
+    Actions(Here),
+}
+
+#[derive(Clone, Debug)]
+enum Waiting {
+    Lookup(Lookup),
+    Open(Opening),
     Entries {
         revision: u64,
     },
@@ -120,13 +133,6 @@ enum Waiting {
         /// The undo step that inserted the completion.
         step: usize,
     },
-    /// The type of a name, for the minibuffer.
-    Title(Here),
-    /// The signature of the call around an argument.
-    Signature(Argument),
-    Documentation(Here),
-    /// The code actions for the text at a position.
-    Actions(Here),
     Changes {
         rewrite: Rewrite,
         revisions: Revisions,
@@ -183,6 +189,15 @@ enum Waiting {
         file: FileId,
         message: String,
     },
+    /// The environments for the prompt of `select-environment`.
+    Environments {
+        file: FileId,
+    },
+    /// The environments after a selection.
+    Environment {
+        file: FileId,
+        folder: Option<String>,
+    },
     Terminal,
     Program,
     /// The program in the terminal, before the editor quits.
@@ -193,6 +208,8 @@ enum Waiting {
         file: FileId,
         command: Command,
     },
+    /// The code at the cursor, for the terminal.
+    Code,
     /// The line and the column of a link in the terminal.
     Link(Place),
     /// The response lists the plugin packages that are missing on the host.
@@ -510,7 +527,7 @@ impl Editor {
             below: rows(lines.end..lines.end + around),
             rows: rows(lines),
             is_listing: file.listing.is_some(),
-            mode: ModeLine { server: self.server_mark(), ..file.mode(!is_active) },
+            mode: ModeLine { servers: self.server_marks(), ..file.mode(!is_active) },
             bottom_cursor: self
                 .prompt
                 .as_ref()
@@ -748,6 +765,7 @@ impl Editor {
 
     fn receive_one(&mut self, reply: Reply) -> Vec<Effect> {
         match (self.waiting.remove(&reply.id), reply.result) {
+            (Some(Waiting::Lookup(lookup)), result) => return self.receive_lookup(lookup, result),
             (Some(Waiting::Entries { revision }), result) => {
                 return self.receive_entries(reply.id, revision, result);
             }
@@ -781,19 +799,8 @@ impl Editor {
             (Some(Waiting::TakeBack { work }), result) => {
                 return self.receive_undo(work, result);
             }
-            (Some(Waiting::Actions(here)), result) => self.receive_actions(here, result),
             (Some(Waiting::Changes { rewrite, revisions }), result) => {
                 return self.receive_changes(&rewrite, &revisions, result);
-            }
-            (Some(Waiting::Spots { here, revisions }), result) => {
-                return self.receive_spots(here, &revisions, result);
-            }
-            (Some(Waiting::Title(here)), result) => self.receive_title(here, result),
-            (Some(Waiting::Signature(argument)), result) => {
-                return self.receive_signature(argument, result);
-            }
-            (Some(Waiting::Documentation(here)), result) => {
-                self.receive_documentation(here, result);
             }
             (Some(Waiting::Save { file, step }), result) => {
                 let is_saved = result.is_ok();
@@ -814,6 +821,12 @@ impl Editor {
                 return self.receive_format(file, revision, &text, step, result);
             }
             (Some(Waiting::Link(place)), result) => return self.receive_link(place, result),
+            (Some(Waiting::Environments { file }), result) => {
+                self.receive_environments(file, result);
+            }
+            (Some(Waiting::Environment { file, folder }), result) => {
+                self.receive_environment(file, folder, result);
+            }
             (Some(Waiting::Plugins), result) => return self.receive_lacking(result),
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { file, name }), result) => {
@@ -834,6 +847,7 @@ impl Editor {
             (Some(Waiting::Test { file, command }), result) => {
                 return self.receive_test(file, command, result);
             }
+            (Some(Waiting::Code), result) => return self.receive_code(result),
             (Some(Waiting::Terminal), Err(problem)) => {
                 self.close_terminal();
                 self.message = explain(&problem);
@@ -846,18 +860,17 @@ impl Editor {
         Vec::new()
     }
 
-    /// Sends the keys and the command that waited for the terminal.
-    fn receive_terminal(&mut self, id: TerminalId) -> Vec<Effect> {
-        let Some(terminal) = &mut self.terminal else { return Vec::new() };
-        terminal.id = Some(id);
-        let has_early = !terminal.early.is_empty();
-        let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
-        let command = terminal.command.take();
-        let run = command.map(|(file, words)| Call::Run { terminal: id, file, words });
-        let calls = has_early.then_some(early).into_iter().chain(run);
-        let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
-        effects.extend(calls.map(|call| self.send(call, Waiting::Nothing)));
-        effects
+    fn receive_lookup(&mut self, lookup: Lookup, result: Result<Answer, Problem>) -> Vec<Effect> {
+        match lookup {
+            Lookup::Title(here) => self.receive_title(here, result),
+            Lookup::Documentation(here) => self.receive_documentation(here, result),
+            Lookup::Signature(argument) => return self.receive_signature(argument, result),
+            Lookup::Definition { here, revisions } => {
+                return self.receive_definition(here, &revisions, result);
+            }
+            Lookup::Actions(here) => self.receive_actions(here, result),
+        }
+        Vec::new()
     }
 
     fn receive_opened(
@@ -883,16 +896,18 @@ impl Editor {
         effects
     }
 
-    /// Returns the language server of the current file for the mode line.
-    fn server_mark(&self) -> Option<ServerMark> {
-        let (program, service) = self.file().service.as_ref()?;
-        let state = match service {
-            Service::Server(id) if self.ended.is_none() => {
-                Some(self.servers.get(id).copied().unwrap_or(ServerState::Starting))
-            }
-            _ => None,
+    /// Returns the language servers of the current file for the mode line.
+    fn server_marks(&self) -> Vec<ServerMark> {
+        let mark = |(program, service): &(String, Service)| {
+            let state = match service {
+                Service::Server(id) if self.ended.is_none() => {
+                    Some(self.servers.get(id).copied().unwrap_or(ServerState::Starting))
+                }
+                _ => None,
+            };
+            ServerMark::new(program, *service, state)
         };
-        Some(ServerMark::new(program, *service, state))
+        self.file().services.values().map(mark).collect()
     }
 
     /// Handles an event, which the host sends without a request.
@@ -904,9 +919,9 @@ impl Editor {
                     self.files[index].colors.receive(edits, first, removed, lines);
                 }
             }
-            Event::Faults { file, edits, faults } => {
+            Event::Faults { file, index: server, edits, faults } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].receive_faults(edits, faults);
+                    self.files[index].receive_faults(server, edits, faults);
                 }
             }
             Event::Kept { file, has_windows_line_ends, is_read_only } => {
@@ -929,18 +944,20 @@ impl Editor {
             Event::Language { file, language } => {
                 if let Some(index) = self.index(file) {
                     let file = &mut self.files[index];
-                    file.service.take_if(|_| language.is_none());
+                    if language.is_none() {
+                        file.services.clear();
+                    }
                     file.language = language;
                 }
             }
-            Event::Service { file, program, service } => {
+            Event::Service { file, index: server, program, service } => {
                 if let Some(index) = self.index(file) {
-                    self.files[index].service = Some((program, service));
+                    self.files[index].services.insert(server, (program, service));
                 }
             }
             Event::ServerState { server, state } => drop(self.servers.insert(server, state)),
-            Event::Asks { plugin, name, program } => {
-                self.raise(Question::Run { plugin, name, program });
+            Event::Asks { plugin, name, programs } => {
+                self.raise(Question::Run { plugin, name, programs });
             }
             Event::AsksTrust { project, program } => {
                 self.raise(Question::Trust { project, program });
@@ -963,6 +980,19 @@ impl Editor {
             Event::Notice(notice) => self.message = notice,
         }
         effects.extend(self.look_after_panes());
+        effects
+    }
+
+    /// Sends the new terminal its size, and the input that has waited for its start.
+    fn receive_terminal(&mut self, id: TerminalId) -> Vec<Effect> {
+        let Some(terminal) = &mut self.terminal else { return Vec::new() };
+        terminal.id = Some(id);
+        let has_early = !terminal.early.is_empty();
+        let early = Call::Type { terminal: id, bytes: std::mem::take(&mut terminal.early) };
+        let run = terminal.waiting.take().map(|input| input.call(id));
+        let calls = has_early.then_some(early).into_iter().chain(run);
+        let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
+        effects.extend(calls.map(|call| self.send(call, Waiting::Nothing)));
         effects
     }
 
@@ -1166,6 +1196,8 @@ impl Editor {
             Command::UpdatePlugins => return self.look_for_updates(),
             Command::RestorePlugin => self.ask_for_active_plugin(),
             Command::SelectTheme => return self.ask_for_theme(),
+            Command::SelectEnvironment => return self.ask_for_environment(),
+            Command::RunCode => return self.run_code(),
             Command::TrustFolder => return self.ask_for_trusted_folder(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::ReadTerminal => return self.read_terminal(),
@@ -1386,6 +1418,10 @@ fn explain(problem: &Problem) -> String {
         Problem::UnknownFile => "The file is not open on the host".into(),
         Problem::UnknownTerminal => "The terminal is not open on the host".into(),
         Problem::UnknownPlugin => "The plugin is not active on the host".into(),
+        Problem::NoInterpreter => "No active plugin can run code from this file".into(),
+        Problem::NoCode => "No code at the cursor".into(),
+        Problem::PartOfCode => "The line starts a block. Select the whole block to run it".into(),
+        Problem::NoEnvironment { folder } => format!("{folder} is not a Python environment"),
         Problem::NotAllowed { name, program, .. } => {
             format!("The {name} plugin is not allowed to run {program}")
         }

@@ -2,6 +2,7 @@ use text_editor_plugin::is_id;
 use text_editor_protocol::{Action, ActionKind, FileId};
 use text_editor_text::{Document, Selection, Selections, Text};
 
+use super::environments::{Found, Offer};
 use super::files::Buffer;
 use super::search::Search;
 use super::themes::PLAIN;
@@ -33,6 +34,11 @@ pub enum Purpose {
         here: Here,
         list: u64,
         actions: Vec<Action>,
+    },
+    /// `found` is empty until the response of the host. The user can type a folder before that.
+    SelectEnvironment {
+        file: FileId,
+        found: Found,
     },
     InstallPlugin,
     RestorePlugin,
@@ -217,6 +223,8 @@ enum Goal {
     Command(Command),
     Buffer(Buffer),
     Plugin(String),
+    /// A folder, or `None` for the first environment of the project.
+    Environment(FileId, Option<String>),
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
     /// A code action, by its index in a list of the host.
@@ -310,6 +318,15 @@ impl Editor {
                     }
                 };
                 buffers.iter().map(choice).collect()
+            }
+            Purpose::SelectEnvironment { file, found } => {
+                let choice = |Offer { name, detail, help, folder }| Choice {
+                    name,
+                    detail: detail.into(),
+                    help: help.into(),
+                    goal: Goal::Environment(*file, folder),
+                };
+                found.offers(input).into_iter().map(choice).collect()
             }
             Purpose::InstallPlugin | Purpose::RestorePlugin => {
                 let choice = |(name, detail): (String, String)| Choice {
@@ -450,7 +467,9 @@ impl Editor {
             // The input can be a longer name from Emacs.
             Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            Goal::Plugin(_) | Goal::Theme(_) | Goal::Action { .. } => String::new(),
+            Goal::Plugin(_) | Goal::Environment(..) | Goal::Theme(_) | Goal::Action { .. } => {
+                String::new()
+            }
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -624,12 +643,16 @@ impl Editor {
             }
             (_, Some(Goal::Buffer(buffer))) => self.go_to_buffer(buffer),
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
+            (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (_, Some(Goal::Action { here, list, action })) => {
                 vec![self.act(here, list, action, name.unwrap_or_default())]
             }
             (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
+            (Purpose::SelectEnvironment { file, .. }, None) => {
+                self.use_environment(file, Some(input))
+            }
             (Purpose::OpenFile, None) => {
                 self.in_pane = false;
                 self.open(&path::from_prompt(self.folder(), &input))

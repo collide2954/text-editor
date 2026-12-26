@@ -133,7 +133,7 @@ impl Session {
 
     fn allow(&mut self) {
         assert_eq!(
-            self.ask(Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }),
+            self.ask(Call::Allow { plugin: "rust".into(), programs: vec!["rust-analyzer".into()] }),
             Ok(Answer::Done)
         );
         let folder = self.path("");
@@ -186,9 +186,9 @@ fn the_window_knows_when_the_server_has_read_the_project() {
             _ => {}
         }
     };
-    let service = |service| Event::Service { file: MAIN, program: program(), service };
+    let service = |service| Event::Service { file: MAIN, index: 0, program: program(), service };
     let state = |state| Event::ServerState { server: ServerId(1), state };
-    session.send(Call::Allow { plugin: "rust".into(), program: program() });
+    session.send(Call::Allow { plugin: "rust".into(), programs: vec![program()] });
     wait(&session, &service(Service::NotTrusted));
     session.send(shared::trust(session.folder.path()));
     wait(&session, &service(Service::Server(ServerId(1))));

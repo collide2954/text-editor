@@ -110,7 +110,7 @@ fn a_line_with_an_error_or_a_cut_has_a_mark() {
     let mut editor = editor("one two\n\nthree");
     let fault = |start, end, is_error| Fault { start, end, is_error, message: "bad".into() };
     let faults = vec![fault(0, 12, true), fault(1, 2, false), fault(9, 12, false)];
-    editor.hear(Event::Faults { file: FileId(0), edits: 0, faults });
+    editor.hear(Event::Faults { file: FileId(0), index: 0, edits: 0, faults });
     let mut marks = |keys| {
         press(&mut editor, keys);
         let rows = editor.screen(5, 5).rows;
@@ -192,21 +192,40 @@ fn the_mode_line_shows_what_the_host_tells() {
     };
     editor.hear(kept(true, false));
     let fault = |start| Fault { start, end: 3, is_error: start < 2, message: "bad".into() };
-    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(2)] });
+    editor.hear(Event::Faults { file, index: 0, edits: 0, faults: vec![fault(0), fault(2)] });
     let shown = "U(DOS)---  a.rs  All  (1,1)  Git:main  (Rust)  1 error";
     assert_eq!(mode(&mut editor), shown);
     editor.hear(kept(false, true));
-    editor.hear(Event::Faults { file, edits: 0, faults: vec![fault(0), fault(1)] });
+    editor.hear(Event::Faults { file, index: 0, edits: 0, faults: vec![fault(0), fault(1)] });
     assert_eq!(mode(&mut editor), "U:%%-  a.rs  All  (1,1)  Git:main  (Rust)  2 errors");
     press(&mut editor, "x");
     assert!(mode(&mut editor).starts_with("U:%*-"));
+}
+
+fn service_of(index: usize, program: &str, service: Service) -> Event {
+    Event::Service { file: FileId(0), index, program: program.into(), service }
+}
+
+#[test]
+fn the_mode_line_shows_each_language_server_with_its_state() {
+    let mut editor = editor("one");
+    let servers = [Service::Server(ServerId(1)), Service::Server(ServerId(2))];
+    let language = Language { name: "Python".into(), ..Language::default() };
+    editor.hear(Event::Language { file: FileId(0), language: Some(language) });
+    editor.hear(service_of(1, "ruff", servers[1]));
+    editor.hear(service_of(0, "ty", servers[0]));
+    let ready = Event::ServerState { server: ServerId(1), state: ServerState::Ready };
+    editor.hear(ready.clone());
+    assert!(mode(&mut editor).ends_with("(Python)  [ty]  [ruff: starting]"));
+    editor.hear(service_of(1, "ruff", Service::NotAllowed));
+    assert!(mode(&mut editor).ends_with("(Python)  [ty]  [ruff: not allowed]"));
 }
 
 #[test]
 fn the_mode_line_shows_the_language_server_and_its_state() {
     let mut editor = editor("one");
     let file = FileId(0);
-    let service = |service| Event::Service { file, program: "/bin/server".into(), service };
+    let service = |service| service_of(0, "/bin/server", service);
     let state = |id, state| Event::ServerState { server: ServerId(id), state };
     let start = "U:---  a.rs  All  (1,1)  (Rust)";
     let language = Language { name: "Rust".into(), ..Language::default() };
@@ -227,7 +246,7 @@ fn the_mode_line_shows_the_language_server_and_its_state() {
     ] {
         editor.hear(event);
         assert_eq!(mode(&mut editor), format!("{start}  {text}"));
-        assert_eq!(editor.screen(20, 40).mode.server.unwrap().is_off, is_off, "{text}");
+        assert_eq!(editor.screen(20, 40).mode.servers[0].is_off, is_off, "{text}");
     }
     editor.hear(Event::Language { file, language: None });
     assert_eq!(mode(&mut editor), "U:---  a.rs  All  (1,1)  (Text)");
@@ -237,7 +256,7 @@ fn the_mode_line_shows_the_language_server_and_its_state() {
 fn a_lost_host_leaves_no_language_server() {
     let mut editor = editor("one");
     let service = Service::Server(ServerId(1));
-    editor.hear(Event::Service { file: FileId(0), program: "server".into(), service });
+    editor.hear(service_of(0, "server", service));
     editor.hear(Event::ServerState { server: ServerId(1), state: ServerState::Ready });
     assert!(mode(&mut editor).ends_with("  [server]"));
     editor.disconnect("The host ended");

@@ -4,7 +4,7 @@ mod shared;
 
 use std::fs;
 
-use shared::{bring, go, rust, talk};
+use shared::{bring, go, python, rust, talk};
 use text_editor_protocol::{Call, Event, FileId, FromHost, Kind, Span};
 use text_editor_text::{Change, Edit, Text};
 
@@ -62,6 +62,86 @@ fn a_rust_file_has_the_colors_of_its_grammar() {
     assert_eq!(second, expected.map(|(text, kind)| (text.to_owned(), kind)));
 }
 
+/// Checks each line against its highlighted parts and their kinds.
+fn check_python(lines: &[(&str, &[(&str, Kind)])]) {
+    let text = lines.iter().map(|(line, _)| *line).collect::<Vec<_>>().join("\n");
+    for name in ["a.py", "a.pyi"] {
+        let found = colors_of(&python(), name, &text, Vec::new());
+        assert_eq!(found.len(), lines.len());
+        for (spans, (line, expected)) in found.iter().zip(lines) {
+            let expected = expected.iter().map(|(part, kind)| ((*part).to_owned(), *kind));
+            assert_eq!(kinds(spans, line), expected.collect::<Vec<_>>(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_python_file_has_the_colors_of_its_grammar() {
+    use Kind::{Attribute, Comment, Constant, Function, Keyword, Text, Type};
+    check_python(&[
+        ("# %% é", &[("# %% é", Comment)]),
+        ("from os import path as p", &[("from", Keyword), ("import", Keyword), ("as", Keyword)]),
+        ("MAX_2 = 1.5", &[("MAX_2", Constant), ("1.5", Constant)]),
+        ("@app.get('/')", &[("@app.get", Attribute), ("'/'", Text)]),
+        ("@cache", &[("@cache", Attribute)]),
+        (
+            "async def add(a: int, *, b: str | None = None) -> list[np.array]:",
+            &[
+                ("async", Keyword),
+                ("def", Keyword),
+                ("add", Function),
+                ("int", Type),
+                ("str", Type),
+                ("None", Constant),
+                ("None", Constant),
+                ("list", Type),
+                ("array", Type),
+            ],
+        ),
+        (
+            "    return not a.go(b) and Path('x\\n')",
+            &[
+                ("return", Keyword),
+                ("not", Keyword),
+                ("go", Function),
+                ("and", Keyword),
+                ("Path", Type),
+                ("'x", Text),
+                ("\\n", Constant),
+                ("'", Text),
+            ],
+        ),
+        (
+            "class point(Base): ...",
+            &[("class", Keyword), ("point", Type), ("Base", Type), ("...", Constant)],
+        ),
+        ("type A = int", &[("type", Keyword), ("A", Type), ("int", Type)]),
+        ("type = a", &[]),
+    ]);
+}
+
+#[test]
+fn code_in_a_python_string_is_not_highlighted_as_text() {
+    use Kind::{Constant, Function, Keyword, Text};
+    check_python(&[(
+        "f'a {b:.2f} {len(c)!r} {{ {d if e else 1}'",
+        &[
+            ("f'a ", Text),
+            (":.2f", Text),
+            (" ", Text),
+            ("len", Function),
+            ("!r", Text),
+            (" ", Text),
+            ("{{", Constant),
+            (" ", Text),
+            ("if", Keyword),
+            ("else", Keyword),
+            ("1", Constant),
+            ("'", Text),
+        ],
+    )]);
+}
+
 #[test]
 fn a_go_file_has_the_colors_of_its_grammar() {
     let text =
@@ -100,7 +180,8 @@ fn a_go_file_has_the_colors_of_its_grammar() {
 
 #[test]
 fn a_file_without_a_plugin_has_no_colors() {
-    assert_eq!(colors("a.txt", "fn main() {}", Vec::new()), Vec::<Vec<Span>>::new());
+    let lines = colors("a.txt", "fn main() {}", Vec::new());
+    assert_eq!(lines, Vec::<Vec<Span>>::new());
 }
 
 #[test]
@@ -117,5 +198,6 @@ fn colors_after_changes_equal_those_of_the_finished_text() {
     for change in &changes {
         change.apply(&mut text).unwrap();
     }
-    assert_eq!(colors("a.rs", start, changes), colors("a.rs", &text.to_string(), Vec::new()));
+    let finished = colors("a.rs", &text.to_string(), Vec::new());
+    assert_eq!(colors("a.rs", start, changes), finished);
 }

@@ -2,8 +2,11 @@
 
 mod allowed;
 mod bin;
+mod code;
 mod compare;
+mod console;
 mod disk;
+mod environment;
 mod files;
 mod folders;
 mod git;
@@ -212,11 +215,17 @@ impl Host {
             Call::Close { file } => self.files.close(*file)?,
             Call::Plugins { active } => self.plugins.choose(active.clone()),
             Call::Package { bytes } => self.plugins.take(bytes)?,
-            Call::Allow { plugin, program } => self.plugins.allow(plugin, program)?,
+            Call::Allow { plugin, programs } => self.plugins.allow(plugin, programs)?,
             Call::Trust { project } => self.plugins.trust(project)?,
+            Call::Code { file, start, end } => self.plugins.code(*file, *start..*end)?,
+            Call::Environments { file } => self.plugins.environments(*file)?,
+            Call::UseEnvironment { file, folder } => {
+                self.plugins.use_environment(*file, folder.as_deref())?
+            }
             Call::Look => {
                 self.watcher.look();
                 self.files.all().for_each(|file| self.look(file));
+                self.plugins.look();
                 return Ok(None);
             }
             Call::Stage { file } => {
@@ -231,13 +240,16 @@ impl Host {
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
                 let size = Size { rows: *rows, cells: *cells };
-                self.terminals.start(path.as_deref().and_then(Path::parent), size)?
+                let environment = file.and_then(|file| self.plugins.chosen_environment(file));
+                let folder = path.as_deref().and_then(Path::parent);
+                self.terminals.start(folder, environment.as_ref(), size)?
             }
             Call::Type { terminal, .. }
             | Call::Resize { terminal, .. }
             | Call::Program { terminal }
             | Call::Scrollback { terminal }
             | Call::Run { terminal, .. }
+            | Call::RunCode { terminal, .. }
             | Call::Locate { terminal, .. } => return self.run_in_terminal(id, *terminal, call),
             Call::EndTerminal { terminal } => self.terminals.end(*terminal)?,
             Call::Complete { file, .. }
@@ -279,6 +291,7 @@ impl Host {
                 let folder = path.parent().unwrap_or(&path).to_owned();
                 terminal.run(folder, words.clone(), later());
             }
+            Call::RunCode { code, .. } => terminal.run_code(code.clone()),
             Call::Locate { path, .. } => {
                 let missing = || format!("No file {path} in the folder of the shell");
                 let found = terminal.locate(path).ok_or_else(|| Problem::System(missing()))?;

@@ -3,7 +3,7 @@ use std::ops::Range;
 use text_editor_protocol::{Answer, Call, FileId, Problem, Signature};
 use text_editor_text::Arguments;
 
-use super::{Editor, Effect, Waiting};
+use super::{Editor, Effect, Lookup, Waiting};
 
 /// Number of characters before the opening parenthesis that identify a call.
 const NAME: usize = 40;
@@ -55,7 +55,7 @@ impl Editor {
         let position = self.document().selections().primary().range().start;
         let call = Call::Signature { file: argument.file, position };
         self.asked_signature = Some(argument.clone());
-        Some(self.send(call, Waiting::Signature(argument)))
+        Some(self.send(call, Waiting::Lookup(Lookup::Signature(argument))))
     }
 
     pub(super) fn receive_signature(

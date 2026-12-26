@@ -7,8 +7,8 @@ use crate::releases::Release;
 /// so that typed text never answers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
-    /// Allows a plugin to run a program.
-    Run { plugin: String, name: String, program: String },
+    /// Allows a plugin to run programs.
+    Run { plugin: String, name: String, programs: Vec<String> },
     /// Trusts a project, for which a program waits.
     Trust { project: Project, program: String },
     /// Installs the plugin for an open file.
@@ -45,8 +45,9 @@ impl Question {
     /// Returns the text of the question. `yes` and `no` are the keys that answer it.
     pub fn text(&self, yes: &str, no: &str) -> String {
         match self {
-            Self::Run { name, program, .. } => {
-                format!("Allow the {name} plugin to run {program}? {yes} for yes, {no} for no")
+            Self::Run { name, programs, .. } => {
+                let programs = list(programs, "and");
+                format!("Allow the {name} plugin to run {programs}? {yes} for yes, {no} for no")
             }
             Self::Trust { project, .. } => {
                 let kind = if project.has_subfolders { "project" } else { "files in" };
@@ -65,8 +66,8 @@ impl Question {
     /// Returns the message that is shown after the answer no.
     pub fn refusal(&self) -> String {
         match self {
-            Self::Run { name, program, .. } => {
-                format!("The {name} plugin is not allowed to run {program}")
+            Self::Run { name, programs, .. } => {
+                format!("The {name} plugin is not allowed to run {}", list(programs, "or"))
             }
             Self::Trust { project, .. } => {
                 format!("The folder {} is not trusted. Run trust-folder to trust it", name(project))
@@ -76,5 +77,15 @@ impl Question {
             }
             Self::Update { name, old, .. } => format!("The {name} plugin remains at {old}"),
         }
+    }
+}
+
+/// Joins names for a sentence, with a word before the last one.
+fn list(names: &[String], word: &str) -> String {
+    match names {
+        [before @ .., last] if !before.is_empty() => {
+            format!("{} {word} {last}", before.join(", "))
+        }
+        _ => names.concat(),
     }
 }

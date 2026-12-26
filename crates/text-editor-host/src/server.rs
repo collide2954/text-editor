@@ -21,12 +21,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use text_editor_plugin::ServerProgram;
+use text_editor_plugin::{Feature, ServerProgram};
 use text_editor_protocol::{
     Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState, Spot,
 };
 use text_editor_text::{Change, Edit, Side, Text};
 
+use crate::environment::Environment;
 use crate::files::{self, system};
 use crate::later::Later;
 use crate::outlet::{Outlet, Tell};
@@ -102,15 +103,42 @@ impl Question {
         })
     }
 
+    /// Returns the feature that a server needs for the request.
+    pub const fn feature(&self) -> Feature {
+        match self {
+            Self::Complete(_) | Self::Import { .. } | Self::Signature(_) => Feature::Completion,
+            // A fix belongs to the server that reports the error.
+            Self::Actions(_) | Self::Act { .. } => Feature::Diagnostics,
+            Self::Define(_) => Feature::Definition,
+            Self::Describe(_) => Feature::Hover,
+            Self::Rename(..) => Feature::Rename,
+            Self::Organize | Self::Format => Feature::Format,
+        }
+    }
+
     /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
         matches!(self, Self::Define(_) | Self::Rename(..) | Self::Act { .. })
     }
 }
 
+/// The parameters for the start of a language server.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub id: ServerId,
+    /// The index of the server in the manifest of its plugin.
+    pub index: usize,
+    pub server: ServerProgram,
+    /// The path of the program, or its name if the system finds it in `PATH`.
+    pub program: PathBuf,
+    /// The project folder.
+    pub root: PathBuf,
+    pub environment: Option<Environment>,
+}
+
 /// A running language server. Dropping this value stops it.
 pub struct Server {
-    pub id: ServerId,
+    pub start: Start,
     jobs: Sender<Job>,
     outlet: Outlet,
     /// Receives the path of each file that a response refers to, unless it is open in this server.
@@ -121,7 +149,8 @@ pub struct Server {
 
 impl Server {
     /// Starts the program in the project folder, on a separate thread.
-    pub fn start(id: ServerId, server: ServerProgram, root: PathBuf, tell: Tell) -> Self {
+    pub fn start(start: Start, tell: Tell) -> Self {
+        let own_start = start.clone();
         let outlet = Outlet::new(tell);
         let own = outlet.clone();
         let tell = move |event| own.tell(event);
@@ -131,15 +160,15 @@ impl Server {
         let has_ended = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&has_ended);
         thread::spawn(move || {
-            let ServerProgram { program, language, .. } = server;
-            let result = run(&program, (id, language), &root, heard, waiting, found, &tell);
+            let result = run(&own_start, heard, waiting, found, &tell);
             if let Err(End { was_ready, error }) = result {
+                let Start { id, server, .. } = own_start;
                 ended.store(was_ready, Ordering::Release);
-                tell(Event::Notice(format!("{program} is not running: {error}")));
+                tell(Event::Notice(format!("{} is not running: {error}", server.program)));
                 tell(Event::ServerState { server: id, state: ServerState::Ended });
             }
         });
-        Self { id, jobs, outlet, finds, found: BTreeSet::new(), has_ended }
+        Self { start, jobs, outlet, finds, found: BTreeSet::new(), has_ended }
     }
 
     /// Whether the server ended unexpectedly after it was ready. A program that is missing or fails
@@ -190,16 +219,20 @@ impl From<io::Error> for End {
 }
 
 fn run(
-    program: &str,
-    (id, language): (ServerId, String),
-    root: &Path,
+    start: &Start,
     heard: Sender<Job>,
     jobs: Receiver<Job>,
     found: Sender<PathBuf>,
     tell: &impl Fn(Event),
 ) -> Result<(), End> {
-    let mut command = Command::new(program);
-    command.current_dir(root);
+    let mut command = Command::new(&start.program);
+    command.args(&start.server.arguments).current_dir(&start.root);
+    for (name, value) in start.environment.iter().flat_map(Environment::variables) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = quiet(&mut command).spawn()?;
     let (Some(input), Some(output), Some(errors)) =
@@ -209,8 +242,8 @@ fn run(
     };
     let complaint = last_complaint(errors);
     listen(output, heard);
-    let mut client = Client::new(feed(input), id, language, found, tell);
-    let result = client.greet(root).and_then(|()| client.work(jobs));
+    let mut client = Client::new(feed(input), start, found, tell);
+    let result = client.greet().and_then(|()| client.work(jobs));
     let was_ready = client.state != ServerState::Starting;
     drop(client);
     let _ = child.kill();
@@ -344,7 +377,7 @@ struct Abilities {
 
 struct Client<'a, Input, Tell> {
     input: Input,
-    language: String,
+    start: &'a Start,
     found: Sender<PathBuf>,
     tell: &'a Tell,
     files: BTreeMap<FileId, Open>,
@@ -356,7 +389,6 @@ struct Client<'a, Input, Tell> {
     actions: Option<Actions>,
     /// The ID of the last request. `initialize` has the ID 0.
     last: u64,
-    id: ServerId,
     /// The server does not accept messages while it is starting. While it is loading the project,
     /// its results are incomplete.
     state: ServerState,
@@ -366,16 +398,10 @@ struct Client<'a, Input, Tell> {
 }
 
 impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
-    const fn new(
-        input: Input,
-        id: ServerId,
-        language: String,
-        found: Sender<PathBuf>,
-        tell: &'a Tell,
-    ) -> Self {
+    const fn new(input: Input, start: &'a Start, found: Sender<PathBuf>, tell: &'a Tell) -> Self {
         Self {
             input,
-            language,
+            start,
             found,
             tell,
             files: BTreeMap::new(),
@@ -385,20 +411,20 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             lists: BTreeMap::new(),
             actions: None,
             last: 0,
-            id,
             state: ServerState::Starting,
             has: Abilities { more: false, imports: false, resolves_actions: false },
             trouble: String::new(),
         }
     }
 
-    fn greet(&mut self, root: &Path) -> io::Result<()> {
-        let root = uri(root);
+    fn greet(&mut self) -> io::Result<()> {
+        let root = uri(&self.start.root);
         let parameters = json!({
             "processId": std::process::id(),
             "clientInfo": { "name": "text-editor" },
             "rootUri": root,
             "workspaceFolders": [{ "uri": root, "name": "project" }],
+            "initializationOptions": self.start.server.options,
             "capabilities": {
                 // With these capabilities, the server lists the file operations of a rename, so
                 // that `changes` can refuse them.
@@ -434,7 +460,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             // The server can no longer clear its diagnostics itself.
             for (id, file) in &self.files {
                 let edits = file.newest().0;
-                (self.tell)(Event::Faults { file: *id, edits, faults: Vec::new() });
+                let index = self.start.index;
+                (self.tell)(Event::Faults { file: *id, index, edits, faults: Vec::new() });
             }
         }
         result
@@ -478,7 +505,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 let uri = uri(&path);
                 let document = json!({
                     "uri": uri,
-                    "languageId": self.language,
+                    "languageId": self.start.server.language,
                     "version": edits,
                     "text": text.to_string(),
                 });
@@ -921,7 +948,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     fn change_state(&mut self, state: ServerState) {
         if self.state != state {
             self.state = state;
-            (self.tell)(Event::ServerState { server: self.id, state });
+            (self.tell)(Event::ServerState { server: self.start.id, state });
         }
     }
 
@@ -939,6 +966,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn faults(&mut self, parameters: &Value) {
+        let Start { index, server, .. } = self.start;
+        if !server.features.contains(&Feature::Diagnostics) {
+            return;
+        }
         let Some(path) = parameters["uri"].as_str().and_then(address::file) else { return };
         let mut files = self.files.iter_mut();
         let Some((id, file)) = files.find(|(_, file)| address::same(&file.path, &path)) else {
@@ -959,7 +990,8 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                 message: fault["message"].as_str()?.to_owned(),
             })
         });
-        (self.tell)(Event::Faults { file: *id, edits, faults: faults.collect() });
+        let faults = faults.collect();
+        (self.tell)(Event::Faults { file: *id, index: *index, edits, faults });
     }
 
     fn name(&mut self, method: &str, file: FileId) -> io::Result<()> {
@@ -1047,6 +1079,7 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(test)]
 mod tests {
+    use text_editor_plugin::Manifest;
     use text_editor_protocol::{Action, ActionKind, FromHost, Reply, Signature};
 
     use super::*;
@@ -1062,6 +1095,10 @@ mod tests {
     }
 
     fn talk_with_states(jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
+        talk_as(&start("server"), jobs)
+    }
+
+    fn talk_as(start: &Start, jobs: Vec<Job>) -> (Vec<Value>, Vec<Event>) {
         let (sender, waiting) = channel();
         for job in jobs {
             sender.send(job).unwrap();
@@ -1070,8 +1107,8 @@ mod tests {
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
         let mut written = Vec::new();
-        let mut client = Client::new(&mut written, SERVER, "rust".into(), channel().0, &tell);
-        client.greet(Path::new("/work")).unwrap();
+        let mut client = Client::new(&mut written, start, channel().0, &tell);
+        client.greet().unwrap();
         client.work(waiting).unwrap();
         drop(client);
         drop(tell);
@@ -1084,9 +1121,14 @@ mod tests {
         Job::Open(ID, "/work/a b.rs".into(), Text::from(text), 0)
     }
 
-    fn server(program: &str) -> ServerProgram {
-        let language = "rust".into();
-        ServerProgram { program: program.into(), language, roots: Vec::new() }
+    /// The start of a server with all features.
+    fn start(program: &str) -> Start {
+        let manifest = "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n\
+                        [server]\nprogram = 'server'\nlanguage = 'rust'\n";
+        let server = Manifest::read(manifest).unwrap().servers.remove(0);
+        let server = ServerProgram { program: program.into(), ..server };
+        let (program, root) = (program.into(), "/work".into());
+        Start { id: SERVER, index: 0, server, program, root, environment: None }
     }
 
     fn ready() -> Job {
@@ -1168,7 +1210,33 @@ mod tests {
             talk(vec![open("🦀b"), ready(), Job::Edit(ID, change), Job::Heard(Ok(message))]);
         let fault = |is_error| Fault { start: 1, end: 2, is_error, message: "wrong".into() };
         let faults = vec![fault(true), fault(false)];
-        assert_eq!(events, [Event::Faults { file: ID, edits: 0, faults }]);
+        assert_eq!(events, [Event::Faults { file: ID, index: 0, edits: 0, faults }]);
+    }
+
+    #[test]
+    fn a_server_receives_its_options() {
+        let mut start = start("server");
+        start.server.options.insert("untrustedWorkspace".into(), true);
+        let (messages, _) = talk_as(&start, Vec::new());
+        let options = &messages[0]["params"]["initializationOptions"];
+        assert_eq!(*options, json!({ "untrustedWorkspace": true }));
+    }
+
+    #[test]
+    fn the_diagnostics_of_a_server_without_this_feature_are_ignored() {
+        let place = json!({ "line": 0, "character": 0 });
+        let fault = json!({ "range": { "start": place, "end": place }, "message": "wrong" });
+        let parameters = json!({ "uri": "file:///work/a%20b.rs", "diagnostics": [fault] });
+        let message = json!({ "method": "textDocument/publishDiagnostics", "params": parameters });
+        let mut start = start("server");
+        let count = |start: &Start| {
+            let (_, events) =
+                talk_as(start, vec![open("a"), ready(), Job::Heard(Ok(message.clone()))]);
+            events.iter().filter(|event| matches!(event, Event::Faults { .. })).count()
+        };
+        assert_eq!(count(&start), 1);
+        start.server.features = vec![Feature::Hover, Feature::Format];
+        assert_eq!(count(&start), 0);
     }
 
     #[test]
@@ -1179,9 +1247,10 @@ mod tests {
         }
         let (events, told) = channel();
         let tell = move |event| events.send(event).unwrap();
-        let mut client = Client::new(Vec::new(), SERVER, "rust".into(), channel().0, &tell);
+        let start = start("server");
+        let mut client = Client::new(Vec::new(), &start, channel().0, &tell);
         assert!(client.work(jobs).is_err());
-        let expected = Event::Faults { file: ID, edits: 1, faults: Vec::new() };
+        let expected = Event::Faults { file: ID, index: 0, edits: 1, faults: Vec::new() };
         assert_eq!(told.try_iter().last(), Some(expected));
     }
 
@@ -1747,7 +1816,7 @@ mod tests {
         let (sender, replies) = channel();
         let program = program.to_str().unwrap().to_owned();
         let tell: Tell = Arc::new(|_| {});
-        let server = Server::start(SERVER, server(&program), folder.path().into(), tell);
+        let server = Server::start(Start { root: folder.path().into(), ..start(&program) }, tell);
         server.send(Job::Open(
             ID,
             "/work/a.rs".into(),
@@ -1868,9 +1937,9 @@ mod tests {
     #[test]
     fn a_server_that_is_missing_is_reported() {
         let (events, told) = channel();
-        let missing = server("text-editor-server-that-is-not-there");
+        let missing = start("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let _server = Server::start(SERVER, missing, std::env::temp_dir(), tell);
+        let _server = Server::start(Start { root: std::env::temp_dir(), ..missing }, tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("is not running"), "{notice}");
         let ended = Event::ServerState { server: SERVER, state: ServerState::Ended };

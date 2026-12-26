@@ -77,7 +77,7 @@ fn a_fault_is_marked_and_explained_on_its_line() {
     let mut editor = editor("one\nlet a: u8 = \"\";");
     let fault = Fault { start: 16, end: 18, is_error: true, message: "expected u8".into() };
     press(&mut editor, "x");
-    editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault] });
+    editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults: vec![fault] });
     let screen = editor.screen(9, 40);
     let [mark] = screen.rows[1].faults.as_slice() else { panic!("not one mark") };
     assert_eq!((mark.cells.start, mark.cells.end, mark.is_error), (12, 14, true));
@@ -96,7 +96,7 @@ fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
     };
     let long = "a\nb ".repeat(50);
     let mut faults = vec![fault(4, 7, "two"), fault(0, 13, "all"), fault(4, 7, "warning")];
-    editor.hear(Event::Faults { file: FILE, edits: 0, faults: faults.clone() });
+    editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults: faults.clone() });
     let mut shown = |keys: &str| {
         press(&mut editor, keys);
         editor.screen(9, 40).bottom
@@ -107,7 +107,7 @@ fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
     assert_eq!(shown("down"), "");
     faults[1] = fault(8, 13, "three");
     faults[2] = fault(9, 9, &long);
-    editor.hear(Event::Faults { file: FILE, edits: 0, faults });
+    editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults });
     let mut shown = |keys: &str| {
         press(&mut editor, keys);
         editor.screen(9, 40).bottom
@@ -124,7 +124,7 @@ fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
 fn the_next_fault_can_be_visited() {
     let mut editor = editor("one\ntwo\nthree");
     let fault = |start| Fault { start, end: start + 1, is_error: true, message: start.to_string() };
-    editor.hear(Event::Faults { file: FILE, edits: 0, faults: vec![fault(8), fault(4)] });
+    editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults: vec![fault(8), fault(4)] });
     let places = [4, 8, 4].map(|_| {
         press(&mut editor, "M-g n");
         editor.document().selections().primary().head
@@ -133,8 +133,38 @@ fn the_next_fault_can_be_visited() {
     assert_eq!(editor.screen(9, 40).bottom, "4");
 }
 
+#[test]
+fn an_error_of_two_servers_is_shown_once() {
+    let mut editor = editor("one\ntwo\n");
+    let fault = |start: usize, is_error, message: &str| {
+        let message = message.to_owned();
+        Fault { start, end: start + 3, is_error, message }
+    };
+    let tell = |editor: &mut Editor, index, edits, faults| {
+        editor.hear(Event::Faults { file: FILE, index, edits, faults });
+        let screen = editor.screen(9, 40);
+        let marks = screen.rows.iter().map(|row| row.faults.len()).sum::<usize>();
+        (marks, screen.mode.errors, screen.bottom)
+    };
+    let both = vec![fault(0, true, "not in ruff"), fault(0, true, "unknown")];
+    assert_eq!(tell(&mut editor, 1, 0, both), (2, 2, "not in ruff (+1 more)".into()));
+    let types = vec![fault(0, true, "no type")];
+    assert_eq!(tell(&mut editor, 0, 0, types), (1, 1, "no type".into()));
+    let rules = vec![fault(0, true, "unknown"), fault(4, false, "unused")];
+    assert_eq!(tell(&mut editor, 1, 0, rules.clone()), (2, 1, "no type".into()));
+    press(&mut editor, "x DEL");
+    assert_eq!(tell(&mut editor, 0, 2, Vec::new()), (2, 1, "unknown".into()));
+    let hint = vec![fault(0, false, "maybe unknown")];
+    assert_eq!(tell(&mut editor, 0, 2, hint), (2, 1, "unknown".into()));
+}
+
+fn asks_for(programs: &[&str]) -> Event {
+    let programs = programs.iter().map(|program| (*program).into()).collect();
+    Event::Asks { plugin: "rust".into(), name: "Rust".into(), programs }
+}
+
 fn asks() -> Event {
-    Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "rust-analyzer".into() }
+    asks_for(&["rust-analyzer"])
 }
 
 #[test]
@@ -148,7 +178,7 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
     assert_eq!(
         request.call,
-        Call::Allow { plugin: "rust".into(), program: "rust-analyzer".into() }
+        Call::Allow { plugin: "rust".into(), programs: vec!["rust-analyzer".into()] }
     );
     assert_eq!(press(&mut editor, "C-c y"), []);
     press(&mut editor, "x");
@@ -158,14 +188,28 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
 }
 
 #[test]
+fn one_yes_covers_all_programs_of_a_plugin() {
+    let mut editor = editor("");
+    editor.hear(asks_for(&["a", "b c", "d"]));
+    let question = "Allow the Rust plugin to run a, b c and d? C-c y for yes, C-c n for no";
+    assert_eq!(editor.screen(9, 80).bottom, question);
+    let effects = press(&mut editor, "C-c y");
+    let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
+    let programs = ["a", "b c", "d"].map(str::to_owned).to_vec();
+    assert_eq!(request.call, Call::Allow { plugin: "rust".into(), programs });
+    editor.hear(asks_for(&["a", "b"]));
+    press(&mut editor, "C-c n");
+    assert_eq!(editor.message(), "The Rust plugin is not allowed to run a or b");
+}
+
+#[test]
 fn a_no_holds_until_the_program_ends() {
     let mut editor = editor("");
     editor.hear(asks());
     press(&mut editor, "C-c n x");
     editor.hear(asks());
     assert_eq!(editor.screen(9, 80).bottom, "");
-    let other = Event::Asks { plugin: "rust".into(), name: "Rust".into(), program: "other".into() };
-    editor.hear(other);
+    editor.hear(asks_for(&["other"]));
     assert!(editor.screen(9, 80).bottom.starts_with("Allow the Rust plugin to run other?"));
 }
 

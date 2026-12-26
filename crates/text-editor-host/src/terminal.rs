@@ -1,4 +1,5 @@
 use std::cell;
+use std::env;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -13,9 +14,11 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use text_editor_protocol::{
-    Answer, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
+    Answer, Code, Event, Grid, Hue, LONGEST_FRAME, Problem, Run, Scrollback, TerminalId,
 };
 
+use crate::console::{self, Console, Sight, Step};
+use crate::environment::Environment;
 use crate::later::Later;
 use crate::shell::line as command_line;
 
@@ -24,7 +27,7 @@ const PAUSE: Duration = Duration::from_millis(4);
 /// Maximum time without a new frame while more output arrives, because the output can be endless.
 const LONGEST_WAIT: Duration = Duration::from_millis(16);
 
-/// Interval between two checks whether a new shell reads keys, before the first command runs.
+/// Interval between two checks whether a new shell reads keys, before the first command or code runs.
 const LOOK: Duration = Duration::from_millis(10);
 /// Maximum time that the first command waits for the new shell to read keys. A shell that loads many
 /// tools can take several seconds.
@@ -54,6 +57,8 @@ enum Job {
     Program(Later),
     Text(Later),
     Run(Command, Later),
+    /// Whether the code is the first input of the terminal, as in [`Command`].
+    Code(Code, bool),
     End,
 }
 
@@ -118,6 +123,7 @@ impl Terminal {
     pub fn start(
         id: TerminalId,
         folder: &Path,
+        environment: Option<&Environment>,
         size: Size,
         tell: impl Fn(Event) + Send + 'static,
     ) -> Result<Self, Failure> {
@@ -126,6 +132,17 @@ impl Terminal {
         command.cwd(folder);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        if let Some(environment) = environment {
+            for (name, value) in environment.variables() {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                }
+            }
+            let path = command.get_env("PATH").unwrap_or_default().to_owned();
+            let folders = environment.folders().into_iter().chain(env::split_paths(&path));
+            command.env("PATH", env::join_paths(folders)?);
+        }
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let shell = child.clone_killer();
@@ -175,6 +192,13 @@ impl Terminal {
     pub fn run(&self, folder: PathBuf, words: Vec<String>, later: Later) {
         let is_first = self.is_new.replace(false);
         let _ = self.jobs.send(Job::Run(Command { folder, words, is_first }, later));
+    }
+
+    /// Runs code with the interpreter in the terminal. If only the shell runs, it starts the
+    /// interpreter first.
+    pub fn run_code(&self, code: Code) {
+        let is_first = self.is_new.replace(false);
+        let _ = self.jobs.send(Job::Code(code, is_first));
     }
 
     /// Returns the full path of a file in the output of a program. Most programs print paths
@@ -316,6 +340,8 @@ fn show(
     let mut has_ended = false;
     let mut early: Option<(Command, Later)> = None;
     let mut last_output: Option<Instant> = None;
+    let mut console = Console::default();
+    let mut has_early_code = false;
     let run = |command: &Command, later: Later| {
         later.answer(shell.line(command).map(|line| {
             let _ = input.send(line.into_bytes());
@@ -324,12 +350,33 @@ fn show(
     };
     loop {
         let is_silent = last_output.is_some_and(|last| last.elapsed() > SILENCE);
-        if let Some((command, later)) = early.take_if(|(_, later)| {
-            is_silent || shell.reads_keys() || later.asked.elapsed() > LONGEST_START
-        }) {
+        let is_ready =
+            |asked: Instant| is_silent || shell.reads_keys() || asked.elapsed() > LONGEST_START;
+        if let Some((command, later)) = early.take_if(|(_, later)| is_ready(later.asked)) {
             run(&command, later);
         }
-        let look = early.is_some().then(|| Instant::now() + LOOK);
+        if let Some(asked) = console.asked()
+            && (!has_early_code || is_ready(asked))
+        {
+            let is_first = std::mem::take(&mut has_early_code);
+            let program = || shell.program().filter(|_| !is_first);
+            match console.step(&sight(&term), program, Instant::now()) {
+                Some(Step::Start(interpreter)) => match command_line(None, &[interpreter]) {
+                    Ok(line) => drop(input.send(format!("{EMPTY}{line}\r").into_bytes())),
+                    Err(word) => {
+                        console = Console::default();
+                        let problem = format!("Could not run the code: {word:?} cannot be quoted");
+                        tell(Event::Notice(problem));
+                    }
+                },
+                Some(Step::Type(text)) => drop(input.send(text.into_bytes())),
+                Some(Step::Notice(text)) => tell(Event::Notice(text)),
+                None => {}
+            }
+        }
+        let interval = if early.is_some() || has_early_code { LOOK } else { console::PAUSE };
+        let waits = early.is_some() || console.is_waiting();
+        let look = waits.then(|| Instant::now() + interval);
         let Ok(first) = next(jobs, held_until(&parser).into_iter().chain(look).min()) else {
             break;
         };
@@ -358,6 +405,10 @@ fn show(
                 }
                 Job::Run(command, later) if command.is_first => early = Some((command, later)),
                 Job::Run(command, later) => run(&command, later),
+                Job::Code(code, is_first) => {
+                    has_early_code |= is_first;
+                    console.add(code, Instant::now());
+                }
                 Job::End => has_ended = true,
             }
             if Instant::now() >= until {
@@ -395,6 +446,20 @@ fn next(jobs: &Receiver<Job>, until: Option<Instant>) -> Result<Option<Job>, Rec
     match jobs.recv_timeout(until.saturating_duration_since(Instant::now())) {
         Err(RecvTimeoutError::Timeout) => Ok(None),
         job => job.map(Some),
+    }
+}
+
+/// Returns the line of the cursor.
+fn sight(term: &Term<Answers>) -> Sight {
+    let cursor = term.grid().cursor.point;
+    let row = &term.grid()[cursor.line];
+    let cells = |columns: std::ops::Range<usize>| -> String {
+        columns.map(|column| shown(&row[Column(column)])).collect()
+    };
+    Sight {
+        before: cells(0..cursor.column.0),
+        after: cells(cursor.column.0..term.columns()),
+        row: term.history_size() + usize::from(number(cursor.line.0)),
     }
 }
 

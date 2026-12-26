@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -98,10 +98,10 @@ pub enum Call {
     Package {
         bytes: Vec<u8>,
     },
-    /// Allows a plugin to run a program.
+    /// Allows a plugin to run programs, each with its arguments.
     Allow {
         plugin: String,
-        program: String,
+        programs: Vec<String>,
     },
     /// Trusts a folder, so that programs can run the code in its files. The answer has its full path.
     Trust {
@@ -150,6 +150,29 @@ pub enum Call {
         file: FileId,
         /// The program and its arguments.
         words: Vec<String>,
+    },
+    /// Requests the code of a file in a range, or without a selection the cell or the line at the
+    /// cursor.
+    Code {
+        file: FileId,
+        start: usize,
+        end: usize,
+    },
+    /// Runs code with the interpreter in a terminal, and starts the interpreter first if only the
+    /// shell runs.
+    RunCode {
+        terminal: TerminalId,
+        code: Code,
+    },
+    /// Requests the environments that the project of a file can use, such as those of Python.
+    Environments {
+        file: FileId,
+    },
+    /// Selects the environment for the project of a file. Without a folder, the project uses the
+    /// first one that it has. The answer has the environments in their new order.
+    UseEnvironment {
+        file: FileId,
+        folder: Option<String>,
     },
     /// Resolves a file path in the output of a terminal to the full path.
     Locate {
@@ -307,9 +330,11 @@ pub enum Event {
         removed: usize,
         lines: Vec<Vec<Span>>,
     },
-    /// The errors and warnings in the document after `edits` edits.
+    /// The errors and warnings of one language server in the document after `edits` edits.
     Faults {
         file: FileId,
+        /// The index of the server in the manifest of the plugin.
+        index: usize,
         edits: u64,
         faults: Vec<Fault>,
     },
@@ -349,10 +374,12 @@ pub enum Event {
         file: FileId,
         language: Option<Language>,
     },
-    /// The program of the language server for a file, and the server or the reason why it is off.
-    /// The host sends this only if the plugin of the file has a language server.
+    /// The program of a language server for a file, and the server or the reason why it is off. The
+    /// host sends this for each language server of the plugin.
     Service {
         file: FileId,
+        /// The index of the server in the manifest of the plugin.
+        index: usize,
         program: String,
         service: Service,
     },
@@ -361,12 +388,13 @@ pub enum Event {
         server: ServerId,
         state: ServerState,
     },
-    /// The language server of a plugin cannot start until the user allows its program.
+    /// The language servers of a plugin cannot start until the user allows their programs.
     Asks {
         plugin: String,
         /// The display name of the plugin.
         name: String,
-        program: String,
+        /// The programs with their arguments.
+        programs: Vec<String>,
     },
     /// A language server cannot start until the user trusts its project.
     AsksTrust {
@@ -414,6 +442,21 @@ pub struct Language {
     pub comment: Option<String>,
     /// The indentation unit, which is a tab or some spaces.
     pub indent: Option<String>,
+    /// The last character of a line before an indented block, if the language does not have brackets
+    /// around its blocks.
+    pub block: Option<char>,
+}
+
+/// Code from a file, with the data that the host needs to run it in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code {
+    pub text: String,
+    /// The number of lines before the code in its file.
+    pub line: usize,
+    /// The path of the file, for the error messages.
+    pub path: String,
+    /// The path or the name of the interpreter.
+    pub interpreter: String,
 }
 
 /// A hunk of a diff. If `removed` is 0, the lines were added. If `lines` is empty, the old lines
@@ -679,6 +722,15 @@ pub enum Answer {
     Path(String),
     /// A program and its arguments.
     Command(Vec<String>),
+    Code(Code),
+    /// The environments of a project, in order of priority. Without any, the project uses the
+    /// programs in `PATH`.
+    Environments {
+        /// The folders, relative to the folder of the project if they are in it.
+        folders: Vec<String>,
+        /// Whether the user has selected the first one.
+        is_chosen: bool,
+    },
     Done,
 }
 
@@ -702,6 +754,16 @@ pub enum Problem {
     NotTrusted {
         project: Project,
         program: String,
+    },
+    /// No plugin with an interpreter supports the file.
+    NoInterpreter,
+    /// The selection, the cell or the line does not contain code.
+    NoCode,
+    /// The line only starts a block, such as `if a:`.
+    PartOfCode,
+    /// The folder is not an environment.
+    NoEnvironment {
+        folder: String,
     },
     /// No language server runs for the file, or it is not ready yet.
     NoServer,
