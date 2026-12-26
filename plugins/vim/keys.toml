@@ -76,7 +76,7 @@ after = ["motions"]
 tag = "<N>"
 cursor = "block"
 counts = true
-keys = ["motions", "changes"]
+keys = ["choices", "motions", "changes"]
 
 [mode.prompt-insert]
 tag = "<I>"
@@ -292,6 +292,13 @@ keys = ["prompt-insert"]
 "v" = "mode visual"
 "V" = "mode visual-lines"
 "y" = "copy"
+
+# The next or the previous choice of a prompt, or an earlier input.
+[set.choices]
+"j" = "down"
+"down" = "down"
+"k" = "up"
+"up" = "up"
 
 [set.prompt-insert]
 "ESC" = ["go left", "mode prompt"]
