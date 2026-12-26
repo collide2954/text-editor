@@ -16,6 +16,8 @@ use crate::question::shown;
 use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::{Breaks, UNLIMITED, row_starts};
 
+const GIT_OUTPUT: &str = "*git output*";
+
 /// The layout of a line that is wider than the pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Wrap {
@@ -168,6 +170,16 @@ impl Documentation {
         let mut output = Self::new("*terminal*", "Terminal text", Wrap::Characters, text);
         output.document.move_to(Motion::End, false);
         Self { links: links_in(text, formats), ..output }
+    }
+
+    /// Creates the `*git output*` buffer.
+    pub fn of_git(text: &str) -> Self {
+        let output = Self::new(GIT_OUTPUT, "Git", Wrap::Characters, text);
+        Self { links: links_in(text, &[]), ..output }
+    }
+
+    pub fn is_of_git(&self) -> bool {
+        self.name == GIT_OUTPUT
     }
 
     /// Creates a document with the lines of a plugin.

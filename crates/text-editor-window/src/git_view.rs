@@ -20,7 +20,7 @@ use crate::screen::{Row, View};
 /// A buffer of the Git view.
 #[derive(Clone, Debug)]
 pub enum GitBuffer {
-    Status(Status),
+    Status(Box<Status>),
     Message(Message),
 }
 
@@ -72,7 +72,9 @@ impl GitBuffer {
         };
         let place = text.place(document.selections().cursor());
         let place = self.message().map(|_| (place.line + 1, place.column + 1));
+        let running = self.status().and_then(|status| status.running.clone());
         ModeLine {
+            notes: running.into_iter().collect(),
             signs: mode::signs(false, self.message().is_none(), is_changed),
             state: mode::FileState { is_changed, ..mode::FileState::default() },
             name: self.name().to_owned(),

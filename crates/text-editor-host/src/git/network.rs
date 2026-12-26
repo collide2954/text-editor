@@ -95,7 +95,7 @@ impl Line {
         // The causes of a failure are known only in English.
         git.env("LANGUAGE", "en").env("GIT_EDITOR", ":");
         if env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
-            // On Windows, SSH would otherwise ask in a console that nobody sees.
+            // On Windows, SSH would otherwise ask in a console without a window.
             git.env("SSH_ASKPASS_REQUIRE", "force");
         }
         let mut git = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(start)?;
@@ -279,7 +279,7 @@ fn missing_sign_in(text: &str) -> Option<String> {
         after("could not read Username for '").or(after("could not read Password for '"))
     {
         return Some(format!(
-            "Git has no password for {}. Sign in once in a terminal",
+            "Git is missing the password for {}. Sign in once in a terminal",
             address(rest)
         ));
     }
@@ -322,7 +322,9 @@ mod tests {
         for (text, expected) in [
             (
                 "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
-                Some("Git has no password for https://example.com. Sign in once in a terminal"),
+                Some(
+                    "Git is missing the password for https://example.com. Sign in once in a terminal",
+                ),
             ),
             (
                 "remote: Wrong\nfatal: Authentication failed for 'https://example.com/a.git/'",

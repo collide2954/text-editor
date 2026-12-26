@@ -364,7 +364,7 @@ pub enum Call {
         step: GitStep,
     },
     /// Stops a step that talks to a server. `call` is the ID of its request, whose answer is then
-    /// `Problem::Stopped`. This call has no answer of its own.
+    /// `Problem::Stopped`. This call does not get an answer of its own.
     StopGit {
         call: u64,
     },
@@ -950,7 +950,7 @@ pub enum Answer {
     Pushed {
         /// Whether the server had all commits already.
         is_same: bool,
-        /// What Git and the server have written.
+        /// The output of Git and the server.
         output: String,
     },
     Fetched {
@@ -1021,7 +1021,7 @@ pub enum Problem {
     GitFailed {
         /// One line that names the cause.
         reason: String,
-        /// What Git, its hooks and the server have written.
+        /// The output of Git, its hooks and the server.
         output: String,
         /// Whether the reason is enough, so that the user does not need the output.
         is_clear: bool,

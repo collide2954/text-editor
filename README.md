@@ -248,6 +248,10 @@ deleted    src/old.rs
 | `C-/` | Bring the last discarded changes back |
 | `RET` | Open the file at the line of the cursor |
 | `c c`, `c a` | Commit the staged changes, or change the last commit |
+| `P` | Push the commits of the branch to a server |
+| `f`, `F` | Fetch the new commits, or pull them into the branch |
+| `C-c C-k` | Stop the push, the fetch or the pull |
+| `$` | Show what Git and the server have written |
 | `g`, `q` | Refresh the view, or go back to the last file |
 
 `s`, `u` and `k` work on what the cursor is on, which is a file, a block or a section. With a selection, they
@@ -270,7 +274,29 @@ last commit, and asks first if the commit is already on a server. If a hook stop
 its output.
 
 `*git*` never runs code from the repository to show the changes. The first change waits until you
-[trust the project](#trust).
+[trust the project](#trust), and a push, a fetch or a pull too.
+
+### Push, fetch and pull
+
+`P`, `f` and `F` open a question with options in the minibuffer, such as `Push main to origin/main (u) or
+another branch (e)?`. A letter chooses an option at once, and `TAB` lists all of them with their help. `u` is
+the upstream branch, `p` the branch with the same name on the remote for a push, and `e` asks for another one.
+Without an upstream, `P` asks for the destination, and the branch follows it from then on.
+
+If the server has commits that you do not have, a push fails and tells you to pull. After a fetch, `P f` can
+push with force instead. A question names the branch and the number of commits that this removes. If someone has
+pushed since your last fetch, it changes nothing. `main` and `master` never get a push with force.
+
+`F` fetches the branch and moves yours forward. If both have new commits, the setting `pull.rebase` of Git
+decides between a merge and a rebase. Without this setting, the editor asks. A merge with conflicts stays open
+until you have solved and staged them, and `c c` finishes it. A rebase with conflicts goes back to the start.
+
+A pull changes nothing if one of your changed files is in its way, or a file that Git does not track. The
+message names these files.
+
+You can continue to work during these steps, and the mode line of `*git*` shows the running one. Git never
+asks for a password here. It uses your credential helper or the SSH agent, and if a password is missing, the
+step fails with a message.
 
 ## Window
 

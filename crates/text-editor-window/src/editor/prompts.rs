@@ -7,9 +7,10 @@ use text_editor_text::{Document, Selection, Selections, Text};
 use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
-use super::git_view::GitQuestion;
+use super::git_view::{Choosing, Deal, GitQuestion};
 use super::letters::Targets;
 use super::names::Names;
+use super::options::{Options, Pick};
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
 use super::search::Search;
@@ -122,6 +123,9 @@ pub enum Purpose {
     Choose(Choices),
     SelectModeLine,
     Git(GitQuestion),
+    Options(Options),
+    /// The branch or the remote of a push, a fetch or a pull.
+    Elsewhere(Choosing),
 }
 
 impl Purpose {
@@ -148,6 +152,7 @@ impl Purpose {
                 | Self::TakeBack { .. }
                 | Self::ConfirmRemoval { .. }
                 | Self::Git(_)
+                | Self::Options(_)
                 | Self::Plugin { form: Form::Confirmation, .. }
         )
     }
@@ -159,6 +164,7 @@ impl Purpose {
             Self::OverwriteOther { path: None, .. }
                 | Self::EndTerminal { program: None }
                 | Self::Work { task: None }
+                | Self::Options(Options::Waiting { .. })
         )
     }
 }
@@ -245,10 +251,15 @@ impl Prompt {
         typed.split_at(typed.len() - end.len())
     }
 
-    /// Whether a completion is selected. In a path, `RET` accepts only the input itself, so that a new
-    /// file can have the start of another name.
+    /// Whether the input is a branch on a server, which can be a new one.
+    const fn takes_branch(&self) -> bool {
+        matches!(&self.purpose, Purpose::Elsewhere(own) if !matches!(own.deal, Deal::Fetch))
+    }
+
+    /// Whether a completion is selected. In a path or for a branch, `RET` accepts only the input itself,
+    /// so that a new one can have the start of another name.
     const fn has_selection(&self) -> bool {
-        !self.takes_path() || self.typed.is_some()
+        !(self.takes_path() || self.takes_branch()) || self.typed.is_some()
     }
 
     /// Whether the input is a secret, which the window shows as asterisks.
@@ -358,6 +369,31 @@ impl Prompt {
         }
     }
 
+    /// Returns the completions of a question of the Git view.
+    fn offered_in_git(&self) -> Vec<Choice> {
+        match &self.purpose {
+            Purpose::Options(options) => {
+                let choice = |(index, own): (usize, &Pick)| Choice {
+                    name: own.letter.into(),
+                    detail: own.name.clone(),
+                    help: own.help.clone(),
+                    goal: Goal::Choice(index),
+                };
+                options.offers().iter().enumerate().map(choice).collect()
+            }
+            Purpose::Elsewhere(own) => {
+                let choice = |name| Choice {
+                    name,
+                    detail: String::new(),
+                    help: String::new(),
+                    goal: if own.deal == Deal::Fetch { Goal::Remote } else { Goal::Name },
+                };
+                own.names(self.typed()).into_iter().map(choice).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether the prompt accepts only one of its completions. The ID of a plugin that is not in
     /// the catalog is also accepted.
     fn needs_choice(&self) -> bool {
@@ -372,6 +408,7 @@ impl Prompt {
             | Purpose::Visit(_)
             | Purpose::Choose(_)
             | Purpose::Act { .. } => true,
+            Purpose::Elsewhere(ref own) => own.deal == Deal::Fetch,
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
         }
@@ -402,8 +439,9 @@ enum Goal {
     Action(Here, ActionId),
     /// The index of a place.
     Place(usize),
-    /// The index of a choice of a plugin.
+    /// The index of a choice of a plugin, or of an option of a question.
     Choice(usize),
+    Remote,
     /// The plugin ID of a mode line, or `None` for the one of Emacs.
     ModeLine(Option<String>),
 }
@@ -580,7 +618,7 @@ impl Editor {
                 };
                 choices.filter(fits).collect()
             }
-            _ => Vec::new(),
+            _ => prompt.offered_in_git(),
         }
     }
 
@@ -601,6 +639,11 @@ impl Editor {
     pub(super) fn hint(&self) -> Option<Hint> {
         let prompt = self.prompt.as_ref()?;
         let has_pane = prompt.has_pane();
+        // The label of a question names all options. After the name of a branch, which can come from the
+        // editor, the rest of another name would look like a part of it.
+        if prompt.is_question() || (prompt.takes_branch() && !has_pane) {
+            return None;
+        }
         let choices = self.offered();
         let Some(choice) = choices.get(prompt.chosen) else {
             let query = prompt.query();
@@ -679,6 +722,7 @@ impl Editor {
             _ if self.has_pane() => height,
             Some(Purpose::Visit(Places { list, query: None, .. })) => list.len(),
             Some(Purpose::Choose(Choices { list, query: None, .. })) => list.len(),
+            Some(Purpose::Options(options)) => options.offers().len(),
             Some(Purpose::SelectTheme) => self.themes.fitting("").len(),
             Some(Purpose::SelectModeLine) => self.mode_lines.fitting("").len(),
             Some(Purpose::SelectKeys) => self.key_tables.fitting("").len(),
@@ -842,6 +886,7 @@ impl Editor {
             | Goal::Keys(_)
             | Goal::Action(..)
             | Goal::Place(_)
+            | Goal::Remote
             | Goal::Choice(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
@@ -1013,6 +1058,7 @@ impl Editor {
     fn answer(&mut self, key: Key) -> Vec<Effect> {
         let Some(prompt) = self.prompt.take() else { return Vec::new() };
         match (key.typed(), &prompt.purpose) {
+            (_, Purpose::Options(_)) => return self.answer_option(prompt, key),
             (Some('y'), Purpose::Overwrite { file }) => return self.write(*file, true),
             (Some('y'), Purpose::OverwriteOther { file, path: Some(path) }) => {
                 return self.save_as(*file, path.clone(), true);
@@ -1111,6 +1157,13 @@ impl Editor {
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (_, Some(Goal::ModeLine(id))) => self.keep_mode_line(id),
             (_, Some(Goal::Keys(id))) => self.keep_keys(id),
+            (Purpose::Elsewhere(own), Some(_)) => {
+                self.go_elsewhere(&own, &name.unwrap_or_default())
+            }
+            (Purpose::Options(options), Some(Goal::Choice(index))) => {
+                let act = options.offers().get(index).map(|own| own.act.clone());
+                act.map_or_default(|act| self.agree_in_git(act))
+            }
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
             (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
@@ -1132,6 +1185,7 @@ impl Editor {
             (Purpose::OpenFile, None) => self.open_typed(&input),
             (Purpose::SaveAs { file }, None) => self.save_as_typed(file, &input),
             (Purpose::Commit { file }, None) => self.commit(file, &input),
+            (Purpose::Elsewhere(own), None) => self.go_elsewhere(&own, &input),
             (Purpose::Target { kind, paths }, None) => self.send_files(kind, paths, &input),
             (Purpose::MakeFolder, None) => self.make_folder(&input),
             (Purpose::TrustFolder, None) => self.trust_typed(&input),
@@ -1142,7 +1196,7 @@ impl Editor {
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),
             (Purpose::InstallPlugin, None) => self.install_unknown(&input),
             (Purpose::LoadPlugin, None) => self.load_plugin(&input),
-            (purpose, None | Some(Goal::Name)) => {
+            (purpose, None | Some(Goal::Name | Goal::Remote)) => {
                 let kind = match purpose {
                     Purpose::RunCommand => "command",
                     Purpose::SwitchFile => "open file",
@@ -1151,6 +1205,7 @@ impl Editor {
                     Purpose::SelectKeys => "key table",
                     Purpose::Act { .. } => "action",
                     Purpose::Visit(places) => places.noun,
+                    Purpose::Elsewhere(_) => "remote",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

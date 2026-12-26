@@ -187,7 +187,7 @@ impl Editor {
                 }
             }
             Err(problem @ Problem::NotTrusted { .. }) => {
-                self.receive_refusal(problem, Blocked::Git(GitAct::Commit));
+                self.receive_refusal(problem, Blocked::Git(Box::new(GitAct::Commit)));
             }
             Err(problem) => self.message = explain(&problem),
         }

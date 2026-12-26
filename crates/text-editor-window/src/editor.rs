@@ -18,6 +18,7 @@ mod macros;
 mod marks;
 mod modal;
 mod names;
+mod options;
 mod outcomes;
 mod output;
 mod pane_view;
@@ -1490,6 +1491,7 @@ impl Editor {
         }
         self.ended = Some(reason.to_owned());
         self.waiting.retain(|_, waiting| !waiting.is_work());
+        self.lose_step();
         self.prompt.take_if(|prompt| prompt.purpose.waits());
         self.lose_all_plugins(reason);
         reason.clone_into(&mut self.message);

@@ -80,7 +80,9 @@ impl Editor {
                 self.git_view.undo = None;
             }
             Ok(_) => {}
-            Err(problem) => self.receive_refusal(problem, Blocked::Git(GitAct::Undo(own))),
+            Err(problem) => {
+                self.receive_refusal(problem, Blocked::Git(Box::new(GitAct::Undo(own))));
+            }
         }
         self.refresh_status()
     }

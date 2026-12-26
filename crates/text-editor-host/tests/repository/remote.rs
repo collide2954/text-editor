@@ -283,7 +283,7 @@ fn a_pull_into_an_empty_repository_brings_the_first_commit() {
     assert_eq!(reason(answer), expected);
     pair.session.git(&["add", "a"]);
     let answer = pair.session.step(GitStep::Combine(own.clone()));
-    assert_eq!(reason(answer), "Unstage a first, because main has no commit yet");
+    assert_eq!(reason(answer), "Take a out of the staged changes first, before the first commit");
     pair.session.git(&["rm", "--quiet", "--force", "a"]);
     let answer = pair.session.step(GitStep::Combine(own));
     assert_eq!(answer, Ok(Answer::Combined(Combined::Forward { commits: 1 })));
@@ -375,7 +375,7 @@ fn a_pull_refuses_if_local_changes_are_in_the_way() {
     assert_eq!(problem, Problem::System(expected.into()));
     pair.session.git(&["add", "b"]);
     let problem = pair.session.pull("main", Some(Combine::Merge)).unwrap_err();
-    let expected = "Commit or unstage b first, because the merge makes a commit";
+    let expected = "Commit b first, because a merge would commit the staged changes too";
     assert_eq!(problem, Problem::System(expected.into()));
     pair.session.git(&["reset", "--quiet"]);
     let merged = pair.session.pull("main", Some(Combine::Merge));
@@ -428,7 +428,7 @@ fn a_pull_refuses_another_state_than_the_shown_one() {
     pair.session.commit(&[("c", "1\n")]);
     let commit = Some(pair.session.id("HEAD"));
     let own = Combination { branch: "alone".into(), commit, ..own };
-    let expected = "alone and origin/main have no commit in common";
+    let expected = "alone and origin/main do not have a common commit";
     assert_eq!(reason(pair.session.step(step(&own))), expected);
 }
 
@@ -516,7 +516,7 @@ fn a_missing_password_is_an_error_and_not_a_question() {
     session.git(&["remote", "add", "origin", &format!("{address}/a.git")]);
     // Git for Windows has a program that asks for passwords in a window. An empty name removes it.
     session.git(&["config", "credential.helper", ""]);
-    let expected = format!("Git has no password for {address}. Sign in once in a terminal");
+    let expected = format!("Git is missing the password for {address}. Sign in once in a terminal");
     for step in
         [GitStep::Fetch { remote: Some("origin".into()) }, GitStep::Push(session.push_to("main"))]
     {

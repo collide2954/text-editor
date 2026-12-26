@@ -1,6 +1,7 @@
 //! The `*git*` buffer, which shows the changes of a repository. Its keys stage and discard them.
 
 mod commit;
+mod server;
 mod undo;
 
 use std::collections::HashMap;
@@ -13,6 +14,8 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
+pub use server::{Choosing, Deal};
+use server::{Joining, Running, ServerStep};
 use undo::Undo;
 
 use super::dired::Reading;
@@ -46,6 +49,10 @@ pub struct GitView {
     canceled: Option<(bool, String)>,
     /// The discard that was the last act.
     undo: Option<Undo>,
+    /// The step with a server that is running.
+    running: Option<Running>,
+    /// The output of Git and the server in the last one.
+    output: Option<String>,
 }
 
 impl Default for GitView {
@@ -59,6 +66,8 @@ impl Default for GitView {
             is_old: false,
             canceled: None,
             undo: None,
+            running: None,
+            output: None,
         }
     }
 }
@@ -88,6 +97,12 @@ pub enum GitCall {
         folder: String,
     },
     Undo(Undo),
+    Remotes {
+        deal: Deal,
+        folder: String,
+    },
+    Server(ServerStep),
+    Join(Joining),
 }
 
 /// An action of the Git view that waits for the trust of the user.
@@ -96,6 +111,8 @@ pub enum GitAct {
     Arrange(Arrangement),
     Commit,
     Undo(Undo),
+    Server(ServerStep),
+    Join(Joining),
 }
 
 /// A question of the Git view.
@@ -109,6 +126,16 @@ pub enum GitQuestion {
     AmendPushed(Box<Draft>),
     /// Brings a discard back that was not the last act.
     Undo(Undo),
+    /// A step with a server, after the choice of an option or before a push with force.
+    Server(ServerStep),
+    /// Opens the prompt for a branch or a remote that is not an option.
+    Elsewhere(Choosing),
+    /// Asks before a push with force.
+    Force(Choosing),
+    /// The same after the choice of the branch, with the text of the question.
+    ForceTo { label: String, own: ServerStep },
+    /// Combines the current branch with another one.
+    Join(Joining),
 }
 
 impl File {
@@ -178,7 +205,12 @@ impl Editor {
                 self.cancel_message();
                 return Vec::new();
             }
+            Command::GitStop => return self.stop_step(),
             _ if !self.in_git_status() => self.message = ONLY_HERE.into(),
+            Command::GitPush => return self.ask_for_server(Deal::Push),
+            Command::GitFetch => return self.ask_for_server(Deal::Fetch),
+            Command::GitPull => return self.ask_for_server(Deal::Pull),
+            Command::GitOutput => self.read_output(),
             Command::GitStage => return self.arrange_here(StageAct::Stage),
             Command::GitUnstage => return self.arrange_here(StageAct::Unstage),
             Command::GitDiscard => return self.arrange_here(StageAct::Discard),
@@ -223,6 +255,11 @@ impl Editor {
             (GitCall::Commit, result) => return self.receive_committed(result),
             (GitCall::LastDiscard { folder }, result) => self.receive_last_discard(folder, result),
             (GitCall::Undo(own), result) => return self.receive_undone(own, result),
+            (GitCall::Remotes { deal, folder }, result) => {
+                return self.receive_remotes(id, (deal, folder), result);
+            }
+            (GitCall::Server(own), result) => return self.receive_step(own, result),
+            (GitCall::Join(own), result) => return self.receive_joined(own, result),
             (GitCall::Draft { .. }, Err(problem)) => self.message = explain(&problem),
             (GitCall::State | GitCall::Draft { .. }, _) => {}
         }
@@ -254,7 +291,7 @@ impl Editor {
             None if shows => {
                 let status = Status::new(repository);
                 let text = Text::from(status.text().as_str());
-                self.files.push(File::of_git(GitBuffer::Status(status), locked(text)));
+                self.files.push(File::of_git(GitBuffer::Status(Box::new(status)), locked(text)));
             }
             None => return,
         }
@@ -350,6 +387,8 @@ impl Editor {
             }
             GitAct::Commit => self.finish_message(),
             GitAct::Undo(own) => self.undo_discard(own),
+            GitAct::Server(own) => self.start_step(own),
+            GitAct::Join(own) => self.join(own),
         }
     }
 
@@ -366,6 +405,20 @@ impl Editor {
                 Vec::new()
             }
             GitQuestion::Undo(own) => self.undo_discard(own),
+            GitQuestion::Server(own) => self.start_step(own),
+            GitQuestion::Join(own) => self.join(own),
+            GitQuestion::Elsewhere(own) => {
+                self.ask_elsewhere(own);
+                Vec::new()
+            }
+            GitQuestion::Force(own) => {
+                self.ask_for_force(own);
+                Vec::new()
+            }
+            GitQuestion::ForceTo { label, own } => {
+                self.ask(label, Purpose::Git(GitQuestion::Server(own)));
+                Vec::new()
+            }
         }
     }
 
@@ -389,7 +442,7 @@ impl Editor {
                     "The files are different now. Nothing has changed, look again".into();
             }
             Err(problem) => {
-                self.receive_refusal(problem, Blocked::Git(GitAct::Arrange(own)));
+                self.receive_refusal(problem, Blocked::Git(Box::new(GitAct::Arrange(own))));
             }
         }
         self.refresh_status()

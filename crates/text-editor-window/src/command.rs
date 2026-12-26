@@ -125,6 +125,11 @@ commands! {
     GitRefresh "changes-refresh" "Reads the state of the repository again."
     GitCommit "changes-commit" "Opens the message for a commit of the staged changes."
     GitAmend "changes-amend" "Opens the message of the last commit, to change it and to add the staged changes."
+    GitPush "changes-push" "Pushes the commits of the current branch to a server. A question offers the branches there."
+    GitFetch "changes-fetch" "Gets the new commits of a server, without a change to the files."
+    GitPull "changes-pull" "Gets the new commits of a branch on a server, and adds them to the current branch."
+    GitStop "changes-stop" "Stops the push, the fetch or the pull that is running."
+    GitOutput "changes-output" "Shows what Git and the server have written in the last push, fetch or pull."
     GitFinish "commit-finish" "Commits with the message in *commit*."
     GitCancel "commit-cancel" "Closes *commit* without a commit. Its text comes back the next time."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
@@ -284,7 +289,8 @@ impl Command {
     }
 
     /// Whether only the user can run the command, and no key table and no macro. It approves something,
-    /// installs, renames or commits without a question, or can type into the terminal.
+    /// installs, renames or commits without a question, sends something to a server, or can type into the
+    /// terminal.
     pub const fn needs_user(self) -> bool {
         matches!(
             self,
@@ -295,6 +301,7 @@ impl Command {
                 | Self::PluginsRestore
                 | Self::DiredFinishNames
                 | Self::GitFinish
+                | Self::GitPush
                 | Self::Paste
                 | Self::RunCode
                 | Self::RunTest
@@ -462,6 +469,11 @@ pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
     ("g", Command::GitRefresh),
     ("c c", Command::GitCommit),
     ("c a", Command::GitAmend),
+    ("P", Command::GitPush),
+    ("f", Command::GitFetch),
+    ("F", Command::GitPull),
+    ("$", Command::GitOutput),
+    ("C-c C-k", Command::GitStop),
     ("q", Command::QuitView),
 ];
 

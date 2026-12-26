@@ -14,7 +14,7 @@ pub enum Blocked {
     Stage { file: FileId, name: String },
     Commit { file: FileId, message: String },
     Environment { file: FileId, folder: Option<String> },
-    Git(GitAct),
+    Git(Box<GitAct>),
 }
 
 impl Editor {
@@ -66,7 +66,7 @@ impl Editor {
                 vec![self.send(Call::Stage { file }, Waiting::Stage { file, name })]
             }
             Blocked::Commit { file, message } => self.commit(Some(file), &message),
-            Blocked::Git(act) => self.perform_in_git(act),
+            Blocked::Git(act) => self.perform_in_git(*act),
             Blocked::Environment { file, folder } => self.use_environment(file, folder),
         }
     }

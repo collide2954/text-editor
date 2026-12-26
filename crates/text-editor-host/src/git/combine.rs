@@ -1,7 +1,6 @@
 //! Adds the commits of another branch to the current one.
 //!
-//! Git overwrites ignored files without a word, and it writes down which files are in the way only in many
-//! lines. So the checks come first here, and nothing changes if one of them fails.
+//! Git overwrites ignored files without a message, and it lists the files in the way only in many lines. So the checks come first here, and nothing changes if one of them fails.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -51,7 +50,7 @@ pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
         return Ok(Combined::Nothing);
     }
     let Ok(base) = look.git(&["merge-base", commit, &own.other]) else {
-        return refuse(format!("{} and {} have no commit in common", own.branch, own.from));
+        return refuse(format!("{} and {} do not have a common commit", own.branch, own.from));
     };
     check_place(look, base.trim_end(), &own.other, &entries)?;
     if ahead == 0 {
@@ -68,7 +67,7 @@ pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
     }
 }
 
-/// Returns what the settings of Git say about a pull.
+/// Returns the kind of a pull from the settings of Git.
 fn setting(look: &Look, branch: &str) -> Option<Combine> {
     let value = pull_setting(look, branch)?.to_ascii_lowercase();
     let is_off = ["false", "no", "off", "0"].contains(&&*value);
@@ -80,10 +79,12 @@ fn pull_setting(look: &Look, branch: &str) -> Option<String> {
     own.or_else(|| look.setting("pull.rebase"))
 }
 
-/// Gives a branch without a commit its first one.
+/// Moves a branch without a commit to the first one.
 fn start(look: &Look, own: &Combination, entries: &[Entry]) -> Result<Combined, Problem> {
     if let Some(names) = names(entries, |area| area == Area::Staged) {
-        return refuse(format!("Unstage {names} first, because {} has no commit yet", own.branch));
+        return refuse(format!(
+            "Take {names} out of the staged changes first, before the first commit"
+        ));
     }
     let empty = look.git(&["hash-object", "-t", "tree", "--stdin"]).map_err(Problem::System)?;
     check_place(look, empty.trim_end(), &own.other, entries)?;
@@ -104,7 +105,7 @@ fn merge(
 ) -> Result<Combined, Problem> {
     if let Some(names) = names(entries, |area| area == Area::Staged) {
         return refuse(format!(
-            "Commit or unstage {names} first, because the merge makes a commit"
+            "Commit {names} first, because a merge would commit the staged changes too"
         ));
     }
     let into = if ["main", "master"].contains(&&*own.branch) {

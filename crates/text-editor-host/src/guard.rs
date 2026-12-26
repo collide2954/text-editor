@@ -19,7 +19,7 @@ enum Event {
     Ended(io::Result<ExitStatus>),
 }
 
-/// What happens to the processes that a program leaves when it ends.
+/// The end of the processes that a program leaves when it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rest {
     Ends,
@@ -31,9 +31,9 @@ pub enum Rest {
 /// exit code of the program. After a signal, the code is 128 and the number of the signal, as in a
 /// shell.
 ///
-/// The program has no terminal, so that it cannot wait for an input that the user does not see.
+/// The program runs without a terminal, so that it cannot wait for an input that the user does not see.
 pub fn run(words: &[OsString], rest: Rest) -> io::Result<i32> {
-    // This fails only if the process has no terminal already.
+    // This fails only if the process runs without a terminal already.
     #[cfg(unix)]
     let _ = rustix::process::setsid();
     let (program, arguments) = words.split_first().ok_or(io::ErrorKind::InvalidInput)?;

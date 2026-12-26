@@ -89,6 +89,8 @@ pub struct Status {
     open: BTreeSet<(Area, String)>,
     folded: BTreeSet<Fold>,
     lines: Vec<(Part, Words)>,
+    /// The step with a server that is running, such as `pushing to origin/main`.
+    pub running: Option<String>,
 }
 
 const fn title(area: Area) -> &'static str {
