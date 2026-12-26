@@ -17,6 +17,7 @@ pub const ALL: &[Known] = &[
         kind: "mode line",
         extensions: &[],
     },
+    Known { id: "bittorrent", name: "BitTorrent", kind: "torrent client", extensions: &[] },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
     Known { id: "html", name: "HTML", kind: "language", extensions: &["html", "htm"] },
     Known { id: "irc", name: "IRC", kind: "chat client", extensions: &[] },

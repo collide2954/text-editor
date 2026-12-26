@@ -1,8 +1,9 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language, each theme, each mode line, each chat client and the list of
-the next keys is a separate plugin with its own version and download. All code of plugins is WebAssembly.
+extension language. Each programming language, each theme, each mode line, each chat client, the torrent
+client and the list of the next keys is a separate plugin with its own version and download. All code of
+plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -544,7 +545,7 @@ cursor between them, and `q` closes the pane.
 The code runs in a background process of the host, which starts with the first command of a plugin, or with
 the first incomplete key sequence if the plugin has a command for `guide`. With `stays = true`, the plugin
 and its connections continue after the window closes, and the next window connects to it again. Other
-plugins end with the last window. The background process ends with its last plugin.
+plugins end with the last window. The background process ends 5 seconds after its last window and plugin.
 
 The host compiles the code at the first start of a new version, which can take five seconds for a large
 plugin. It keeps the result, so each later start takes less than a second.
@@ -712,6 +713,53 @@ in memory and does not write them to the disk. Older messages come from the serv
 
 The networks are in `~/.local/share/text-editor/plugin-data/irc/networks.toml`, which you can also edit. The
 plugin reads the file when it starts. The passwords are only in the keyring.
+
+## BitTorrent
+
+`M-x install-plugin` installs the plugin `bittorrent`. `M-x bittorrent` then lists the torrents in
+`*bittorrent*`, with their progress, speeds, peers and state.
+
+While a torrent is active, all of its peers and trackers see the IP address of this computer, and so does the
+hash table.
+The first torrent waits until you accept this. Each download then starts after another question, with the
+name, the number of files and the size. For a magnet link, this question appears after other peers have sent
+the names and sizes of the files. If you answer no, `RET` shows the files, where you can leave some of them
+out, and `s` starts the download.
+
+| Key | Action |
+|:--|:--|
+| `a`, `m` | Add a torrent file or a magnet link |
+| `RET` | Show the files, the trackers and the peers. There, `RET` selects the file at the cursor or leaves it out |
+| `t` in this view | Select all files, or none |
+| `s` | Start or pause the torrent |
+| `g` | Request more peers |
+| `c` | Compare the files on the disk with the torrent |
+| `d`, `D` | Remove the torrent from the list. `D` also deletes its files |
+| `l`, `u` | Limit the speed of all downloads or uploads |
+| `r` | Change the ratio at which a complete torrent stops |
+| `n`, `p`, `q` | Go to the next or the previous line, or close the view |
+| `Q` | Stop everything |
+
+The files go into the downloads folder, and a torrent with several files into a folder of its own. A file has
+the ending `.part` until it is complete. If the name exists already, the new file or folder gets a number.
+`d` keeps the files, and `D` first asks with the name and the size. The client never opens a file.
+
+After a download is complete, the torrent stays active for others until it has sent twice its size, a
+ratio of 2.00. The upload has a limit of 500 kB/s. The lines below the list show the limits, and `r` and `u`
+change them. An empty answer removes a limit.
+
+The torrents continue when you close the editor, and the next window shows them again. The mode line has the
+number of active torrents as `BitTorrent:2`. `Q` pauses all of them and ends the plugin, and the next
+`M-x bittorrent` continues them. The same command continues them after a restart of the computer or a crash.
+A crash loses at most the last 30 seconds of a download.
+
+The client accepts connections at port 51413, or at another one if a program already uses it. It does not
+change your router. More peers can connect if you forward the port there yourself.
+
+The client finds peers through trackers, other peers and the hash table, which it uses only for torrents that
+are not private. It supports torrents of version 1 and 2, but not magnet links with only a hash of version
+2. uTP, encrypted connections to peers, UPnP and web seeds are missing. The client cannot reach a peer that
+only accepts uTP or encryption.
 
 ## Which-key
 

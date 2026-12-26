@@ -532,6 +532,7 @@ mod tests {
         let found = vec![
             newest("adwaita", "1.0.0"),
             ("adwaita-mode-line".into(), Ok(Newest::default())),
+            newest("bittorrent", "1.0.0"),
             ("go".into(), Ok(Newest { release: None, misfit })),
             ("html".into(), Ok(Newest::default())),
             newest("irc", "1.0.0"),
@@ -548,6 +549,7 @@ mod tests {
         let expected = [
             ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
+            ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, 1.0.0 is available", Tone::Quiet),
@@ -564,10 +566,10 @@ mod tests {
         let plugins = vec![plugin("rust", "1.1.0")];
         let (contents, message) = (Contents::default(), "Updated".into());
         editor.hear_plugins(PluginNews::Active { plugins, contents, message });
-        assert_eq!(states(&editor)[8].0, "installed");
+        assert_eq!(states(&editor)[9].0, "installed");
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
-        assert_eq!(states(&editor)[8].0, "installed, GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 12 plugins");
+        assert_eq!(states(&editor)[9].0, "installed, GitHub returned HTTP error 500");
+        assert_eq!(editor.message(), "Could not check 1 of 13 plugins");
     }
 }

@@ -1,0 +1,91 @@
+id = "bittorrent"
+name = "BitTorrent"
+version = "1.0.0"
+interface = "^1.11"
+
+[code]
+wasm = "bittorrent.wasm"
+stays = true
+rights = ["network", "incoming", "downloads"]
+
+[[command]]
+name = "bittorrent"
+help = "Lists the torrents."
+
+[[command]]
+name = "bittorrent-add"
+help = "Adds a torrent file, and asks before the download starts."
+views = ["bittorrent"]
+keys = ["a"]
+
+[[command]]
+name = "bittorrent-add-magnet"
+help = "Adds a magnet link, and asks before the download starts."
+views = ["bittorrent"]
+keys = ["m"]
+
+[[command]]
+name = "bittorrent-open"
+help = "Shows the torrent at the cursor. In its view, this selects the file at the cursor or leaves it out."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["RET"]
+
+[[command]]
+name = "bittorrent-start"
+help = "Starts the torrent, or pauses it."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["s"]
+
+[[command]]
+name = "bittorrent-find-peers"
+help = "Requests more peers from the trackers and the hash table."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["g"]
+
+[[command]]
+name = "bittorrent-check"
+help = "Compares the files on the disk with the torrent."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["c"]
+
+[[command]]
+name = "bittorrent-select-all"
+help = "Selects all files of the torrent, or none if all are selected."
+views = ["bittorrent-torrent"]
+keys = ["t"]
+
+[[command]]
+name = "bittorrent-remove"
+help = "Removes the torrent from the list. Its files stay."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["d"]
+
+[[command]]
+name = "bittorrent-delete"
+help = "Removes the torrent from the list, and deletes its files."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["D"]
+
+[[command]]
+name = "bittorrent-limit-download"
+help = "Changes the highest speed of all downloads."
+views = ["bittorrent"]
+keys = ["l"]
+
+[[command]]
+name = "bittorrent-limit-upload"
+help = "Changes the highest speed of all uploads."
+views = ["bittorrent"]
+keys = ["u"]
+
+[[command]]
+name = "bittorrent-limit-ratio"
+help = "Changes the ratio of upload to size at which a complete torrent stops."
+views = ["bittorrent"]
+keys = ["r"]
+
+[[command]]
+name = "bittorrent-quit"
+help = "Stops all torrents and ends BitTorrent, which otherwise continues when the editor closes."
+views = ["bittorrent", "bittorrent-torrent"]
+keys = ["Q"]

@@ -113,6 +113,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Plugin              Version   Kind              State",
             "  Adwaita                       theme             not installed",
             "  Adwaita mode line             mode line         not installed",
+            "  BitTorrent                    torrent client    not installed",
             "  Chat                0.2.0                       installed from chat.wasm",
             "  Go                            language          not installed",
             "  HTML                          language          not installed",
@@ -145,7 +146,7 @@ fn a_key_installs_updates_restores_and_removes_the_plugin_at_the_cursor() {
     session.press("i");
     let install = PluginJob::Download(Download::Install { id: "go".into() });
     assert_eq!(jobs(&mut session), [install]);
-    assert!(list(&mut session)[4].ends_with("downloading"));
+    assert!(list(&mut session)[5].ends_with("downloading"));
     session.press("d");
     assert_eq!(session.editor.message(), "The Go plugin is not installed");
     go_to(&mut session, "Rust");
@@ -171,7 +172,7 @@ fn the_details_name_the_rights_and_the_commands() {
     session.press("RET");
     let shown = list(&mut session);
     assert_eq!(
-        shown[4..9],
+        shown[5..10],
         [
             "    From      /work/chat.wasm",
             "    Programs  say",
@@ -188,14 +189,14 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 14);
+    assert_eq!(list(&mut session).len(), 15);
     go_to(&mut session, "Python");
     session.press("RET");
     let rust = "  Rust                1.0.0     language          installed";
-    assert_eq!(list(&mut session)[10..12], ["    Files     .py .pyi", rust]);
+    assert_eq!(list(&mut session)[11..13], ["    Files     .py .pyi", rust]);
     go_to(&mut session, "Telegram");
     session.press("RET");
-    assert_eq!(list(&mut session)[13], "              The details are in its package");
+    assert_eq!(list(&mut session)[14], "              The details are in its package");
 }
 
 #[test]
@@ -240,12 +241,12 @@ fn a_narrow_window_wraps_the_details() {
     set_size(&mut session, 24, 40);
     let rows = session.editor.screen(24, 40).rows;
     assert!(rows[7].pieces[1].text.starts_with("close"), "the keys are in one column");
-    let pieces = rows.iter().skip(12).flat_map(|row| &row.pieces);
+    let pieces = rows.iter().skip(14).flat_map(|row| &row.pieces);
     let mut texts = pieces.map(|piece| (piece.cell + piece.text.chars().count(), &piece.text));
     assert!(texts.all(|(end, text)| end <= 40 && !text.contains('\u{2026}')));
     assert!(rows.len() > 20);
     // The state is below the plugin, and belongs to it.
-    assert_eq!(rows[15].pieces.last().unwrap().text, "installed from chat.wasm");
+    assert_eq!(rows[17].pieces.last().unwrap().text, "installed from chat.wasm");
     go_to(&mut session, "installed from chat.wasm");
     session.press("d");
     let label = "Remove the Chat plugin from /work/chat.wasm? (y/n) ";
