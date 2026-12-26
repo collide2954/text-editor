@@ -78,7 +78,13 @@ fn setting(look: &Look, branch: &str) -> Option<Combine> {
 
 fn pull_setting(look: &Look, branch: &str) -> Option<String> {
     let own = look.setting(&format!("branch.{branch}.rebase"));
-    own.or_else(|| look.setting("pull.rebase"))
+    own.or_else(|| {
+        let value = look.git(&["config", "--show-scope", "--get", "pull.rebase"]).ok()?;
+        let (scope, value) = value.trim_end().split_once('\t')?;
+        // The installer of Git for Windows sets a merge for the whole computer, so that is not a
+        // decision of the user.
+        (scope != "system").then(|| value.to_owned())
+    })
 }
 
 /// Moves a branch without a commit to the first one.

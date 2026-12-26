@@ -321,6 +321,26 @@ fn a_pull_asks_or_follows_the_setting_if_both_sides_have_commits() {
     assert_eq!((pair.session.read("a").as_str(), pair.session.read("b").as_str()), ("2\n", "2\n"));
 }
 
+/// Git for Windows has such a file with the same setting.
+#[test]
+fn a_pull_asks_in_spite_of_a_setting_for_the_whole_computer() {
+    let folder = tempfile::tempdir().unwrap();
+    let system = folder.path().join("system");
+    fs::write(&system, "[pull]\n\trebase = false\n").unwrap();
+    let mut host = Command::new(shared::HOST);
+    host.env("GIT_CONFIG_SYSTEM", system).env_remove("GIT_CONFIG_NOSYSTEM");
+    let mut session = Session::with(host);
+    session.ask(shared::trust(session.folder.path())).unwrap();
+    session.commit(&[("a", "1\n")]);
+    let mut pair = Pair::with(session);
+    pair.session.git(&["push", "--quiet", "--set-upstream", "origin", "main"]);
+    run(pair.other.path(), &["pull", "--quiet", "origin", "main"]);
+    pair.other_pushes("b", "1\n", "main");
+    pair.session.commit_file("c", "1\n");
+    let undecided = Combined::Undecided { own: 1, commits: 1 };
+    assert_eq!(pair.session.pull("main", None), Ok(undecided));
+}
+
 /// The state of a repository, which a refused pull must not change.
 fn state(session: &Session, names: &[&str]) -> (String, String, Vec<String>) {
     let texts = names.iter().map(|name| session.read(name)).collect();

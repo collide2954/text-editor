@@ -290,8 +290,9 @@ push with force instead. A question names the branch and the number of commits t
 pushed since your last fetch, it changes nothing. `main` and `master` never get a push with force.
 
 `F` fetches the branch and moves yours forward. If both have new commits, the setting `pull.rebase` of Git
-decides between a merge and a rebase. Without this setting, the editor asks. A merge with conflicts stays open
-until you have solved and staged them, and `c c` finishes it. A rebase with conflicts goes back to the start.
+decides between a merge and a rebase. Without this setting, the editor asks. It also asks if only Git for
+Windows has set it, which it does for every user. A merge with conflicts stays open until you have solved and
+staged them, and `c c` finishes it. A rebase with conflicts goes back to the start.
 
 A pull changes nothing if one of your changed files is in its way, or a file that Git does not track. The
 message names these files.
