@@ -22,6 +22,9 @@ const DOMAINS: [&str; 16] = [
     "local", "net", "uk",
 ];
 
+/// The text before a path in a traceback of Python, such as `File "a.py", line 3, in b`.
+const PYTHON: &str = "File \"";
+
 /// Returns the links in a terminal, from top to bottom.
 pub fn links(grid: &Grid) -> Vec<Link> {
     let rows = grid.rows.iter().enumerate();
@@ -31,16 +34,19 @@ pub fn links(grid: &Grid) -> Vec<Link> {
 /// Returns the links in a string. Their `cells` are positions in the string, and their `row` is 0.
 pub fn links_in(text: &str) -> Vec<Link> {
     let mut end = 0;
-    let words = text.split(ends_word).filter_map(|word| {
+    let lines = text.split('\n').flat_map(|line| {
         let start = end;
-        end += word.chars().count() + 1;
-        let letters = || word.chars().zip(start..).collect::<Vec<_>>();
-        word.contains(':').then(letters).and_then(|letters| read(0, &letters))
+        end += line.chars().count() + 1;
+        let is_plain = !line.contains(':') && !line.contains(PYTHON);
+        if is_plain { Vec::new() } else { find(0, &line.chars().zip(start..).collect::<Vec<_>>()) }
     });
-    words.collect()
+    lines.collect()
 }
 
 fn find(row: usize, letters: &[(char, usize)]) -> Vec<Link> {
+    if let Some(link) = read_python(row, letters) {
+        return vec![link];
+    }
     let words = letters.split(|(letter, _)| ends_word(*letter));
     words.filter_map(|word| read(row, word)).collect()
 }
@@ -84,6 +90,21 @@ fn read(row: usize, word: &[(char, usize)]) -> Option<Link> {
     let count = text[..text.len() - rest.len()].chars().count();
     let cells = word.first()?.1..word.get(count - 1)?.1 + 1;
     Some(Link { row, cells, path: path.to_owned(), line, column })
+}
+
+/// Parses the path and the line in a traceback of Python.
+fn read_python(row: usize, letters: &[(char, usize)]) -> Option<Link> {
+    let text: String = letters.iter().map(|(letter, _)| letter).collect();
+    let (before, rest) = text.split_once(PYTHON)?;
+    let (path, line) = rest.split_once("\", line ")?;
+    let (line, rest) = number(line)?;
+    if !names_file(path) {
+        return None;
+    }
+    let start = before.chars().count() + PYTHON.len();
+    let end = letters.len() - rest.chars().count();
+    let cells = letters.get(start)?.1..letters.get(end - 1)?.1 + 1;
+    Some(Link { row, cells, path: path.to_owned(), line, column: 1 })
 }
 
 /// Parses a number of at least 1 at the start of a string, and returns it with the rest. Returns
@@ -161,6 +182,8 @@ mod tests {
             (".env.local:4", 0..12, ".env.local", 4, 1),
             ("./example.com:3", 0..15, "./example.com", 3, 1),
             ("github.com/a/b.go:9", 0..19, "github.com/a/b.go", 9, 1),
+            ("  File \"/w/a b/é.py\", line 12, in c:1", 8..29, "/w/a b/é.py", 12, 1),
+            ("  File \"a.py\", line 3", 8..21, "a.py", 3, 1),
         ] {
             assert_eq!(found(line), [(cells, path.to_owned(), number, column)], "{line}");
         }
@@ -187,9 +210,19 @@ mod tests {
             "Example.COM:80",
             "printer.local:631",
             "www.example.de:8080",
+            "  File \"<python-input-0>\", line 1, in <module>",
+            "  File \"a.py\", line",
         ] {
             assert_eq!(found(line), [], "{line}");
         }
+    }
+
+    #[test]
+    fn the_links_of_a_text_have_their_positions() {
+        let text = "a b.rs:1\né\n  File \"c.py\", line 2\nd.go:3";
+        let links = links_in(text).into_iter().map(|link| (link.row, link.cells, link.path));
+        let expected = [(2..8, "b.rs"), (19..32, "c.py"), (33..39, "d.go")];
+        assert!(links.eq(expected.map(|(cells, path)| (0, cells, path.to_owned()))));
     }
 
     #[test]
