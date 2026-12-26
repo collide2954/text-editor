@@ -1,6 +1,9 @@
 //! Paths on the host, which can run on a different operating system than the window. The paths are
 //! strings, because `std::path::Path` supports only the syntax of its own system.
 
+use std::env;
+use std::sync::LazyLock;
+
 /// Returns a predicate for the separators in this path. On Linux, a name can contain a `\`.
 fn separates(path: &str) -> impl Fn(char) -> bool + Copy {
     let is_unix = path.starts_with(['/', '~']) || !path.contains('\\');
@@ -27,6 +30,17 @@ pub fn folder(path: &str) -> Option<&str> {
         (true, false) => None,
         (true, true) => Some(&path[..=at]),
         (false, _) => Some(folder),
+    }
+}
+
+/// Returns a path with `~` in place of the home folder of the user.
+pub fn from_home(path: &str) -> String {
+    static HOME: LazyLock<Option<String>> =
+        LazyLock::new(|| Some(env::home_dir()?.to_str()?.to_owned()));
+    match HOME.as_deref().and_then(|home| inside(home, path)) {
+        Some("") => "~".into(),
+        Some(rest) => format!("~{}{rest}", separator(path)),
+        None => path.to_owned(),
     }
 }
 
@@ -117,6 +131,17 @@ mod tests {
                 assert_eq!(join(around, own), path);
             }
         }
+    }
+
+    #[test]
+    fn a_path_in_the_home_folder_is_short() {
+        let home = env::home_dir().unwrap();
+        let home = home.to_str().unwrap();
+        assert_eq!(from_home(home), "~");
+        let separator = separator(home);
+        assert_eq!(from_home(&join(home, "a")), format!("~{separator}a"));
+        assert_eq!(from_home("/elsewhere/a"), "/elsewhere/a");
+        assert_eq!(from_home(&format!("{home}-other")), format!("{home}-other"));
     }
 
     #[test]

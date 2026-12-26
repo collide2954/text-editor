@@ -40,10 +40,13 @@ pub use editor::{Editor, Effect, Here, Prompt};
 pub use key::{Key, Name, UnknownKey};
 pub use link::Link;
 pub use listing::{Icon, Piece, RowIcon, Tone};
-pub use mode::{ModeLine, ServerMark};
+pub use mode::{FileState, ModeLine, ServerMark};
 pub use moves::Moves;
 pub use picture::{Picture, PictureRow};
-pub use plugins::{Active, Code, Contents, Download, PluginJob, PluginNews, Plugins, Theme};
+pub use plugins::{
+    Active, Code, Contents, Download, ModeLinePlugin, PluginFile, PluginJob, PluginNews, Plugins,
+    Theme,
+};
 pub use recent::Recent;
 pub use releases::Release;
 pub use screen::{Found, Fringe, Hint, Mark, Pane, Part, Row, Screen};
@@ -51,6 +54,7 @@ pub use screen::{cut, cut_start, length as cells};
 pub use settings::Settings;
 pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::{
-    CodeCommand, Rgb, ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
+    CodeCommand, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace, ModeTone, Rgb,
+    ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
 };
 pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

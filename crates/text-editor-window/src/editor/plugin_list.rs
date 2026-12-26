@@ -160,6 +160,7 @@ impl Entry<'_> {
 fn kind(manifest: &Manifest) -> &'static str {
     match manifest {
         Manifest { theme: Some(_), .. } => "theme",
+        Manifest { mode_lines, .. } if !mode_lines.is_empty() => "mode line",
         Manifest { grammars, .. } if !grammars.is_empty() => "language",
         _ => "",
     }

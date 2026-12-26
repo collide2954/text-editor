@@ -164,7 +164,7 @@ impl App {
         let (plugins, active) = Plugins::start(data, settings.clone(), file, move |news| {
             let _ = sender.unbounded_send(news);
         });
-        let Active { plugins: active, theme } = active;
+        let Active { plugins: active, theme, mode_line } = active;
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
@@ -184,11 +184,12 @@ impl App {
             screen: Screen::default(),
             size: None,
             mode,
-            look: Look::new(theme.as_ref(), mode),
+            look: Look::new(theme.as_ref(), mode_line.as_ref(), mode),
             scale: 1.0,
         };
         app.editor.set_formats(!options.no_format);
         app.editor.set_theme(theme);
+        app.editor.set_mode_line(mode_line);
         app.editor.set_recent(&commands);
         // The host receives the plugins before it opens a file, so that highlighting starts at
         // once.
@@ -300,7 +301,7 @@ impl App {
                 self.alarms.set(REST, Message::Rested(here));
             }
         }
-        self.look = Look::new(self.editor.theme(), self.mode);
+        self.look = Look::new(self.editor.theme(), self.editor.mode_line(), self.mode);
         // A smaller size than the real one would scroll the first lines of a listing out of view.
         let Some((rows, cells)) = self.size else { return task };
         self.screen = self.editor.screen(rows, cells);

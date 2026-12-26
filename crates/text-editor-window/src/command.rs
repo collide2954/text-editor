@@ -82,6 +82,7 @@ commands! {
     LoadPlugin "load-plugin" "Loads a plugin from a package or a .wasm file until the editor closes. Repeat it after each build."
     ListPlugins "list-plugins" "Lists the plugins with their versions. Its keys install, update and remove them."
     SelectTheme "select-theme" "Lists the installed themes and shows the selected one in the window. RET keeps it."
+    SelectModeLine "select-mode-line" "Lists the installed mode lines and shows the selected one in the window. RET keeps it."
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
@@ -321,6 +322,7 @@ impl Command {
                 | Self::PluginsCheck
                 | Self::PluginsDetails
                 | Self::SelectTheme
+                | Self::SelectModeLine
                 | Self::TrustFolder
                 | Self::QuitView
         )

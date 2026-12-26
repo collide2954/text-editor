@@ -186,6 +186,34 @@ fn a_plugin_can_have_several_grammars() {
 }
 
 #[test]
+fn a_package_has_the_mode_lines_of_its_manifest() {
+    const MODE_LINE: &str = "about = 'A bar'\nleft = [[{ field = 'name' }]]\nright = []\n\
+        space = { height = 24, text = 12, gap = 18, near = 6 }\n\
+        bar = { active = 'bar', idle = 'idle-bar' }\n";
+    let packed = |names: &str, mode_line: &str| {
+        let manifest = format!(
+            "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nmode-lines = [{names}]"
+        );
+        let files = [("plugin.toml", &*manifest), ("b.toml", MODE_LINE), ("a.toml", mode_line)];
+        pack(&files.map(|(name, text)| (name.to_owned(), text.into())).into())
+            .map(|(package, _)| package)
+    };
+    let package = packed("'b.toml', 'a.toml'", MODE_LINE).unwrap();
+    assert_eq!(package.manifest.files(), ["b.toml", "a.toml"]);
+    let names: Vec<_> = package.mode_lines().unwrap().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["b", "a"]);
+    let refusal = |names: &str, mode_line: &str| packed(names, mode_line).unwrap_err();
+    assert_eq!(refusal("'c.toml'", MODE_LINE), "the package lacks c.toml");
+    for name in ["b", "b.txt", "B.toml", "x/b.toml", ".toml"] {
+        let expected = format!("{name} is not the name of a mode line, such as status-bar.toml");
+        assert_eq!(refusal(&format!("'{name}'"), MODE_LINE), expected);
+    }
+    let wrong = MODE_LINE.replace("'name'", "'branch'");
+    let expected = "a.toml: the name must always be visible";
+    assert_eq!(refusal("'b.toml', 'a.toml'", &wrong), expected);
+}
+
+#[test]
 fn the_end_of_a_comment_needs_a_start() {
     let read = |lines: &str| {
         Manifest::read(&MANIFEST.replace("[grammar]", &format!("{lines}\n[grammar]")))

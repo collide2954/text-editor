@@ -57,7 +57,7 @@ use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
-use crate::plugins::{PluginJob, Theme};
+use crate::plugins::PluginJob;
 use crate::question::Question;
 use crate::screen::{Pane, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
@@ -77,6 +77,7 @@ use reading::{Cover, Covers, Focused};
 use rename::{Rewrite, Rewriting};
 use save::Together;
 use signature::Argument;
+use themes::{ModeLines, Themes};
 use work::{Past, Task};
 
 /// The ID of the requests that never get a reply.
@@ -347,10 +348,8 @@ pub struct Editor {
     after_save: Option<(FileId, Blocked)>,
     /// The active plugins, or `None` before the first [`Editor::set_plugins`].
     plugins: Option<Vec<PluginVersion>>,
-    /// The theme of the window, or `None` for the look without one.
-    theme: Option<Theme>,
-    /// The themes of the active plugins, as far as they are known.
-    themes: Vec<Theme>,
+    themes: Themes,
+    mode_lines: ModeLines,
     /// The last known states of the language servers.
     servers: HashMap<ServerId, ServerState>,
     /// The IDs of the plugins that are being downloaded.
@@ -434,8 +433,8 @@ impl Default for Editor {
             after_yes: None,
             after_save: None,
             plugins: None,
-            theme: None,
-            themes: Vec::new(),
+            themes: Themes::default(),
+            mode_lines: ModeLines::default(),
             servers: HashMap::new(),
             downloading: Vec::new(),
             late: None,
@@ -1375,7 +1374,10 @@ impl Editor {
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
             command if command.is_for_plugins() => return self.run_for_plugins(command),
-            Command::SelectTheme => return self.ask_for_theme(),
+            Command::SelectTheme => return self.ask_for_look("Theme: ", Purpose::SelectTheme),
+            Command::SelectModeLine => {
+                return self.ask_for_look("Mode line: ", Purpose::SelectModeLine);
+            }
             Command::SelectEnvironment => return self.ask_for_environment(),
             Command::RunCode => return self.run_code(),
             Command::TrustFolder => return self.ask_for_trusted_folder(),

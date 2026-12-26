@@ -21,7 +21,7 @@ use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
 use crate::path;
-use crate::plugins::Theme;
+use crate::plugins::PluginFile;
 use crate::screen::{Hint, Pane, Row, cut, length};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +113,7 @@ pub enum Purpose {
     },
     /// A question of a plugin with choices.
     Choose(Choices),
+    SelectModeLine,
 }
 
 impl Purpose {
@@ -319,6 +320,7 @@ impl Prompt {
             | Purpose::RestorePlugin
             | Purpose::RemovePlugin
             | Purpose::SelectTheme
+            | Purpose::SelectModeLine
             | Purpose::Visit(_)
             | Purpose::Choose(_)
             | Purpose::Act { .. } => true,
@@ -352,6 +354,8 @@ enum Goal {
     Place(usize),
     /// The index of a choice of a plugin.
     Choice(usize),
+    /// The plugin ID of a mode line, or `None` for the one of Emacs.
+    ModeLine(Option<String>),
 }
 
 /// A completion in a prompt.
@@ -474,13 +478,12 @@ impl Editor {
                 self.plugin_choices(purpose, input).into_iter().map(choice).collect()
             }
             Purpose::SelectTheme => {
-                let choice = |theme: Option<&Theme>| Choice {
-                    name: theme.map_or(PLAIN, |theme| &theme.id).into(),
-                    detail: String::new(),
-                    help: theme.map_or("The look without a theme.", |theme| &theme.name).into(),
-                    goal: Goal::Theme(theme.map(|theme| theme.id.clone())),
-                };
-                self.themes_for(input).into_iter().map(choice).collect()
+                let choice = |look| choice_of(look, "The look without a theme.", Goal::Theme);
+                self.themes.fitting(input).into_iter().map(choice).collect()
+            }
+            Purpose::SelectModeLine => {
+                let choice = |look| choice_of(look, "The mode line of Emacs.", Goal::ModeLine);
+                self.mode_lines.fitting(input).into_iter().map(choice).collect()
             }
             Purpose::Visit(Places { list, query, .. }) => {
                 let choice = |(index, place): (usize, &Place)| Choice {
@@ -764,6 +767,7 @@ impl Editor {
             Goal::Plugin(_)
             | Goal::Environment(..)
             | Goal::Theme(_)
+            | Goal::ModeLine(_)
             | Goal::Action(..)
             | Goal::Place(_)
             | Goal::Choice(_) => String::new(),
@@ -984,6 +988,7 @@ impl Editor {
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
+            (_, Some(Goal::ModeLine(id))) => self.keep_mode_line(id),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
             (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
@@ -1023,6 +1028,7 @@ impl Editor {
                     Purpose::RunCommand => "command",
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
+                    Purpose::SelectModeLine => "mode line",
                     Purpose::Act { .. } => "action",
                     Purpose::Visit(places) => places.noun,
                     _ => "plugin",
@@ -1031,6 +1037,20 @@ impl Editor {
                 Vec::new()
             }
         }
+    }
+}
+
+/// Returns the completion for a plugin that draws a part of the window, or for the look without one.
+fn choice_of<T>(
+    look: Option<&PluginFile<T>>,
+    plain: &str,
+    goal: fn(Option<String>) -> Goal,
+) -> Choice {
+    Choice {
+        name: look.map_or(PLAIN, |look| &look.id).into(),
+        detail: String::new(),
+        help: look.map_or(plain, |look| &look.name).into(),
+        goal: goal(look.map(|look| look.id.clone())),
     }
 }
 

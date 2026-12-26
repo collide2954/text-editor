@@ -7,7 +7,33 @@ use toml::{Table, Value};
 type Result<T> = std::result::Result<T, String>;
 
 const FILE: &str = "settings.toml";
-const THEME: &str = "theme";
+
+/// A part of the window that a plugin can draw. The user selects one plugin for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookPart {
+    Theme,
+    ModeLine,
+}
+
+impl LookPart {
+    pub const ALL: [Self; 2] = [Self::Theme, Self::ModeLine];
+
+    /// Returns the name of the setting.
+    const fn setting(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::ModeLine => "mode-line",
+        }
+    }
+
+    /// Returns the name in a message.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::ModeLine => "mode line",
+        }
+    }
+}
 
 /// The settings file of the user. The editor changes only the lines of its own commands, so
 /// comments and unknown settings stay.
@@ -21,32 +47,36 @@ impl Settings {
         Self { folder: folder.to_owned() }
     }
 
-    /// Returns the plugin ID of the selected theme.
-    pub fn theme(&self) -> Result<Option<String>> {
+    /// Returns the ID of the plugin that the user selected for a part of the window.
+    pub fn plugin(&self, part: LookPart) -> Result<Option<String>> {
         let (_, table) = self.read()?;
-        match table.get(THEME) {
+        match table.get(part.setting()) {
             None => Ok(None),
-            Some(Value::String(theme)) => Ok(Some(theme.clone())),
-            Some(_) => Err(format!("{FILE}: the theme must be the name of a plugin in quotes")),
+            Some(Value::String(id)) => Ok(Some(id.clone())),
+            Some(_) => {
+                let name = part.name();
+                Err(format!("{FILE}: the {name} must be the name of a plugin in quotes"))
+            }
         }
     }
 
-    /// Sets the theme, or removes the setting.
-    pub fn set_theme(&self, theme: Option<&str>) -> Result<()> {
+    /// Selects the plugin for a part of the window, or removes the setting.
+    pub fn set_plugin(&self, part: LookPart, id: Option<&str>) -> Result<()> {
+        let setting = part.setting();
         let explain = |error: std::io::Error| format!("{FILE} cannot be written: {error}");
         fs::create_dir_all(&self.folder).map_err(explain)?;
         // Another window can change the file at the same time.
         let lock = File::create(self.folder.join(".lock")).map_err(explain)?;
         lock.lock().map_err(explain)?;
         let (text, mut wanted) = self.read()?;
-        let line = theme.map(|theme| format!("{THEME} = {}\n", Value::from(theme)));
-        match theme {
-            Some(theme) => drop(wanted.insert(THEME.into(), theme.into())),
-            None => drop(wanted.remove(THEME)),
+        let line = id.map(|id| format!("{setting} = {}\n", Value::from(id)));
+        match id {
+            Some(id) => drop(wanted.insert(setting.into(), id.into())),
+            None => drop(wanted.remove(setting)),
         }
-        let new = with_line(&text, THEME, line.as_deref().unwrap_or_default());
+        let new = with_line(&text, setting, line.as_deref().unwrap_or_default());
         if toml::from_str::<Table>(&new).ok() != Some(wanted) {
-            return Err(format!("{FILE} has a theme setting that the editor cannot replace"));
+            return Err(format!("{FILE} has a {setting} setting that the editor cannot replace"));
         }
         // A settings file can be a link into a repository with the settings of the user.
         let file = self.folder.join(FILE);
@@ -99,22 +129,35 @@ mod tests {
     fn a_theme_is_kept_and_removed() {
         let folder = tempfile::tempdir().unwrap();
         let settings = Settings::new(&folder.path().join("new"));
-        assert_eq!(settings.theme(), Ok(None));
-        settings.set_theme(Some("adwaita")).unwrap();
-        assert_eq!(settings.theme(), Ok(Some("adwaita".into())));
-        settings.set_theme(None).unwrap();
-        assert_eq!(settings.theme(), Ok(None));
+        assert_eq!(settings.plugin(LookPart::Theme), Ok(None));
+        settings.set_plugin(LookPart::Theme, Some("adwaita")).unwrap();
+        assert_eq!(settings.plugin(LookPart::Theme), Ok(Some("adwaita".into())));
+        settings.set_plugin(LookPart::Theme, None).unwrap();
+        assert_eq!(settings.plugin(LookPart::Theme), Ok(None));
+    }
+
+    #[test]
+    fn each_part_of_the_window_has_its_own_setting() {
+        let (folder, settings) = with("theme = 'a'\n");
+        settings.set_plugin(LookPart::ModeLine, Some("b")).unwrap();
+        assert_eq!(text(&folder), "mode-line = \"b\"\ntheme = 'a'\n");
+        assert_eq!(settings.plugin(LookPart::ModeLine), Ok(Some("b".into())));
+        settings.set_plugin(LookPart::Theme, None).unwrap();
+        assert_eq!(settings.plugin(LookPart::ModeLine), Ok(Some("b".into())));
+        let (_folder, settings) = with("mode-line = true");
+        let error = settings.plugin(LookPart::ModeLine).unwrap_err();
+        assert_eq!(error, "settings.toml: the mode line must be the name of a plugin in quotes");
     }
 
     #[test]
     fn the_rest_of_the_file_stays() {
         let (folder, settings) =
             with("# mine\nfont = 1\n theme = 'a' # old\n\n[keys]\ntheme = 2\n");
-        settings.set_theme(Some("b")).unwrap();
+        settings.set_plugin(LookPart::Theme, Some("b")).unwrap();
         assert_eq!(text(&folder), "# mine\nfont = 1\ntheme = \"b\"\n\n[keys]\ntheme = 2\n");
-        settings.set_theme(None).unwrap();
+        settings.set_plugin(LookPart::Theme, None).unwrap();
         assert_eq!(text(&folder), "# mine\nfont = 1\n\n[keys]\ntheme = 2\n");
-        settings.set_theme(Some("c")).unwrap();
+        settings.set_plugin(LookPart::Theme, Some("c")).unwrap();
         assert_eq!(text(&folder), "theme = \"c\"\n# mine\nfont = 1\n\n[keys]\ntheme = 2\n");
     }
 
@@ -128,15 +171,16 @@ mod tests {
         ] {
             let (folder, settings) = with(wrong);
             assert!(
-                settings.set_theme(Some("b")).is_err() || settings.theme() == Ok(Some("b".into())),
+                settings.set_plugin(LookPart::Theme, Some("b")).is_err()
+                    || settings.plugin(LookPart::Theme) == Ok(Some("b".into())),
                 "{wrong}"
             );
-            if settings.theme() != Ok(Some("b".into())) {
+            if settings.plugin(LookPart::Theme) != Ok(Some("b".into())) {
                 assert_eq!(text(&folder), wrong);
             }
         }
         let (_folder, settings) = with("theme = 1");
-        assert!(settings.theme().unwrap_err().contains("in quotes"));
+        assert!(settings.plugin(LookPart::Theme).unwrap_err().contains("in quotes"));
     }
 
     #[cfg(unix)]
@@ -145,7 +189,7 @@ mod tests {
         let (target, _) = with("a = 1\n");
         let folder = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(target.path().join(FILE), folder.path().join(FILE)).unwrap();
-        Settings::new(folder.path()).set_theme(Some("b")).unwrap();
+        Settings::new(folder.path()).set_plugin(LookPart::Theme, Some("b")).unwrap();
         assert_eq!(text(&target), "theme = \"b\"\na = 1\n");
         assert!(folder.path().join(FILE).is_symlink());
     }

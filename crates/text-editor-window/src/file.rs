@@ -13,7 +13,7 @@ use crate::colors::Colors;
 use crate::diff::smallest;
 use crate::differences::Differences;
 use crate::listing::Listing;
-use crate::mode::{self, ModeLine};
+use crate::mode::{self, FileState, ModeLine};
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::screen::{Covered, Row, View};
@@ -423,8 +423,10 @@ impl File {
 
     pub fn mode(&self, is_active: bool) -> ModeLine {
         if let Some(listing) = &self.listing {
+            let is_changed = !listing.new_names().is_empty();
             return ModeLine {
-                signs: mode::signs(false, !listing.is_typed(), !listing.new_names().is_empty()),
+                signs: mode::signs(false, !listing.is_typed(), is_changed),
+                state: FileState { is_changed, ..FileState::default() },
                 name: listing.name().to_owned(),
                 part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
                 branch: listing.branch.clone(),
@@ -451,8 +453,9 @@ impl File {
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
         let language = self.language.as_ref().map_or("Text", |language| &language.name);
+        let is_changed = self.is_modified();
         ModeLine {
-            signs: mode::signs(has_windows_line_ends, is_read_only, self.is_modified()),
+            signs: mode::signs(has_windows_line_ends, is_read_only, is_changed),
             name: self.label().to_owned(),
             part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),
@@ -460,9 +463,11 @@ impl File {
             language: iter::once(language).chain(self.standing(0)).collect::<Vec<_>>().join(":"),
             notes: self.standing(1).map(str::to_owned).collect(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
-            servers: Vec::new(),
-            counts: Vec::new(),
+            warnings: self.faults.iter().filter(|fault| !fault.is_error).count(),
+            folder: path::folder(self.path()).map_or_default(path::from_home),
+            state: FileState { is_changed, is_read_only, has_windows_line_ends },
             is_active,
+            ..ModeLine::default()
         }
     }
 

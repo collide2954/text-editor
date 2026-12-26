@@ -10,7 +10,8 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, is_id};
+use crate::mode_line::ModeLineFile;
 use crate::theme::ThemeFile;
 
 pub const LONGEST_PACKAGE: usize = 32 * 1024 * 1024;
@@ -81,6 +82,7 @@ impl Package {
             return Err(format!("{} is not WebAssembly", code.wasm));
         }
         package.theme()?;
+        package.mode_lines()?;
         Ok(package)
     }
 
@@ -88,6 +90,19 @@ impl Package {
     pub fn theme(&self) -> Result<Option<ThemeFile>> {
         let name = self.manifest.theme.as_ref();
         name.map(|name| ThemeFile::read(self.text(name)?)).transpose()
+    }
+
+    /// Returns the mode lines of the plugin with their names. The first one is the default.
+    pub fn mode_lines(&self) -> Result<Vec<(String, ModeLineFile)>> {
+        let read = |file: &String| {
+            let name = file.strip_suffix(".toml").filter(|name| is_id(name));
+            let name = name.ok_or_else(|| {
+                format!("{file} is not the name of a mode line, such as status-bar.toml")
+            })?;
+            let own = ModeLineFile::read(self.text(file)?);
+            Ok((name.to_owned(), own.map_err(|error| format!("{file}: {error}"))?))
+        };
+        self.manifest.mode_lines.iter().map(read).collect()
     }
 
     pub fn file(&self, name: &str) -> Result<&[u8]> {

@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{env, fs, thread};
 
 use text_editor_plugin::{
-    CodeCommand, CodeFile, Manifest, Package, Right, ThemeFile, Version, pack_code, sha256,
+    CodeCommand, CodeFile, Manifest, ModeLineFile, Package, Right, ThemeFile, Version, pack_code,
+    sha256,
 };
 use text_editor_protocol::PluginVersion;
 
 use crate::catalog::{self, name};
 use crate::releases::{Newest, Release, Source, Visit};
-use crate::settings::Settings;
+use crate::settings::{LookPart, Settings};
 use crate::shelf::Shelf;
 
 /// A job for the plugin threads.
@@ -30,22 +31,45 @@ pub enum PluginJob {
     Contents,
     /// Saves the ID of the selected theme, or `None` for the look without a theme.
     KeepTheme(Option<String>),
+    /// Saves the ID of the selected mode line, or `None` for the one of Emacs.
+    KeepModeLine(Option<String>),
 }
 
-/// The theme of an active plugin.
+/// A file of an active plugin that describes a part of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Theme {
-    /// The ID of its plugin.
+pub struct PluginFile<T> {
+    /// The ID of its plugin. A mode line also has its own name, such as `ID/status-bar`.
     pub id: String,
+    /// The name or the description for a prompt.
     pub name: String,
-    pub file: ThemeFile,
+    pub file: T,
 }
+
+pub type Theme = PluginFile<ThemeFile>;
+pub type ModeLinePlugin = PluginFile<Arc<ModeLineFile>>;
 
 impl Theme {
-    fn read(package: &Package) -> Result<Option<Self>, String> {
-        let (id, name) = (package.manifest.id.clone(), package.manifest.name.clone());
-        Ok(package.theme()?.map(|file| Self { id, name, file }))
+    fn read(package: &Package) -> Result<Vec<Self>, String> {
+        let Manifest { id, name, .. } = &package.manifest;
+        let own = |file| Self { id: id.clone(), name: name.clone(), file };
+        Ok(package.theme()?.map(own).into_iter().collect())
     }
+}
+
+impl ModeLinePlugin {
+    fn read(package: &Package) -> Result<Vec<Self>, String> {
+        let own = |(name, file): (String, ModeLineFile)| Self {
+            id: format!("{}/{name}", package.manifest.id),
+            name: file.about.clone(),
+            file: Arc::new(file),
+        };
+        Ok(package.mode_lines()?.into_iter().map(own).collect())
+    }
+}
+
+/// Returns the ID of the plugin in the ID of a file, such as `a` for `a/status-bar`.
+fn plugin_of(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(plugin, _)| plugin)
 }
 
 /// The commands and the rights of an active plugin with code.
@@ -80,6 +104,7 @@ pub struct Contents {
     pub themes: Vec<Theme>,
     pub code: Vec<Code>,
     pub manifests: Vec<Manifest>,
+    pub mode_lines: Vec<ModeLinePlugin>,
 }
 
 /// A job that connects to GitHub.
@@ -144,6 +169,15 @@ impl Guest {
     }
 }
 
+/// Returns the end of a message about a plugin that the user has to select.
+const fn how_to_select(manifest: &Manifest) -> &'static str {
+    match manifest {
+        Manifest { theme: Some(_), .. } => ". Run select-theme to use it",
+        Manifest { mode_lines, .. } if !mode_lines.is_empty() => ". Run select-mode-line to use it",
+        _ => "",
+    }
+}
+
 /// Returns the path that the user means. A `~` at its start is the home folder.
 fn full(path: &str) -> PathBuf {
     let rest =
@@ -161,7 +195,7 @@ enum Task {
     Load(String),
     Read(PluginVersion),
     Contents,
-    KeepTheme(Option<String>),
+    Keep(LookPart, Option<String>),
     Fetched(Result<Fetched, String>),
 }
 
@@ -185,17 +219,19 @@ pub struct Plugins {
     downloads: Sender<Download>,
 }
 
-/// The active plugins and the selected theme, for the first frame of the window.
+/// The active plugins with the selected theme and mode line, for the first frame of the window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Active {
     pub plugins: Vec<PluginVersion>,
     /// The selected theme.
     pub theme: Option<Theme>,
+    /// The selected mode line.
+    pub mode_line: Option<ModeLinePlugin>,
 }
 
 impl Plugins {
     /// Starts the threads, and returns the active plugins. `file` is a package that replaces the
-    /// installed plugin for this session. If it has a theme, the session uses that one.
+    /// installed plugin for this session. If it has a theme or a mode line, the session uses that one.
     pub fn start(
         data: &Path,
         settings: Settings,
@@ -222,10 +258,13 @@ impl Plugins {
             tell(PluginNews::Failed(format!("Could not load the installed plugins: {error}")));
             keeper.guests().iter().map(|guest| guest.plugin.clone()).collect()
         });
-        let theme = keeper.theme(&plugins).unwrap_or_else(|error| {
-            tell(PluginNews::Failed(format!("Could not load the theme: {error}")));
-            None
-        });
+        let mut fail = |part: LookPart, error: String| {
+            tell(PluginNews::Failed(format!("Could not load the {}: {error}", part.name())));
+        };
+        let theme = keeper.selected(&plugins, LookPart::Theme, Theme::read);
+        let theme = theme.map_err(|error| fail(LookPart::Theme, error)).ok().flatten();
+        let mode_line = keeper.selected(&plugins, LookPart::ModeLine, ModeLinePlugin::read);
+        let mode_line = mode_line.map_err(|error| fail(LookPart::ModeLine, error)).ok().flatten();
         let (tasks, waiting) = channel();
         let (downloads, wanted) = channel();
         let (own, results) = (Arc::clone(&keeper), tasks.clone());
@@ -236,7 +275,7 @@ impl Plugins {
         });
         let first = plugins.clone();
         thread::spawn(move || {
-            // The first frame needs only the theme, and a package with code is large.
+            // The first frame needs only the theme and the mode line, and a package with code is large.
             let contents = keeper.contents(&first);
             if !contents.code.is_empty() {
                 tell(PluginNews::Contents(contents));
@@ -245,7 +284,7 @@ impl Plugins {
                 tell(keeper.work(task).unwrap_or_else(PluginNews::Failed));
             }
         });
-        (Self { tasks, downloads }, Active { plugins, theme })
+        (Self { tasks, downloads }, Active { plugins, theme, mode_line })
     }
 
     pub fn send(&self, job: PluginJob) {
@@ -259,7 +298,8 @@ impl Plugins {
             PluginJob::Load(file) => Task::Load(file),
             PluginJob::Read(plugin) => Task::Read(plugin),
             PluginJob::Contents => Task::Contents,
-            PluginJob::KeepTheme(theme) => Task::KeepTheme(theme),
+            PluginJob::KeepTheme(id) => Task::Keep(LookPart::Theme, id),
+            PluginJob::KeepModeLine(id) => Task::Keep(LookPart::ModeLine, id),
         };
         let _ = self.tasks.send(task);
     }
@@ -278,29 +318,41 @@ impl Keeper {
         self.guests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns the theme of a plugin from a file, or else the one in the settings.
-    fn theme(&self, active: &[PluginVersion]) -> Result<Option<Theme>, String> {
+    /// Returns the theme or the mode line of a plugin from a file, or else the one in the settings.
+    /// Without the name of a mode line, it is the default of its plugin.
+    fn selected<T>(
+        &self,
+        active: &[PluginVersion],
+        part: LookPart,
+        read: fn(&Package) -> Result<Vec<PluginFile<T>>, String>,
+    ) -> Result<Option<PluginFile<T>>, String> {
         for guest in self.guests().iter() {
-            if let Some(theme) = Theme::read(&Package::read(&guest.bytes)?)? {
-                return Ok(Some(theme));
+            if let Some(look) = read(&Package::read(&guest.bytes)?)?.into_iter().next() {
+                return Ok(Some(look));
             }
         }
-        let Some(id) = self.settings.theme()? else { return Ok(None) };
-        let plugin = active.iter().find(|plugin| plugin.id == id);
-        let plugin = plugin.ok_or_else(|| format!("the {} plugin is not installed", name(&id)))?;
-        let theme = Theme::read(&Package::read(&self.read(plugin)?)?)?;
-        theme.map(Some).ok_or_else(|| format!("the {} plugin lacks a theme", name(&id)))
+        let Some(id) = self.settings.plugin(part)? else { return Ok(None) };
+        let own = plugin_of(&id);
+        let plugin = active.iter().find(|plugin| plugin.id == own);
+        let plugin = plugin.ok_or_else(|| format!("the {} plugin is not installed", name(own)))?;
+        let looks = read(&Package::read(&self.read(plugin)?)?)?;
+        let look = looks.into_iter().find(|look| own == id || look.id == id);
+        look.map(Some).ok_or_else(|| {
+            let wanted = id.split_once('/').map_or("", |(_, name)| name);
+            format!("the {} plugin lacks a {} {wanted}", name(own), part.name()).trim_end().into()
+        })
     }
 
-    /// Returns the manifests and the themes of the active plugins. A package that cannot be read is
-    /// left out, because the host reports it.
+    /// Returns the manifests, the themes and the mode lines of the active plugins. A package that cannot
+    /// be read is left out, because the host reports it.
     fn contents(&self, active: &[PluginVersion]) -> Contents {
         let mut contents = Contents::default();
         for plugin in active {
             let Ok(package) = self.read(plugin).and_then(|bytes| Package::read(&bytes)) else {
                 continue;
             };
-            contents.themes.extend(Theme::read(&package).ok().flatten());
+            contents.themes.extend(Theme::read(&package).unwrap_or_default());
+            contents.mode_lines.extend(ModeLinePlugin::read(&package).unwrap_or_default());
             contents.code.extend(Code::new(&package.manifest));
             contents.manifests.push(package.manifest);
         }
@@ -356,9 +408,9 @@ impl Keeper {
             }
             Task::Read(plugin) => self.read(&plugin).map(PluginNews::Package),
             Task::Contents => Ok(PluginNews::Contents(self.contents(&self.active()?))),
-            Task::KeepTheme(theme) => {
-                let kept = self.settings.set_theme(theme.as_deref());
-                kept.map_err(|error| format!("Could not save the theme: {error}"))?;
+            Task::Keep(part, id) => {
+                let kept = self.settings.set_plugin(part, id.as_deref());
+                kept.map_err(|error| format!("Could not save the {}: {error}", part.name()))?;
                 Ok(PluginNews::Contents(self.contents(&self.active()?)))
             }
             Task::Fetched(fetched) => match fetched? {
@@ -395,15 +447,14 @@ impl Keeper {
     /// user.
     fn load(&self, file: &str) -> Result<String, String> {
         let (guest, package) = Guest::read(&full(file))?;
-        let Manifest { id, name, version, theme, commands, .. } = package.manifest;
+        let Manifest { id, name, version, commands, .. } = &package.manifest;
         let mut guests = self.guests();
-        guests.retain(|other| other.plugin.id != id);
+        guests.retain(|other| other.plugin.id != *id);
         guests.push(guest);
         let start = commands.iter().find(|command| command.views.is_empty());
-        let next = match (start, theme) {
-            (Some(command), _) => format!(". Run {} to start it", command.name),
-            (None, Some(_)) => ". Run select-theme to use it".into(),
-            (None, None) => String::new(),
+        let next = match start {
+            Some(command) => format!(". Run {} to start it", command.name),
+            None => how_to_select(&package.manifest).into(),
         };
         Ok(format!("The {name} plugin {version} is loaded until the editor closes{next}"))
     }
@@ -420,9 +471,12 @@ impl Keeper {
         }
         self.not_guest(id)?;
         self.shelf.remove(id)?;
-        // At the next start, the theme would be missing.
-        if self.settings.theme().is_ok_and(|theme| theme.as_ref() == Some(id)) {
-            self.settings.set_theme(None)?;
+        // At the next start, the theme or the mode line would be missing.
+        for part in LookPart::ALL {
+            let selected = self.settings.plugin(part).ok().flatten();
+            if selected.is_some_and(|own| plugin_of(&own) == id) {
+                self.settings.set_plugin(part, None)?;
+            }
         }
         Ok(format!("The {name} plugin is removed"))
     }
@@ -444,9 +498,8 @@ impl Keeper {
         }
         let (package, bytes) = visit.load(&release)?;
         let more = newest.misfit.map_or_default(|misfit| format!(". {misfit}"));
-        let theme =
-            if package.manifest.theme.is_some() { ". Run select-theme to use it" } else { "" };
-        let message = format!("The {} plugin {version} is installed{theme}{more}", name(id));
+        let next = how_to_select(&package.manifest);
+        let message = format!("The {} plugin {version} is installed{next}{more}", name(id));
         Ok(Fetched::New(Box::new(package), bytes, message))
     }
 
@@ -549,6 +602,7 @@ mod tests {
         plugins: Plugins,
         active: Vec<String>,
         theme: Option<Theme>,
+        mode_line: Option<ModeLinePlugin>,
         news: Receiver<PluginNews>,
     }
 
@@ -579,6 +633,7 @@ mod tests {
                 plugins,
                 active: shown(&active.plugins),
                 theme: active.theme,
+                mode_line: active.mode_line,
                 news,
                 data,
             }
@@ -898,8 +953,114 @@ mod tests {
             .unwrap()
     }
 
-    fn ids(themes: &[Theme]) -> Vec<&str> {
-        themes.iter().map(|theme| theme.id.as_str()).collect()
+    fn ids<T>(files: &[PluginFile<T>]) -> Vec<&str> {
+        files.iter().map(|file| file.id.as_str()).collect()
+    }
+
+    /// A plugin with the mode lines `first` and `second`.
+    fn with_mode_lines(id: &str) -> (Package, Vec<u8>) {
+        let manifest = format!(
+            "id = '{id}'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n\
+            mode-lines = ['first.toml', 'second.toml']\n"
+        );
+        let mode_line = |about: &str| {
+            format!(
+                "about = '{about}'\nleft = [[{{ field = 'name' }}]]\nright = []\n\
+                space = {{ height = 24, text = 12, gap = 18, near = 6 }}\n\
+                bar = {{ active = 'bar', idle = 'idle-bar' }}\n"
+            )
+        };
+        let files = [
+            ("plugin.toml", manifest),
+            ("first.toml", mode_line("The first one.")),
+            ("second.toml", mode_line("The second one.")),
+        ];
+        text_editor_plugin::pack(&files.map(|(name, text)| (name.into(), text.into())).into())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_mode_line_and_a_theme_are_selected_independently() {
+        let data = tempfile::tempdir().unwrap();
+        for (package, bytes) in [themed("b"), with_mode_lines("c")] {
+            Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        }
+        let session = Session::with_data(Server::start(), data, None);
+        assert_eq!((&session.theme, &session.mode_line), (&None, &None));
+        session.ask(PluginJob::KeepTheme(Some("b".into())));
+        let PluginNews::Contents(Contents { themes, mode_lines, .. }) =
+            session.ask(PluginJob::KeepModeLine(Some("c/second".into())))
+        else {
+            panic!()
+        };
+        assert_eq!((ids(&themes), ids(&mode_lines)), (vec!["b"], vec!["c/first", "c/second"]));
+
+        let session = Session::with_data(session.server, session.data, None);
+        assert_eq!(session.mode_line.as_ref(), Some(&mode_lines[1]));
+        assert_eq!(session.theme.as_ref(), Some(&themes[0]));
+        session.ask(PluginJob::KeepTheme(None));
+        let session = Session::with_data(session.server, session.data, None);
+        assert_eq!((session.theme, session.mode_line.as_ref()), (None, Some(&mode_lines[1])));
+    }
+
+    #[test]
+    fn a_removed_mode_line_is_gone_after_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let shelf = Shelf::new(data.path());
+        for (package, bytes) in [themed("b"), with_mode_lines("c")] {
+            shelf.add(&package, &bytes).unwrap();
+        }
+        fs::write(data.path().join("settings.toml"), "mode-line = 'c/second'\ntheme = 'b'")
+            .unwrap();
+        let session = Session::with_data(Server::start(), data, None);
+        assert!(session.mode_line.is_some());
+        let own = shelf.active().unwrap().into_iter().find(|plugin| plugin.id == "c").unwrap();
+        let (active, message) = session.change(PluginJob::Remove(own));
+        assert_eq!((active.len(), message.as_str()), (1, "The c plugin is removed"));
+        let session = Session::with_data(session.server, session.data, None);
+        assert_eq!((session.theme.is_some(), &session.mode_line), (true, &None));
+        // The next start has no message about a missing plugin.
+        assert!(matches!(session.ask(PluginJob::Contents), PluginNews::Contents(_)));
+    }
+
+    #[test]
+    fn the_first_mode_line_of_a_plugin_is_its_default() {
+        let data = tempfile::tempdir().unwrap();
+        let (package, bytes) = with_mode_lines("c");
+        Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        fs::write(data.path().join("settings.toml"), "mode-line = 'c'").unwrap();
+        let session = Session::with_data(Server::start(), data, None);
+        let own = session.mode_line.unwrap();
+        assert_eq!((own.id.as_str(), own.name.as_str()), ("c/first", "The first one."));
+    }
+
+    #[test]
+    fn a_mode_line_without_its_plugin_is_reported() {
+        for (setting, expected) in [
+            ("a", "the a plugin is not installed"),
+            ("a/first", "the a plugin is not installed"),
+            ("b", "the b plugin lacks a mode line"),
+            ("c/third", "the c plugin lacks a mode line third"),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            for (package, bytes) in [themed("b"), with_mode_lines("c")] {
+                Shelf::new(data.path()).add(&package, &bytes).unwrap();
+            }
+            let text = format!("mode-line = '{setting}'");
+            fs::write(data.path().join("settings.toml"), text).unwrap();
+            let session = Session::with_data(Server::start(), data, None);
+            assert_eq!(session.mode_line, None);
+            let PluginNews::Failed(message) = session.next() else { panic!("no message") };
+            assert_eq!(message, format!("Could not load the mode line: {expected}"));
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_mode_line_is_used_for_one_session() {
+        let session = Session::new(Server::start(), Some(&with_mode_lines("c").1));
+        assert_eq!(session.mode_line.as_ref().map(|own| own.id.as_str()), Some("c/first"));
+        let settings = Settings::new(session.data.path());
+        assert_eq!(settings.plugin(LookPart::ModeLine), Ok(None));
     }
 
     #[test]
@@ -950,7 +1111,7 @@ mod tests {
         let session = Session::with_data(Server::start(), data, Some(&themed("b").1));
         assert_eq!(session.theme.as_ref().map(|theme| theme.id.as_str()), Some("b"));
         let settings = Settings::new(session.data.path());
-        assert_eq!(settings.theme(), Ok(Some("other".into())));
+        assert_eq!(settings.plugin(LookPart::Theme), Ok(Some("other".into())));
     }
 
     #[test]

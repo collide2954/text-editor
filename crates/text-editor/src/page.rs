@@ -1,4 +1,7 @@
+mod mode_line;
+
 use std::ops::Range;
+use std::sync::Arc;
 
 use iced::advanced::image::{self, Handle, Image};
 use iced::advanced::input_method::{self, InputMethod, Preedit, Purpose};
@@ -16,8 +19,9 @@ use iced::{
 };
 use text_editor_window::{
     DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine,
-    Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark,
-    TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut, cut_start, rest,
+    ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon, Screen,
+    Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut,
+    cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -57,8 +61,10 @@ pub struct Space {
     round: f32,
     /// Height of a row.
     line: f32,
-    /// Height of a mode line and of the minibuffer.
+    /// Height of the minibuffer.
     bar: f32,
+    /// Height of a mode line.
+    mode: f32,
 }
 
 impl Space {
@@ -71,17 +77,17 @@ impl Space {
     /// the pane below the file, and `hidden` its part below the edge of the window. `guide` is the
     /// number of rows in the list above the minibuffer.
     fn areas(&self, size: Size, open: f32, hidden: f32, guide: usize) -> Areas {
-        let Self { gap, pad, bar, line, .. } = *self;
+        let Self { gap, pad, bar, line, mode: mode_height, .. } = *self;
         let (start, width) = (gap + pad, size.width - 2.0 * gap);
-        let row = |y| Rectangle { x: gap, y, width, height: bar };
+        let row = |y| Rectangle { x: gap, y, width, height: mode_height };
         let rows = |y, end| Rectangle { x: start, y, width: width - 2.0 * pad, height: end - y };
         let end = size.height - gap;
         let bottom = end - bar - float(guide) * line;
-        let pane_mode = row(bottom - bar + hidden);
-        let mode = row(bottom - bar - (open - hidden));
+        let pane_mode = row(bottom - mode_height + hidden);
+        let mode = row(bottom - mode_height - (open - hidden));
         Areas {
             file: rows(start, mode.y),
-            pane: rows(mode.y + bar + start, pane_mode.y),
+            pane: rows(mode.y + mode_height + start, pane_mode.y),
             bottom: rows(bottom, end),
             mode,
             pane_mode,
@@ -90,7 +96,7 @@ impl Space {
 
     /// Returns the height of a pane with this many rows, with its mode line and the gap above it.
     fn pane(&self, rows: usize) -> f32 {
-        self.gap + self.pad + float(rows) * self.line + self.bar
+        self.gap + self.pad + float(rows) * self.line + self.mode
     }
 }
 
@@ -106,21 +112,43 @@ struct Areas {
 }
 
 /// The colors and the sizes of the window, in the dark or in the light version.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Look {
     pub grays: Grays,
     pub space: Space,
+    /// The mode line of a plugin, or `None` for the one of Emacs.
+    pub mode_line: Option<Arc<ModeLineFile>>,
 }
 
 impl Look {
-    /// Returns the dark or the light version of a theme, or the look without one.
-    pub fn new(theme: Option<&WindowTheme>, mode: Mode) -> Self {
+    /// Returns the look of a theme and of a mode line, or the ones without a plugin.
+    pub fn new(
+        theme: Option<&WindowTheme>,
+        mode_line: Option<&ModeLinePlugin>,
+        mode: Mode,
+    ) -> Self {
         let is_light = mode == Mode::Light;
-        let Some(WindowTheme { file, .. }) = theme else {
-            return if is_light { *LIGHT } else { *DARK };
+        let look = match theme {
+            Some(WindowTheme { file, .. }) => {
+                let colors = if is_light { &file.light } else { &file.dark };
+                Self { grays: colors.into(), space: file.space.into(), mode_line: None }
+            }
+            None if is_light => LIGHT.clone(),
+            None => DARK.clone(),
         };
-        let colors = if is_light { &file.light } else { &file.dark };
-        Self { grays: colors.into(), space: file.space.into() }
+        match mode_line {
+            Some(own) => look.with_mode_line(Arc::clone(&own.file)),
+            None => look,
+        }
+    }
+
+    fn with_mode_line(mut self, file: Arc<ModeLineFile>) -> Self {
+        let Space { gap, pad, line, .. } = self.space;
+        let below = if file.bar.inset { pad } else { 0.0 };
+        // The window has this many rows for the mode line of a second pane, with the space above.
+        self.space.mode = (f32::from(file.space.height) + below).min(2.0 * line - gap - pad);
+        self.mode_line = Some(file);
+        self
     }
 }
 
@@ -201,7 +229,7 @@ impl From<ThemeSpace> for Space {
     fn from(ThemeSpace { gap, pad, corner, round, line, bar }: ThemeSpace) -> Self {
         let [gap, pad, corner, round, line, bar] =
             [gap, pad, corner, round, line, bar].map(f32::from);
-        Self { gap, pad, corner, round, line, bar }
+        Self { gap, pad, corner, round, line, bar, mode: bar }
     }
 }
 
@@ -258,12 +286,13 @@ impl Grays {
 /// 12% in the light one. The match at the cursor has the same hue with more saturation, because more
 /// opacity would leave less than the contrast of 4.5:1 to comments. The highlighting colors are not
 /// from libadwaita.
-pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN };
+pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN, mode_line: None };
 
-pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN };
+pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN, mode_line: None };
 
 /// The sizes without a theme, where the panes fill the window.
-const PLAIN: Space = Space { gap: 0.0, pad: 0.0, corner: 0.0, round: 0.0, line: 20.0, bar: 24.0 };
+const PLAIN: Space =
+    Space { gap: 0.0, pad: 0.0, corner: 0.0, round: 0.0, line: 20.0, bar: 24.0, mode: 24.0 };
 
 const DARK_GRAYS: Grays = Grays {
     window: color!(0x1d_1d_20),
@@ -894,7 +923,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             self.draw_rows(&mut brush);
             self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
-        self.draw_mode(&mut brush, areas.mode, &self.screen.mode, areas.bottom.y);
+        self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
         if hidden == 0.0 || hidden < height {
             self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
             self.draw_pane(&mut brush, &areas);
@@ -953,6 +982,28 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
             if is_emoji(piece) {
                 (words.font, words.size) = (EMOJI, Pixels(EMOJI_SIZE));
             }
+            self.renderer.fill_text(words, at, color, area);
+        }
+    }
+
+    /// Writes a string in another size, in the middle of a height.
+    fn write_small(
+        &mut self,
+        content: &str,
+        is_bold: bool,
+        size: f32,
+        x: f32,
+        height: f32,
+        color: Color,
+    ) {
+        let color = color.scale_alpha(self.alpha);
+        let Rectangle { x: left, width, .. } = self.place(0.0, 0.0, self.area.width, 0.0);
+        let area = Rectangle { x: left, width, ..self.window };
+        let advance = self.advance * size / SIZE;
+        for (cell, piece) in pieces(content) {
+            let at = self.place(x + float(cell) * advance, 0.0, 0.0, 0.0).position();
+            let font = if is_bold { BOLD } else { FONT };
+            let words = Text { size: Pixels(size), ..words(piece.to_owned(), font, height) };
             self.renderer.fill_text(words, at, color, area);
         }
     }
@@ -1198,7 +1249,7 @@ impl Page<'_> {
     where
         Renderer: Draw,
     {
-        let Look { grays, space } = self.look;
+        let Look { grays, space, .. } = self.look;
         let (width, advance) = (brush.area.width, brush.advance);
         if let Some(is_error) = fringe.has_error {
             let color = if is_error { grays.error } else { grays.warning };
@@ -1284,7 +1335,7 @@ impl Page<'_> {
     ) where
         Renderer: Draw,
     {
-        let Look { grays, space } = self.look;
+        let Look { grays, space, .. } = self.look;
         if grays.page == grays.window {
             return;
         }
@@ -1301,12 +1352,12 @@ impl Page<'_> {
         &self,
         brush: &mut Brush<'_, Renderer>,
         area: Rectangle,
-        mode: &ModeLine,
+        (mode, keys): (&ModeLine, &str),
         end: f32,
     ) where
         Renderer: Draw,
     {
-        let Look { grays, space } = self.look;
+        let Look { grays, space, .. } = self.look;
         let (bar, text) =
             if mode.is_active { (grays.bar, grays.text) } else { (grays.idle_bar, grays.quiet) };
         brush.area = area;
@@ -1314,12 +1365,16 @@ impl Page<'_> {
         // The corners become round while an opening pane moves the mode line up.
         let below = (end - area.y - height).max(0.0);
         let corners = border::bottom(space.corner.min(below));
+        if let Some(file) = &self.look.mode_line {
+            brush.draw_mode_line(file, (mode, keys), corners, space.gap == 0.0 || below == 0.0);
+            return;
+        }
         brush.fill_round(Rectangle { x: 0.0, y: 0.0, ..area }, corners, bar);
         if space.gap == 0.0 || below == 0.0 {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
-        let servers = mode.servers.iter().map(|ServerMark { text: mark, is_off }| {
-            (FONT, mark.clone(), if *is_off { grays.warning } else { text })
+        let servers = mode.servers.iter().map(|server| {
+            (FONT, server.to_string(), if server.is_off { grays.warning } else { text })
         });
         let parts = [
             (FONT, mode.signs.clone(), text),
@@ -1369,11 +1424,11 @@ impl Page<'_> {
                 brush.write(sign, EDGE, y, color);
                 brush.write(text, EDGE + float(cells(sign)) * advance, y, color);
             }
-            self.draw_mode(brush, areas.pane_mode, mode, areas.bottom.y);
+            self.draw_mode(brush, areas.pane_mode, (mode, pane.key_help), areas.bottom.y);
             let pad = self.look.space.pad;
             let room = text_cells(brush.area.width - 2.0 * pad, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
-            if mode.is_active && has_room {
+            if mode.is_active && has_room && self.look.mode_line.is_none() {
                 brush.write_right(pane.key_help, pad + EDGE, inset, grays.quiet);
             }
         } else if let Some(pane @ TerminalPane { grid, links, height, is_active }) = self.terminal()
@@ -1401,7 +1456,7 @@ impl Page<'_> {
                 let color = if has_keys { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, line, color);
             }
-            self.draw_mode(brush, areas.pane_mode, &pane.mode(), areas.bottom.y);
+            self.draw_mode(brush, areas.pane_mode, (&pane.mode(), ""), areas.bottom.y);
         }
     }
 
@@ -1411,7 +1466,7 @@ impl Page<'_> {
     where
         Renderer: Draw,
     {
-        let (screen, Look { grays, space }) = (self.screen, self.look);
+        let (screen, Look { grays, space, .. }) = (self.screen, self.look);
         let (advance, line_height) = (brush.advance, space.line);
         // An opening or closing pane extends behind the minibuffer, so the minibuffer needs its own
         // layer.
@@ -1535,7 +1590,9 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
+    use text_editor_window::{
+        Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
+    };
 
     use super::*;
     use crate::motion::tests::between;
@@ -1548,7 +1605,7 @@ pub mod tests {
         let text = include_str!("../../../plugins/adwaita/theme.toml");
         let file = ThemeFile::read(text).unwrap();
         let theme = WindowTheme { id: "adwaita".into(), name: "Adwaita".into(), file };
-        [Mode::Dark, Mode::Light].map(|mode| Look::new(Some(&theme), mode))
+        [Mode::Dark, Mode::Light].map(|mode| Look::new(Some(&theme), None, mode))
     }
 
     fn hint() -> Hint {
@@ -1737,21 +1794,21 @@ pub mod tests {
             place: Some((10, 9)),
             branch: Some("main".into()),
             language: "Rust".into(),
-            notes: Vec::new(),
             errors: 1,
-            servers: Vec::new(),
-            counts: Vec::new(),
             is_active: true,
+            ..ModeLine::default()
         }
     }
 
     /// Two panes, one with a server that is loading and one with a server that is off.
     fn with_servers() -> Screen {
-        let mark = |text: &str, is_off| vec![ServerMark { text: text.into(), is_off }];
+        let mark = |state, is_off| {
+            vec![ServerMark { program: "rust-analyzer".into(), state: Some(state), is_off }]
+        };
         let mut screen = with_documentation();
-        screen.mode.servers = mark("[rust-analyzer: not trusted]", true);
+        screen.mode.servers = mark("not trusted", true);
         let pane = screen.documentation.as_mut().unwrap();
-        pane.mode = ModeLine { servers: mark("[rust-analyzer: loading]", false), ..mode() };
+        pane.mode = ModeLine { servers: mark("loading", false), ..mode() };
         screen
     }
 
@@ -2235,7 +2292,7 @@ pub mod tests {
 
     #[test]
     fn each_color_of_a_mode_line_can_be_read() {
-        for Look { grays, .. } in [*DARK, *LIGHT].into_iter().chain(adwaita()) {
+        for Look { grays, .. } in [DARK.clone(), LIGHT.clone()].into_iter().chain(adwaita()) {
             for (back, text) in [(grays.bar, grays.text), (grays.idle_bar, grays.quiet)] {
                 for color in [text, grays.error, grays.warning] {
                     let contrast = color.relative_contrast(back);
@@ -2308,6 +2365,61 @@ pub mod tests {
         let top = end - 3.0 * line;
         assert_eq!(click(start, top + 1.0), [Input::ClickPane(Some((0, 0)))]);
         assert_eq!(click(start, top - pad - gap - 1.0), [Input::ClickMode]);
+    }
+
+    /// Returns a look with a mode line of this height.
+    fn with_mode_line(look: &Look, height: u8) -> Look {
+        let file = format!(
+            "about = 'A bar'\nleft = [[{{ field = 'name' }}]]\nright = []\n\
+            space = {{ height = {height}, text = 12, gap = 18, near = 6 }}\n\
+            bar = {{ active = 'bar', idle = 'idle-bar' }}"
+        );
+        look.clone().with_mode_line(Arc::new(ModeLineFile::read(&file).unwrap()))
+    }
+
+    #[test]
+    fn a_click_reaches_a_mode_line_of_another_height() {
+        let screen = with_documentation();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        for (look, height) in [(&adwaita()[0], 24), (DARK, 24), (DARK, 40)] {
+            let own = with_mode_line(look, height);
+            let Space { gap, pad, line, bar, .. } = own.space;
+            let click = |y| {
+                let mut window = simulator(&screen, &own, Size::new(480.0, 300.0));
+                window.point_at(Point::new(gap + pad, y));
+                window.simulate([press.clone()]);
+                window.into_messages().collect::<Vec<_>>()
+            };
+            let height = f32::from(height);
+            let end = 300.0 - gap - bar - height;
+            assert_eq!(click(end + 1.0), [Input::ClickPane(None)]);
+            assert_eq!(click(end - 1.0), [Input::ClickPane(Some((2, 0)))]);
+            let file_end = end - 3.0 * line - pad - gap - height;
+            assert_eq!(click(file_end + 1.0), [Input::ClickMode]);
+            assert_eq!(click(file_end + height - 1.0), [Input::ClickMode]);
+            assert!(matches!(click(file_end - 1.0)[..], [Input::Click { .. }]));
+        }
+    }
+
+    #[test]
+    fn a_mode_line_and_the_gap_above_it_are_not_higher_than_two_rows() {
+        let [look, _] = &adwaita();
+        let own = with_mode_line(look, 40);
+        let Space { gap, pad, line, mode, .. } = own.space;
+        assert_eq!(gap + pad + mode, 2.0 * line);
+        assert_eq!(own.space.bar, look.space.bar);
+    }
+
+    #[test]
+    fn each_tone_of_a_mode_line_can_be_read() {
+        for Look { grays, .. } in [DARK.clone(), LIGHT.clone()].into_iter().chain(adwaita()) {
+            for back in [grays.bar, grays.idle_bar] {
+                for color in [grays.quiet, grays.accent, grays.error, grays.warning] {
+                    let contrast = color.relative_contrast(back);
+                    assert!(contrast >= 4.5, "{color:?} on {back:?} has {contrast}");
+                }
+            }
+        }
     }
 
     #[test]

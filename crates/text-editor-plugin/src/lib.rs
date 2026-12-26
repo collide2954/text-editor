@@ -2,6 +2,7 @@
 
 mod code;
 mod manifest;
+mod mode_line;
 mod package;
 mod theme;
 
@@ -13,6 +14,7 @@ pub use manifest::{
     Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TagSyntax,
     TestCommands, is_id,
 };
+pub use mode_line::{ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace, ModeTone};
 pub use package::{
     LONGEST_PACKAGE, Package, SOURCE, file_name, files_in, hex, pack, pack_code, pack_folder,
     sha256, unhex,
