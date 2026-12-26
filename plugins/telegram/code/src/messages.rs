@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 pub use text_editor_interface::Secret;
 use text_editor_interface::SelectedFile;
+pub use text_editor_interface::chat::Reaction;
 pub use text_editor_interface::clock::Time;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -28,6 +29,11 @@ pub enum Call {
     Read {
         chat: ChatId,
         before: Option<MessageId>,
+    },
+    /// Requests single messages, such as the originals of replies.
+    Find {
+        chat: ChatId,
+        messages: Vec<MessageId>,
     },
     Send {
         chat: ChatId,
@@ -114,6 +120,8 @@ pub enum Answer {
         /// Whether these are the first messages of the chat.
         is_start: bool,
     },
+    /// The requested single messages. The deleted ones are missing.
+    Found(Vec<Message>),
     /// Telegram has received the message. If it is `None`, the message follows as an event.
     Sent(Option<Message>),
     Done,
@@ -146,6 +154,12 @@ pub enum Event {
     Message {
         chat: ChatId,
         message: Message,
+    },
+    /// The new reactions to a message, which replace the old ones.
+    Reactions {
+        chat: ChatId,
+        message: MessageId,
+        reactions: Vec<Reaction>,
     },
     Deleted {
         chat: ChatId,
@@ -235,6 +249,18 @@ pub struct Message {
     pub content: Content,
     /// The text of the message, or the caption of a picture or a file.
     pub text: String,
+    /// The message that this one is a reply to.
+    pub original: Option<Original>,
+    pub is_edited: bool,
+    pub reactions: Vec<Reaction>,
+}
+
+/// The original message of a reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Original {
+    pub id: MessageId,
+    /// The part that the reply quotes, or an empty string for the whole message.
+    pub quote: String,
 }
 
 /// The content of a message besides its text.

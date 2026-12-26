@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncRead;
 
-use crate::messages::{ChatId, ChatKind, Content, MessageId};
+use crate::messages::{ChatId, ChatKind, Content, MessageId, Original};
 use crate::secrets::{Identity, Session};
 
 /// A chat in the list of Telegram. Times are seconds since 1970.
@@ -34,6 +34,18 @@ pub struct Message {
     pub time: i64,
     pub content: Content,
     pub text: String,
+    pub original: Option<Original>,
+    pub is_edited: bool,
+    pub reactions: Vec<Reaction>,
+}
+
+/// The reactions to a message with the same emoji.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    /// Whether one of them is from the user. Some updates do not contain this.
+    pub is_own: Option<bool>,
 }
 
 /// The end of the mute for chats without their own setting.
@@ -60,6 +72,12 @@ pub enum News {
     Edited {
         chat: ChatId,
         message: Message,
+    },
+    /// The new reactions to a message, which replace the old ones.
+    Reactions {
+        chat: ChatId,
+        message: MessageId,
+        reactions: Vec<Reaction>,
     },
     /// The chat is `None` if it shares its numbers with other chats.
     Deleted {
@@ -204,6 +222,9 @@ pub trait Telegram {
         before: Option<MessageId>,
         count: usize,
     ) -> Result<Page, Failure>;
+
+    /// Returns single messages. The deleted ones are missing.
+    async fn find(&self, chat: ChatId, messages: &[MessageId]) -> Result<Vec<Message>, Failure>;
 
     /// Sends a message. If the result is `None`, the message follows as an update.
     async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure>;

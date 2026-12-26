@@ -3,7 +3,7 @@
 use text_editor_interface::chat::{Entry, list, notice};
 use text_editor_interface::{Line, Tone};
 
-use super::label::{label, sender};
+use super::label::{sender, summary, words};
 use crate::messages::{Chat, ChatId, Content, Message};
 
 pub const fn item(chat: ChatId) -> u64 {
@@ -30,7 +30,7 @@ pub fn lines(chats: &[Chat], text: &str, width: usize) -> Vec<Line> {
             name: chat.name.clone(),
             name_tone,
             when: chat.when.clone(),
-            last: chat.last.as_ref().map_or_default(|message| summary(chat, message)),
+            last: chat.last.as_ref().map_or_default(|message| last(chat, message)),
             last_tone: Tone::Quiet,
         }
     };
@@ -38,16 +38,11 @@ pub fn lines(chats: &[Chat], text: &str, width: usize) -> Vec<Line> {
 }
 
 /// Returns a message in one line. It starts with the sender if that is not the name of the chat.
-fn summary(chat: &Chat, message: &Message) -> String {
-    let words = [label(&message.content, None).unwrap_or_default(), message.text.clone()];
-    let words = words.iter().flat_map(|text| text.split_whitespace()).collect::<Vec<_>>().join(" ");
-    let sender = sender(message);
-    if message.content == Content::Notice {
-        format!("{sender} {words}")
-    } else if sender == chat.name {
-        words
+fn last(chat: &Chat, message: &Message) -> String {
+    if message.content != Content::Notice && sender(message) == chat.name {
+        words(message)
     } else {
-        format!("{sender}: {words}")
+        summary(message)
     }
 }
 

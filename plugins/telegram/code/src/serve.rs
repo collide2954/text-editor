@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{sleep, timeout};
 
-use crate::account::{Account, Told, worded};
+use crate::account::{Account, Told, listed, worded};
 use crate::messages::{
     Answer, Call, Chat, ChatId, Event, FromTelegram, MessageId, Problem, Question, Reply, Request,
     Secret, State,
@@ -327,6 +327,7 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
             let Some(Request { id, call }) = request else { return Some(End::Closed) };
             let failure = match call {
                 Call::Read { chat, before } => self.read(id, chat, before).await.err(),
+                Call::Find { chat, messages } => self.find(id, chat, &messages).await.err(),
                 Call::Send { chat, text } => self.send(id, chat, &text).await.err(),
                 Call::Seen { chat, message } => {
                     let seen = self.see(chat, message).await;
@@ -373,6 +374,19 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Err(failure)
             }
         }
+    }
+
+    async fn find(&self, id: u64, chat: ChatId, messages: &[MessageId]) -> Result<(), Failure> {
+        if !self.account.borrow().has(chat) {
+            self.reply(id, Err(Problem::UnknownChat));
+            return Ok(());
+        }
+        let found = within(LIMIT, self.telegram.find(chat, messages)).await;
+        let answer = found
+            .as_ref()
+            .map(|found| Answer::Found(found.iter().map(|one| worded(one, self.clock)).collect()));
+        self.reply(id, answer.map_err(problem));
+        found.map(drop)
     }
 
     async fn send(&self, id: u64, chat: ChatId, text: &str) -> Result<(), Failure> {
@@ -474,6 +488,10 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Told::Message(chat, message) => {
                     let message = worded(&message, self.clock);
                     self.event(Event::Message { chat, message });
+                }
+                Told::Reactions(chat, message, reactions) => {
+                    let reactions = listed(&reactions);
+                    self.event(Event::Reactions { chat, message, reactions });
                 }
                 Told::Deleted(chat, messages) => self.event(Event::Deleted { chat, messages }),
                 Told::Stranger => {

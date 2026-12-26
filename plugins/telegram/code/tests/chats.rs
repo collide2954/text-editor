@@ -21,7 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wasm_plugin_telegram::Chats;
 use wasm_plugin_telegram::messages::{
     Answer, Call, Chat, ChatId, ChatKind, Content, Event, FileKind, Form, FromTelegram, Message,
-    MessageId, Problem, Question, Reply, Request, Secret, State, Time,
+    MessageId, Original, Problem, Question, Reaction, Reply, Request, Secret, State, Time,
 };
 
 const ANNA: ChatId = ChatId(1);
@@ -30,12 +30,28 @@ const TEAM: ChatId = ChatId(-2);
 fn message(id: i32, sender: &str, text: &str) -> Message {
     let time = Time { day: "Friday, 25 December 2026".into(), clock: "18:02".into() };
     let (is_own, content) = (sender.is_empty(), Content::Text);
-    Message { id: MessageId(id), sender: sender.into(), is_own, time, content, text: text.into() }
+    Message {
+        id: MessageId(id),
+        sender: sender.into(),
+        is_own,
+        time,
+        content,
+        text: text.into(),
+        original: None,
+        is_edited: false,
+        reactions: Vec::new(),
+    }
 }
 
 /// Creates messages of Anna with these numbers in their texts.
 fn messages(ids: std::ops::RangeInclusive<i32>) -> Vec<Message> {
     ids.map(|id| message(id, "Anna", &format!("number {id}"))).collect()
+}
+
+/// Creates a reply of Ben.
+fn reply_to(original: i32, id: i32) -> Message {
+    let original = Some(Original { id: MessageId(original), quote: String::new() });
+    Message { original, ..message(id, "Ben", "Yes") }
 }
 
 fn chats(unread: u32) -> Vec<Chat> {
@@ -690,7 +706,78 @@ fn enter_saves_the_file_at_the_cursor() {
     telegram.answer(Err(Problem::Canceled));
     assert_eq!(telegram.message(), "");
     telegram.press("up RET");
-    assert_eq!(telegram.message(), "There is no file or voice message on this line");
+    assert_eq!(telegram.message(), "There is no file, voice message or reply on this line");
+}
+
+#[test]
+fn enter_goes_to_the_original_of_a_reply() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let mut all = messages(60..=79);
+    all.extend([reply_to(61, 80), reply_to(5, 81)]);
+    telegram.answer(Ok(Answer::Messages { messages: all, is_start: false }));
+    // The first original is loaded, so only the other one is requested, and only once.
+    let find = Call::Find { chat: ANNA, messages: vec![MessageId(5)] };
+    assert_eq!(telegram.calls(), [find]);
+    telegram.answer(Ok(Answer::Found(vec![message(5, "Anna", "number 5")])));
+    let lines = telegram.lines();
+    assert_eq!(
+        lines[7..11],
+        [
+            "18:02  Ben   \u{2502} Anna: number 61",
+            "             Yes",
+            "18:02        \u{2502} Anna: number 5",
+            "             Yes",
+        ]
+    );
+    assert_eq!(telegram.calls(), []);
+
+    // The cursor goes to a message that is not visible.
+    telegram.press("up up up RET");
+    let cursor_line = |telegram: &mut Telegram| {
+        let rows = telegram.draw();
+        let row = rows.iter().find(|row| !row.cursors.is_empty()).unwrap();
+        (line(row), row.cursors[0])
+    };
+    assert_eq!(cursor_line(&mut telegram), ("18:02        number 61".into(), 13));
+
+    // Earlier messages are loaded until the original is there.
+    telegram.press("M-> up RET");
+    let read = |before| Call::Read { chat: ANNA, before: Some(MessageId(before)) };
+    assert_eq!(telegram.calls(), [read(60)]);
+    assert_eq!(telegram.message(), "Loading earlier messages");
+    telegram.answer(Ok(Answer::Messages { messages: messages(30..=59), is_start: false }));
+    assert_eq!(telegram.calls(), [read(30)]);
+    telegram.answer(Ok(Answer::Messages { messages: messages(1..=29), is_start: true }));
+    assert_eq!(cursor_line(&mut telegram).0, "18:02        number 5");
+}
+
+#[test]
+fn a_reply_to_a_deleted_message_has_no_original_to_go_to() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let messages = vec![message(4, "Anna", "four"), reply_to(2, 5)];
+    telegram.answer(Ok(Answer::Messages { messages, is_start: false }));
+    let find = Call::Find { chat: ANNA, messages: vec![MessageId(2)] };
+    assert!(telegram.calls().contains(&find), "{:?}", telegram.calls());
+    let find = telegram.requests.iter().find(|request| request.call == find).unwrap().id;
+    telegram.requests.clear();
+    telegram.reply(find, Ok(Answer::Found(Vec::new())));
+    assert_eq!(telegram.lines()[2], "18:02  Ben   \u{2502} Deleted message");
+    telegram.press("up RET");
+    assert_eq!(telegram.message(), "The original message was deleted");
+}
+
+#[test]
+fn new_reactions_do_not_load_a_picture_again() {
+    let mut telegram = Telegram::with_content(Content::Picture { size: [84, 60] });
+    telegram.answer(Ok(Answer::Picture { size: [1, 1], pixels: vec![0; 4] }));
+    let count = telegram.lines().len();
+    let reactions = vec![Reaction { emoji: "\u{1f44d}".into(), count: 3, is_own: false }];
+    telegram.tell(Event::Reactions { chat: ANNA, message: MessageId(1), reactions });
+    assert_eq!(telegram.lines().len(), count + 1);
+    assert_eq!(telegram.lines()[count - 1].trim_start(), "\u{1f44d} 3");
+    assert_eq!(telegram.calls(), []);
 }
 
 #[test]
@@ -1101,6 +1188,7 @@ enum Step {
     Key(&'static str),
     Hear(i32, String),
     Delete(i32),
+    React(i32, usize),
     Outdated,
     Answer,
     Unread(u32),
@@ -1141,6 +1229,7 @@ fn step() -> impl Strategy<Value = Step> {
         6 => prop::sample::select(keys.to_vec()).prop_map(Step::Key),
         2 => (1..60, "[a-z\u{6f22}\u{e9} \n]{0,90}").prop_map(|(id, text)| Step::Hear(id, text)),
         1 => (1..60).prop_map(Step::Delete),
+        1 => (1..60, 0_usize..40).prop_map(|(id, count)| Step::React(id, count)),
         1 => Just(Step::Outdated),
         3 => Just(Step::Answer),
         1 => (0_u32..40).prop_map(Step::Unread),
@@ -1162,6 +1251,10 @@ fn reply(request: &Request) -> Option<FromTelegram> {
         Call::Send { text, .. } | Call::SendFile { text, .. } => {
             Answer::Sent(Some(message(70, "", text)))
         }
+        Call::Find { messages, .. } => {
+            let found = messages.iter().filter(|message| message.0 % 2 == 0);
+            Answer::Found(found.map(|found| message(found.0, "Anna", "found")).collect())
+        }
         Call::Picture { .. } => Answer::Picture { size: [1, 1], pixels: vec![0; 4] },
         Call::SendVoice { .. } => Answer::Sent(None),
         _ => return None,
@@ -1177,7 +1270,9 @@ fn random(id: i32, text: &str) -> Message {
         1 => Content::Voice { seconds: 9 },
         _ => Content::Text,
     };
-    Message { content, ..message(id, sender, text) }
+    let original = (id % 3 == 0)
+        .then(|| Original { id: MessageId((id * 7) % 60), quote: text.chars().take(9).collect() });
+    Message { content, original, is_edited: id % 4 == 0, ..message(id, sender, text) }
 }
 
 proptest! {
@@ -1194,6 +1289,11 @@ proptest! {
                 }
                 Step::Delete(id) => {
                     telegram.tell(Event::Deleted { chat: ANNA, messages: vec![MessageId(id)] });
+                }
+                Step::React(id, count) => {
+                    let reaction = Reaction { emoji: "\u{1f44d}".into(), count, is_own: false };
+                    let (message, reactions) = (MessageId(id), vec![reaction; count % 9]);
+                    telegram.tell(Event::Reactions { chat: ANNA, message, reactions });
                 }
                 Step::Outdated => telegram.tell(Event::Outdated { chat: ANNA }),
                 Step::Unread(count) => telegram.tell(Event::Chats(chats(count))),

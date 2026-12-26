@@ -1,5 +1,6 @@
 //! A chat with its loaded messages, and the next message of the user.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,8 +10,8 @@ use text_editor_interface::picture::area;
 use text_editor_interface::text::{cut, plain, plain_name};
 use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId};
 
-use super::label::{Transfer, file_label, label, sender};
-use crate::messages::{ChatId, Content, Form, Message, MessageId};
+use super::label::{Transfer, file_label, label, sender, summary};
+use crate::messages::{ChatId, Content, Form, Message, MessageId, Original, Reaction};
 
 /// The maximum width of a picture in cells, and its maximum height in rows.
 const LARGEST: [usize; 2] = [48, 16];
@@ -57,6 +58,8 @@ pub struct Outgoing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Message(MessageId),
+    /// The line that quotes the original of this reply.
+    Quote(MessageId),
     /// A message of the user, with the ID of its request.
     Outgoing(u64),
     /// The attachment or the recording of the next message.
@@ -66,21 +69,28 @@ pub enum Item {
 /// The items of the lines in the view. A number of a message has 32 bits.
 const OUTGOING: u64 = 1 << 40;
 const DRAFT: u64 = 1 << 41;
+const QUOTE: u64 = 1 << 42;
 
 impl Item {
     fn number(self) -> u64 {
         match self {
             Self::Message(message) => message.0.cast_unsigned().into(),
+            Self::Quote(message) => QUOTE + u64::from(message.0.cast_unsigned()),
             Self::Outgoing(id) => OUTGOING + id,
             Self::Draft => DRAFT,
         }
     }
 
     pub fn new(number: u64) -> Self {
-        match u32::try_from(number) {
-            Ok(message) => Self::Message(MessageId(message.cast_signed())),
-            Err(_) if number == DRAFT => Self::Draft,
-            Err(_) => Self::Outgoing(number - OUTGOING),
+        let message = |number| u32::try_from(number).ok().map(|id| MessageId(id.cast_signed()));
+        if let Some(message) = message(number) {
+            Self::Message(message)
+        } else if let Some(message) = number.checked_sub(QUOTE).and_then(message) {
+            Self::Quote(message)
+        } else if number == DRAFT {
+            Self::Draft
+        } else {
+            Self::Outgoing(number - OUTGOING)
         }
     }
 }
@@ -102,6 +112,14 @@ struct Shown {
     /// The area that the picture was requested for.
     area: [usize; 2],
     loading: Loading,
+}
+
+/// The original of a reply that is not one of the loaded messages.
+#[derive(Clone, Debug)]
+enum Found {
+    Requested,
+    Message(Message),
+    Deleted,
 }
 
 /// The state of the messages of a chat.
@@ -126,6 +144,8 @@ pub struct Room {
     /// The text of messages that were not sent while no window was open.
     pub returned: String,
     messages: BTreeMap<MessageId, Message>,
+    /// The originals of replies that are not in `messages`.
+    originals: HashMap<MessageId, Found>,
     pub loaded: Loaded,
     /// Whether the first message of the chat is loaded.
     pub is_start: bool,
@@ -142,6 +162,8 @@ pub struct Room {
     transfers: HashMap<MessageId, Transfer>,
     /// The lines above the input.
     lines: Vec<Line>,
+    /// The first cell after the time and the sender.
+    start: u16,
     /// The line before the first new message.
     border: Option<usize>,
     width: usize,
@@ -157,6 +179,7 @@ impl Room {
             is_changed: true,
             returned: String::new(),
             messages: BTreeMap::new(),
+            originals: HashMap::new(),
             loaded: Loaded::Nothing,
             is_start: false,
             first_new: None,
@@ -166,6 +189,7 @@ impl Room {
             forgotten: Vec::new(),
             transfers: HashMap::new(),
             lines: Vec::new(),
+            start: 0,
             border: None,
             width,
         };
@@ -198,6 +222,10 @@ impl Room {
 
     /// Adds a new message, or replaces an edited one.
     pub fn hear(&mut self, message: Message) {
+        if let Some(original) = self.originals.get_mut(&message.id) {
+            *original = Found::Message(message.clone());
+            self.arrange();
+        }
         let first = self.first();
         // An edited message before the loaded ones would leave a gap.
         if self.loaded != Loaded::Nothing
@@ -216,9 +244,18 @@ impl Room {
         self.arrange();
     }
 
+    /// Replaces the reactions to a message.
+    pub fn react(&mut self, message: MessageId, reactions: Vec<Reaction>) {
+        if let Some(message) = self.messages.get_mut(&message) {
+            message.reactions = reactions;
+            self.arrange();
+        }
+    }
+
     pub fn delete(&mut self, messages: &[MessageId]) {
         for id in messages {
             self.messages.remove(id);
+            self.originals.insert(*id, Found::Deleted);
             self.forget_picture(*id);
         }
         self.arrange();
@@ -327,6 +364,7 @@ impl Room {
         self.outdate();
         self.transfers.clear();
         self.pictures.retain(|_, shown| shown.loading == Loading::Done);
+        self.originals.retain(|_, found| !matches!(found, Found::Requested));
         self.draft.take_if(|draft| matches!(draft, Extra::Voice { .. }));
         self.arrange();
     }
@@ -334,6 +372,7 @@ impl Room {
     /// Removes all messages after a sign-out. The unsent message of the user remains.
     pub fn forget_messages(&mut self) {
         self.messages.clear();
+        self.originals.clear();
         self.forget_pictures();
         self.first_new = None;
         (self.loaded, self.is_start) = (Loaded::Nothing, false);
@@ -385,6 +424,37 @@ impl Room {
             .collect();
         missing.dedup();
         missing
+    }
+
+    /// Requests the originals of the visible replies that are not loaded. This returns each of them
+    /// only once.
+    pub fn request_originals(&mut self, lines: Range<usize>) -> Vec<MessageId> {
+        let count = self.lines.len();
+        let lines = &self.lines[lines.start.min(count)..lines.end.min(count)];
+        let mut missing = Vec::new();
+        for item in lines.iter().filter_map(|line| line.item) {
+            let Item::Quote(reply) = Item::new(item) else { continue };
+            let Some(original) = self.original(reply) else { continue };
+            if !self.messages.contains_key(&original)
+                && let Entry::Vacant(entry) = self.originals.entry(original)
+            {
+                entry.insert(Found::Requested);
+                missing.push(original);
+            }
+        }
+        missing
+    }
+
+    /// Stores the found originals of the requested ones. `None` means that there was no connection.
+    pub fn receive_originals(&mut self, requested: &[MessageId], found: Option<Vec<Message>>) {
+        let Some(found) = found else {
+            self.originals
+                .retain(|id, old| !(matches!(old, Found::Requested) && requested.contains(id)));
+            return;
+        };
+        self.originals.extend(requested.iter().map(|id| (*id, Found::Deleted)));
+        self.originals.extend(found.into_iter().map(|one| (one.id, Found::Message(one))));
+        self.arrange();
     }
 
     /// Records the request of a picture. The old picture stays until the response.
@@ -442,6 +512,25 @@ impl Room {
         self.messages.keys().next().copied()
     }
 
+    /// Returns the original of a reply.
+    pub fn original(&self, reply: MessageId) -> Option<MessageId> {
+        let original = self.messages.get(&reply).and_then(|reply| reply.original.as_ref());
+        original.map(|original| original.id)
+    }
+
+    pub fn is_deleted(&self, message: MessageId) -> bool {
+        matches!(self.originals.get(&message), Some(Found::Deleted))
+    }
+
+    /// Returns the first line of a message, and its first cell after the time and the sender.
+    pub fn place(&self, message: MessageId) -> Option<(usize, u16)> {
+        let is_there = |line: &Line| {
+            let item = line.item.map(Item::new);
+            item == Some(Item::Message(message)) || item == Some(Item::Quote(message))
+        };
+        Some((self.lines.iter().position(is_there)?, self.start))
+    }
+
     pub fn content(&self, message: MessageId) -> Option<&Content> {
         self.messages.get(&message).map(|message| &message.content)
     }
@@ -474,6 +563,36 @@ impl Room {
     /// Returns the lines above the input.
     pub fn lines(&self) -> Vec<Line> {
         self.lines.clone()
+    }
+
+    /// Returns the text of the line that quotes the original of a reply.
+    fn quote(&self, original: &Original) -> String {
+        let found = self.originals.get(&original.id);
+        let message = self.messages.get(&original.id).or(match found {
+            Some(Found::Message(message)) => Some(message),
+            _ => None,
+        });
+        match message {
+            Some(message) if original.quote.is_empty() => summary(message),
+            Some(message) => format!("{}: {}", sender(message), original.quote),
+            None if !original.quote.is_empty() => original.quote.clone(),
+            None if matches!(found, Some(Found::Deleted)) => "Deleted message".into(),
+            None => "Loading the original message".into(),
+        }
+    }
+
+    /// Returns the lines of a message, with the original of a reply and the reactions.
+    fn message_lines(&self, message: &Message, talk: &Talk) -> Vec<Line> {
+        let mut lines = self.content_lines(message, talk);
+        if message.is_edited {
+            talk.note(&mut lines, "(edited)");
+        }
+        lines.extend(talk.reactions(&message.reactions));
+        if let Some(original) = &message.original {
+            let item = Some(Item::Quote(message.id).number());
+            lines.insert(0, Line { item, ..talk.quote(&self.quote(original)) });
+        }
+        lines
     }
 
     /// Returns the lines for the content and the text of a message.
@@ -511,14 +630,14 @@ impl Room {
     fn arrange(&mut self) {
         let own = self.sending.first_key_value().map(|_| "You");
         let mut talk = Talk::new(self.messages.values().map(sender).chain(own), self.width);
-        self.border = None;
+        (self.border, self.start) = (None, cell(talk.start()));
         for message in self.messages.values() {
             talk.day(&message.time.day);
             if self.first_new == Some(message.id) {
                 self.border = Some(talk.mark_new());
             }
             let from = (message.content != Content::Notice).then(|| (sender(message), Tone::Quiet));
-            let content = self.content_lines(message, &talk);
+            let content = self.message_lines(message, &talk);
             talk.add(Item::Message(message.id).number(), &message.time.clock, from, content);
         }
         for (id, Outgoing { text, extra, done }) in &self.sending {
@@ -571,6 +690,9 @@ mod tests {
             time,
             content,
             text: text.into(),
+            original: None,
+            is_edited: false,
+            reactions: Vec::new(),
         }
     }
 
@@ -646,6 +768,69 @@ Friday, 25 December 2026
             "18:02       [Video, 12M]",
         ];
         assert_eq!(lines, wanted);
+    }
+
+    fn reply(id: i32, original: i32, quote: &str) -> Message {
+        let original = Some(Original { id: MessageId(original), quote: quote.into() });
+        Message { original, ..message(id, "Ben", "Yes") }
+    }
+
+    #[test]
+    fn a_reply_quotes_its_original() {
+        let mut room = room(vec![
+            message(3, "Anna", "Are you\ncoming?"),
+            reply(4, 3, ""),
+            Message { is_edited: true, ..reply(5, 3, "coming") },
+            reply(6, 1, ""),
+            Message { content: Content::Picture { size: [8, 20] }, ..reply(7, 2, "") },
+        ]);
+        room.is_start = false;
+        let wanted = "\
+Friday, 25 December 2026
+18:02  Anna  Are you
+             coming?
+18:02  Ben   \u{2502} Anna: Are you \u{2026}
+             Yes
+18:02        \u{2502} Anna: coming
+             Yes (edited)
+18:02        \u{2502} Loading the or\u{2026}
+             Yes
+18:02        \u{2502} Loading the or\u{2026}
+             [Picture]
+             Yes
+";
+        assert_eq!(text(&room), wanted);
+        assert_eq!(room.lines[10].strip.unwrap().cell, 13);
+        // Only the originals that are not loaded are requested, and only once.
+        assert_eq!(room.request_originals(0..9), [MessageId(1)]);
+        assert_eq!(room.request_originals(0..99), [MessageId(2)]);
+        assert_eq!(room.request_originals(0..99), []);
+        room.receive_originals(&[MessageId(1)], None);
+        assert_eq!(room.request_originals(0..99), [MessageId(1)], "there was no connection");
+        room.receive_originals(&[MessageId(1), MessageId(2)], Some(vec![message(1, "", "Hi")]));
+        let quotes = |room: &Room| [7, 9].map(|line| room.lines[line].pieces[1].text.clone());
+        assert_eq!(quotes(&room), ["\u{2502} You: Hi", "\u{2502} Deleted message"]);
+        room.hear(message(1, "", "Hello"));
+        assert_eq!(quotes(&room)[0], "\u{2502} You: Hello");
+        room.delete(&[MessageId(3)]);
+        let words = text(&room);
+        let quote = words.lines().nth(1).unwrap();
+        assert_eq!(quote, "18:02  Ben  \u{2502} Deleted message");
+        assert_eq!(room.place(MessageId(6)), Some((5, 12)));
+        assert_eq!(room.place(MessageId(3)), None);
+    }
+
+    #[test]
+    fn reactions_are_below_the_message() {
+        let mut room = room(vec![message(1, "Anna", "Dinner?"), message(2, "Anna", "At 8")]);
+        let reaction = |emoji: &str, is_own| Reaction { emoji: emoji.into(), count: 2, is_own };
+        room.react(MessageId(1), vec![reaction("a", true), reaction("b", false)]);
+        room.react(MessageId(9), vec![reaction("a", true)]);
+        let words = text(&room);
+        assert_eq!(words.lines().nth(2), Some("             a 2  b 2"));
+        assert_eq!(room.last_above(3), Some(MessageId(1)));
+        room.react(MessageId(1), Vec::new());
+        assert_eq!(room.lines.len(), 3);
     }
 
     /// Returns a chat with pictures of three rows in all messages.
@@ -737,6 +922,8 @@ Friday, 25 December 2026
         let items = [
             Item::Message(MessageId(1)),
             Item::Message(MessageId(i32::MAX)),
+            Item::Quote(MessageId(1)),
+            Item::Quote(MessageId(i32::MAX)),
             Item::Outgoing(1),
             Item::Outgoing(1 << 30),
             Item::Draft,

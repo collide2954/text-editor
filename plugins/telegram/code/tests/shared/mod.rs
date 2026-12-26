@@ -38,6 +38,9 @@ pub fn from(sender: &str, id: i32) -> Message {
         time: NOW - 1000 + i64::from(id),
         content: Content::Text,
         text: format!("Message {id}"),
+        original: None,
+        is_edited: false,
+        reactions: Vec::new(),
     }
 }
 
@@ -322,6 +325,14 @@ impl Telegram for Fake {
         });
         let messages = all[end.saturating_sub(count)..end].to_vec();
         Ok(Page { is_start: messages.len() < count, messages })
+    }
+
+    async fn find(&self, chat: ChatId, messages: &[MessageId]) -> Result<Vec<Message>, Failure> {
+        let mut world = self.work("find").await?;
+        let ids: Vec<_> = messages.iter().map(|message| message.0).collect();
+        world.calls.push(format!("find {ids:?} in {}", chat.0));
+        let all = world.messages.get(&chat).into_iter().flatten();
+        Ok(all.filter(|message| messages.contains(&message.id)).cloned().collect())
     }
 
     async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure> {

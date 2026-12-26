@@ -548,6 +548,7 @@ The connection stays when you close the editor, and the next window has the chat
 | `S-RET`, `C-j` | Insert a line break |
 | `RET` on a picture or file | Save it in the downloads folder |
 | `RET` on a voice message | Play or stop it |
+| `RET` on a reply | Go to the original message |
 | `C-c C-a`, `C-c C-f` | Attach a file. `C-c C-f` also sends a picture as an unchanged file |
 | `C-c C-v` | Record a voice message |
 | `C-c C-k` | Remove the attachment or the recording, or cancel a transfer |

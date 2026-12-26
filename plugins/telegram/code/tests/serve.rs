@@ -11,10 +11,10 @@ use text_editor_interface::{Calls, FileId, Opened, RATE, SelectedFile};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, timeout};
 use wasm_plugin_telegram::messages::{
-    Answer, Call, Chat, ChatId, Event, Form, FromTelegram, MessageId, Problem, Question, Reply,
-    Request, Secret, State,
+    Answer, Call, Chat, ChatId, Event, Form, FromTelegram, MessageId, Original, Problem, Question,
+    Reply, Request, Secret, State,
 };
-use wasm_plugin_telegram::telegram::{Attachment, Dialog, Failure, News};
+use wasm_plugin_telegram::telegram::{Attachment, Dialog, Failure, Message, News, Reaction};
 use wasm_plugin_telegram::voice::{Decoder, Encoder};
 use wasm_plugin_telegram::{LONGEST_CAPTION, LONGEST_TEXT, PAGE, serve};
 
@@ -244,6 +244,39 @@ async fn a_chat_comes_page_by_page() {
         assert_eq!((page.len(), is_start), (20, true));
         let stranger = Call::Read { chat: ChatId(9), before: None };
         assert_eq!(window.call(stranger).await, Err(Problem::UnknownChat));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_original_of_a_reply_comes_alone() {
+    let (fake, news) = Fake::new(vec![anna(5)]);
+    let original = Some(Original { id: MessageId(1), quote: "one".into() });
+    let reply = Message { original: original.clone(), is_edited: true, ..from("Anna", 5) };
+    fake.world.borrow_mut().messages.insert(ANNA, vec![from("Anna", 1), reply]);
+    with(&fake, &Computer::with_secrets(), async |window| {
+        window.start().await;
+        let find = |chat| Call::Find { chat, messages: vec![MessageId(1), MessageId(2)] };
+        let found = window.call(find(ANNA)).await;
+        let Ok(Answer::Found(found)) = found else { panic!("{found:?}") };
+        assert_eq!(found.iter().map(|one| one.text.as_str()).collect::<Vec<_>>(), ["Message 1"]);
+        assert_eq!(window.call(find(ChatId(9))).await, Err(Problem::UnknownChat));
+
+        let page = window.call(Call::Read { chat: ANNA, before: None }).await;
+        let Ok(Answer::Messages { messages, .. }) = page else { panic!("{page:?}") };
+        assert_eq!((&messages[1].original, messages[1].is_edited), (&original, true));
+        let reaction = Reaction { emoji: "\u{2764}".into(), count: 2, is_own: Some(true) };
+        let (message, reactions) = (MessageId(5), vec![reaction]);
+        news.send(Ok(News::Reactions { chat: ANNA, message, reactions })).unwrap();
+        let Event::Reactions { chat: ANNA, message: MessageId(5), reactions } =
+            window.event().await
+        else {
+            panic!()
+        };
+        assert_eq!((reactions[0].count, reactions[0].is_own), (2, true));
+
+        fake.fail("find", offline());
+        assert_eq!(window.call(find(ANNA)).await, Err(Problem::Offline));
     })
     .await;
 }

@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use text_editor_interface::clock::Clock;
 
 use crate::messages::{self, ChatId, ChatKind, MessageId};
-use crate::telegram::{Dialog, Listing, Message, Muted, News, Whom};
+use crate::telegram::{Dialog, Listing, Message, Muted, News, Reaction, Whom};
 
 /// A change that the window receives after an update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Told {
     Message(ChatId, Message),
+    Reactions(ChatId, MessageId, Vec<Reaction>),
     Deleted(ChatId, Vec<MessageId>),
     /// The chat is not in the list, which has to be loaded again.
     Stranger,
@@ -62,13 +63,30 @@ impl Entry {
         }
     }
 
-    fn edit(&mut self, message: &Message) {
-        let known = self.tail.as_mut().and_then(|tail| tail.get_mut(&message.id));
-        for old in known.into_iter().chain(&mut self.dialog.last) {
-            if old.id == message.id {
-                old.clone_from(message);
-            }
+    /// Returns the stored copies of a message.
+    fn copies(&mut self, id: MessageId) -> impl Iterator<Item = &mut Message> {
+        let known = self.tail.as_mut().and_then(|tail| tail.get_mut(&id));
+        known.into_iter().chain(self.dialog.last.as_mut().filter(|last| last.id == id))
+    }
+
+    /// Replaces an edited message, and returns the new version.
+    fn edit(&mut self, mut message: Message) -> Message {
+        if let Some(old) = self.copies(message.id).next() {
+            keep_own(&mut message.reactions, &old.reactions);
         }
+        for old in self.copies(message.id) {
+            old.clone_from(&message);
+        }
+        message
+    }
+
+    /// Replaces the reactions to a message, and returns them if the message is stored.
+    fn react(&mut self, id: MessageId, mut reactions: Vec<Reaction>) -> Option<Vec<Reaction>> {
+        keep_own(&mut reactions, &self.copies(id).next()?.reactions);
+        for message in self.copies(id) {
+            message.reactions.clone_from(&reactions);
+        }
+        Some(reactions)
     }
 
     /// Removes messages, and returns the numbers of those that were stored.
@@ -162,8 +180,13 @@ impl Account {
             },
             News::Edited { chat, message } => {
                 let Some(entry) = self.chats.get_mut(&chat) else { return Vec::new() };
-                entry.edit(&message);
-                vec![Told::Message(chat, message)]
+                vec![Told::Message(chat, entry.edit(message))]
+            }
+            News::Reactions { chat, message, reactions } => {
+                let entry = self.chats.get_mut(&chat);
+                let reactions = entry.and_then(|entry| entry.react(message, reactions));
+                let told = |reactions| Told::Reactions(chat, message, reactions);
+                reactions.map(told).into_iter().collect()
             }
             News::Deleted { chat, messages } => {
                 let concerned = self.chats.iter_mut().filter(|(id, entry)| match chat {
@@ -253,6 +276,24 @@ impl Account {
     }
 }
 
+/// Copies whether the user is among the old reactions to the new ones that do not contain this.
+fn keep_own(new: &mut [Reaction], old: &[Reaction]) {
+    for reaction in new.iter_mut().filter(|reaction| reaction.is_own.is_none()) {
+        let same = old.iter().find(|old| old.emoji == reaction.emoji);
+        reaction.is_own = same.and_then(|same| same.is_own);
+    }
+}
+
+/// Converts reactions to the form for the window.
+pub fn listed(reactions: &[Reaction]) -> Vec<messages::Reaction> {
+    let listed = |reaction: &Reaction| messages::Reaction {
+        emoji: reaction.emoji.clone(),
+        count: usize::try_from(reaction.count).unwrap_or(usize::MAX),
+        is_own: reaction.is_own == Some(true),
+    };
+    reactions.iter().map(listed).collect()
+}
+
 /// Converts a message to the form for the window.
 pub fn worded(message: &Message, clock: &Clock) -> messages::Message {
     messages::Message {
@@ -262,5 +303,8 @@ pub fn worded(message: &Message, clock: &Clock) -> messages::Message {
         time: clock.time(message.time),
         content: message.content.clone(),
         text: message.text.clone(),
+        original: message.original.clone(),
+        is_edited: message.is_edited,
+        reactions: listed(&message.reactions),
     }
 }

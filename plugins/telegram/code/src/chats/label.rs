@@ -47,6 +47,18 @@ pub fn label(content: &Content, transfer: Option<&Transfer>) -> Option<String> {
     }
 }
 
+/// Returns the label and the text of a message in one line, after the name of its sender.
+pub fn summary(message: &Message) -> String {
+    let gap = if message.content == Content::Notice { " " } else { ": " };
+    format!("{}{gap}{}", sender(message), words(message))
+}
+
+/// Returns the label and the text of a message in one line.
+pub fn words(message: &Message) -> String {
+    let words = [label(&message.content, None).unwrap_or_default(), message.text.clone()];
+    words.iter().flat_map(|text| text.split_whitespace()).collect::<Vec<_>>().join(" ")
+}
+
 /// Returns the label for a file. `done` is the size of the part that is already transferred.
 pub fn file_label(kind: &str, name: &str, size: u64, done: Option<&str>) -> String {
     let gap = if name.is_empty() { "" } else { " " };

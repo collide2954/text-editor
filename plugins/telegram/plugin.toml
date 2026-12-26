@@ -1,7 +1,7 @@
 id = "telegram"
 name = "Telegram"
 version = "1.0.0"
-interface = "^1.5"
+interface = "^1.9"
 
 [code]
 wasm = "telegram.wasm"
@@ -14,7 +14,7 @@ help = "Lists the Telegram chats."
 
 [[command]]
 name = "telegram-open"
-help = "Opens the chat, saves the file or plays the voice message at the cursor, or sends the message."
+help = "Opens the chat, file, voice message or original at the cursor, or sends the message."
 views = ["telegram", "telegram-chat"]
 keys = ["RET"]
 

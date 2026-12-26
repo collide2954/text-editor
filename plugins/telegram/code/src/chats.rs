@@ -20,6 +20,7 @@ use crate::messages::{
     Answer, Call, Chat, ChatId, Event, Form, FromTelegram, MessageId, Problem, Question, Reply,
     Request, State,
 };
+use crate::serve::PAGE;
 use label::{duration, with_plain_names};
 use room::{Loaded, Room};
 
@@ -45,6 +46,17 @@ enum Asked {
     Earlier {
         chat: ChatId,
         new: usize,
+    },
+    /// Earlier messages until this one is loaded. `count` is the number of the requested ones.
+    Until {
+        chat: ChatId,
+        message: MessageId,
+        count: usize,
+    },
+    /// The originals of visible replies.
+    Originals {
+        chat: ChatId,
+        messages: Vec<MessageId>,
     },
     /// The chat has the message until the response. `recording` is the ID of its voice message.
     Send {
@@ -457,6 +469,7 @@ impl Chats {
         // Messages before the visible ones can be missing, and they are not read.
         let last = room.last_above(lines.end).filter(|_| is_read && room.loaded == Loaded::Newest);
         let before = room.first().filter(|_| lines.start == 0 && !room.is_start);
+        let originals = room.request_originals(lines.clone());
         let missing = room.missing_pictures(lines);
         for (message, area) in &missing {
             room.request_picture(*message, *area);
@@ -466,6 +479,10 @@ impl Chats {
             let asked = Asked::Picture { chat, message };
             self.call(Call::Picture { chat, message, size }, Some(asked));
         }
+        if !originals.is_empty() {
+            let asked = Asked::Originals { chat, messages: originals.clone() };
+            self.call(Call::Find { chat, messages: originals }, Some(asked));
+        }
         if let Some(message) = last.filter(|_| self.unread(chat) > 0)
             && self.seen.get(&chat).is_none_or(|old| message > *old)
         {
@@ -474,7 +491,7 @@ impl Chats {
         }
         let is_reading = self.waiting.values().any(|asked| {
             matches!(asked, Asked::Newest { chat: other, .. } | Asked::Earlier { chat: other, .. }
-                if *other == chat)
+                | Asked::Until { chat: other, .. } if *other == chat)
         });
         if let Some(before) = before.filter(|_| !is_reading) {
             let call = Call::Read { chat, before: Some(before) };
@@ -514,6 +531,9 @@ impl Chats {
             }
             Event::Message { chat, message } => {
                 self.change_room(chat, |room| room.hear(with_plain_names(message)));
+            }
+            Event::Reactions { chat, message, reactions } => {
+                self.change_room(chat, |room| room.react(message, reactions));
             }
             Event::Deleted { chat, messages } => {
                 self.change_room(chat, |room| room.delete(&messages));
@@ -588,6 +608,21 @@ impl Chats {
                     self.go_on_to_new(chat, new);
                 }
             }
+            (
+                Asked::Until { chat, message, count },
+                Ok(Answer::Messages { messages, is_start }),
+            ) => {
+                let messages = messages.into_iter().map(with_plain_names).collect();
+                self.change_room(chat, |room| room.receive_earlier(messages, is_start));
+                self.go_to_message(chat, message, count);
+            }
+            (Asked::Originals { chat, messages }, Ok(Answer::Found(found))) => {
+                let found = found.into_iter().map(with_plain_names).collect();
+                self.change_room(chat, |room| room.receive_originals(&messages, Some(found)));
+            }
+            (Asked::Originals { chat, messages }, Err(Problem::Offline)) => {
+                self.change_room(chat, |room| room.receive_originals(&messages, None));
+            }
             (Asked::Send { chat, recording }, result) => {
                 self.end_sending(chat, id, recording, result);
             }
@@ -623,9 +658,12 @@ impl Chats {
             }
             (Asked::SignOut, Ok(_)) => self.say("You are signed out of Telegram"),
             // The next connection repeats these requests, because the chat is not complete.
-            (Asked::Newest { chat, .. } | Asked::Earlier { chat, .. }, Err(Problem::Offline)) => {
-                self.change_room(chat, Room::outdate);
-            }
+            (
+                Asked::Newest { chat, .. }
+                | Asked::Earlier { chat, .. }
+                | Asked::Until { chat, .. },
+                Err(Problem::Offline),
+            ) => self.change_room(chat, Room::outdate),
             (_, Ok(_)) => {}
             (_, Err(problem)) => self.say(problem.to_string()),
         }
@@ -655,6 +693,33 @@ impl Chats {
                 let line = u32::try_from(border).unwrap_or(u32::MAX);
                 self.later.push(FromPlugin::Go { view: room.view, line, cell: 0 });
             }
+        }
+    }
+
+    /// Moves the cursor to a message. If it is not loaded, this loads earlier ones, and `count` is the
+    /// number of those that were requested before.
+    fn go_to_message(&mut self, chat: ChatId, message: MessageId, count: usize) {
+        let Some(room) = self.room(chat) else { return };
+        if let Some((line, cell)) = room.place(message) {
+            let line = u32::try_from(line).unwrap_or(u32::MAX);
+            self.later.push(FromPlugin::Point { view: room.view, line, cell });
+            return;
+        }
+        let first = room.first().filter(|first| *first > message && !room.is_start);
+        let Some(first) = first.filter(|_| !room.is_deleted(message)) else {
+            self.say("The original message was deleted");
+            return;
+        };
+        if !self.is_online() {
+            self.say(Problem::Offline.to_string());
+        } else if count >= MOST_NEW {
+            self.say(format!("{count} earlier messages are loaded. RET loads more of them"));
+        } else {
+            if count == 0 {
+                self.say("Loading earlier messages");
+            }
+            let asked = Asked::Until { chat, message, count: count + PAGE };
+            self.call(Call::Read { chat, before: Some(first) }, Some(asked));
         }
     }
 

@@ -26,12 +26,12 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
 
-use crate::messages::{ChatId, ChatKind, Content, FileKind, MessageId};
+use crate::messages::{ChatId, ChatKind, Content, FileKind, MessageId, Original};
 use crate::picture;
 use crate::secrets::{Identity, Session};
 use crate::telegram::{
     Attachment, Connect, Dialog, Download, Failure, Listing, Media, Message, Muted, News, Page,
-    Part, Source, Step, Telegram, Whom,
+    Part, Reaction, Source, Step, Telegram, Whom,
 };
 
 /// The highest number of a data center in a session.
@@ -392,7 +392,36 @@ fn words_of(action: &tl::enums::MessageAction) -> String {
     }
 }
 
+/// Returns the original of a reply in the same chat.
+fn original_of(header: tl::enums::MessageReplyHeader) -> Option<Original> {
+    let tl::enums::MessageReplyHeader::Header(header) = header else { return None };
+    // In a group with topics, each message names its topic like an original.
+    let is_topic = header.forum_topic && header.reply_to_top_id.is_none();
+    if is_topic || header.reply_to_peer_id.is_some() {
+        return None;
+    }
+    let quote = header.quote_text.filter(|_| header.quote).unwrap_or_default();
+    Some(Original { id: MessageId(header.reply_to_msg_id?), quote })
+}
+
+fn reactions_of(reactions: &tl::enums::MessageReactions) -> Vec<Reaction> {
+    let tl::enums::MessageReactions::Reactions(reactions) = reactions;
+    let reaction = |count: &tl::enums::ReactionCount| {
+        let tl::enums::ReactionCount::Count(count) = count;
+        let emoji = match &count.reaction {
+            tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
+            tl::enums::Reaction::CustomEmoji(_) => "[emoji]".into(),
+            tl::enums::Reaction::Paid => "\u{2b50}".into(),
+            tl::enums::Reaction::Empty => return None,
+        };
+        let is_own = (!reactions.min).then_some(count.chosen_order.is_some());
+        Some(Reaction { emoji, count: count.count.try_into().unwrap_or(0), is_own })
+    };
+    reactions.results.iter().filter_map(reaction).collect()
+}
+
 fn message_of(message: &RawMessage) -> Option<Message> {
+    let (mut is_edited, mut reactions) = (false, Vec::new());
     let (content, text) = match &message.raw {
         tl::enums::Message::Empty(_) => return None,
         tl::enums::Message::Service(service) => (Content::Notice, words_of(&service.action)),
@@ -401,6 +430,8 @@ fn message_of(message: &RawMessage) -> Option<Message> {
                 Content::Text if raw.message.is_empty() => Content::Other(UNKNOWN.into()),
                 content => content,
             };
+            is_edited = raw.edit_date.is_some() && !raw.edit_hide;
+            reactions = raw.reactions.as_ref().map_or_default(reactions_of);
             (content, raw.message.clone())
         }
     };
@@ -412,6 +443,9 @@ fn message_of(message: &RawMessage) -> Option<Message> {
         time: message.date().as_second(),
         content,
         text,
+        original: message.reply_header().and_then(original_of),
+        is_edited,
+        reactions,
     })
 }
 
@@ -429,6 +463,11 @@ fn news_of(update: &tl::enums::Update) -> Option<News> {
             chat: id_of(PeerId::channel(read.channel_id)?),
             up_to: MessageId(read.max_id),
             unread: count(read.still_unread_count),
+        },
+        Raw::MessageReactions(update) => News::Reactions {
+            chat: id_of(update.peer.clone().into()),
+            message: MessageId(update.msg_id),
+            reactions: reactions_of(&update.reactions),
         },
         Raw::NotifySettings(settings) => {
             let whom = match &settings.peer {
@@ -656,6 +695,13 @@ impl Telegram for Connection {
         }
         messages.reverse();
         Ok(Page { messages, is_start: received < count })
+    }
+
+    async fn find(&self, chat: ChatId, messages: &[MessageId]) -> Result<Vec<Message>, Failure> {
+        let messages: Vec<_> = messages.iter().map(|message| message.0).collect();
+        let found = self.client.get_messages_by_id(self.peer(chat)?, &messages).await;
+        let found = found.map_err(|error| self.explain(&error))?;
+        Ok(found.iter().flatten().filter_map(message_of).collect())
     }
 
     async fn send(&self, chat: ChatId, text: &str) -> Result<Option<Message>, Failure> {
@@ -975,6 +1021,78 @@ mod tests {
             upload_failure(reading).unwrap_err(),
             Failure::Refused("The file cannot be read: the disk is gone".into())
         );
+    }
+
+    #[test]
+    fn a_reply_names_its_original() {
+        let header = |change: fn(&mut raw::MessageReplyHeader)| {
+            let mut header = raw::MessageReplyHeader {
+                reply_to_scheduled: false,
+                forum_topic: false,
+                quote: false,
+                reply_to_ephemeral: false,
+                reply_to_msg_id: Some(7),
+                reply_to_peer_id: None,
+                reply_from: None,
+                reply_media: None,
+                reply_to_top_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            };
+            change(&mut header);
+            original_of(header.into())
+        };
+        let original = |quote: &str| Some(Original { id: MessageId(7), quote: quote.into() });
+        assert_eq!(header(|_| ()), original(""));
+        let quoted = header(|header| (header.quote, header.quote_text) = (true, Some("a".into())));
+        assert_eq!(quoted, original("a"));
+        assert_eq!(header(|header| header.forum_topic = true), None, "it is only the topic");
+        let in_topic =
+            header(|header| (header.forum_topic, header.reply_to_top_id) = (true, Some(3)));
+        assert_eq!(in_topic, original(""));
+        let other_chat = header(|header| {
+            header.reply_to_peer_id = Some(raw::PeerUser { user_id: 7 }.into());
+        });
+        assert_eq!(other_chat, None);
+    }
+
+    #[test]
+    fn an_update_has_all_reactions_to_a_message() {
+        let count =
+            |reaction, chosen_order| raw::ReactionCount { chosen_order, reaction, count: 2 }.into();
+        let news = |min| {
+            let emoji = raw::ReactionEmoji { emoticon: "\u{2764}".into() }.into();
+            let custom = raw::ReactionCustomEmoji { document_id: 1 }.into();
+            let empty = tl::enums::Reaction::Empty;
+            let reactions = raw::MessageReactions {
+                min,
+                can_see_list: false,
+                reactions_as_tags: false,
+                results: vec![count(emoji, Some(1)), count(custom, None), count(empty, None)],
+                recent_reactions: None,
+                top_reactors: None,
+            }
+            .into();
+            let (peer, msg_id) = (raw::PeerUser { user_id: 7 }.into(), 12);
+            let (top_msg_id, saved_peer_id) = (None, None);
+            news_of(
+                &raw::UpdateMessageReactions { peer, msg_id, top_msg_id, saved_peer_id, reactions }
+                    .into(),
+            )
+        };
+        let wanted = |own: [Option<bool>; 2]| {
+            let both = ["\u{2764}", "[emoji]"].into_iter().zip(own);
+            let reaction =
+                |(emoji, is_own): (&str, _)| Reaction { emoji: emoji.into(), count: 2, is_own };
+            let reactions = both.map(reaction).collect();
+            Some(News::Reactions { chat: ChatId(7), message: MessageId(12), reactions })
+        };
+        assert_eq!(news(false), wanted([Some(true), Some(false)]));
+        assert_eq!(news(true), wanted([None, None]), "a short update leaves the user out");
     }
 
     #[test]

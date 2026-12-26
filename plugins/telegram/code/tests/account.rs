@@ -3,7 +3,7 @@ mod shared;
 use proptest::prelude::*;
 use shared::{NOW, anna, clock, dialog, from, group, own};
 use wasm_plugin_telegram::messages::{Chat, ChatId, Content, MessageId};
-use wasm_plugin_telegram::telegram::{Dialog, Listing, Muted, News, Whom};
+use wasm_plugin_telegram::telegram::{Dialog, Listing, Message, Muted, News, Reaction, Whom};
 use wasm_plugin_telegram::{Account, Told};
 
 fn account(dialogs: Vec<Dialog>) -> Account {
@@ -104,16 +104,35 @@ fn a_deleted_message_is_not_new_any_more() {
 #[test]
 fn a_changed_message_keeps_its_place() {
     let mut account = account(vec![anna(5)]);
-    let edited = wasm_plugin_telegram::telegram::Message {
-        text: "new".into(),
-        content: Content::Text,
-        ..from("Anna", 5)
-    };
+    let edited = Message { text: "new".into(), content: Content::Text, ..from("Anna", 5) };
     let told = account.hear(News::Edited { chat: ChatId(1), message: edited.clone() });
     assert_eq!(told, [Told::Message(ChatId(1), edited)]);
     let chats = account.chats(&clock());
     assert_eq!(chats[0].last.as_ref().map(|last| last.text.as_str()), Some("new"));
     assert_eq!(chats[0].unread, 0);
+}
+
+#[test]
+fn reactions_keep_whether_the_user_is_among_them() {
+    let mut account = account(vec![anna(5)]);
+    account.open(ChatId(1));
+    let reaction = |count, is_own| vec![Reaction { emoji: "\u{1f44d}".into(), count, is_own }];
+    account.read(ChatId(1), &[from("Anna", 4), from("Anna", 5)]);
+    let mut react = |message, reactions| {
+        let message = MessageId(message);
+        account.hear(News::Reactions { chat: ChatId(1), message, reactions })
+    };
+    let told = |message, reactions| [Told::Reactions(ChatId(1), MessageId(message), reactions)];
+    assert_eq!(react(4, reaction(1, Some(true))), told(4, reaction(1, Some(true))));
+    assert_eq!(react(4, reaction(2, None)), told(4, reaction(2, Some(true))));
+    assert_eq!(react(5, reaction(1, None)), told(5, reaction(1, None)));
+    assert_eq!(react(3, reaction(1, None)), [], "the window does not have this message");
+    let edited = Message { reactions: reaction(3, None), ..from("Anna", 4) };
+    let told = account.hear(News::Edited { chat: ChatId(1), message: edited });
+    let [Told::Message(_, message)] = &told[..] else { panic!("{told:?}") };
+    assert_eq!(message.reactions, reaction(3, Some(true)));
+    let last = account.chats(&clock())[0].last.clone().unwrap();
+    assert!(last.reactions[0].count == 1 && !last.reactions[0].is_own);
 }
 
 #[test]

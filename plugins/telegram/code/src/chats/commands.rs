@@ -184,10 +184,26 @@ impl Chats {
         }
     }
 
-    /// Saves the file of a message, or plays its voice message. For a voice message that is playing,
-    /// this stops the playback.
+    /// Saves the file of a message, plays its voice message, or goes to the original of a reply. For a
+    /// voice message that is playing, this stops the playback.
     fn open_message(&mut self, chat: ChatId, item: Option<Item>) {
         let Some(room) = self.room(chat) else { return };
+        let has_file = |message| {
+            let content = room.content(message);
+            matches!(
+                content,
+                Some(Content::Picture { .. } | Content::File { .. } | Content::Voice { .. })
+            )
+        };
+        let original = match item {
+            Some(Item::Quote(message)) => room.original(message),
+            Some(Item::Message(message)) if !has_file(message) => room.original(message),
+            _ => None,
+        };
+        if let Some(original) = original {
+            self.go_to_message(chat, original, 0);
+            return;
+        }
         let content = match item {
             Some(Item::Message(message)) => room.content(message).map(|content| (message, content)),
             _ => None,
@@ -204,7 +220,7 @@ impl Chats {
                 (message, Call::Play { chat, message }, Asked::Play { chat })
             }
             _ => {
-                self.say("There is no file or voice message on this line");
+                self.say("There is no file, voice message or reply on this line");
                 return;
             }
         };
