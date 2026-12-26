@@ -72,7 +72,7 @@ commands! {
     RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
     OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
     OtherPane "other-pane" "Switches between the file and the pane below it."
-    SelectEnvironment "select-environment" "Lists the Python environments of the project and selects one."
+    SelectEnvironment "select-environment" "Lists the environments of the project and selects one."
     Accept "answer-yes" "Answers yes to the question in the minibuffer."
     Refuse "answer-no" "Answers no to the question in the minibuffer."
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."

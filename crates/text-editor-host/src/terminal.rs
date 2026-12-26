@@ -1,5 +1,4 @@
 use std::cell;
-use std::env;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -133,15 +132,13 @@ impl Terminal {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         if let Some(environment) = environment {
-            for (name, value) in environment.variables() {
+            let path = command.get_env("PATH").unwrap_or_default().to_owned();
+            for (name, value) in environment.activation(&path) {
                 match value {
                     Some(value) => command.env(name, value),
                     None => command.env_remove(name),
                 }
             }
-            let path = command.get_env("PATH").unwrap_or_default().to_owned();
-            let folders = environment.folders().into_iter().chain(env::split_paths(&path));
-            command.env("PATH", env::join_paths(folders)?);
         }
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);

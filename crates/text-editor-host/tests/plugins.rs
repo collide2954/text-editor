@@ -248,7 +248,7 @@ fn a_selected_environment_applies_to_its_project() {
         answers(&said)[1..].iter().map(|&answer| answer.clone()).collect::<Vec<_>>()
     };
 
-    assert_eq!(talk(std::slice::from_ref(&ask)), [Err(Problem::NoInterpreter)]);
+    assert_eq!(talk(std::slice::from_ref(&ask)), [found(&[".venv"], false)]);
     let folder = project.to_str().unwrap().to_owned();
     let untrusted = Project { folder: folder.clone(), has_subfolders: true };
     let trust = trust(&project);
@@ -256,7 +256,10 @@ fn a_selected_environment_applies_to_its_project() {
     let calls = [&bring[..], &calls].concat();
     let expected = [
         found(&[".venv"], false),
-        Err(Problem::NotTrusted { project: untrusted, program: "python".into() }),
+        Err(Problem::NotTrusted {
+            project: untrusted,
+            program: "Programs of the environment".into(),
+        }),
         Ok(Answer::Path(folder)),
         Err(Problem::NoEnvironment { folder: nothing }),
         found(&["other", ".venv"], true),
@@ -265,4 +268,40 @@ fn a_selected_environment_applies_to_its_project() {
     let back = Call::UseEnvironment { file: FILE, folder: None };
     let expected = [found(&["other", ".venv"], true), found(&[".venv"], false)];
     assert_eq!(talk(&[bring[0].clone(), ask, back])[1..], expected);
+}
+
+#[test]
+fn a_project_without_a_plugin_has_environments_too() {
+    let data = tempfile::tempdir().unwrap();
+    let project = dunce::canonicalize(data.path()).unwrap().join("project");
+    let inner = project.join("docs/a.txt");
+    for folder in ["docs", ".pixi/envs/default/conda-meta", ".pixi/envs/lint/conda-meta"] {
+        fs::create_dir_all(project.join(folder)).unwrap();
+    }
+    fs::write(project.join("pixi.toml"), "").unwrap();
+    fs::write(&inner, "").unwrap();
+    let folders = |names: &[&str]| names.iter().map(|name| pixi(name)).collect::<Vec<_>>();
+    let choose = Call::UseEnvironment { file: FILE, folder: Some(pixi("lint")) };
+    let calls = vec![
+        Call::Open { path: inner.to_str().unwrap().into() },
+        Call::Environments { file: FILE },
+        choose.clone(),
+        trust(&project),
+        choose,
+    ];
+    let said = talk(data.path(), calls);
+    let folder = project.to_str().unwrap().to_owned();
+    let untrusted = Project { folder: folder.clone(), has_subfolders: true };
+    let program = "Programs of the environment".into();
+    let expected = [
+        Ok(Answer::Environments { folders: folders(&["default", "lint"]), is_chosen: false }),
+        Err(Problem::NotTrusted { project: untrusted, program }),
+        Ok(Answer::Path(folder)),
+        Ok(Answer::Environments { folders: folders(&["lint", "default"]), is_chosen: true }),
+    ];
+    assert_eq!(answers(&said)[1..], expected.iter().collect::<Vec<_>>());
+}
+
+fn pixi(environment: &str) -> String {
+    Path::new(".pixi").join("envs").join(environment).display().to_string()
 }

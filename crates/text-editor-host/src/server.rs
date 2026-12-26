@@ -12,6 +12,7 @@ mod symbols;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::env;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -243,7 +244,9 @@ fn run(
 ) -> Result<(), End> {
     let mut command = Command::new(&start.program);
     command.args(&start.server.arguments).current_dir(&start.root);
-    for (name, value) in start.environment.iter().flat_map(Environment::variables) {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let activation = start.environment.iter().flat_map(|own| own.activation(&path));
+    for (name, value) in activation {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
@@ -2202,7 +2205,7 @@ mod tests {
         let (events, told) = channel();
         let missing = start("text-editor-server-that-is-not-there");
         let tell: Tell = Arc::new(move |event| events.send(event).unwrap());
-        let _server = Server::start(Start { root: std::env::temp_dir(), ..missing }, tell);
+        let _server = Server::start(Start { root: env::temp_dir(), ..missing }, tell);
         let Event::Notice(notice) = told.recv().unwrap() else { panic!("no notice") };
         assert!(notice.contains("is not running"), "{notice}");
         let ended = Event::ServerState { server: SERVER, state: ServerState::Ended };

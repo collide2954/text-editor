@@ -255,7 +255,7 @@ impl Host {
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
                 let size = Size { rows: *rows, cells: *cells };
-                let environment = file.and_then(|file| self.plugins.chosen_environment(file));
+                let environment = file.and_then(|file| self.plugins.environment_for_terminal(file));
                 let folder = path.as_deref().and_then(Path::parent);
                 self.terminals.start(folder, environment.as_ref(), size)?
             }

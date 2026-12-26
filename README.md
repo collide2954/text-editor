@@ -321,8 +321,8 @@ run the test at the cursor, where `{name}` is the test name and `{file}` the fil
 arguments that run every test in the folder of the file. With a `separator`, `{name}` also has the names of
 the tests around it. The Python plugin has `::`, for a name such as `TestA::test_b`.
 
-`interpreter = "python"` lets a plugin run code with `C-RET`. Its language servers and its test program
-then come from the Python environment of the project.
+`interpreter = "python"` lets a plugin run code with `C-RET`. Such a plugin does not use an environment
+without Python, unless you select it.
 
 A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
 the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected
@@ -394,21 +394,27 @@ A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each 
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file
 extension of a plugin.
 
-## Python
+## Environments
 
-The Python plugin uses `ty` for types, completion, definitions, documentation and rename, and `ruff` for
-lint rules and formatting. `C-c t` and `C-c T` run `pytest`, and `C-RET` runs code. All of them use the
-environment of the project, which is the first of these:
+Language servers, test programs and new terminals use the environment of the project, also in a project
+without Python. It is the first of these:
 
 1. The environment that you have selected
 2. A Pixi environment in `.pixi/envs`, with `default` before the others
 3. `.venv`
 
-The editor looks for the last two in the project folder, and then in its parent folders up to the one with
-`.git`. Programs that the environment does not have come from `PATH`. `M-x select-environment` lists the
-environments of the project, and accepts any other folder too. The host stores the selection in
-`~/.local/share/text-editor/environments.json`. A new terminal starts with the programs of the selected
-environment.
+The editor looks for them in the project folder, and then in its parent folders up to the one with `.git`.
+Programs that the environment does not have come from `PATH`. The scripts that an environment runs at its
+activation do not run.
+
+`M-x select-environment` lists the environments of the project, and accepts any other folder too. The host
+stores the selection in `~/.local/share/text-editor/environments.json`.
+
+## Python
+
+The Python plugin uses `ty` for types, completion, definitions, documentation and rename, and `ruff` for
+lint rules and formatting. `C-c t` and `C-c T` run `pytest`, and `C-RET` runs code. All of them use the
+environment of the project.
 
 `C-RET` runs the selection. Without one, it runs the cell between two `# %%` lines, or else the line at the
 cursor. If only the shell runs in the terminal, the Python of the project starts first. While Python is
@@ -420,8 +426,8 @@ numbers of the open file. `M-g l` or a click opens a line of a traceback.
 ## Trust
 
 A project can contain code that runs without a command from you. A language server can run the build
-scripts and macros of a project, and Git can run its hooks and filters. The Python environment of a project
-is also code. The editor asks once for each project, before the first language server, test, Python code,
+scripts and macros of a project, and Git can run its hooks and filters. The environment of a project is
+also code. The editor asks once for each project, before the first language server, test, Python code,
 staged file or commit. Until you answer yes, you can read and edit the files, which have colors. A listing
 of a folder and the bars for the differences never run code from a project.
 

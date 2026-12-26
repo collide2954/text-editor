@@ -1563,7 +1563,7 @@ fn explain(problem: &Problem) -> String {
         Problem::NoInterpreter => "No active plugin can run code from this file".into(),
         Problem::NoCode => "No code at the cursor".into(),
         Problem::PartOfCode => "The line starts a block. Select the whole block to run it".into(),
-        Problem::NoEnvironment { folder } => format!("{folder} is not a Python environment"),
+        Problem::NoEnvironment { folder } => format!("{folder} is not an environment"),
         Problem::NotAllowed { name, program, .. } => {
             format!("The {name} plugin is not allowed to run {program}")
         }

@@ -164,7 +164,7 @@ pub enum Call {
         terminal: TerminalId,
         code: Code,
     },
-    /// Requests the environments that the project of a file can use, such as those of Python.
+    /// Requests the environments that the project of a file can use, such as those of Pixi.
     Environments {
         file: FileId,
     },

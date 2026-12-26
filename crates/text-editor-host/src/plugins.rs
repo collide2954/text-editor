@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use text_editor_plugin::{Right, ServerProgram, sha256};
+use text_editor_plugin::{Interpreter, Right, ServerProgram, sha256};
 use text_editor_protocol::{
     Answer, Call, Code, Event, FileId, Language, PluginVersion, Problem, Project, ServerId, Service,
 };
@@ -12,7 +12,7 @@ use text_editor_text::{Change, Text};
 
 use crate::allowed::Allowed;
 use crate::code::{Excerpt, excerpt};
-use crate::environment::{Environment, Environments};
+use crate::environment::{self, Environment, Environments};
 use crate::files::{from_home, system};
 use crate::gathering::ask_for_actions;
 use crate::later::Later;
@@ -27,6 +27,22 @@ use crate::trusted::{Trusted, has_home, has_inner_projects, project};
 type Key = (String, PathBuf);
 /// One of these servers, with its index in the manifest of the plugin.
 type ServerKey = (Key, usize);
+
+/// The place of a project, for the search of its environments.
+struct Scope {
+    /// The root folder of its language servers.
+    root: PathBuf,
+    project: Project,
+    /// The interpreter that the plugin needs.
+    interpreter: Option<Interpreter>,
+}
+
+impl Scope {
+    /// Whether an environment has the interpreter, or none is needed.
+    fn has_interpreter(&self, environment: &Environment) -> bool {
+        self.interpreter.is_none_or(|own| environment.program(own.name()).is_some())
+    }
+}
 
 struct File {
     path: PathBuf,
@@ -348,29 +364,48 @@ impl Plugins {
         }
     }
 
-    /// Returns the environments of a project in order of priority. This only reads files. The user
-    /// must trust the project before a program from an environment runs.
-    fn environments_of(&self, key: &Key) -> Vec<Environment> {
-        self.environments.found(&key.1, Path::new(&self.project(key).folder))
-    }
-
-    /// Returns the environment for the programs of a project, if its plugin has an interpreter.
+    /// Returns the environment for the programs of a project. This only reads files. The user must
+    /// trust the project before a program from an environment runs. A plugin with an interpreter
+    /// only uses an environment without it if the user has selected it.
     fn environment(&self, key: &Key) -> Option<Environment> {
-        self.all[&key.0].interpreter?;
-        self.environments_of(key).into_iter().next()
+        let scope = self.scope_of(key);
+        let (found, is_chosen) = self.environments_of(&scope);
+        let first = found.into_iter().next()?;
+        (is_chosen || scope.has_interpreter(&first)).then_some(first)
     }
 
-    /// Returns the project whose environments a file uses, and the plugin with the interpreter. A
-    /// file of another language uses the environments of the code in the same project.
-    fn project_with_interpreter(&self, file: FileId) -> Result<Key, Problem> {
+    /// Returns the environments of a project in order of priority, and whether the user has selected
+    /// the first one. Environments without the interpreter come after the others.
+    fn environments_of(&self, scope: &Scope) -> (Vec<Environment>, bool) {
+        let top = Path::new(&scope.project.folder);
+        let (mut found, is_chosen) = self.environments.found(&scope.root, top);
+        found[usize::from(is_chosen)..].sort_by_key(|own| !scope.has_interpreter(own));
+        (found, is_chosen)
+    }
+
+    fn scope_of(&self, key: &Key) -> Scope {
+        let interpreter = self.all[&key.0].interpreter;
+        Scope { root: key.1.clone(), project: self.project(key), interpreter }
+    }
+
+    /// Returns where to look for the environments of a file. A file without a plugin for its
+    /// language has them too.
+    fn scope(&self, file: FileId) -> Result<Scope, Problem> {
         let File { path, key, .. } = self.files.get(&file).ok_or(Problem::UnknownFile)?;
-        let has_interpreter = |plugin: &Plugin| plugin.interpreter.is_some();
-        if let Some(key) = key.as_ref().filter(|(plugin, _)| has_interpreter(&self.all[plugin])) {
-            return Ok(key.clone());
+        let own = key.as_ref().map(|key| self.scope_of(key));
+        if let Some(own) = own.filter(|own| own.interpreter.is_some()) {
+            return Ok(own);
         }
-        let plugin = self.all.values().find(|plugin| has_interpreter(plugin));
-        let plugin = plugin.ok_or(Problem::NoInterpreter)?;
-        Ok((plugin.id.clone(), root(path, plugin.roots())))
+        // The files of all languages in a project have the same environments.
+        let other = self.all.values().find(|plugin| plugin.interpreter.is_some());
+        let plugins = other.into_iter().chain(key.as_ref().map(|(plugin, _)| &self.all[plugin]));
+        let names: Vec<String> = plugins
+            .flat_map(|plugin| plugin.roots().iter().cloned())
+            .chain(environment::MARKS.map(str::to_owned))
+            .collect();
+        let root = root(path, &names);
+        let project = project(&root, &names);
+        Ok(Scope { root, project, interpreter: None })
     }
 
     /// Returns the code of a file in a range, or without a selection the code at the cursor. The user
@@ -389,38 +424,36 @@ impl Plugins {
         Ok(Answer::Code(Code { text, line, path: file.path.display().to_string(), interpreter }))
     }
 
-    /// Returns the environment that the user has selected for the project of a file, if the user
-    /// trusts the project.
-    pub fn chosen_environment(&self, file: FileId) -> Option<Environment> {
-        let key = self.project_with_interpreter(file).ok()?;
-        let is_trusted = self.trusted.covers(&self.project(&key));
-        is_trusted.then(|| self.environments.chosen(&key.1)).flatten()
+    /// Returns the environment for a terminal in the project of a file, if the user trusts the
+    /// project.
+    pub fn environment_for_terminal(&self, file: FileId) -> Option<Environment> {
+        let scope = self.scope(file).ok()?;
+        let is_trusted = self.trusted.covers(&scope.project);
+        is_trusted.then(|| self.environments_of(&scope).0)?.into_iter().next()
     }
 
     /// Returns the environments for a file.
     pub fn environments(&self, file: FileId) -> Result<Answer, Problem> {
-        let key = self.project_with_interpreter(file)?;
-        let root = &key.1;
+        let scope = self.scope(file)?;
         let name = |environment: Environment| {
-            let inner = environment.folder.strip_prefix(root).ok();
+            let inner = environment.folder.strip_prefix(&scope.root).ok();
             let inner = inner.filter(|inner| !inner.as_os_str().is_empty());
             inner.unwrap_or(&environment.folder).display().to_string()
         };
-        let folders = self.environments_of(&key).into_iter().map(name).collect();
-        Ok(Answer::Environments { folders, is_chosen: self.environments.chosen(root).is_some() })
+        let (found, is_chosen) = self.environments_of(&scope);
+        Ok(Answer::Environments { folders: found.into_iter().map(name).collect(), is_chosen })
     }
 
-    /// Stores the environment that the user has selected for the project of a file, and restarts its
-    /// language servers. This is also useful for the same environment, which can have new packages.
+    /// Stores the environment that the user has selected for the project of a file, and restarts the
+    /// language servers in its folder. This is also useful for the same environment, which can have
+    /// new packages.
     pub fn use_environment(
         &mut self,
         file: FileId,
         folder: Option<&str>,
     ) -> Result<Answer, Problem> {
-        let key = self.project_with_interpreter(file)?;
-        let interpreter = self.all[&key.0].interpreter.ok_or(Problem::NoInterpreter)?;
-        self.check_trust(&key, interpreter.name())?;
-        let root = &key.1;
+        let Scope { root, project, .. } = self.scope(file)?;
+        self.check_project(project, "Programs of the environment")?;
         let read = |folder: &str| {
             let folder = std::path::absolute(root.join(from_home(folder))).map_err(system)?;
             // The components do not have a separator at the end.
@@ -429,8 +462,9 @@ impl Plugins {
             Environment::read(&folder).ok_or_else(lacking)
         };
         let choice = folder.map(read).transpose()?;
-        self.environments.choose(root, choice.as_ref()).map_err(system)?;
-        if self.runs(&key) {
+        self.environments.choose(&root, choice.as_ref()).map_err(system)?;
+        let own = self.servers.keys().map(|(key, _)| key).filter(|(_, own)| own.starts_with(&root));
+        for key in own.cloned().collect::<BTreeSet<_>>() {
             self.restart_all(&key);
         }
         self.environments(file)
@@ -478,7 +512,10 @@ impl Plugins {
     }
 
     fn check_trust(&self, key: &Key, program: &str) -> Result<(), Problem> {
-        let project = self.project(key);
+        self.check_project(self.project(key), program)
+    }
+
+    fn check_project(&self, project: Project, program: &str) -> Result<(), Problem> {
         if self.trusted.covers(&project) {
             return Ok(());
         }
@@ -813,12 +850,11 @@ mod tests {
     use std::fs;
 
     #[cfg(unix)]
-    use text_editor_plugin::{Feature, Interpreter};
+    use text_editor_plugin::Feature;
     #[cfg(unix)]
     use text_editor_protocol::{FromHost, ServerState, Spot};
 
     use super::*;
-    #[cfg(unix)]
     use crate::environment::tests::make;
     use crate::plugin::tests::{hanging, rust};
 
@@ -1291,7 +1327,7 @@ done
 
     /// A plugin with two servers in a trusted project. Only the first one describes names, and only
     /// the second one formats. The diagnostic of each server contains the number of opened files. Each
-    /// start adds a line with the environment to a log.
+    /// start adds a line to a log, with the environment and the first folder of `PATH`.
     #[cfg(unix)]
     struct Pair {
         folder: tempfile::TempDir,
@@ -1309,7 +1345,7 @@ done
             let script = format!(
                 r#"#!/bin/sh
 say() {{ printf 'Content-Length: %d\r\n\r\n%s' "${{#1}}" "$1"; }}
-echo "$1 $VIRTUAL_ENV" >> "$0.log"
+echo "$1 $VIRTUAL_ENV ${{PATH%%:*}}" >> "$0.log"
 range='"range":{{"start":{place},"end":{place}}}'
 opened=0
 while read -r _ length; do
@@ -1495,7 +1531,8 @@ done
 
     #[cfg(unix)]
     fn starts(folder: &Path) -> [String; 2] {
-        ["rules", "types"].map(|server| format!("{server} {}", folder.display()))
+        let folder = folder.display();
+        ["rules", "types"].map(|server| format!("{server} {folder} {folder}/bin"))
     }
 
     #[cfg(unix)]
@@ -1519,6 +1556,54 @@ done
         fs::remove_file(folder.join("pyvenv.cfg")).unwrap();
         pair.plugins.look();
         assert_eq!(pair.faults(4).len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_without_an_interpreter_has_the_environment_too() {
+        let mut pair = Pair::new();
+        let mut rust = pair.plugins.all["rust"].clone();
+        rust.interpreter = None;
+        pair.plugins.replace("rust", Some(rust));
+        let folder = path(&pair.folder, ".").join(".pixi/envs/default");
+        make(&folder, false);
+        fs::remove_file(folder.join("bin/python")).unwrap();
+        fs::write(path(&pair.folder, ".").join("pixi.toml"), "").unwrap();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        let started = |pair: &Pair| {
+            pair.plugins
+                .servers
+                .values()
+                .map(|server| server.start.environment.clone())
+                .collect::<Vec<_>>()
+        };
+        let own = Environment::read(&folder);
+        assert!(own.is_some());
+        assert_eq!(started(&pair), [own.clone(), own]);
+        // Without its interpreter, a plugin does not use the environment before the user selects it.
+        let mut rust = pair.plugins.all["rust"].clone();
+        rust.interpreter = Some(Interpreter::Python);
+        pair.plugins.replace("rust", Some(rust));
+        pair.plugins.look();
+        assert_eq!(started(&pair), [None, None]);
+        let chosen = folder.to_str().unwrap();
+        pair.plugins.use_environment(FileId(0), Some(chosen)).unwrap();
+        assert_eq!(started(&pair), [Environment::read(&folder), Environment::read(&folder)]);
+    }
+
+    #[test]
+    fn a_terminal_has_the_environment_only_in_a_trusted_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(folder.path()).unwrap().join("project");
+        let own = make(&project.join(".venv"), true);
+        let mut plugins = Plugins::new(&folder.path().join("data"), |_| ());
+        plugins.open(FileId(0), project.join("a.txt"), "");
+        assert_eq!(plugins.environment_for_terminal(FileId(0)), None);
+        let folder = project.to_str().unwrap().to_owned();
+        plugins.trust(&Project { folder, has_subfolders: true }).unwrap();
+        assert_eq!(plugins.environment_for_terminal(FileId(0)), Some(own));
     }
 
     #[cfg(unix)]

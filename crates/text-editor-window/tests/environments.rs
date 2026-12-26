@@ -70,7 +70,7 @@ fn any_folder_can_be_typed_before_the_response() {
     session.reply(question, Ok(found(&[".venv"], false)));
     assert_eq!(session.editor.prompt(), None);
     session.answer(Err(Problem::NoEnvironment { folder: "/home/b".into() }));
-    assert_eq!(session.editor.message(), "/home/b is not a Python environment");
+    assert_eq!(session.editor.message(), "/home/b is not an environment");
 }
 
 #[test]
@@ -81,9 +81,9 @@ fn a_project_without_environments_needs_a_folder() {
     assert_eq!(session.editor.prompt().unwrap().label, "No environment found. Folder: ");
     session.press("C-g");
     ask(&mut session);
-    session.answer(Err(Problem::NoInterpreter));
+    session.answer(Err(Problem::UnknownFile));
     assert_eq!(session.editor.prompt(), None);
-    assert_eq!(session.editor.message(), "No active plugin can run code from this file");
+    assert_eq!(session.editor.message(), "The file is not open on the host");
     let mut session = Session::new();
     session.press("M-x");
     session.write("select-environment");

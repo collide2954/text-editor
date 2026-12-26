@@ -232,10 +232,8 @@ fn the_text_of_a_terminal_has_the_lines_above_the_screen() {
     assert_eq!(missing, Err(Problem::UnknownTerminal));
 }
 
-#[test]
-fn a_new_terminal_has_the_programs_of_the_selected_environment() {
-    let folder = tempfile::tempdir().unwrap();
-    let programs = environment(&folder.path().join("own"));
+/// Adds a program that prints `a42b`.
+fn add_greeting(programs: &Path) {
     if cfg!(windows) {
         fs::write(programs.join("greet.cmd"), "@echo a42b").unwrap();
     } else {
@@ -243,6 +241,30 @@ fn a_new_terminal_has_the_programs_of_the_selected_environment() {
         #[cfg(unix)]
         fs::set_permissions(programs.join("greet"), PermissionsExt::from_mode(0o755)).unwrap();
     }
+}
+
+/// A project without a plugin and without Python.
+#[test]
+fn a_new_terminal_has_the_environment_of_a_trusted_project() {
+    let folder = tempfile::tempdir().unwrap();
+    let environment = folder.path().join(".pixi/envs/default");
+    let programs = environment.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    fs::create_dir_all(&programs).unwrap();
+    fs::create_dir(environment.join("conda-meta")).unwrap();
+    fs::write(folder.path().join("pixi.toml"), "").unwrap();
+    add_greeting(&programs);
+    let mut session = Session::open(&folder.path().join("a.txt"));
+    session.ask(trust(folder.path())).unwrap();
+    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
+    session.wait_for("a42b");
+}
+
+#[test]
+fn a_new_terminal_has_the_programs_of_the_selected_environment() {
+    let folder = tempfile::tempdir().unwrap();
+    let programs = environment(&folder.path().join("own"));
+    add_greeting(&programs);
     let mut session = Session::open(&folder.path().join("a.py"));
     for call in bring(&python_plugin()) {
         session.ask(call).unwrap();
