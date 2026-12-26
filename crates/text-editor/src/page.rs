@@ -1207,6 +1207,11 @@ impl Page<'_> {
             let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, line, grays.selection);
         }
+        for cells in row.brackets.iter().filter(|_| has_keys) {
+            let x = start + float(cells.start) * advance;
+            let area = Rectangle { x, y, width: float(cells.len()) * advance, height: line };
+            brush.fill_round(area, self.look.space.round / 2.0, grays.divider);
+        }
         for found in &row.found {
             let x = start + float(found.cells.start) * advance;
             let color = if found.is_current { grays.found_now } else { grays.found };

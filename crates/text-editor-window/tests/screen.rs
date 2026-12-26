@@ -1,8 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_protocol::{
-    Answer, Call, Difference, Event, Fault, FileId, Language, Reply, Request, ServerId,
-    ServerState, Service,
+    Answer, Call, Difference, Event, Fault, FileId, Kind, Language, Reply, Request, ServerId,
+    ServerState, Service, Span,
 };
 use text_editor_window::{Editor, Effect, Fringe, Novelty, Screen};
 
@@ -121,6 +121,35 @@ fn a_line_with_an_error_or_a_cut_has_a_mark() {
     assert_eq!(marks("home"), start);
     let end = [(error, [true, false]), (None, [false, false]), (warning, [true, false])];
     assert_eq!(marks("end"), end);
+}
+
+#[test]
+fn the_bracket_at_the_cursor_and_its_partner_have_marks() {
+    let mut editor = editor("f(a[0], \")\", {\n})\n)");
+    let string = Span { start: 8, end: 11, kind: Kind::Text };
+    let lines = vec![vec![string], Vec::new(), Vec::new()];
+    editor.hear(Event::Colors { file: FileId(0), edits: 0, first: 0, removed: 0, lines });
+    let mut marks = |keys| {
+        press(&mut editor, keys);
+        let rows = editor.screen(9, 40).rows;
+        let all = rows
+            .iter()
+            .flat_map(|row| row.brackets.iter().map(|cells| (row.line, cells.start, cells.len())));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(marks("home"), []);
+    // The one in the string does not count.
+    let outer = [(1, 1, 1), (2, 1, 1)];
+    assert_eq!(marks("right"), outer);
+    assert_eq!(marks("right"), outer);
+    assert_eq!(marks("right"), [(1, 3, 1), (1, 5, 1)]);
+    // Between two brackets, the one that opens has priority over the one that closes.
+    assert_eq!(marks("end"), [(1, 13, 1), (2, 0, 1)]);
+    assert_eq!(marks("down home right"), [(1, 13, 1), (2, 0, 1)]);
+    assert_eq!(marks("right"), outer);
+    // A bracket without a partner has no mark, and neither has a selection.
+    assert_eq!(marks("down home"), []);
+    assert_eq!(marks("up S-right"), []);
 }
 
 #[test]

@@ -20,7 +20,7 @@ pub use comment::Signs;
 pub use document::{Document, Lock, Motion};
 pub use indent::{Blocks, Syntax, indent_unit};
 pub use matches::{MOST_DIFFERENCES, matches};
-pub use movement::{Extent, Find, Movement, Reach, Size, Use, is_in_word, word_at};
+pub use movement::{Extent, Find, Movement, Reach, Size, Use, brackets_at, is_in_word, word_at};
 pub use object::Object;
 pub use search::Query;
 pub use selection::{Selection, Selections};

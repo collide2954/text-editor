@@ -618,6 +618,43 @@ fn pair(text: &Text, from: usize) -> Option<usize> {
     partner(text, from + at, (bracket, other(bracket)?), 1)
 }
 
+/// Maximum number of characters between two brackets that [`brackets_at`] marks.
+const NEAR: usize = 50_000;
+
+/// Returns the positions of a bracket beside the cursor and of its partner. The bracket that faces
+/// the cursor with its outer side has priority. `is_code` returns whether the bracket at a position
+/// counts, because those in comments and strings do not.
+pub fn brackets_at(
+    text: &Text,
+    cursor: usize,
+    is_code: impl Fn(usize) -> bool,
+) -> Option<[usize; 2]> {
+    let at = |position: usize| {
+        let own = text.characters_after(position).next()?;
+        Some((position, own, other(own).filter(|_| is_code(position))?))
+    };
+    let after = at(cursor);
+    let before = cursor.checked_sub(1).and_then(at);
+    let outer_after = after.filter(|(_, own, _)| opens(*own));
+    let outer_before = before.filter(|(_, own, _)| !opens(*own));
+    let (from, own, wanted) = outer_after.or(outer_before).or(after).or(before)?;
+    let mut depth = 1;
+    let mut is_end = |(position, character): (usize, char)| {
+        if (character == own || character == wanted) && is_code(position) {
+            depth += if character == own { 1 } else { -1 };
+        }
+        (depth == 0).then_some(position)
+    };
+    let found = if opens(own) {
+        let after = text.characters_after(from + 1).take(NEAR);
+        (from + 1..).zip(after).find_map(&mut is_end)
+    } else {
+        let before = text.characters_before(from).take(NEAR);
+        (0..from).rev().zip(before).find_map(&mut is_end)
+    };
+    Some([from, found?])
+}
+
 /// Returns the bracket around a position that is `times` levels outside.
 fn around(text: &Text, from: usize, bracket: char, times: usize) -> Option<usize> {
     let own = other(bracket)?;

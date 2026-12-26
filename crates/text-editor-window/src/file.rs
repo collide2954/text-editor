@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
 use text_editor_text::{
-    Arguments, Change, Document, Edit, Motion, Selection, Selections, Side, Text, arguments,
+    Arguments, Change, Document, Edit, Motion, Selection, Selections, Side, Syntax, Text,
+    arguments, brackets_at,
 };
 
 use crate::blocks::Blocks;
@@ -274,8 +275,27 @@ impl File {
             let pictures = pictures.get(&own.plugin);
             return own.rows(view, lines, &self.laid().document, pictures, self.width);
         }
-        let lines = view.rows(lines, document, colors, faults, differences);
+        let mut lines = view.rows(lines, document, colors, faults, differences);
+        for bracket in self.brackets().into_iter().flatten() {
+            let line = document.text().place(bracket).line;
+            if let Some(row) = lines.iter_mut().find(|row| row.line == line + 1) {
+                let cells = view.covered(document.text(), line, &(bracket..bracket + 1));
+                row.brackets.extend(cells);
+            }
+        }
         view.with_blocks(shown, lines, document.text(), blocks, pictures)
+    }
+
+    /// Returns the positions of the bracket at the cursor and of its partner. More than one cursor or
+    /// a selection has none, because the marks would be hard to tell apart.
+    fn brackets(&self) -> Option<[usize; 2]> {
+        let (text, selections) = (self.document.text(), self.document.selections());
+        let is_code = |position| match self.colors.syntax(text.place(position)) {
+            Syntax::Code | Syntax::Tag => true,
+            Syntax::Comment | Syntax::Literal => false,
+        };
+        let has_one = selections.len() == 1 && selections.primary().is_empty();
+        has_one.then(|| brackets_at(text, self.cursor(), is_code))?
     }
 
     /// Updates the view after a change of the blocks. The line of the cursor keeps its row.

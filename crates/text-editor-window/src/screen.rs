@@ -72,6 +72,8 @@ pub struct Row {
     pub links: Vec<Range<usize>>,
     /// The matches of a search.
     pub found: Vec<Found>,
+    /// The cells of the bracket at the cursor and of its partner.
+    pub brackets: Vec<Range<usize>>,
     pub is_current: bool,
     pub fringe: Fringe,
     /// The pieces of a line in a listing or in a block, which replace `parts`.
