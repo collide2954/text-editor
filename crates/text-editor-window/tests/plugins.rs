@@ -88,6 +88,16 @@ fn a_fault_is_marked_and_explained_on_its_line() {
 }
 
 #[test]
+fn the_lines_of_a_fault_are_divided() {
+    let mut editor = editor("one");
+    let message = "mismatched types\nexpected struct `A`\n\n  found:\n\ttype `()`.\nSee B";
+    let faults = vec![Fault { start: 0, end: 3, is_error: true, message: message.into() }];
+    editor.hear(Event::Faults { file: FILE, index: 0, edits: 0, faults });
+    let shown = "mismatched types; expected struct `A`; found: type `()`. See B";
+    assert_eq!(editor.screen(9, 90).bottom, shown);
+}
+
+#[test]
 fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
     let mut editor = editor("one two three\nfour");
     let fault = |start, end, message: &str| {
@@ -117,7 +127,10 @@ fn the_fault_under_the_cursor_is_shown_before_the_first_of_its_line() {
     assert_eq!(shown("C-e"), "three (+2 more)");
     let bottom = shown("C-a C-right C-right right right");
     assert_eq!(bottom.chars().count(), 80);
-    assert!(bottom.starts_with("a b a b") && bottom.ends_with("\u{2026} (+2 more)"), "{bottom}");
+    assert!(
+        bottom.starts_with("a; b a; b a") && bottom.ends_with("\u{2026} (+2 more)"),
+        "{bottom}"
+    );
 }
 
 #[test]

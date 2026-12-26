@@ -594,8 +594,7 @@ impl File {
         // most severe.
         let under = faults.iter().rev().filter(|fault| (fault.start..=fault.end).contains(&cursor));
         let fault = under.max_by_key(|fault| fault.start).or(faults.first())?;
-        let message = fault.message.split_whitespace().collect::<Vec<_>>().join(" ");
-        Some((message, faults.len() - 1))
+        Some((in_one_line(&fault.message), faults.len() - 1))
     }
 
     /// Returns a cursor at the next diagnostic, or at the first one if none follows.
@@ -631,6 +630,21 @@ fn without_duplicates(all: &BTreeMap<usize, Vec<Fault>>) -> Vec<Fault> {
         chosen.entry((fault.start, fault.end)).or_insert(*server) == server
     });
     faults.into_iter().map(|(_, fault)| fault).collect()
+}
+
+/// Joins the lines of a message. A semicolon separates two lines without other punctuation.
+fn in_one_line(message: &str) -> String {
+    let mut joined = String::new();
+    for line in message.lines() {
+        for (index, word) in line.split_whitespace().enumerate() {
+            if !joined.is_empty() {
+                let is_open = index == 0 && !joined.ends_with(['.', ',', ':', ';', '!', '?']);
+                joined.push_str(if is_open { "; " } else { " " });
+            }
+            joined.push_str(word);
+        }
+    }
+    joined
 }
 
 fn move_faults(faults: &mut [Fault], change: &Change) {
