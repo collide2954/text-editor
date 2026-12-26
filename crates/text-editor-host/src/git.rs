@@ -22,7 +22,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Call, Event, FileId, GitStep, Problem, Reply, Standing};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, GitStep, Problem, Project, Reply, Standing,
+};
 
 use crate::compare::Comparer;
 use crate::files::decode;
@@ -368,16 +370,36 @@ fn branch(folder: &Path) -> Option<String> {
     name.ok().map(|name| name.trim().to_owned())
 }
 
+/// Returns the project of the repository around a folder.
+///
+/// The settings of a repository can name any folder as its working tree. Its hooks and filters would then
+/// run with the trust in that folder. So this fails if Git finds another repository, or none, from there.
+fn project(folder: &Path) -> Result<Project, Problem> {
+    let ask = |folder: &Path, what: &str| {
+        let line = git(folder, |git| git.args(["rev-parse", what])).map_err(Problem::System)?;
+        // The name of a folder can also end in a line break.
+        Ok(line.strip_suffix('\n').map(str::to_owned).unwrap_or(line))
+    };
+    let project = repository(Path::new(&ask(folder, "--show-toplevel")?));
+    let project = project.map_err(crate::files::system)?;
+    let top = Path::new(&project.folder);
+    if dunce::canonicalize(folder).is_ok_and(|folder| folder == top) {
+        return Ok(project);
+    }
+    let own = ask(folder, "--absolute-git-dir")?;
+    if ask(top, "--absolute-git-dir").is_ok_and(|other| other == own) {
+        return Ok(project);
+    }
+    refuse(format!("The repository {own} is for the files of another folder, {}", project.folder))
+}
+
 /// Runs an action in a repository that the user has trusted, because the repository can define
 /// hooks and filters.
 fn run(path: &Path, action: Action, trusted: &Trusted) -> Result<Answer, Problem> {
     let folder = folder(path);
     let git =
         |fill: &dyn Fn(&mut Command) -> &mut Command| git(folder, fill).map_err(Problem::System);
-    let top = git(&|git| git.args(["rev-parse", "--show-toplevel"]))?;
-    // The name of a folder can also end in a line break.
-    let project = repository(Path::new(top.strip_suffix('\n').unwrap_or(&top)));
-    let project = project.map_err(crate::files::system)?;
+    let project = project(folder)?;
     if !trusted.covers(&project) {
         return Err(Problem::NotTrusted { project, program: "Git".into() });
     }

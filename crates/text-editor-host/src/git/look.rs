@@ -16,9 +16,8 @@ use text_editor_protocol::{
 };
 
 use super::patch::{FilePatch, quoted};
-use super::{command, first_line, log, losses, only_look, own_filters, stash};
+use super::{command, first_line, log, losses, only_look, own_filters, project, stash};
 use crate::files::system;
-use crate::trusted::repository;
 
 /// The maximum size in bytes of all diffs in one answer, and of the diff of one file.
 const LONGEST_ANSWER: usize = 16 * 1024 * 1024;
@@ -144,11 +143,7 @@ struct Head {
 impl Look {
     /// Prepares a look at the repository around a folder.
     pub fn new(folder: &Path) -> Result<Self, Problem> {
-        let top = super::git(folder, |git| git.args(["rev-parse", "--show-toplevel"]));
-        let top = top.map_err(Problem::System)?;
-        // The name of a folder can also end in a line break.
-        let project = repository(Path::new(top.strip_suffix('\n').unwrap_or(&top)));
-        let project = project.map_err(system)?;
+        let project = project(folder)?;
         let top = PathBuf::from(&project.folder);
         let filters = own_filters(&top).map_err(Problem::System)?;
         Ok(Self { top, project, filters })

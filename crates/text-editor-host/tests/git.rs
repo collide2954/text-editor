@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use text_editor_protocol::{
-    Answer, Call, Difference, Event, FileId, Problem, Project, Reply, Request,
+    Answer, Call, CommitContent, Difference, Event, FileId, Problem, Project, Reply, Request,
 };
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, News};
@@ -330,6 +330,61 @@ fn a_repository_runs_its_programs_only_with_trust() {
     session.ask(commit()).unwrap();
     assert!(ran.iter().all(|file| file.exists()));
     assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "Two");
+}
+
+/// The settings of a downloaded repository can name any folder as its working tree.
+#[test]
+fn a_repository_does_not_run_its_programs_with_the_trust_in_another_folder() {
+    let (good, bad) = (repository("one\n"), repository("one\n"));
+    add_programs(bad.path());
+    git(bad.path(), &["config", "core.worktree", good.path().to_str().unwrap()]);
+    fs::write(good.path().join("a.txt"), "new\n").unwrap();
+    let hooks =
+        ["pre-commit", "post-index-change"].map(|name| bad.path().join(".git/hooks").join(name));
+    fs::copy(&hooks[0], &hooks[1]).unwrap();
+    let folder = bad.path().to_str().unwrap().to_owned();
+    let host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
+    let mut session = Session::without_trust(bad, host);
+    session.ask(shared::trust(good.path())).unwrap();
+    let everything = CommitContent::Tracked;
+    for call in [
+        Call::Stage { file: FILE },
+        Call::Commit { file: FILE, message: "Two".into() },
+        Call::Repository { folder: folder.clone(), open: Vec::new() },
+        Call::CommitDraft { folder, content: everything, id: 0, message: "Two".into() },
+    ] {
+        let answer = session.ask(call);
+        let Err(Problem::System(reason)) = answer else { panic!("{answer:?}") };
+        assert!(reason.contains("is for the files of another folder"), "{reason}");
+    }
+    for folder in [good.path(), session.folder.path()] {
+        assert!(!folder.join("hook.txt").exists());
+        assert!(!folder.join("filter.txt").exists());
+    }
+    assert_eq!(git(good.path(), &["log", "-1", "--format=%s"]), "Start");
+}
+
+/// The hooks of a linked folder and of a submodule are in another folder than their files.
+#[test]
+fn a_linked_folder_and_a_submodule_are_repositories_of_their_own() {
+    let main = repository("one\n");
+    let place = tempfile::tempdir().unwrap();
+    let linked = place.path().join("linked");
+    git(main.path(), &["worktree", "add", "--quiet", linked.to_str().unwrap()]);
+    let from = main.path().to_str().unwrap();
+    let above = repository("above\n");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "sub"];
+    git(above.path(), &add);
+    let mut session = Session::open(repository("one\n"));
+    for folder in [linked, above.path().join("sub")] {
+        session.ask(shared::trust(&folder)).unwrap();
+        fs::create_dir(folder.join("inner")).unwrap();
+        fs::write(folder.join("inner/b.txt"), "b\n").unwrap();
+        let path = folder.join("inner/b.txt").to_str().unwrap().to_owned();
+        let Ok(Answer::Opened { file, .. }) = session.ask(Call::Open { path }) else { panic!() };
+        assert_eq!(session.ask(Call::Stage { file }), Ok(Answer::Done));
+        assert_eq!(git(&folder, &["diff", "--cached", "--name-only"]), "inner/b.txt");
+    }
 }
 
 /// Such as a repository with the settings of the user. Its trust does not include a downloaded
