@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{ChangeState, ChangedFile, Commit, Diff, Hunk, HunkLine, HunkLineKind};
+use text_editor_protocol::{
+    ChangeState, ChangedFile, Commit, Diff, Hunk, HunkLine, HunkLineKind, Stash,
+};
 
 use crate::listing::{Piece, Tone};
 use crate::screen::{length, visible};
@@ -115,6 +117,20 @@ pub fn of_commits(commits: &[Commit]) -> impl Iterator<Item = Words> {
         words.extend(names);
         words.push((plain_name(&commit.title), Tone::Plain));
         words
+    })
+}
+
+/// Returns the name that Git has for an entry in the stash. The newest one has the index 0.
+pub fn stash_name(index: usize) -> String {
+    format!("stash@{{{index}}}")
+}
+
+/// Returns the lines of the stash.
+pub fn of_stashes(stashes: &[Stash]) -> impl Iterator<Item = Words> {
+    let width = stash_name(stashes.len().saturating_sub(1)).len();
+    stashes.iter().enumerate().map(move |(index, own)| {
+        let name = format!("{:width$}  ", stash_name(index));
+        vec![(name, Tone::Quiet), (plain_name(&own.title), Tone::Plain)]
     })
 }
 

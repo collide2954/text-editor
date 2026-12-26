@@ -203,7 +203,10 @@ fn changes_that_do_not_fit_go_into_the_stash_after_a_question() {
     session.press("y");
     assert_eq!(last(&session), GitStep::Switch(Switch { stashes: true, ..switch("topic") }));
     answer(&mut session, Ok(Branched::Switched { is_stashed: true }));
-    assert_eq!(session.editor.message(), "Switched to topic. Your changes are in the stash");
+    assert_eq!(
+        session.editor.message(),
+        "Switched to topic. Your changes are in the stash, and z p applies them"
+    );
 }
 
 #[test]

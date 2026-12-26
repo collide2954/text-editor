@@ -8,7 +8,7 @@ use super::{GitAct, GitCall, GitQuestion, full, named};
 use crate::editor::prompts::Purpose;
 use crate::editor::{Editor, Effect, Waiting, explain};
 
-/// What takes the last act back.
+/// The step that `C-/` runs after an act.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undo {
     Discard {

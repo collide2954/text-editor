@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use text_editor_protocol::{
-    Area, ChangeState, ChangedFile, ChosenPart, Commit, Hunk, HunkLineKind, Repository,
+    Area, ChangeState, ChangedFile, ChosenPart, Commit, Hunk, HunkLineKind, Repository, Stash,
 };
 
-use super::lines::{Spot, Words, of_commits, of_diff, of_file, pieces, text};
+use super::lines::{Spot, Words, of_commits, of_diff, of_file, of_stashes, pieces, text};
 use crate::listing::Tone;
 use crate::screen::{Fringe, Row, View};
 
@@ -18,16 +18,18 @@ const LABEL: usize = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Section {
     Files(Area),
+    Stashes,
     /// The commits that the upstream does not have.
     Unpushed,
     /// The commits that only the upstream has.
     Unpulled,
 }
 
-const SECTIONS: [Section; 5] = [
+const SECTIONS: [Section; 6] = [
     Section::Files(Area::Untracked),
     Section::Files(Area::Unstaged),
     Section::Files(Area::Staged),
+    Section::Stashes,
     Section::Unpushed,
     Section::Unpulled,
 ];
@@ -39,6 +41,7 @@ enum Part {
     Other,
     Section(Section),
     Change(Spot),
+    Stash(usize),
     Commit(Section, usize),
 }
 
@@ -79,6 +82,9 @@ pub enum Target {
         /// The hash.
         id: String,
     },
+    Stash {
+        id: String,
+    },
 }
 
 /// A place in the lines, which [`Status::find`] finds again after a change.
@@ -86,7 +92,7 @@ pub enum Target {
 pub struct Mark {
     line: usize,
     section: Option<Section>,
-    /// The hash of the commit.
+    /// The hash of the commit, or of the one that keeps the changes in the stash.
     commit: Option<String>,
     /// The path of the file, with the block and the line in it.
     file: Option<(String, Option<(usize, usize)>)>,
@@ -108,7 +114,8 @@ pub struct Status {
 
 impl Status {
     pub fn new(repository: Repository) -> Self {
-        let mut status = Self { repository, ..Self::default() };
+        let folded = BTreeSet::from([Fold::Section(Section::Stashes)]);
+        let mut status = Self { repository, folded, ..Self::default() };
         status.arrange();
         status
     }
@@ -123,7 +130,8 @@ impl Status {
             return false;
         }
         if self.repository.folder != repository.folder {
-            (self.open, self.folded) = Default::default();
+            self.open.clear();
+            self.folded = BTreeSet::from([Fold::Section(Section::Stashes)]);
         }
         self.repository = repository;
         let files = &self.repository.files;
@@ -165,7 +173,7 @@ impl Status {
             let (title, count) = self.title(section);
             let commits = self.commits(section);
             let is_empty = match section {
-                Section::Files(_) => count == 0,
+                Section::Files(_) | Section::Stashes => count == 0,
                 Section::Unpushed | Section::Unpulled => commits.is_empty(),
             };
             if is_empty {
@@ -187,6 +195,10 @@ impl Status {
                     self.add_file(&mut lines, index, file);
                 }
             }
+            if section == Section::Stashes {
+                let own = of_stashes(&self.repository.stashes).enumerate();
+                lines.extend(own.map(|(index, words)| (Part::Stash(index), words)));
+            }
             let own = of_commits(commits).enumerate();
             lines.extend(own.map(|(index, words)| (Part::Commit(section, index), words)));
             let left = count.saturating_sub(commits.len() as u64);
@@ -205,7 +217,7 @@ impl Status {
 
     /// Returns the title of a section and the number of its entries.
     fn title(&self, section: Section) -> (String, u64) {
-        let Repository { files, upstream, .. } = &self.repository;
+        let Repository { files, upstream, stashes, .. } = &self.repository;
         let name = upstream.as_ref().map_or("", |upstream| &upstream.name);
         let distance = upstream.as_ref().and_then(|upstream| upstream.distance);
         let (ahead, behind) = distance.unwrap_or_default();
@@ -218,6 +230,7 @@ impl Status {
                 };
                 (title.into(), files.iter().filter(|file| file.area == area).count() as u64)
             }
+            Section::Stashes => ("Stashes".into(), stashes.len() as u64),
             Section::Unpushed => (format!("Not pushed to {name}"), ahead),
             Section::Unpulled => (format!("Not pulled from {name}"), behind),
         }
@@ -226,7 +239,7 @@ impl Status {
     /// Returns the commits in a section.
     fn commits(&self, section: Section) -> &[Commit] {
         match section {
-            Section::Files(_) => &[],
+            Section::Files(_) | Section::Stashes => &[],
             Section::Unpushed => &self.repository.unpushed,
             Section::Unpulled => &self.repository.unpulled,
         }
@@ -291,6 +304,23 @@ impl Status {
         }
     }
 
+    /// Returns the entry of the stash at a line, with its index.
+    pub fn stash(&self, line: usize) -> Option<(usize, &Stash)> {
+        match self.part(line) {
+            Part::Stash(index) => Some((index, self.repository.stashes.get(index)?)),
+            _ => None,
+        }
+    }
+
+    /// Returns the hash of the commit or of the stash that a line shows.
+    fn id(&self, part: Part) -> Option<&String> {
+        match part {
+            Part::Stash(index) => Some(&self.repository.stashes.get(index)?.id),
+            Part::Commit(section, index) => Some(&self.commits(section).get(index)?.id),
+            _ => None,
+        }
+    }
+
     pub fn file(&self, index: usize) -> Option<&ChangedFile> {
         self.repository.files.get(index)
     }
@@ -309,7 +339,7 @@ impl Status {
     pub fn toggle(&mut self, line: usize) -> (Toggled, usize) {
         let part = self.part(line);
         let fold = match part {
-            Part::Other | Part::Commit(..) => return (Toggled::Nothing, line),
+            Part::Other | Part::Stash(_) | Part::Commit(..) => return (Toggled::Nothing, line),
             Part::Section(section) => Some(Fold::Section(section)),
             Part::Change(Spot::Hunk { file, hunk } | Spot::Line { file, hunk, .. }) => {
                 let file = self.file(file).zip(self.hunk(file, hunk));
@@ -346,11 +376,17 @@ impl Status {
         (toggled, head.unwrap_or(line))
     }
 
-    /// Returns the next line with a file, a block or a commit, or the last one before the line.
+    /// Returns the next line with a file, a block, a stash, a commit or a folded section, or the last one
+    /// before the line.
     pub fn next(&self, line: usize, is_down: bool) -> Option<usize> {
         let is_stop = |line: &usize| {
             let part = self.part(*line);
-            matches!(part, Part::Change(Spot::File(_) | Spot::Hunk { .. }) | Part::Commit(..))
+            match part {
+                Part::Change(spot) => matches!(spot, Spot::File(_) | Spot::Hunk { .. }),
+                Part::Stash(_) | Part::Commit(..) => true,
+                Part::Section(section) => self.folded.contains(&Fold::Section(section)),
+                Part::Other => false,
+            }
         };
         if is_down {
             (line + 1..self.lines.len()).find(is_stop)
@@ -459,9 +495,10 @@ impl Status {
     pub fn target(&self, line: usize, column: usize) -> Option<Target> {
         let (file, place) = match self.part(line) {
             Part::Other | Part::Section(_) => return None,
-            Part::Commit(..) => {
-                return Some(Target::Commit { id: self.commit(line)?.id.clone() });
+            part @ Part::Commit(..) => {
+                return Some(Target::Commit { id: self.id(part)?.clone() });
             }
+            part @ Part::Stash(_) => return Some(Target::Stash { id: self.id(part)?.clone() }),
             Part::Change(Spot::File(file) | Spot::Note(file)) => (file, None),
             Part::Change(Spot::Hunk { file, hunk }) => (file, Some((hunk, None))),
             Part::Change(Spot::Line { file, hunk, line }) => (file, Some((hunk, Some(line)))),
@@ -496,8 +533,10 @@ impl Status {
         let (file, place) = match self.part(line) {
             Part::Other => return mark,
             Part::Section(section) => return Mark { section: Some(section), ..mark },
-            Part::Commit(section, _) => {
-                let commit = self.commit(line).map(|commit| commit.id.clone());
+            part @ (Part::Stash(_) | Part::Commit(..)) => {
+                let section =
+                    if let Part::Commit(section, _) = part { section } else { Section::Stashes };
+                let commit = self.id(part).cloned();
                 return Mark { section: Some(section), commit, ..mark };
             }
             Part::Change(Spot::File(file) | Spot::Note(file)) => (file, None),
@@ -525,10 +564,8 @@ impl Status {
             let mut files = self.repository.files.iter();
             files.position(|file| (Section::Files(file.area), &file.path) == (section, path))
         };
-        let line_of_commit = |id: &String| {
-            let line = |(part, _): &(Part, Words)| matches!(part, Part::Commit(section, index) if self.commits(*section)[*index].id == *id);
-            self.lines.iter().position(line)
-        };
+        let line_of_commit =
+            |id: &String| self.lines.iter().position(|(part, _)| self.id(*part) == Some(id));
         if let Some(line) = mark.commit.as_ref().and_then(line_of_commit) {
             return line;
         }
@@ -588,8 +625,11 @@ impl Choice {
             Part::Change(Spot::Line { file, hunk, line }) if is_change => {
                 self.lines.insert((file, (hunk, line)));
             }
-            Part::Other | Part::Section(_) | Part::Commit(..) | Part::Change(Spot::Line { .. }) => {
-            }
+            Part::Other
+            | Part::Section(_)
+            | Part::Stash(_)
+            | Part::Commit(..)
+            | Part::Change(Spot::Line { .. }) => {}
         }
     }
 }

@@ -94,9 +94,15 @@ impl Editor {
     ) -> Vec<Effect> {
         match result {
             Ok(Answer::Branched(done)) => self.finish_branch_step(own, done),
+            Ok(Answer::Stashed(done)) => self.finish_stash_step(own, done),
             Ok(_) => {}
             Err(Problem::Outdated) => {
-                self.message = "The branch is different now. Nothing has changed, try again".into();
+                let what = match own.step {
+                    GitStep::Stash(_) => "stash",
+                    _ => "branch",
+                };
+                self.message =
+                    format!("The {what} is different now. Nothing has changed, try again");
             }
             Err(problem) => self.receive_failure(problem, GitAct::Local(own)),
         }

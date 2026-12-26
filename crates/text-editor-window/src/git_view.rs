@@ -10,7 +10,7 @@ mod status;
 use std::ops::Range;
 
 pub use diff_pane::DiffPane;
-pub use lines::shown_name;
+pub use lines::{shown_name, stash_name};
 pub use log::Commits;
 pub use message::Message;
 pub use status::{Status, Target, Toggled};

@@ -4,6 +4,7 @@ mod branches;
 mod commit;
 mod log;
 mod server;
+mod stash;
 mod step;
 mod undo;
 
@@ -13,7 +14,7 @@ use std::ops::RangeInclusive;
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::{
     Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Draft, FileId,
-    Problem, Repository, StageAct,
+    GitStep, Problem, Repository, StageAct,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
 
@@ -21,6 +22,8 @@ use branches::BranchDeal;
 pub use branches::{Branching, Listed};
 pub use server::{Choosing, Deal};
 use server::{Joining, Running, ServerStep};
+use stash::StashDeal;
+pub use stash::Stashing;
 use step::LocalStep;
 use undo::Undo;
 
@@ -177,6 +180,8 @@ pub enum GitQuestion {
     Join(Joining),
     /// A step after a question about its consequences.
     Local(LocalStep),
+    /// Opens the prompt for the message of new changes in the stash.
+    Stash(Stashing),
     /// The same after the files with unsaved text are saved.
     SaveFirst(LocalStep),
 }
@@ -276,9 +281,18 @@ impl Editor {
             }
             Command::GitRename => return self.ask_for_branch(BranchDeal::Rename),
             Command::GitDelete => return self.ask_for_branch(BranchDeal::Delete),
+            Command::GitStash => self.ask_to_stash(),
+            Command::GitStashApply => return self.act_on_stash(StashDeal::Apply),
+            Command::GitStashPop => return self.act_on_stash(StashDeal::Pop),
+            Command::GitStashDrop => return self.act_on_stash(StashDeal::Drop),
             Command::GitOutput => self.read_output(),
             Command::GitStage => return self.arrange_here(StageAct::Stage),
             Command::GitUnstage => return self.arrange_here(StageAct::Unstage),
+            Command::GitDiscard
+                if self.selected_lines().is_empty() && self.stash_here().is_some() =>
+            {
+                return self.act_on_stash(StashDeal::Drop);
+            }
             Command::GitDiscard => return self.arrange_here(StageAct::Discard),
             Command::GitUnfold => return self.unfold_change(),
             Command::GitVisit => return self.visit_change(),
@@ -487,6 +501,10 @@ impl Editor {
             GitQuestion::Undo(own) => self.take_back_in_git(own),
             GitQuestion::Local(own) => self.start_local_step(own),
             GitQuestion::SaveFirst(own) => self.save_before(own),
+            GitQuestion::Stash(own) => {
+                self.ask_with_stash(own);
+                Vec::new()
+            }
             GitQuestion::Server(own) => self.start_step(own),
             GitQuestion::Join(own) => self.join(own),
             GitQuestion::Elsewhere(own) => {
@@ -581,7 +599,11 @@ impl Editor {
             }
             Some(Target::Commit { id }) => {
                 let folder = folder.clone();
-                self.ask_for_commit(folder, id, true)
+                self.ask_for_commit(folder, GitStep::Show { id }, true)
+            }
+            Some(Target::Stash { id }) => {
+                let folder = folder.clone();
+                self.ask_for_commit(folder, GitStep::ShowStash { id }, true)
             }
             Some(Target::Gone { path }) => {
                 self.message = format!("{} is deleted", plain_name(&path));

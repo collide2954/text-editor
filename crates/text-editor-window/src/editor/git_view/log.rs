@@ -78,8 +78,8 @@ impl Editor {
             Command::GitLogMore => self.message = "There are no older commits".into(),
             Command::GitVisit => {
                 if let Some(commit) = commits.commit(line) {
-                    let (folder, id) = (commits.log().folder.clone(), commit.id.clone());
-                    return self.ask_for_commit(folder, id, true);
+                    let step = GitStep::Show { id: commit.id.clone() };
+                    return self.ask_for_commit(commits.log().folder.clone(), step, true);
                 }
                 self.message = "No commit here".into();
             }
@@ -167,14 +167,15 @@ impl Editor {
         }
     }
 
+    /// Requests a commit or changes in the stash for the pane.
     pub(super) fn ask_for_commit(
         &mut self,
         folder: String,
-        id: String,
+        step: GitStep,
         has_focus: bool,
     ) -> Vec<Effect> {
         self.git_view.newest_commit = self.next_call;
-        let call = Call::Git { folder, step: GitStep::Show { id } };
+        let call = Call::Git { folder, step };
         vec![self.send(call, Waiting::Git(GitCall::Show { has_focus }))]
     }
 
@@ -183,10 +184,14 @@ impl Editor {
         if self.cover != Some(Cover::Commit) {
             return Vec::new();
         }
-        let id = self.commit_here().map(|commit| commit.id.clone());
+        let commit = self.commit_here().map(|commit| GitStep::Show { id: commit.id.clone() });
+        let step = commit.or_else(|| {
+            let (_, own) = self.stash_here()?;
+            Some(GitStep::ShowStash { id: own.id.clone() })
+        });
         let folder = self.file().git.as_ref().map(|git| git.folder().to_owned());
-        let own = folder.zip(id);
-        own.map_or_default(|(folder, id)| self.ask_for_commit(folder, id, false))
+        let own = folder.zip(step);
+        own.map_or_default(|(folder, step)| self.ask_for_commit(folder, step, false))
     }
 
     /// Returns the commit at the cursor in `*git log*` or `*git*`.

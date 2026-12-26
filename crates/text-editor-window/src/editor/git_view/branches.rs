@@ -292,7 +292,7 @@ impl Editor {
                 self.git_view.undo = None;
                 self.message = about;
                 if done == (Branched::Switched { is_stashed: true }) {
-                    self.message.push_str(". Your changes are in the stash");
+                    self.message.push_str(". Your changes are in the stash, and z p applies them");
                 }
                 return;
             }

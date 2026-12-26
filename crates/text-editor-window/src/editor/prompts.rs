@@ -7,7 +7,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
-use super::git_view::{Branching, Choosing, Deal, GitQuestion, Listed};
+use super::git_view::{Branching, Choosing, Deal, GitQuestion, Listed, Stashing};
 use super::letters::Targets;
 use super::names::Names;
 use super::options::{Options, Pick};
@@ -127,6 +127,7 @@ pub enum Purpose {
     /// The branch or the remote of a push, a fetch or a pull.
     Elsewhere(Choosing),
     Branch(Branching),
+    Stash(Stashing),
 }
 
 impl Purpose {
@@ -406,6 +407,15 @@ impl Prompt {
                 };
                 own.matches(self.typed()).into_iter().map(choice).collect()
             }
+            Purpose::Stash(own) => {
+                let choice = |(index, name, detail)| Choice {
+                    name,
+                    detail,
+                    help: String::new(),
+                    goal: Goal::Choice(index),
+                };
+                own.matches(self.typed()).into_iter().map(choice).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -426,6 +436,7 @@ impl Prompt {
             | Purpose::Act { .. } => true,
             Purpose::Elsewhere(ref own) => own.deal == Deal::Fetch,
             Purpose::Branch(ref own) => own.needs_choice(),
+            Purpose::Stash(ref own) => own.needs_choice(),
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
         }
@@ -741,6 +752,7 @@ impl Editor {
             Some(Purpose::Choose(Choices { list, query: None, .. })) => list.len(),
             Some(Purpose::Options(options)) => options.offers().len(),
             Some(Purpose::Branch(own)) => own.list().len(),
+            Some(Purpose::Stash(own)) => own.matches("").len(),
             Some(Purpose::SelectTheme) => self.themes.fitting("").len(),
             Some(Purpose::SelectModeLine) => self.mode_lines.fitting("").len(),
             Some(Purpose::SelectKeys) => self.key_tables.fitting("").len(),
@@ -1183,6 +1195,9 @@ impl Editor {
                 act.map_or_default(|act| self.agree_in_git(act))
             }
             (Purpose::Branch(own), Some(Goal::Choice(index))) => self.choose_branch(own, index),
+            (Purpose::Stash(own), Some(Goal::Choice(index))) => self.choose_stash(own, index),
+            // Git has a title of its own for an empty message.
+            (Purpose::Stash(own), None) if !own.needs_choice() => self.save_in_stash(own, &input),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
             (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
@@ -1227,6 +1242,7 @@ impl Editor {
                     Purpose::Visit(places) => places.noun,
                     Purpose::Elsewhere(_) => "remote",
                     Purpose::Branch(_) => "branch",
+                    Purpose::Stash(_) => "stash",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

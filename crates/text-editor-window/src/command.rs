@@ -134,6 +134,10 @@ commands! {
     GitCreateOnly "branch-create-only" "Creates a branch, and stays on the current one."
     GitRename "branch-rename" "Renames a branch."
     GitDelete "branch-delete" "Deletes a branch. It asks first if the branch has commits that no other branch has."
+    GitStash "stash" "Moves the changes into the stash, after a question for a message."
+    GitStashApply "stash-apply" "Applies the changes in the stash at the cursor or from a list, and keeps them there."
+    GitStashPop "stash-pop" "Applies the changes in the stash at the cursor or from a list, and removes them there."
+    GitStashDrop "stash-drop" "Removes the changes in the stash at the cursor or from a list, after a question."
     GitLog "log" "Lists the commits of the current branch."
     GitLogMore "log-more" "Lists twice as many commits in *git log*."
     GitStop "changes-stop" "Stops the push, the fetch or the pull that is running."
@@ -485,6 +489,10 @@ pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
     ("b n", Command::GitCreateOnly),
     ("b m", Command::GitRename),
     ("b k", Command::GitDelete),
+    ("z z", Command::GitStash),
+    ("z a", Command::GitStashApply),
+    ("z p", Command::GitStashPop),
+    ("z k", Command::GitStashDrop),
     ("l l", Command::GitLog),
     ("$", Command::GitOutput),
     ("C-c C-k", Command::GitStop),

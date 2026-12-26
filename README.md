@@ -260,17 +260,20 @@ Not pushed to origin/main (1)
 
 | Key | Action |
 |:--|:--|
-| `n`, `p` | Go to the next or the previous file, block or commit |
+| `n`, `p` | Go to the next or the previous file, block, stash, commit or folded section |
 | `TAB` | Show the changes of the file, or hide them. On a block or a section, fold it |
 | `s`, `u`, `k` | Stage the changes, take them out of the staged ones, or discard them |
-| `C-/` | Bring the last discarded changes or a deleted branch back |
-| `RET` | Open the file at the line of the cursor, or show the commit |
+| `C-/` | Bring back discarded changes, a deleted branch, or the changes in the last stash |
+| `RET` | Open the file at the line of the cursor, or show the commit or the stash |
 | `c c`, `c a` | Commit the staged changes, or change the last commit |
 | `P` | Push the commits of the branch to a server |
 | `f`, `F` | Fetch the new commits, or pull them into the branch |
 | `b b` | Switch to another branch |
 | `b c`, `b n` | Create a branch and switch to it, or only create it |
 | `b m`, `b k` | Rename a branch, or delete one |
+| `z z` | Move the changes into the stash |
+| `z a`, `z p` | Apply the changes in the stash, and with `z p` also remove them there |
+| `z k` | Drop the changes in the stash |
 | `l l` | List the commits of the branch |
 | `C-c C-k` | Stop the push, the fetch or the pull |
 | `$` | Show what Git and the server have written |
@@ -330,12 +333,28 @@ step fails with a message.
 one of them creates a local branch that follows it.
 
 Your changes come along to the other branch. If some of them cannot move to it, the minibuffer offers to put
-them into the stash. If a file has unsaved text, it asks whether to save the text first. A switch never
+them into the [stash](#stash). If a file has unsaved text, it asks whether to save the text first. A switch never
 replaces a file that Git does not track.
 
 `b c` asks where the new branch starts, and then for its name. `RET` at the first question chooses the current
-branch, or the commit at the cursor if there is one. `b k` deletes a branch at once if other branches have all of its commits. If not, it tells you how many
-commits only this branch has, and asks first. `C-/` brings the last deleted branch back.
+branch, or the commit at the cursor if there is one. `b k` deletes a branch at once if other branches have all
+of its commits. If not, it tells you how many commits only this branch has, and asks first. `C-/` brings the
+last deleted branch back.
+
+### Stash
+
+The stash keeps changes that you do not want to commit yet. `z z` asks for a message, moves the changes into
+the stash, and leaves the files as in the last commit. If there are untracked files, it asks first whether they
+move too. An empty message gets the name of the last commit.
+
+*Stashes* in `*git*` lists what is in the stash, with the newest first. The section starts folded, and `RET`
+on a line shows the changes in the pane below. `z a`, `z p` and `z k` work on the line of the cursor, and
+elsewhere they ask with a list.
+
+`z a` applies the changes and keeps them in the stash, and `z p` also removes them there. The staged changes
+come back staged, unless they conflict with the ones that you have now. If another file is in the way, nothing
+changes. After a conflict in the text, the changes stay in the stash until you drop them. `z k` and `k` drop
+changes after a question. `C-/` takes the last `z z` or `z k` back.
 
 ### Commits
 
