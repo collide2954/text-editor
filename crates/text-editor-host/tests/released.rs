@@ -12,8 +12,8 @@ use text_editor_host::check_code;
 use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
-/// A text with something to color for each extension that a plugin takes.
-const SAMPLES: [(&str, &str); 14] = [
+/// A text for each extension that a plugin takes, with something to color if the plugin has a grammar.
+const SAMPLES: [(&str, &str); 15] = [
     ("cjs", "// a\n"),
     ("cts", "let a: string;\n"),
     ("go", "// a\npackage a\n"),
@@ -25,6 +25,7 @@ const SAMPLES: [(&str, &str); 14] = [
     ("mts", "let a: string;\n"),
     ("py", "# a\ndef a(): pass\n"),
     ("pyi", "# a\ndef a(): ...\n"),
+    ("qmd", "```{python}\n1 + 1\n```\n"),
     ("rs", "// a\nfn a() {}\n"),
     ("ts", "let a = <string>b;\n"),
     ("tsx", "let a: b = <c />;\n"),

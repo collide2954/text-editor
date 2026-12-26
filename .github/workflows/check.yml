@@ -16,7 +16,7 @@ jobs:
       # These crates are for plugins in WebAssembly.
       - run: |
           rustup target add wasm32-wasip2
-          cargo check --package wasm-plugin-bittorrent --package wasm-plugin-irc --package wasm-plugin-pixi --target wasm32-wasip2 --locked
+          cargo check --package wasm-plugin-bittorrent --package wasm-plugin-irc --package wasm-plugin-pixi --package wasm-plugin-studio --target wasm32-wasip2 --locked
 
   test:
     strategy:
@@ -82,6 +82,14 @@ jobs:
             tar --extract --file "$FILE" --directory pixi
           fi
       - run: cargo test --locked --package wasm-plugin-pixi --test pixi -- --ignored
+      # The lock file has the version and the hash of Python and of each package.
+      - run: pixi/pixi install --locked --manifest-path plugins/studio/code/tests/python
+      - env:
+          TEXT_EDITOR_PYTHON: ${{ github.workspace }}/plugins/studio/code/tests/python/.pixi/envs/default
+        # Python finds the libraries of its packages on Windows only in an active environment.
+        run: >-
+          pixi/pixi run --locked --manifest-path plugins/studio/code/tests/python
+          cargo test --locked --package wasm-plugin-studio --lib --test python -- --ignored
 
   plugins:
     runs-on: ubuntu-latest

@@ -1,0 +1,17 @@
+# The Python for the tests with a real kernel.
+
+[workspace]
+name = "kernel"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64"]
+
+[dependencies]
+python = "3.13.*"
+ipykernel = "==7.4.0"
+pandas = "==3.1.2"
+plotly = "==7.3.0"
+altair = "==6.4.0"
+
+# The usual library on Windows has 116 MB, and this one has 5 MB.
+[target.win-64.dependencies]
+libblas = { version = "*", build = "*openblas" }

@@ -548,6 +548,7 @@ mod tests {
             ("pixi".into(), Ok(Newest::default())),
             newest("python", "1.0.0"),
             newest("rust", "1.1.0"),
+            ("studio".into(), Ok(Newest::default())),
             ("telegram".into(), Ok(Newest::default())),
             newest("typescript", "1.0.0"),
             ("vim".into(), Ok(Newest::default())),
@@ -567,6 +568,7 @@ mod tests {
             ("installed", Tone::Plain),
             ("installed, 1.1.0 is available", Tone::New),
             ("not installed, no release yet", Tone::Quiet),
+            ("not installed, no release yet", Tone::Quiet),
             ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
@@ -580,6 +582,6 @@ mod tests {
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
         assert_eq!(states(&editor)[9].0, "installed, GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 14 plugins");
+        assert_eq!(editor.message(), "Could not check 1 of 15 plugins");
     }
 }

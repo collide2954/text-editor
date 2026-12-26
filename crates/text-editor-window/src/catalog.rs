@@ -30,6 +30,7 @@ pub const ALL: &[Known] = &[
     Known { id: "pixi", name: "Pixi", kind: "package manager", extensions: &[] },
     Known { id: "python", name: "Python", kind: "language", extensions: &["py", "pyi"] },
     Known { id: "rust", name: "Rust", kind: "language", extensions: &["rs"] },
+    Known { id: "studio", name: "Studio", kind: "notebook", extensions: &["qmd"] },
     Known { id: "telegram", name: "Telegram", kind: "chat client", extensions: &[] },
     Known {
         id: "typescript",

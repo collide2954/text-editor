@@ -2,8 +2,8 @@
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
 extension language. Each programming language, each theme, each mode line, each chat client, the torrent
-client, the list of the next keys and the keys of Vim are separate plugins with their own versions and
-downloads. All code of plugins is WebAssembly.
+client, the Studio for Python cells, the list of the next keys and the keys of Vim are separate plugins with
+their own versions and downloads. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -39,6 +39,15 @@ variable `TEXT_EDITOR_PIXI`:
 
 ```sh
 cargo test --package wasm-plugin-pixi --test pixi -- --ignored
+```
+
+The tests with a real kernel use the Python in `TEXT_EDITOR_PYTHON`, the folder of an environment. Pixi
+creates one with all packages that they need:
+
+```sh
+export TEXT_EDITOR_PYTHON="$PWD/plugins/studio/code/tests/python/.pixi/envs/default"
+pixi run --locked --manifest-path plugins/studio/code/tests/python \
+    cargo test --package wasm-plugin-studio --lib --test python -- --ignored
 ```
 
 On Linux, these commands install the editor, its launcher and its icon in the home folder:
@@ -656,6 +665,61 @@ time, the editor asks once for each project.
 
 The list of packages starts with those that the manifest names. The environments are the same as in
 `M-x select-environment`, and the one in use is the first in each prompt.
+
+## Studio
+
+`M-x install-plugin` installs the plugin `studio`. It runs the Python cells of a Quarto document, and of a
+script with `# %%` lines, in a Jupyter kernel. A result can have text, tables of `pandas` and `polars`, and
+plots of `matplotlib` and `seaborn`. In a document it appears below its cell, and for a script in the pane
+`*results*`. It is not part of the file. A long result shows its first 20 and its last 9 lines.
+
+| Key | Action |
+|:--|:--|
+| `C-c C-c` | Run the cell at the cursor |
+| `C-c C-b` | Run all cells with an outdated or missing result, in the order of the file |
+| `C-c C-i` | Interrupt the running cell and remove the waiting ones, or stop a render, an installation or the loading of a table |
+| `C-c C-f` | Fold the result of the cell, or show it again |
+| `C-c C-v` | Compare the results for other values of the parameter at the cursor |
+| `C-c C-w` | List the variables in `*variables*`. `RET` on a table shows its rows in `*table*` |
+| `C-c C-z` | Open `*console*`, with a prompt for Python code in the same kernel |
+| `C-c C-o` | Open the plot of the cell in the browser, or else the rendered page |
+| `C-c C-e` | Render the document with Quarto |
+| `RET` in a pane | Go to the cell of a result, or load the next rows of a table |
+
+Cells run only on a key. After a change, a result turns pale if a new run could have a different one. This
+includes the cells that use a changed name. The mode line shows `run` while a cell runs, and the number of
+these results, such as `2 outdated`.
+
+The plugin finds the names in the code, so it does not notice a change that only a function makes, such as
+`shuffle(rows)`. It includes the common methods and settings that change a value, such as `append`, `fit`
+and `np.random.seed`. Code such as `total.append(1)` changes `total` again with each run. After a second
+run, the result of its cell is outdated, and `C-c C-b` first runs the cell that makes `total`. A second
+`fit` counts as a new start, but some libraries continue the training.
+
+A parameter is a line such as `limit = 30`. `C-c C-v` prompts for other values, such as `10, 40`. The cells
+that depend on the parameter run once for each value, after the cells that make the values which they
+change. `*compare*` shows the results next to each other, with the changed numbers in bold and in color.
+The document stays the same, and the kernel has the value of the document again at the end.
+
+A table loads 1,000 rows at a time, up to 8 MiB. `*variables*` lists up to 2,000 names.
+
+Interactive plots of `plotly` and `altair` do not appear in the window. `C-c C-o` opens them in the
+browser, where `altair` downloads its library from the internet.
+
+A render starts a new Python and runs all cells, so it does not use the values of the kernel. The
+minibuffer then names each cell with a result that differs from the one on the screen. Plots are not
+compared. If the render fails, `*render*` shows the output of Quarto. `C-c C-o` opens a rendered PDF file,
+and a rendered page if the document has `embed-resources: true`. Other pages need the files beside them,
+which the browser does not get from the editor.
+
+The kernel starts with the first cell, in the folder of the file, and ends when the file closes.
+`M-x studio-restart` also ends it. Its Python is the one of the project, as for the Python plugin.
+`M-x select-environment` changes the environment, and the next cell then starts a new kernel.
+
+The kernel needs the package `ipykernel` 6.9 or later. If the environment of a project does not contain
+the package, the minibuffer shows the command that adds it. The command runs after a yes, with `pixi`, `uv`,
+`poetry` or `pip`, whichever the project uses. Then run the cell again. If the command
+fails, `*install*` shows its output. The plugin never adds a package to the Python of the system.
 
 ## Trust
 

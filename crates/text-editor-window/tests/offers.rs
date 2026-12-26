@@ -187,6 +187,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("pixi", "package manager"),
         ("python", ".py .pyi"),
         ("rust", ".rs"),
+        ("studio", ".qmd"),
         ("telegram", "chat client"),
         ("typescript", ".ts .mts .cts .tsx"),
         ("vim", "key bindings"),

@@ -1,0 +1,92 @@
+id = "studio"
+name = "Studio"
+version = "1.0.0"
+interface = "^1.15"
+extensions = ["qmd"]
+
+[code]
+wasm = "studio.wasm"
+rights = ["local", "browser"]
+programs = ["python", "quarto", "pixi", "uv", "poetry"]
+files = ["py", "qmd"]
+
+[[command]]
+name = "studio-run"
+help = "Runs the cell at the cursor and shows its result."
+files = true
+views = ["results"]
+project = true
+keys = ["C-c C-c"]
+
+[[command]]
+name = "studio-run-outdated"
+help = "Runs the cells whose results are outdated or missing, from the first to the last."
+files = true
+views = ["results", "variables", "table", "console", "compare", "render", "install"]
+project = true
+keys = ["C-c C-b"]
+
+[[command]]
+name = "studio-interrupt"
+help = "Interrupts the running cell, and removes the waiting ones from the queue."
+files = true
+views = ["results", "variables", "table", "console", "compare", "render", "install"]
+keys = ["C-c C-i"]
+
+[[command]]
+name = "studio-restart"
+help = "Ends Python with its variables. The next cell starts it again."
+files = true
+views = ["results", "variables", "table", "console", "compare", "render", "install"]
+
+[[command]]
+name = "studio-fold"
+help = "Folds the result of the cell, or shows it again."
+files = true
+views = ["results"]
+keys = ["C-c C-f"]
+
+[[command]]
+name = "studio-compare"
+help = "Compares the results for other values of the parameter at the cursor in *compare*."
+files = true
+project = true
+keys = ["C-c C-v"]
+
+[[command]]
+name = "studio-browse"
+help = "Opens the plot of the cell in the browser, or else the rendered page."
+files = true
+views = ["results", "console", "compare", "render", "install"]
+project = true
+keys = ["C-c C-o"]
+
+[[command]]
+name = "studio-render"
+help = "Renders the document with Quarto, and compares the results with the ones here."
+files = true
+views = ["results", "variables", "table", "console", "compare", "render", "install"]
+project = true
+keys = ["C-c C-e"]
+
+[[command]]
+name = "studio-variables"
+help = "Lists the variables of Python in the pane *variables*."
+files = true
+views = ["results", "table", "console", "compare", "render", "install"]
+project = true
+keys = ["C-c C-w"]
+
+[[command]]
+name = "studio-console"
+help = "Opens the pane *console* with a prompt for Python code."
+files = true
+views = ["results", "variables", "table", "console", "compare", "render", "install"]
+project = true
+keys = ["C-c C-z"]
+
+[[command]]
+name = "studio-open"
+help = "Goes to the cell of a result, or opens the table in a line of *variables*."
+views = ["results", "variables", "table", "console", "compare"]
+keys = ["RET"]
