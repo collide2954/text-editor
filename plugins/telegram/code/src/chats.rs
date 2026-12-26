@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use text_editor_interface::chat::{NAME, cell};
+use text_editor_interface::chat::NAME;
 use text_editor_interface::text::{plain_name, short};
 use text_editor_interface::{
-    Calls, FromPlugin, Input, Line, Mirror, ToPlugin, View, ViewId, picture,
+    Calls, FromPlugin, Input, Line, Mirror, ToPlugin, View, ViewId, cell, picture,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 

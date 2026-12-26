@@ -156,10 +156,6 @@ impl Entry<'_> {
     }
 }
 
-fn piece(cell: usize, text: impl Into<String>, tone: Tone) -> Piece {
-    Piece { cell: u16::try_from(cell).unwrap_or(u16::MAX), text: text.into(), tone }
-}
-
 /// Returns the kind of a plugin that is not in the catalog.
 fn kind(manifest: &Manifest) -> &'static str {
     match manifest {
@@ -220,7 +216,7 @@ impl Editor {
         let is_wide = self.size.1 >= state + STATE;
         let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
         let heads = heads.into_iter().take(if is_wide { 4 } else { 3 });
-        let head = heads.map(|(cell, text)| piece(cell, text, Tone::Quiet)).collect();
+        let head = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).collect();
         let mut lines = keys::lines(&KEYS, self.size.1);
         lines.push(Line::default());
         lines.push(Line { pieces: head, item: None, strip: None });
@@ -229,9 +225,9 @@ impl Editor {
             let (text, state_tone) = entry.state();
             let start = lines.len();
             let mut pieces = vec![
-                piece(INDENT, entry.name, tone),
-                piece(version, entry.version(), tone),
-                piece(kind, entry.kind, Tone::Quiet),
+                Piece::new(INDENT, entry.name, tone),
+                Piece::new(version, entry.version(), tone),
+                Piece::new(kind, entry.kind, Tone::Quiet),
             ];
             let cell = if is_wide {
                 state
@@ -254,7 +250,7 @@ impl Editor {
 
     /// Returns a detail as lines that fit into the window, with the label before the first one.
     fn detail_lines(&self, label: &str, text: &str) -> Vec<Line> {
-        self.wrapped(DETAIL, text, Tone::Plain, vec![piece(2 * INDENT, label, Tone::Quiet)])
+        self.wrapped(DETAIL, text, Tone::Plain, vec![Piece::new(2 * INDENT, label, Tone::Quiet)])
     }
 
     /// Returns the commands of a plugin in columns with their keys and their help. In a narrow window,
@@ -270,9 +266,9 @@ impl Editor {
         let lines = commands().enumerate().flat_map(|(index, command)| {
             let label = if index == 0 { "Commands" } else { "" };
             let before = vec![
-                piece(2 * INDENT, label, Tone::Quiet),
-                piece(DETAIL, &command.name, Tone::Plain),
-                piece(key_cell, keys(command), Tone::Plain),
+                Piece::new(2 * INDENT, label, Tone::Quiet),
+                Piece::new(DETAIL, &command.name, Tone::Plain),
+                Piece::new(key_cell, keys(command), Tone::Plain),
             ];
             if is_wide {
                 return self.wrapped(help_cell, &command.help, Tone::Plain, before);
@@ -289,7 +285,7 @@ impl Editor {
         let rows = wrap(text, self.size.1.saturating_sub(cell + 1).max(LABEL));
         let line = |row| {
             let mut pieces = std::mem::take(&mut before);
-            pieces.push(piece(cell, row, tone));
+            pieces.push(Piece::new(cell, row, tone));
             Line { pieces, item: None, strip: None }
         };
         rows.into_iter().map(line).collect()

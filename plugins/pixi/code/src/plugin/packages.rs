@@ -1,6 +1,5 @@
-use text_editor_interface::chat::cell;
 use text_editor_interface::text::length;
-use text_editor_interface::{FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, keys};
+use text_editor_interface::{FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys};
 
 use super::{At, describe};
 use crate::{Contents, Environment, Package, Project, State};
@@ -102,7 +101,7 @@ impl Packages {
         let place = source + widest("Source", |_| 0);
         let heads =
             [(INDENT, "Package"), (version, "Version"), (source, "Source"), (place, "State")];
-        let pieces = heads.map(|(cell, text)| piece(cell, text, Tone::Quiet)).to_vec();
+        let pieces = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).to_vec();
         let mut lines = vec![Line { pieces, ..Line::default() }];
         let (direct, others): (Vec<_>, Vec<_>) =
             packages.iter().partition(|package| package.is_direct);
@@ -113,10 +112,10 @@ impl Packages {
                 state = format!("{state}, not installed");
             }
             let pieces = vec![
-                piece(INDENT, &package.name, tone),
-                piece(version, package.version.as_deref().unwrap_or_default(), tone),
-                piece(source, package.source.name(), Tone::Quiet),
-                piece(place, state, Tone::Quiet),
+                Piece::new(INDENT, &package.name, tone),
+                Piece::new(version, package.version.as_deref().unwrap_or_default(), tone),
+                Piece::new(source, package.source.name(), Tone::Quiet),
+                Piece::new(place, state, Tone::Quiet),
             ];
             lines.push(Line { pieces, item: Some(self.item(package)), strip: None });
         }
@@ -134,10 +133,6 @@ impl Packages {
         }
         u64::try_from(index).unwrap_or(u64::MAX)
     }
-}
-
-fn piece(start: usize, text: impl Into<String>, tone: Tone) -> Piece {
-    Piece { cell: cell(start), text: text.into(), tone }
 }
 
 #[cfg(test)]

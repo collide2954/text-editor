@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
-use text_editor_interface::chat::{Talk, cell, items_before, line};
+use text_editor_interface::chat::{Talk, items_before, line};
 use text_editor_interface::picture::area;
 use text_editor_interface::text::{cut, plain, plain_name};
-use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId};
+use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId, cell};
 
 use super::label::{Transfer, file_label, label, sender, summary, words};
 use crate::messages::{ChatId, Content, Form, Message, MessageId, Original, Reaction};

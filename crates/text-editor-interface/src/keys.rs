@@ -16,16 +16,11 @@ pub fn lines(keys: &[(&str, &str)], width: usize) -> Vec<Line> {
     let column = action + widest(|(_, action)| length(action)) + GAP;
     let columns = (width.saturating_sub(INDENT) + GAP) / column;
     let rows = keys.len().div_ceil(columns.clamp(1, MOST_COLUMNS));
-    let piece = |cell: usize, text: &str, tone| Piece {
-        cell: u16::try_from(cell).unwrap_or(u16::MAX),
-        text: text.into(),
-        tone,
-    };
     let line = |row| {
         let columns = keys.iter().skip(row).step_by(rows).enumerate();
         let pieces = columns.flat_map(|(index, (key, help))| {
             let cell = INDENT + index * column;
-            [piece(cell, key, Tone::Plain), piece(cell + action, help, Tone::Quiet)]
+            [Piece::new(cell, *key, Tone::Plain), Piece::new(cell + action, *help, Tone::Quiet)]
         });
         Line { pieces: pieces.collect(), ..Line::default() }
     };

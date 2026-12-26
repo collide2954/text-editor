@@ -59,7 +59,7 @@ pub use service::{
     MOST_FOLDER_FILES, MOST_WAITING, Opened, OpenedFolder, Outcome, PlannedFile, Problem, Program,
     Project, RATE, RequestId, Security, ServiceEvent, StoredFile, Stream,
 };
-pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, difference};
+pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, cell, difference};
 #[cfg(target_os = "wasi")]
 #[doc(hidden)]
 pub use wasip2;

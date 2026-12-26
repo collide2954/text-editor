@@ -18,14 +18,9 @@ const LONGEST_SENDER: usize = 16;
 /// The smallest width for the text of a message. In a smaller window, the end is not visible.
 const SMALLEST_TEXT: usize = 8;
 
-/// Returns the number of a cell for a [`Piece`].
-pub fn cell(count: usize) -> u16 {
-    u16::try_from(count).unwrap_or(u16::MAX)
-}
-
 /// Returns a line with one text, which starts at the cell `start`.
 pub fn line(start: usize, text: impl Into<String>, tone: Tone) -> Line {
-    let pieces = vec![Piece { cell: cell(start), text: text.into(), tone }];
+    let pieces = vec![Piece::new(start, text, tone)];
     Line { pieces, ..Line::default() }
 }
 
@@ -64,7 +59,7 @@ pub fn list(entries: &[Entry], width: usize) -> Vec<Line> {
         let mut put = |start: usize, end: usize, text: &str, tone| {
             let text = cut(&plain(text), end.min(width).saturating_sub(start));
             if !text.is_empty() {
-                pieces.push(Piece { cell: cell(start), text, tone });
+                pieces.push(Piece::new(start, text, tone));
             }
         };
         if entry.count > 0 {
@@ -142,11 +137,11 @@ impl Talk {
                 lines.push(Line::default());
                 end = 0;
             }
-            let start = cell(self.start + end);
+            let start = self.start + end;
             end += length(&text) + GAP;
             let tone = if *is_own { Tone::Plain } else { Tone::Quiet };
             if let Some(line) = lines.last_mut() {
-                line.pieces.push(Piece { cell: start, text, tone });
+                line.pieces.push(Piece::new(start, text, tone));
             }
         }
         lines
@@ -162,7 +157,7 @@ impl Talk {
         let place = last.and_then(|line| end(line).map(|end| (line, end)));
         match place.filter(|(_, end)| end + length(note) <= self.start + self.cells()) {
             Some((line, end)) => {
-                line.pieces.push(Piece { cell: cell(end), text: note.into(), tone: Tone::Quiet });
+                line.pieces.push(Piece::new(end, note, Tone::Quiet));
             }
             None => lines.push(line(self.start, cut(note, self.cells()), Tone::Quiet)),
         }
@@ -207,7 +202,7 @@ impl Talk {
                 [Some((0, clock, Tone::Quiet)), from.map(|(name, tone)| (TIME + GAP, name, tone))];
             for (place, (first, text, tone)) in head.into_iter().flatten().enumerate() {
                 let text = cut(&plain(text), self.start - GAP - first);
-                line.pieces.insert(place, Piece { cell: cell(first), text, tone });
+                line.pieces.insert(place, Piece::new(first, text, tone));
             }
         }
         self.lines.append(&mut content);

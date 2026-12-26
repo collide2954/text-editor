@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
-use text_editor_interface::chat::{NAME, cell};
+use text_editor_interface::chat::NAME;
 use text_editor_interface::clock::Clock;
 use text_editor_interface::{
-    FromPlugin, Input as TextInput, Line, Mirror, Place, RequestId, ToPlugin, View, ViewId,
+    FromPlugin, Input as TextInput, Line, Mirror, Place, RequestId, ToPlugin, View, ViewId, cell,
 };
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};

@@ -52,6 +52,18 @@ pub struct Piece {
     pub tone: Tone,
 }
 
+impl Piece {
+    /// Returns a text that starts at the cell `start`.
+    pub fn new(start: usize, text: impl Into<String>, tone: Tone) -> Self {
+        Self { cell: cell(start), text: text.into(), tone }
+    }
+}
+
+/// Returns the number of a cell for a [`Piece`].
+pub fn cell(count: usize) -> u16 {
+    u16::try_from(count).unwrap_or(u16::MAX)
+}
+
 /// The look of a piece. The theme of the user has the color for each one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tone {
