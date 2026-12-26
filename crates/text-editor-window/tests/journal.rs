@@ -6,6 +6,7 @@ mod session;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use session::Session;
@@ -44,11 +45,14 @@ impl Window {
         self.follow();
     }
 
-    /// Opens a file with its text on the disk.
+    /// Opens a file with its text on the disk. The journal sorts the files by their last changes, and
+    /// the clock for them on Windows has steps of up to 16 ms, so this waits for the next step.
     fn open(&mut self, file: FileId, path: &str, text: &str) {
         let effects = self.session.editor.open(path);
         self.session.take(effects);
+        // After this, the journal has finished the earlier changes.
         self.answer_open(file, path, text);
+        thread::sleep(Duration::from_millis(20));
     }
 
     /// Answers the last request to open a file.
