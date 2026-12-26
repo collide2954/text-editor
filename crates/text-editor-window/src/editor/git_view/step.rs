@@ -21,13 +21,10 @@ impl Editor {
     /// Runs a step that changes files. If a file in the repository has unsaved text, a question comes
     /// first. `verb` starts it, such as `Switch`.
     pub(super) fn start_when_saved(&mut self, verb: &str, step: LocalStep) -> Vec<Effect> {
-        let unsaved = self.unsaved_in(&step.folder);
-        if unsaved.is_empty() {
+        let Some(unsaved) = self.about_unsaved(&step.folder) else {
             return self.start_local_step(step);
-        }
-        let has = if unsaved.len() == 1 { "has" } else { "have" };
-        let names = named(unsaved.into_iter().map(|(_, name)| name));
-        let start = format!("{names} {has} unsaved text. {verb}");
+        };
+        let start = format!("{unsaved}. {verb}");
         let help = "Saves the text before that.";
         let own = GitQuestion::SaveFirst(step.clone());
         let offers = vec![
@@ -41,6 +38,15 @@ impl Editor {
         ];
         self.prompt = Some(Self::with_options(&start, offers));
         Vec::new()
+    }
+
+    /// Returns a sentence about the files in a folder with unsaved text, or `None` without any.
+    pub(super) fn about_unsaved(&self, folder: &str) -> Option<String> {
+        let unsaved = self.unsaved_in(folder);
+        let has = if unsaved.len() == 1 { "has" } else { "have" };
+        let is_any = !unsaved.is_empty();
+        let names = named(unsaved.into_iter().map(|(_, name)| name));
+        is_any.then(|| format!("{names} {has} unsaved text"))
     }
 
     /// Returns the files with unsaved text in a folder, with their paths there.

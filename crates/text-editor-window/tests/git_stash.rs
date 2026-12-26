@@ -139,6 +139,13 @@ fn the_changes_go_into_the_stash_with_a_message() {
     // Without a message, Git writes the title.
     session.press("z z");
     assert_eq!(session.editor.message(), "There are no changes for the stash");
+    session.press("C-x b a RET");
+    session.write("new ");
+    session.press("C-x g");
+    refresh(&mut session, repository(&[], Vec::new()));
+    session.press("z z");
+    assert_eq!(session.editor.message(), "a.txt has unsaved text. Save it first");
+    session.press("C-x b a RET C-/ C-x g");
     refresh(&mut session, repository(&[(Unstaged, "sub")], Vec::new()));
     session.press("z z RET");
     assert_eq!(last(&session), save("", false));

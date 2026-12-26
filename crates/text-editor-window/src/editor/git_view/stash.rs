@@ -70,7 +70,11 @@ impl Editor {
             // The stash would end this step.
             self.message = format!("Finish the {} first", step.kind.name());
         } else if !is_tracked && names.is_empty() {
-            self.message = "There are no changes for the stash".into();
+            let unsaved = self.about_unsaved(&own.folder);
+            self.message = match unsaved {
+                Some(unsaved) => format!("{unsaved}. Save it first"),
+                None => "There are no changes for the stash".into(),
+            };
         } else if !is_tracked {
             let label = format!("Stash the untracked {}? (y/n) ", named(names.into_iter()));
             self.ask(label, Purpose::Git(act(true)));
