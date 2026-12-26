@@ -430,14 +430,30 @@ pub fn length(text: &str) -> usize {
 
 /// Truncates the start of a string that is wider than `cells`, and adds an ellipsis.
 pub fn cut_start(text: &str, cells: usize) -> String {
-    let mut left = length(text);
-    if left <= cells {
+    if length(text) <= cells {
         return text.to_owned();
     }
-    let gone = text.chars().take_while(|character| {
-        let is_gone = left >= cells.max(1);
-        left -= width(*character, 0);
-        is_gone
-    });
-    format!("\u{2026}{}", text.chars().skip(gone.count()).collect::<String>())
+    // The width of a tab depends on the characters before it.
+    let starts = text.char_indices().map(|(start, _)| start).skip(1);
+    let mut ends = starts.map(|start| format!("\u{2026}{}", &text[start..]));
+    ends.find(|end| length(end) <= cells).unwrap_or_else(|| "\u{2026}".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_loses_its_start_and_fits() {
+        assert_eq!(cut_start("/home/work", 10), "/home/work");
+        assert_eq!(cut_start("/home/work", 6), "\u{2026}/work");
+        assert_eq!(cut_start("/日本/a", 5), "\u{2026}本/a");
+        // The width of the tab changes with its place.
+        let whole = "/home/a\tb";
+        for (cells, expected) in
+            [(9, whole), (8, "\u{2026}/a\tb"), (4, "\u{2026}b"), (1, "\u{2026}")]
+        {
+            assert_eq!(cut_start(whole, cells), expected, "{cells}");
+        }
+    }
 }
