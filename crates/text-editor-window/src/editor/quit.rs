@@ -32,7 +32,7 @@ impl Editor {
 
     /// Saves the file if it has changed or is deleted, and quits after that.
     pub(super) fn save_and_quit(&mut self) -> Vec<Effect> {
-        let is_changed = self.is_modified() || self.file().is_deleted;
+        let is_changed = self.is_modified() || self.file().is_deleted();
         let mut effects = if is_changed { self.run(Command::Save) } else { Vec::new() };
         if self.prompt.is_none() && self.is_saved_for(Blocked::Command(Command::Quit)) {
             effects.extend(self.ask_to_quit());

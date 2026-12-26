@@ -16,8 +16,8 @@ fn two_files() -> Session {
     session
 }
 
-fn opened(file: FileId, path: &str, text: &str) -> Result<Answer, Problem> {
-    Ok(Answer::Opened { file, path: path.into(), text: text.into() })
+fn opened(file: FileId, path: &str, text: &str) -> Answer {
+    Answer::Opened { file, path: path.into(), text: text.into() }
 }
 
 /// The keys after a request for a file are for that file, however long the host reads it.
@@ -32,7 +32,7 @@ fn keys_wait_for_a_file_that_opens() {
         (session.text().as_str(), bottom.as_str()),
         ("one", "Opening the file. C-g cancels")
     );
-    session.reply(open, opened(B, "/b.rs", "two"));
+    session.reply(open, Ok(opened(B, "/b.rs", "two")));
     assert_eq!((session.editor.name(), session.text().as_str()), ("b.rs", "xytwo"));
     session.press("C-x b RET");
     assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "one"));
@@ -45,7 +45,7 @@ fn a_cancel_keeps_the_file_that_is_visible() {
     let open = session.last(|call| matches!(call, Call::Open { .. }));
     session.press("x C-g y");
     assert_eq!(session.text(), "yone");
-    session.reply(open, opened(B, "/b.rs", "two"));
+    session.reply(open, Ok(opened(B, "/b.rs", "two")));
     assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "yone"));
     assert_eq!(session.calls.last().unwrap().call, Call::Close { file: B });
 }

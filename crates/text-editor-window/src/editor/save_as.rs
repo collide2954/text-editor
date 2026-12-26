@@ -4,7 +4,7 @@ use text_editor_protocol::{Answer, Call, FileId, Folder, Problem};
 
 use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Waiting, explain};
-use crate::file::File;
+use crate::file::{File, OnDisk};
 use crate::path;
 
 impl Editor {
@@ -110,7 +110,7 @@ impl Editor {
                 if let Some(index) = index {
                     let file = &mut self.files[index];
                     file.document.set_saved(Some(step));
-                    (file.changed_on_disk, file.is_deleted) = (false, false);
+                    file.on_disk = OnDisk::Same;
                     self.message = format!("Saved {}", file.path());
                 }
             }
@@ -139,7 +139,7 @@ impl Editor {
             return vec![self.send(Call::Close { file: new }, Waiting::Nothing)];
         };
         let file = &mut self.files[index];
-        (file.changed_on_disk, file.closes) = (false, false);
+        (file.on_disk, file.closes) = (OnDisk::Same, false);
         self.move_file(index, new, path, text)
     }
 }

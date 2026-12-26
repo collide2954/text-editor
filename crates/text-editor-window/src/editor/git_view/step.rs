@@ -61,7 +61,7 @@ impl Editor {
         let files = self.unsaved_in(&step.folder);
         let is_changed = |id: FileId| {
             let index = self.index(id);
-            index.is_some_and(|index| self.files[index].changed_on_disk)
+            index.is_some_and(|index| self.files[index].is_changed_on_disk())
         };
         if let Some((_, name)) = files.iter().find(|(id, _)| is_changed(*id)) {
             self.message = format!("{name} changed on disk. Save it on its own first");

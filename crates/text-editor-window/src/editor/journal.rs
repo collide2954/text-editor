@@ -93,7 +93,7 @@ impl Editor {
         if !file.is_modified() {
             return None;
         }
-        let changed = if file.changed_on_disk {
+        let changed = if file.is_changed_on_disk() {
             ". The file also changed on disk, so saving asks before it overwrites it"
         } else {
             ". M-x revert-file discards them"

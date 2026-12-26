@@ -7,6 +7,7 @@ use text_editor_text::{Change, Selection, Selections, Side, Text};
 
 use super::prompts::Purpose;
 use super::{Editor, Effect, Opening, Waiting, explain};
+use crate::file::OnDisk;
 
 /// The longest time in which the host reports a deleted file. It checks the files twice in a second.
 const REPORT: Duration = Duration::from_secs(2);
@@ -17,12 +18,14 @@ impl Editor {
     pub(super) fn hear_disk(&mut self, id: FileId, is_gone: bool) -> Vec<Effect> {
         let is_own = self.is_changing_files();
         let Some(index) = self.index(id) else { return Vec::new() };
-        self.files[index].is_deleted = is_gone && !is_own;
         if !is_gone {
+            if self.files[index].is_deleted() {
+                self.files[index].on_disk = OnDisk::Same;
+            }
             return self.follow_disk(index);
         }
         // The next save creates the file again, so it has nothing to overwrite.
-        self.files[index].changed_on_disk = false;
+        self.files[index].on_disk = if is_own { OnDisk::Same } else { OnDisk::Deleted };
         if !self.is_moving(id) {
             self.tell_of_disk(format!("{} was deleted on disk", self.files[index].name()));
         }
@@ -57,7 +60,7 @@ impl Editor {
         if !file.is_modified() {
             return self.reload(index, false);
         }
-        file.changed_on_disk = true;
+        file.on_disk = OnDisk::Changed;
         let name = file.name();
         self.message = format!("{name} changed on disk. Saving asks before it overwrites the file");
         Vec::new()
@@ -102,7 +105,9 @@ impl Editor {
             Ok(_) => return Vec::new(),
             Err(problem) => {
                 let file = &mut self.files[index];
-                file.changed_on_disk |= !reverts;
+                if !reverts {
+                    file.on_disk = OnDisk::Changed;
+                }
                 self.message = format!("Could not reload {}: {}", file.name(), explain(&problem));
                 return Vec::new();
             }
@@ -118,7 +123,7 @@ impl Editor {
         file.document.select(&selections);
         let step = file.document.seal_step();
         file.document.set_saved(Some(step));
-        (file.changed_on_disk, file.is_deleted) = (false, false);
+        file.on_disk = OnDisk::Same;
         let text = format!("Reloaded {}", self.files[index].name());
         if reverts {
             self.message = text;

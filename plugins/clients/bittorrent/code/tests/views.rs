@@ -390,7 +390,7 @@ async fn the_files_stay_unless_the_user_deletes_them() {
             ("D", "Remove sample and delete its downloaded files (98k)? (y/n)", false),
         ] {
             host.folders.clear();
-            with(&mut host, async |window| {
+            Box::pin(with(&mut host, async |window| {
                 window.press("M-x b i t t o r r e n t RET").await;
                 if window.host.values.contains_key("settings") {
                     window.press("a").await;
@@ -422,7 +422,7 @@ async fn the_files_stay_unless_the_user_deletes_them() {
                     }
                 };
                 assert!(timeout(Duration::from_secs(20), is_gone).await.is_ok());
-            })
+            }))
             .await;
             assert_eq!(host.folders[0].files.len(), usize::from(are_there));
         }

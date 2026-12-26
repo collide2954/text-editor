@@ -64,7 +64,7 @@ use crate::command::{
 };
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
-use crate::file::{File, Kept};
+use crate::file::{File, Kept, OnDisk};
 use crate::journal::JournalJob;
 use crate::key::{Key, Name};
 use crate::link::Link;
@@ -1150,21 +1150,8 @@ impl Editor {
             (Some(Waiting::Import { file, revision, step }), result) => {
                 return self.receive_import(file, revision, step, result);
             }
-            (
-                Some(Waiting::Open(Opening::Moved { file: old })),
-                Ok(Answer::Opened { file, path, text }),
-            ) => return self.receive_moved(old, file, path, &text),
-            (Some(Waiting::Open(Opening::Canceled)), result) => {
-                return self.close_canceled(&result);
-            }
-            (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
-                return self.receive_opened(opening, file, path, &text);
-            }
-            (Some(Waiting::Open(opening)), result) if opening.is_part() => {
-                return self.miss_opened(opening, &result);
-            }
-            (Some(Waiting::Open(Opening::Show)), Ok(Answer::Folder(folder))) => {
-                return self.show_folder(folder, None);
+            (Some(Waiting::Open(opening)), result) => {
+                return self.receive_opening(opening, result);
             }
             (Some(Waiting::Folder(reading)), result) => {
                 return self.receive_folder(reading, result);
@@ -1246,6 +1233,30 @@ impl Editor {
             (_, Ok(_)) => {}
         }
         Vec::new()
+    }
+
+    fn receive_opening(
+        &mut self,
+        opening: Opening,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        match (opening, result) {
+            (Opening::Moved { file: old }, Ok(Answer::Opened { file, path, text })) => {
+                self.receive_moved(old, file, path, &text)
+            }
+            (Opening::Canceled, result) => self.close_canceled(&result),
+            (opening, Ok(Answer::Opened { file, path, text })) => {
+                self.receive_opened(opening, file, path, &text)
+            }
+            (opening, result) if opening.is_part() => self.miss_opened(opening, &result),
+            (Opening::Show, Ok(Answer::Folder(folder))) => self.show_folder(folder, None),
+            (_, result) => {
+                if let Err(problem) = result {
+                    self.message = explain(&problem);
+                }
+                Vec::new()
+            }
+        }
     }
 
     /// Ignores the pending responses that open a prompt. After another key, the prompt would receive
@@ -1727,8 +1738,8 @@ impl Editor {
                     self.leave_old_selection(is_undo);
                 }
                 // Without unsaved changes, the file follows the disk again.
-                if self.file().changed_on_disk && !self.is_modified() {
-                    self.file_mut().changed_on_disk = false;
+                if self.file().is_changed_on_disk() && !self.is_modified() {
+                    self.file_mut().on_disk = OnDisk::Same;
                     effects.extend(self.follow_disk(self.current));
                 }
                 return effects;

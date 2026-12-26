@@ -71,6 +71,17 @@ impl Meeting {
     }
 }
 
+/// The file of a buffer on the disk, compared with the version that was last read or written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnDisk {
+    #[default]
+    Same,
+    /// Another program has changed the file, and the changes in the buffer are not saved.
+    Changed,
+    /// Another program has deleted the file, so that only the buffer has the text.
+    Deleted,
+}
+
 /// An open file, a listing, or the `*scratch*` buffer that the editor starts with.
 #[derive(Debug, Default)]
 pub struct File {
@@ -101,10 +112,7 @@ pub struct File {
     /// The number of changes since the file was opened.
     pub revision: u64,
     pub saving: Option<Saving>,
-    /// Whether another program has changed the file, and the changes here are not saved.
-    pub changed_on_disk: bool,
-    /// Whether another program has deleted the file, so that only the buffer has the text.
-    pub is_deleted: bool,
+    pub on_disk: OnDisk,
     /// The ID of the last call that replaced the whole text on the host.
     pub replaced: u64,
     /// Whether the file closes after the current save.
@@ -164,7 +172,8 @@ impl File {
             return Change::default();
         }
         let saved = document.saved().map(|step| document.text_of(step));
-        self.changed_on_disk = saved.is_none_or(|saved| saved != *disk);
+        let is_changed = saved.is_none_or(|saved| saved != *disk);
+        self.on_disk = if is_changed { OnDisk::Changed } else { OnDisk::Same };
         let change = difference(disk, document.text().to_string(), 0);
         self.document = document;
         self.follow(&change);
@@ -219,7 +228,7 @@ impl File {
         self.standings.clear();
         self.show_blocks();
         self.changes.clear();
-        (self.revision, self.saving, self.is_deleted) = (0, None, false);
+        (self.revision, self.saving, self.on_disk) = (0, None, OnDisk::Same);
         let change = difference(self.colors.text(), now, self.cursor());
         if change.is_empty() {
             let step = self.document.seal_step();
@@ -295,7 +304,7 @@ impl File {
     /// Returns what a close of the buffer would lose, as the start of a question.
     pub fn not_saved(&self) -> String {
         match self.host {
-            Some(_) if self.is_deleted && !self.is_modified() => {
+            Some(_) if self.is_deleted() && !self.is_modified() => {
                 format!("{} was deleted on disk", self.name())
             }
             Some(_) => format!("{} is not saved", self.name()),
@@ -329,7 +338,15 @@ impl File {
 
     /// Whether a close of the buffer would lose something of the user.
     pub fn is_unsaved(&self) -> bool {
-        self.is_modified() || self.is_deleted || self.has_new_names()
+        self.is_modified() || self.is_deleted() || self.has_new_names()
+    }
+
+    pub fn is_changed_on_disk(&self) -> bool {
+        self.on_disk == OnDisk::Changed
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.on_disk == OnDisk::Deleted
     }
 
     /// Whether the listing has edited names.

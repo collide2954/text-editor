@@ -5,7 +5,7 @@ use super::prompts::{Prompt, Purpose};
 use super::questions::Blocked;
 use super::{Editor, Effect, Waiting, explain};
 use crate::diff::smallest;
-use crate::file::{File, Meeting, Saving};
+use crate::file::{File, Meeting, OnDisk, Saving};
 
 /// The progress of a `save-all` command.
 #[derive(Debug, Default)]
@@ -29,7 +29,7 @@ impl Editor {
             |file: &&File| file.is_unsaved() && (file.id().is_none() || !file.is_modified());
         let problem = self.files.iter().find(is_other).map_or_default(File::not_saved);
         // A file that changed on disk is not counted, because it has its own prompt.
-        let waiting = files.iter().filter(|file| !file.changed_on_disk);
+        let waiting = files.iter().filter(|file| !file.is_changed_on_disk());
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
         let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
         let all = waiting.len() + usize::from(!problem.is_empty());
@@ -50,7 +50,8 @@ impl Editor {
         }
         let formats = self.formats;
         let file = &mut self.files[index];
-        if std::mem::take(&mut file.changed_on_disk) {
+        if file.is_changed_on_disk() {
+            file.on_disk = OnDisk::Same;
             let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
             let purpose = Purpose::Overwrite { file: id };
             self.questions.push_back(Prompt::new(label, String::new(), purpose));
@@ -183,7 +184,9 @@ impl Editor {
         match result {
             Ok(_) => {
                 file.document.set_saved(Some(step));
-                file.is_deleted = false;
+                if file.is_deleted() {
+                    file.on_disk = OnDisk::Same;
+                }
                 // The disk can have space again.
                 file.not_stored = None;
                 if again && file.is_modified() {
@@ -195,7 +198,7 @@ impl Editor {
                     return self.close(Some(id));
                 }
                 // The host reported this change just before or after it wrote the file.
-                if file.changed_on_disk && !file.is_modified() {
+                if file.is_changed_on_disk() && !file.is_modified() {
                     self.count(id, is_saved);
                     return self.follow_disk(index);
                 }
@@ -206,7 +209,7 @@ impl Editor {
             }
             Err(Problem::ChangedOnDisk) => {
                 // A prompt would capture the keys that the user is typing.
-                file.changed_on_disk = true;
+                file.on_disk = OnDisk::Changed;
                 self.message =
                     format!("{} changed on disk. Save it again to overwrite it", file.name());
                 self.together.problem.clone_from(&self.message);
