@@ -3,7 +3,7 @@ members = ["crates/*", "crates/text-editor-host/tests/fixture", "plugins/*/*/cod
 resolver = "3"
 
 [workspace.package]
-version = "2026.12.3"
+version = "2026.12.4"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false
