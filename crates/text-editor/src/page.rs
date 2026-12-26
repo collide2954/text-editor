@@ -28,6 +28,11 @@ pub const FONT: Font = Font::with_name("Adwaita Mono");
 const BOLD: Font = Font { weight: Weight::Bold, ..FONT };
 /// The font that `cargo xtask icons` creates.
 const ICONS: Font = Font::with_name("Text Editor Icons");
+/// The font for emoji. The font of the system is often in a format that `swash` cannot draw, and
+/// then the emoji stay empty.
+const EMOJI: Font = Font::with_name("Noto Emoji");
+/// The size at which an emoji is as wide as two cells.
+const EMOJI_SIZE: f32 = 0.94 * SIZE;
 
 const SIZE: f32 = 14.0;
 /// Space between the edge of a pane and the text of a listing, a terminal or a mode line.
@@ -932,7 +937,10 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         for (cell, piece) in pieces(content) {
             let x = x + float(cell) * self.advance;
             let at = self.place(x, y, 0.0, 0.0).position();
-            let words = words(piece.to_owned(), font, self.look.space.line);
+            let mut words = words(piece.to_owned(), font, self.look.space.line);
+            if is_emoji(piece) {
+                (words.font, words.size) = (EMOJI, Pixels(EMOJI_SIZE));
+            }
             self.renderer.fill_text(words, at, color, area);
         }
     }
@@ -966,6 +974,15 @@ const fn glyph(icon: Icon) -> &'static str {
         Icon::Picture => "\u{e003}",
         Icon::Archive => "\u{e004}",
     }
+}
+
+/// Whether a piece of a string is an emoji that takes at least two cells. The font for text has the
+/// narrow ones, such as the heart.
+fn is_emoji(piece: &str) -> bool {
+    let is_symbol = |first| matches!(first, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}');
+    let is_single = piece.graphemes(true).nth(1).is_none();
+    let is_known = piece.contains('\u{fe0f}') || piece.chars().next().is_some_and(is_symbol);
+    is_known && is_single && cells(piece) > 1
 }
 
 /// Splits a string into pieces, each with its first cell. A character that does not take exactly
@@ -1747,6 +1764,27 @@ pub mod tests {
 
     pub fn simulator<'a>(screen: &'a Screen, look: &'a Look, size: Size) -> Simulator<'a, Input> {
         simulator_of(Page::new(screen, look, 2.0), size)
+    }
+
+    #[test]
+    fn only_wide_symbols_are_emoji() {
+        let family = "\u{1f468}\u{200d}\u{1f4bb}";
+        for emoji in ["\u{1f44d}", "\u{1f44d}\u{1f3fd}", "\u{1f1e9}\u{1f1ea}", "\u{26a1}", family] {
+            assert!(is_emoji(emoji), "{emoji}");
+        }
+        for other in [
+            "\u{2192} bin",
+            "\u{1f0a1} ace",
+            "a",
+            "\u{2764}",
+            "\u{2192}",
+            "\u{65e5}",
+            "e\u{301}",
+            "\u{202e}",
+            "",
+        ] {
+            assert!(!is_emoji(other), "{other}");
+        }
     }
 
     fn simulator_of(page: Page<'_>, size: Size) -> Simulator<'_, Input> {

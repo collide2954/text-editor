@@ -1,7 +1,9 @@
 //! Pictures of the views of a plugin, with fictional people, and of the list of plugins.
 
+use text_editor_interface::chat::{Reaction, Talk};
 use text_editor_interface::{
-    FromPlugin, Input, Line, PictureId, Piece, Strip, Tone, View, ViewId, encode,
+    Choice, Form, FromPlugin, Input, Line, PictureId, Piece, QuestionId, Strip, Tone, View, ViewId,
+    encode,
 };
 use text_editor_plugin::Manifest;
 use text_editor_protocol::{Answer, Call, Event, PluginVersion, Reply};
@@ -94,6 +96,39 @@ fn room() -> View {
         input: Some(Input { prompt: "Message: ".into(), text: String::new() }),
         ..list()
     }
+}
+
+/// A chat with replies and reactions.
+fn dinner() -> View {
+    use Tone::{Plain, Quiet};
+    const PLAN: &str = "Dinner on Sunday at 8? I can bring the salad and the bread.";
+    const GUEST: &str = "Yes, and I will bring the dessert. Is there still space for my sister?";
+    let reaction = |emoji: &str, count, is_own| Reaction { emoji: emoji.into(), count, is_own };
+    let mut talk = Talk::new(["Mira Holt", "Jonas", "You"], WIDTH);
+    talk.day("Saturday, 26 December 2026");
+
+    let mut plan = talk.text(PLAN, Plain);
+    plan.extend(talk.reactions(&[
+        reaction("\u{1f44d}", 3, true),
+        reaction("\u{2764}", 1, false),
+        reaction("\u{1f389}", 2, false),
+    ]));
+    talk.add(1, "18:02", Some(("Mira Holt", Quiet)), plan);
+
+    let mut guest = vec![talk.quote(&format!("Mira Holt: {PLAN}"))];
+    guest.extend(talk.text(GUEST, Plain));
+    talk.note(&mut guest, "(edited)");
+    talk.add(2, "18:04", Some(("Jonas", Quiet)), guest);
+
+    let mut answer = vec![talk.quote(&format!("Jonas: {GUEST}"))];
+    answer.extend(talk.text("Of course \u{1f600}\u{1f468}\u{200d}\u{1f373} See you then.", Plain));
+    answer.extend(talk.reactions(&[reaction("\u{1f525}", 12, false)]));
+    talk.add(3, "18:05", Some(("You", Quiet)), answer);
+
+    let mut lines = talk.into_lines();
+    lines.push(line(9, &[(0, Plain, "Reply to Mira Holt: Dinner on Sunday at 8?")]));
+    let input = Some(Input { prompt: "> ".into(), text: "I found a recipe".into() });
+    View { id: ROOM, name: "Dinner".into(), kind: "room".into(), lines, input, ..list() }
 }
 
 /// An editor with a plugin in place of a host.
@@ -193,6 +228,35 @@ fn the_views_of_a_plugin_look_as_they_did() {
                           so the names have more space.",
     );
     assert_picture("view-input", &session.editor.screen(22, WIDTH), size, None);
+}
+
+#[test]
+fn a_chat_with_replies_and_reactions_looks_as_it_did() {
+    let mut session = Session::new(22);
+    session.tell(&FromPlugin::Open(dinner()));
+    session.tell(&FromPlugin::Show { view: ROOM });
+    let size = (720.0, 488.0);
+    assert_picture("view-chat", &session.editor.screen(22, WIDTH), size, None);
+
+    let choice = |(emoji, name): (&str, &str)| Choice {
+        name: name.into(),
+        detail: emoji.into(),
+        help: String::new(),
+    };
+    let choices = [
+        ("\u{1f44d}", "thumbs up"),
+        ("\u{2764}", "heart"),
+        ("\u{1f525}", "fire"),
+        ("\u{1f601}", "grin"),
+        ("\u{1f389}", "party"),
+    ];
+    session.tell(&FromPlugin::Ask {
+        question: QuestionId(1),
+        label: "React to \"Of course\": ".into(),
+        form: Form::Choice { choices: choices.map(choice).into() },
+    });
+    session.press("TAB");
+    assert_picture("view-react", &session.editor.screen(22, WIDTH), size, None);
 }
 
 /// The manifest of a plugin of this repository.
