@@ -1,0 +1,52 @@
+id = "http"
+name = "HTTP"
+version = "1.0.0"
+interface = "^1.20"
+extensions = ["http", "rest"]
+comment = "#"
+indent = "  "
+
+[code]
+wasm = "http.wasm"
+rights = ["network", "local", "keyring"]
+files = ["http", "rest"]
+
+[[command]]
+name = "http-send"
+help = "Sends the request at the cursor, and shows the response below it."
+files = true
+views = ["response"]
+project = true
+keys = ["C-c C-c"]
+
+[[command]]
+name = "http-stop"
+help = "Stops the request at the cursor, or else every running request of the file."
+files = true
+views = ["response"]
+keys = ["C-c C-i"]
+
+[[command]]
+name = "http-fold"
+help = "Folds the response to the request at the cursor, or shows it again."
+files = true
+keys = ["C-c C-f"]
+
+[[command]]
+name = "http-response"
+help = "Opens the whole response with its headers in the pane *response*."
+files = true
+keys = ["C-c C-o"]
+
+[[command]]
+name = "http-forget"
+help = "Removes the hidden values of the request at the cursor, also from the keyring."
+files = true
+views = ["response"]
+
+[[button]]
+files = ["http", "rest"]
+line = '^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE)\s+\S|^https?://\S'
+command = "http-send"
+label = "Send"
+icon = "start"

@@ -16,7 +16,7 @@ jobs:
       # These crates are for plugins in WebAssembly.
       - run: |
           rustup target add wasm32-wasip2
-          cargo check --package wasm-plugin-bittorrent --package wasm-plugin-github --package wasm-plugin-irc --package wasm-plugin-pixi --package wasm-plugin-studio --target wasm32-wasip2 --locked
+          cargo check --package wasm-plugin-bittorrent --package wasm-plugin-github --package wasm-plugin-http --package wasm-plugin-irc --package wasm-plugin-pixi --package wasm-plugin-studio --target wasm32-wasip2 --locked
 
   test:
     strategy:

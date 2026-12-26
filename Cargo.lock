@@ -6458,6 +6458,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-plugin-http"
+version = "2026.12.3"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-editor-interface",
+ "text-editor-plugin",
+ "text-editor-protocol",
+ "text-editor-window",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "wasm-plugin-irc"
 version = "2026.12.3"
 dependencies = [

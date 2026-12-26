@@ -129,6 +129,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  GitHub                          code hosting      not installed",
             "  Go                              language          not installed",
             "  HTML                            language          not installed",
+            "  HTTP                            API client        not installed",
             "  IRC                             chat client       not installed",
             "  JavaScript                      language          not installed",
             "  Modus                           theme             not installed",

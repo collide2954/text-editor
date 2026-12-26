@@ -955,6 +955,56 @@ of the system, and the plugin sends it only to `api.github.com`.
 
 The plugin does not create or merge pull requests, and it does not support GitHub Enterprise Server.
 
+## HTTP
+
+`M-x install-plugin` installs the plugin `http`. It sends the requests in a file with the extension `http` or
+`rest`, and shows each response below its request. The response is not part of the file. The format is the
+common part of the REST Client of Visual Studio Code and the HTTP Client of JetBrains:
+
+    @host = https://api.example.com
+
+    ### Log in
+    # @name login
+    POST {{host}}/login
+    Content-Type: application/json
+
+    {"user": "ada", "password": "{{password}}"}
+
+    ### Read the profile
+    GET {{host}}/me
+    Authorization: Bearer {{login.response.body.$.token}}
+
+| Key | Action |
+|:--|:--|
+| `C-c C-c` | Send the request at the cursor |
+| `C-c C-i` | Stop the request at the cursor, or else every running request of the file |
+| `C-c C-f` | Fold the response, or show it again |
+| `C-c C-o` | Open the whole response with its headers in `*response*` |
+
+Each request has a button after its first line. `Send` does the same as `C-c C-c`, and `Stop` the same as
+`C-c C-i`. Requests are only sent on a key or a click. The first one in a project needs your trust in it.
+
+The first line of a response has the status, the time and the size. JSON is indented. A long body shows its
+first 20 lines. A response turns pale after a change of its request or of a variable in it. Redirects are
+shown, not followed.
+
+A variable without a value in the file gets it from a prompt. The prompt hides the value if the name contains
+a word such as `password`, `token`, `secret` or `key`. The keyring can keep a hidden value, but only for the
+server in the prompt. Responses and messages show `***` in its place. `M-x http-forget` removes the hidden
+values of the request at the cursor. In an address, `{{%password}}` encodes characters such as `/` and `@`.
+
+| Line | Meaning |
+|:--|:--|
+| `# @name login` | A name for `{{login.response.body.$.token}}` and `{{login.response.headers.ETag}}` |
+| `# @prompt id Number of the item` | A prompt for `{{id}}` with this text |
+| `# @timeout 5 s` | The maximum time, which is 60 seconds without this line |
+| `# @note` | A confirmation before the request |
+| `< ./body.json` | A file as the body. With `<@`, the file can have variables |
+
+`{{$uuid}}`, `{{$timestamp}}` and `{{$randomInt 1 100}}` are new with each request. A body can have up to
+8 MiB. The plugin ignores scripts, and does not support environment files, cookies, GraphQL, gRPC and
+WebSocket.
+
 ## Studio
 
 `M-x install-plugin` installs the plugin `studio`. It runs the Python cells of a Quarto document, and of a

@@ -184,6 +184,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("github", "code hosting"),
         ("go", ".go"),
         ("html", ".html .htm"),
+        ("http", ".http .rest"),
         ("irc", "chat client"),
         ("javascript", ".js .mjs .cjs .jsx"),
         ("modus", "theme"),

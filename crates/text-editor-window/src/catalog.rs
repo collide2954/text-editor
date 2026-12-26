@@ -22,6 +22,7 @@ pub const ALL: &[Known] = &[
     Known { id: "github", name: "GitHub", kind: "code hosting", extensions: &[] },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
     Known { id: "html", name: "HTML", kind: "language", extensions: &["html", "htm"] },
+    Known { id: "http", name: "HTTP", kind: "API client", extensions: &["http", "rest"] },
     Known { id: "irc", name: "IRC", kind: "chat client", extensions: &[] },
     Known {
         id: "javascript",
