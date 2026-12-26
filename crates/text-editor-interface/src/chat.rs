@@ -1,4 +1,4 @@
-//! The common look of the plugins for chats: a list of the chats, and the messages of a chat.
+//! The common look of the plugins for chats, with a list of the chats and the messages of a chat.
 
 use crate::text::{cut, length, plain, wrap};
 use crate::{Line, Piece, Tone};
@@ -29,7 +29,7 @@ pub fn line(start: usize, text: impl Into<String>, tone: Tone) -> Line {
     Line { pieces, ..Line::default() }
 }
 
-/// Returns the lines of a text that a view shows instead of its content.
+/// Returns the lines of a notice that a view shows instead of its content.
 pub fn notice(text: &str, width: usize) -> Vec<Line> {
     let lines = wrap(&plain(text), width.max(SMALLEST_TEXT)).into_iter();
     lines.map(|text| line(0, text, Tone::Plain)).collect()
@@ -105,12 +105,12 @@ impl Talk {
         self.start
     }
 
-    /// Returns the number of cells for a text.
+    /// Returns the number of cells for the text of a message.
     pub fn cells(&self) -> usize {
         self.width.saturating_sub(self.start).max(SMALLEST_TEXT)
     }
 
-    /// Returns the lines of a text for [`Talk::add`].
+    /// Returns the lines for the text of a message, which [`Talk::add`] needs.
     pub fn text(&self, text: &str, tone: Tone) -> Vec<Line> {
         let lines = wrap(&plain(text), self.cells()).into_iter();
         lines.map(|text| line(self.start, text, tone)).collect()
