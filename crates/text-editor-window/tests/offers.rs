@@ -191,6 +191,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("pixi", "package manager"),
         ("python", ".py .pyi"),
         ("rust", ".rs"),
+        ("spotify", "music player"),
         ("studio", ".qmd"),
         ("telegram", "chat client"),
         ("toml-json-yaml", ".toml .json .geojson .webmanifest .jsonc .yaml .yml .cff"),

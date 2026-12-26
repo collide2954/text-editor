@@ -1216,6 +1216,52 @@ are not private. It supports torrents of version 1 and 2, but not magnet links w
 2. uTP, encrypted connections to peers, UPnP and web seeds are missing. The client cannot reach a peer that
 only accepts uTP or encryption.
 
+## Spotify
+
+`M-x install-plugin` installs the plugin `spotify`. `M-x spotify` then shows the track that plays on one of
+your devices in `*spotify*`, with its album, progress and volume. The next tracks and your playlists are
+below it. The plugin controls the Spotify app on that device through the Web API, and does not play music
+itself. The commands need an account with Premium.
+
+Spotify requires an app for each program that uses the Web API. The first `M-x spotify` shows the steps for
+your own one:
+
+1. `o` opens <https://developer.spotify.com/dashboard>. Create an app there with the redirect URI
+   `http://127.0.0.1:43821/callback`.
+2. `i` stores the client ID of the app. The plugin does not need the client secret.
+3. `s` opens the page of Spotify where you agree to the access. The browser then returns to the plugin.
+
+If the last page of the browser does not open, copy its address and press `y`. This works also for a browser
+on another computer. The sign-in lasts for 180 days, and Spotify then requires a new one.
+
+| Key | Action |
+|:--|:--|
+| `SPC`, `>`, `<` | Play or pause, or go to the next or the previous track |
+| `f`, `b`, `t` | Go 15 seconds forward or back, or to a time such as `1:30` |
+| `+`, `-` | Change the volume by 5% |
+| `d` | Continue on another device |
+| `s`, `r` | Change the random order, or repeat everything, the track or nothing |
+| `/` | Find a track, an album or a playlist |
+| `RET` | Open the playlist, or the album of the track. In a list, `RET` plays from the track at the cursor |
+| `a` | Add the track to the queue |
+| `l` | Save the track in your library, or remove it from there after a question |
+| `o` | Open the track, the album or the playlist in Spotify |
+| `g`, `n`, `p`, `q` | Read everything again, go to the next or the previous line, or close the view |
+
+`M-x spotify-toggle`, `M-x spotify-next` and `M-x spotify-previous` work from every file, without the view.
+If no device is active, they offer a list of your devices.
+
+The view requests the state every 10 seconds while it is visible and a track plays, and after each command.
+While the view is hidden or nothing plays, only a command sends a request. After an answer that the limit for
+requests is reached, the plugin waits for as long as Spotify requires, and the view shows the time. Spotify
+does not share the tracks of the playlists that it makes itself, but `RET` on the name of such a list plays
+it.
+
+The keyring of the desktop on Linux, or the Credential Manager on Windows, stores the key for the account.
+The client ID is in the folder of the plugin. `M-x spotify-sign-out` deletes the key. The app keeps its
+permission until you remove it on <https://www.spotify.com/account/apps>. Each user needs an own app, or a
+place in the list of users of the app.
+
 ## Which-key
 
 `M-x install-plugin` installs the plugin `which-key`, which has the name of its model in Emacs. After a

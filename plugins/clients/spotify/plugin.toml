@@ -1,0 +1,155 @@
+id = "spotify"
+name = "Spotify"
+version = "1.0.0"
+interface = "^1.11"
+
+[code]
+wasm = "spotify.wasm"
+# The browser returns to an address of this computer at the end of the sign-in.
+rights = ["network", "keyring", "incoming", "local"]
+
+[[command]]
+name = "spotify"
+help = "Shows the track that plays, the next ones and the playlists, or the steps of the sign-in."
+
+[[command]]
+name = "spotify-toggle"
+help = "Plays or pauses Spotify."
+
+[[command]]
+name = "spotify-next"
+help = "Goes to the next track on Spotify."
+
+[[command]]
+name = "spotify-previous"
+help = "Goes to the previous track on Spotify."
+
+[[command]]
+name = "spotify-sign-out"
+help = "Deletes the key for the Spotify account from this computer."
+
+[[command]]
+name = "spotify-view-toggle"
+help = "Plays or pauses."
+views = ["spotify", "spotify-list"]
+keys = ["SPC"]
+
+[[command]]
+name = "spotify-view-next"
+help = "Goes to the next track."
+views = ["spotify", "spotify-list"]
+keys = [">"]
+
+[[command]]
+name = "spotify-view-previous"
+help = "Goes to the previous track."
+views = ["spotify", "spotify-list"]
+keys = ["<"]
+
+[[command]]
+name = "spotify-forward"
+help = "Goes 15 seconds forward in the track."
+views = ["spotify"]
+keys = ["f"]
+
+[[command]]
+name = "spotify-back"
+help = "Goes 15 seconds back in the track."
+views = ["spotify"]
+keys = ["b"]
+
+[[command]]
+name = "spotify-seek"
+help = "Goes to a time in the track, such as 1:30."
+views = ["spotify"]
+keys = ["t"]
+
+[[command]]
+name = "spotify-louder"
+help = "Raises the volume of the device by 5%."
+views = ["spotify"]
+keys = ["+", "="]
+
+[[command]]
+name = "spotify-quieter"
+help = "Lowers the volume of the device by 5%."
+views = ["spotify"]
+keys = ["-"]
+
+[[command]]
+name = "spotify-device"
+help = "Continues on another device."
+views = ["spotify"]
+keys = ["d"]
+
+[[command]]
+name = "spotify-shuffle"
+help = "Turns the random order on or off."
+views = ["spotify"]
+keys = ["s"]
+
+[[command]]
+name = "spotify-repeat"
+help = "Repeats everything, then only the track, then nothing."
+views = ["spotify"]
+keys = ["r"]
+
+[[command]]
+name = "spotify-search"
+help = "Finds a track, an album or a playlist."
+views = ["spotify", "spotify-list"]
+keys = ["/"]
+
+[[command]]
+name = "spotify-open"
+help = "Opens the playlist, or the album of the track at the cursor. In a list, this plays from there."
+views = ["spotify", "spotify-list"]
+keys = ["RET"]
+
+[[command]]
+name = "spotify-add"
+help = "Adds the track at the cursor to the queue."
+views = ["spotify", "spotify-list"]
+keys = ["a"]
+
+[[command]]
+name = "spotify-save"
+help = "Saves the track at the cursor in the library, or removes it from there after a question."
+views = ["spotify", "spotify-list"]
+keys = ["l"]
+
+[[command]]
+name = "spotify-browse"
+help = "Opens the track, the album or the playlist at the cursor in Spotify."
+views = ["spotify", "spotify-list"]
+keys = ["o"]
+
+[[command]]
+name = "spotify-refresh"
+help = "Reads everything in this view again."
+views = ["spotify", "spotify-list"]
+keys = ["g"]
+
+[[command]]
+name = "spotify-dashboard"
+help = "Opens the page where you create the app for text-editor."
+views = ["spotify-setup"]
+keys = ["o"]
+
+[[command]]
+name = "spotify-client-id"
+help = "Stores the client ID of your app."
+views = ["spotify-setup"]
+keys = ["i"]
+
+[[command]]
+name = "spotify-sign-in"
+help = "Opens the page of Spotify where you allow the access to your account."
+views = ["spotify-setup"]
+keys = ["s"]
+
+[[command]]
+name = "spotify-paste-address"
+help = "Completes the sign-in with the address of the last page in the browser."
+views = ["spotify-setup"]
+keys = ["y"]

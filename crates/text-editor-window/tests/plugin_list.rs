@@ -136,6 +136,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Pixi                            package manager   not installed",
             "  Python                          language          not installed",
             "  Rust                  1.0.0     language          installed",
+            "  Spotify                         music player      not installed",
             "  Studio                          notebook          not installed",
             "  Telegram                        chat client       not installed",
             "  TOML, JSON and YAML             language          not installed",

@@ -6508,6 +6508,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-plugin-spotify"
+version = "2026.12.3"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httparse",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "text-editor-interface",
+ "text-editor-plugin",
+ "text-editor-protocol",
+ "text-editor-window",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "wasm-plugin-studio"
 version = "2026.12.3"
 dependencies = [

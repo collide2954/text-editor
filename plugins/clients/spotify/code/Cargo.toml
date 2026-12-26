@@ -1,0 +1,40 @@
+[package]
+name = "wasm-plugin-spotify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The plugin is a component for `wasm32-wasip2`. The tests use the library on this computer.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+# Sends all requests to a server on this computer, whose port is in a file of the plugin. Only the test in
+# the real host builds the plugin with this.
+made-up-server = []
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+httparse.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+text-editor-interface = { workspace = true, features = ["http", "jpeg"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+text-editor-plugin.workspace = true
+text-editor-protocol.workspace = true
+text-editor-window.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
