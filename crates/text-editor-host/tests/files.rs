@@ -447,6 +447,60 @@ fn a_save_keeps_the_group() {
     assert_eq!(fs::metadata(&path).unwrap().gid(), other);
 }
 
+/// A hard link is another name of the same file.
+#[cfg(unix)]
+#[test]
+fn a_save_changes_the_file_under_all_of_its_names() {
+    let folder = TempDir::new().unwrap();
+    let [path, other] = ["a.txt", "b.txt"].map(|name| folder.path().join(name));
+    fs::write(&path, "one two three").unwrap();
+    fs::hard_link(&path, &other).unwrap();
+    let (mut files, id) = opened(&path);
+    for (range, text, expected) in
+        [(0..3, "1", "1 two three"), (0..1, "eleven", "eleven two three")]
+    {
+        files.edit(id, &change(range, text)).unwrap();
+        assert_eq!(files.save(id, false), Ok(Answer::Done));
+        assert_eq!([&path, &other].map(|path| fs::read_to_string(path).unwrap()), [expected; 2]);
+    }
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_folder_without_the_right_to_write_is_saved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let (mut files, id) = opened(&path);
+    files.edit(id, &change(0..0, "x")).unwrap();
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let saved = files.save(id, false);
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(saved, Ok(Answer::Done));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xone");
+}
+
+/// A program such as `rsync` can set the time of a file.
+#[cfg(unix)]
+#[test]
+fn a_change_with_the_same_size_and_time_is_not_overwritten() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let (mut files, id) = opened(&path);
+    // The clock of a file system has steps of some milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    fs::write(&path, "two").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    files.edit(id, &change(0..0, "x")).unwrap();
+    assert_eq!(files.save(id, false), Err(Problem::ChangedOnDisk));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+}
+
 #[test]
 fn a_file_without_the_right_to_write_is_not_saved() {
     let folder = TempDir::new().unwrap();

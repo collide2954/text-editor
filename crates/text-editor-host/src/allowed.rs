@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use text_editor_plugin::hex;
 use text_editor_protocol::PluginVersion;
 
-use crate::files::write_whole;
+use crate::writing::write_whole;
 
 /// The programs that the user has allowed each plugin to run, the rights of its code, and the folders
 /// that it can read. The file has one plugin and one program, right or folder on each line. A plugin is

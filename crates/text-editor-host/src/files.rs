@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tempfile::{NamedTempFile, PersistError};
 use text_editor_protocol::{Answer, Event, FileId, LONGEST_FILE, Problem};
 use text_editor_text::{Change, Text};
 
-use crate::disk::{Content, Disk, Shared, Stamp, Version, lock};
+use crate::disk::{Content, Disk, Shared, Version, lock};
 
 type Result = std::result::Result<Answer, Problem>;
 
@@ -303,74 +302,6 @@ pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
 fn has_only_windows_line_ends(text: &str) -> bool {
     let pairs = text.matches("\r\n").count();
     pairs > 0 && pairs == text.matches('\n').count() && pairs == text.matches('\r').count()
-}
-
-/// Writes a temporary file in the same folder and renames it to `path`, so that a crash leaves
-/// either the old or the new content. Returns the stamp of the new file.
-pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
-    let new = write_beside(path, bytes)?;
-    let stamp = Stamp::of(&new.as_file().metadata()?);
-    new.persist(path).map_err(|error| error.error)?;
-    Ok(stamp)
-}
-
-/// Writes a new file in the same way, and fails with `AlreadyExists` instead of replacing a file.
-pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
-    let new = write_beside(path, bytes)?;
-    let stamp = Stamp::of(&new.as_file().metadata()?);
-    match new.persist_noclobber(path) {
-        // Not every file system supports a rename that never replaces a file.
-        Err(PersistError { error, file }) if error.kind() != ErrorKind::AlreadyExists => {
-            if path.try_exists()? {
-                return Err(ErrorKind::AlreadyExists.into());
-            }
-            file.persist(path).map_err(|error| error.error)?;
-        }
-        result => drop(result.map_err(|error| error.error)?),
-    }
-    Ok(stamp)
-}
-
-/// Writes a temporary file with the content, the permissions and the attributes that `path` gets.
-fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
-    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
-    let mut new = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        new.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut new = new.prefix(".text-editor-").tempfile_in(folder)?;
-    new.write_all(bytes)?;
-    if let Ok(old) = fs::metadata(path) {
-        // A change of the group can clear permission bits, so the permissions are set after it.
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::fchown(
-            new.as_file(),
-            None,
-            Some(std::os::unix::fs::MetadataExt::gid(&old)),
-        );
-        new.as_file().set_permissions(old.permissions())?;
-        #[cfg(target_os = "linux")]
-        copy_attributes(path, new.as_file());
-    }
-    new.as_file().sync_all()?;
-    Ok(new)
-}
-
-/// Copies the extended attributes of the old file, such as access control lists, as far as the
-/// system allows it.
-#[cfg(target_os = "linux")]
-fn copy_attributes(old: &Path, new: &fs::File) {
-    use rustix::fs::{XattrFlags, fsetxattr, getxattr, listxattr};
-    // Linux limits the list of names and each value to 64 KiB.
-    let (mut names, mut value) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
-    let length = listxattr(old, &mut names[..]).unwrap_or_default();
-    for name in names[..length].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
-        if let Ok(length) = getxattr(old, name, &mut value[..]) {
-            let _ = fsetxattr(new, name, &value[..length], XattrFlags::empty());
-        }
-    }
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "`map_err` passes the error by value")]

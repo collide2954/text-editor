@@ -27,6 +27,7 @@ mod terminal;
 mod terminals;
 mod trusted;
 mod work;
+mod writing;
 
 use std::io::{self, Read, Write};
 use std::path::Path;

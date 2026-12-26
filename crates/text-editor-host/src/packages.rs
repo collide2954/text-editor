@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use text_editor_plugin::{hex, sha256};
 
-use crate::files::write_whole;
+use crate::writing::write_whole;
 
 /// The stored packages that windows have sent. The file name of each package is its SHA-256.
 #[derive(Debug)]
@@ -63,12 +63,15 @@ mod tests {
         packages.add(b"one").unwrap();
         let path = packages.path(&sha256(b"one"));
         #[cfg(unix)]
-        let set_mode = |mode| {
+        let set_mode = |path: &Path, mode| {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&packages.folder, fs::Permissions::from_mode(mode)).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         };
         #[cfg(unix)]
-        set_mode(0o500);
+        {
+            set_mode(&path, 0o400);
+            set_mode(&packages.folder, 0o500);
+        }
         #[cfg(windows)]
         let reader = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -78,7 +81,7 @@ mod tests {
         let replaced = write_whole(&path, b"one");
         let results = [packages.add(b"one"), packages.add(b"two")];
         #[cfg(unix)]
-        set_mode(0o700);
+        set_mode(&packages.folder, 0o700);
         #[cfg(windows)]
         drop(reader);
         assert!(replaced.is_err());

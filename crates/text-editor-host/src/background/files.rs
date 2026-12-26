@@ -13,7 +13,8 @@ use text_editor_interface::{
 
 use super::folders::{Folders, Slot};
 use super::services::wrong;
-use crate::files::{from_home, write_whole};
+use crate::files::from_home;
+use crate::writing::write_whole;
 
 /// The maximum length of a file name in bytes. File systems allow 255.
 const LONGEST_NAME: usize = 200;

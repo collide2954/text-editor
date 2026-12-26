@@ -12,8 +12,9 @@ use std::time::{Duration, Instant, SystemTime};
 use text_editor_protocol::{Event, FileId, Problem};
 use text_editor_text::Text;
 
-use crate::files::{is_read_only, read, system, write_new, write_whole};
+use crate::files::{is_read_only, read, system};
 use crate::outlet::Outlet;
+use crate::writing::{write_new, write_whole};
 
 /// The pause between two checks of the open files. They only read the metadata, so they also work
 /// on a network disk, which does not report the changes of other computers.
@@ -22,11 +23,14 @@ const PERIOD: Duration = Duration::from_millis(500);
 /// program can finish writing, or create a file again that it has deleted.
 const SETTLE: Duration = Duration::from_millis(50);
 
-/// The size and the modification time of a file, to detect changes by other programs.
+/// The size and the times of a file, to detect changes by other programs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     length: u64,
     modified: Option<SystemTime>,
+    /// The time of the last change of the content or of the properties, in seconds and nanoseconds. No
+    /// program can set it. Windows does not have it here.
+    changed: Option<(i64, i64)>,
 }
 
 impl Stamp {
@@ -40,7 +44,19 @@ impl Stamp {
     }
 
     pub fn of(data: &Metadata) -> Self {
-        Self { length: data.len(), modified: data.modified().ok() }
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt;
+            Some((data.ctime(), data.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let changed = None;
+        Self { length: data.len(), modified: data.modified().ok(), changed }
+    }
+
+    /// Returns the stamp after a rename, which is a change of the properties.
+    pub fn renamed(self, data: &Metadata) -> Self {
+        Self { changed: Self::of(data).changed, ..self }
     }
 }
 
