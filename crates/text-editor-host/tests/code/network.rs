@@ -288,6 +288,8 @@ fn talk(window: &Window) {
     assert_eq!(window.ask("hang 1"), DONE);
 }
 
+const UNKNOWN: &str = " The system does not know the issuer of the certificate";
+
 #[test]
 fn a_certificate_that_the_system_does_not_trust_needs_its_fingerprint() {
     let data = tempfile::tempdir().unwrap();
@@ -300,7 +302,7 @@ fn a_certificate_that_the_system_does_not_trust_needs_its_fingerprint() {
     for trusted in ["", &format!(" {other}")] {
         let said = window.ask(&format!("{dial}{trusted}"));
         let reason = said.strip_prefix(&hash).unwrap();
-        assert_eq!(reason, " The system does not know the issuer of the certificate");
+        assert_eq!(reason, UNKNOWN);
     }
     assert_eq!(window.ask(&format!("{dial} {hash}")), DONE);
     talk(&window);
@@ -311,7 +313,10 @@ fn a_certificate_that_the_system_does_not_trust_needs_its_fingerprint() {
     let dial = format!("dial 1 localhost {} tls", own.serve());
     let said = window.ask(&dial);
     let reason = said.strip_prefix(&hash).unwrap();
-    assert_eq!(reason, " The certificate is not made for a server");
+    // Windows looks at the issuer first.
+    let expected =
+        if cfg!(windows) { UNKNOWN } else { " The certificate is not made for a server" };
+    assert_eq!(reason, expected);
     assert_eq!(window.ask(&format!("{dial} {hash}")), DONE);
     talk(&window);
 
