@@ -68,6 +68,10 @@ async fn serve() -> io::Result<()> {
                 None if command == "total" => FromPlugin::Say(format!("{total} bytes")),
                 None if command == "accept" => FromPlugin::Say(accept(listener.as_ref()).await),
                 None if command == "hear" => FromPlugin::Say(hear(socket.as_ref()).await),
+                Some(("depth", levels)) => {
+                    let levels = levels.parse().unwrap_or(0);
+                    FromPlugin::Say(depth(levels, [0.5; 6].map(std::hint::black_box)).to_string())
+                }
                 Some(("connect", address)) => FromPlugin::Say(reach(address).await),
                 Some(("listen", address)) => {
                     FromPlugin::Say(match TcpListener::bind(address).await {
@@ -256,4 +260,9 @@ async fn hear(socket: Option<&UdpSocket>) -> String {
         Ok(Err(error)) => format!("{:?}", error.kind()),
         Err(_) => "no message".into(),
     }
+}
+
+/// Calls itself for each level, and needs all of its values after the inner call.
+fn depth(levels: u32, [a, b, c, d, e, f]: [f64; 6]) -> f64 {
+    if levels == 0 { a } else { depth(levels - 1, [b, c, d, e, f, a]) + (a - b) * c * d * e * f }
 }

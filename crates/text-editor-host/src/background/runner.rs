@@ -33,6 +33,10 @@ use super::services::Services;
 const EXIT: Duration = Duration::from_secs(15);
 /// The time for the last messages of a plugin that has ended.
 const REST: Duration = Duration::from_secs(1);
+/// The maximum stack of a plugin in bytes. A parser needs a part of it for each level of its text.
+const STACK: usize = 2 * 1024 * 1024;
+/// The stack for the functions of the host that a plugin calls.
+const HOST_STACK: usize = 1536 * 1024;
 /// The maximum memory of a plugin in bytes.
 const MEMORY: usize = 1024 * 1024 * 1024;
 /// The size in bytes from which the oldest compiled code is deleted.
@@ -95,6 +99,7 @@ impl Runner {
     pub fn new(folder: Option<&Path>) -> wasmtime::Result<Self> {
         let mut configuration = Config::new();
         configuration.epoch_interruption(true).cache(folder.and_then(cache));
+        configuration.max_wasm_stack(STACK).async_stack_size(STACK + HOST_STACK);
         Ok(Self { engine: Engine::new(&configuration)? })
     }
 

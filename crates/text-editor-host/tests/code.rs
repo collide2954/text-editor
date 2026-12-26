@@ -139,6 +139,17 @@ impl Window {
 }
 
 #[test]
+fn the_code_of_a_plugin_can_recurse() {
+    let data = tempfile::tempdir().unwrap();
+    let window = Window::open(data.path(), &package("1.0.0", ""));
+    window.start();
+    window.say();
+    for levels in [100, 7000] {
+        assert_eq!(window.ask(&format!("depth {levels}")), "0.5");
+    }
+}
+
+#[test]
 fn a_plugin_with_a_lasting_connection_continues_without_a_window() {
     let (data, package) = (tempfile::tempdir().unwrap(), package("1.0.0", "stays = true"));
     let first = Window::open(data.path(), &package);
