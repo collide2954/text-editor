@@ -93,8 +93,8 @@ Saving a file formats it first. In a Go file it also adds missing imports and re
 `--no-format` turns off both.
 
 The window follows the light or dark setting of the desktop. Scrolling, panes and lists are animated for
-about 0.1 s. The animations are off if reduced motion is on in GNOME, or if animation effects are off in
-Windows.
+about 0.1 s. After a jump, the line of the cursor lights up and fades within 0.5 s. The animations are off
+if reduced motion is on in GNOME, or if animation effects are off in Windows.
 
 `cargo xtask source out` writes the source of the last commit into a zip file in `out`. The file contains
 neither the history nor the files for Git, such as `.gitignore` and `.github`.
@@ -144,12 +144,14 @@ or a path from `~`, replaces the folder.
 
 The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*` or a preview. All of them
 except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in
-a file, and `q` closes them.
+a file, and `q` closes them. `*help*`, `*trust*` and a list with few entries make the pane lower.
 
 `C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
 mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
+
+The editor marks the bracket at the cursor and its partner.
 
 Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
 bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In HTML
@@ -209,8 +211,8 @@ a recycle bin, the editor deletes nothing and shows a message. A move to another
 moves the original to the recycle bin.
 
 The letters after a file name are the status codes of `git status`. Ignored files are gray. The code of a
-submodule does not show changes in its files. The preview of `C-o` does not open the file, so it is
-read-only and does not start a language server.
+submodule does not show changes in its files. The preview of `C-o` has the colors of the code. It does not
+open the file, so it is read-only and does not start a language server.
 
 ## Window
 
@@ -418,9 +420,11 @@ theme = "adwaita"
 ```
 
 In the manifest, `theme` is the name of the theme file, which has the sizes in `[space]` and the colors of
-the two versions in `[dark]` and `[light]`. With `icons = true`, a folder listing has an icon before each
-name, for folders, code, pictures, archives and other files. A theme contains only data, and the editor
-draws it.
+the two versions in `[dark]` and `[light]`. `shadow` is the size of the shadow below the completion list,
+and `glow` is the color of the light in the minibuffer while a question waits for an answer. A theme can
+leave out both, and they need `interface = "^1.18"`. With `icons = true`, a folder listing has an icon
+before each name, for folders, code, pictures, archives and other files. A theme contains only data, and
+the editor draws it.
 
 ### Mode lines
 

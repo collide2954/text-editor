@@ -113,7 +113,7 @@ impl Documentation {
         }
     }
 
-    /// Returns the pieces of code that have no highlights yet.
+    /// Returns the pieces of code without highlights.
     pub fn code(&self) -> Vec<String> {
         self.highlights.as_ref().map_or_default(|highlights| highlights.code(&self.text))
     }

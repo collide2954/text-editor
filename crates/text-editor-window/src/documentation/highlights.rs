@@ -47,7 +47,7 @@ impl Highlights {
         &self.laid
     }
 
-    /// Returns the pieces of code that have no highlights yet.
+    /// Returns the pieces of code without highlights.
     pub fn code(&self, text: &Text) -> Vec<String> {
         let piece = |lines: &Range<usize>| {
             text.slice(text.line_start(lines.start)..text.line_end(lines.end - 1))

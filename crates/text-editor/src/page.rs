@@ -294,10 +294,9 @@ impl Grays {
 
 /// The dark version without a theme. The grays of both versions are from libadwaita 1.10: the view, its text, dimmed
 /// text, a hovered row, the sidebar and the borders. The selection is its blue accent color at 30%
-/// opacity, and a match of a search is its yellow accent color at 10% in the dark version and at
-/// 12% in the light one. The match at the cursor has the same hue with more saturation, because more
-/// opacity would leave less than the contrast of 4.5:1 to comments. The highlighting colors are not
-/// from libadwaita.
+/// opacity. A match of a search has the hue of its yellow accent color, and is as strong as the
+/// contrast of 4.5:1 to comments allows. The match at the cursor has more saturation and an edge. The
+/// highlighting colors are not from libadwaita.
 pub const DARK: &Look = &Look { grays: DARK_GRAYS, space: PLAIN, mode_line: None };
 
 pub const LIGHT: &Look = &Look { grays: LIGHT_GRAYS, space: PLAIN, mode_line: None };
