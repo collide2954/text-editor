@@ -1,15 +1,15 @@
-//! The files that one plugin can use: those that the user has selected for it, and its new files in the
-//! downloads folder.
+//! The files that one plugin can use: those that the user has selected for it, its new files in the
+//! downloads folder, and those in its own folder.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use text_editor_interface::{Call, FileId, Opened, Outcome, Problem};
+use text_editor_interface::{Call, FileId, LARGEST_FILE, Opened, Outcome, Problem};
 
 use super::services::wrong;
-use crate::files::from_home;
+use crate::files::{from_home, write_whole};
 
 /// The maximum length of a file name in bytes. File systems allow 255.
 const LONGEST_NAME: usize = 200;
@@ -17,6 +17,9 @@ const LONGEST_NAME: usize = 200;
 const MOST_NAMES: u32 = 10_000;
 /// The maximum length of the content that one call reads.
 const LONGEST_PART: u32 = 4 * 1024 * 1024;
+/// The maximum number of files in the folder of a plugin, and the maximum length of their names.
+const MOST_FILES: usize = 64;
+const LONGEST_OWN_NAME: usize = 64;
 
 #[derive(Debug)]
 enum Own {
@@ -24,13 +27,19 @@ enum Own {
     New(Partial),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PluginFiles {
+    /// The folder of the plugin.
+    folder: PathBuf,
     open: BTreeMap<FileId, Own>,
     last: u32,
 }
 
 impl PluginFiles {
+    pub const fn new(folder: PathBuf) -> Self {
+        Self { folder, open: BTreeMap::new(), last: 0 }
+    }
+
     fn add(&mut self, file: Own) -> FileId {
         self.last += 1;
         self.open.insert(FileId(self.last), file);
@@ -76,10 +85,64 @@ impl PluginFiles {
                 Some(_) => Ok(Outcome::Done),
                 None => return wrong(),
             },
+            Call::Load { name } => self.load(&name).map(Outcome::Loaded),
+            Call::Save { name, content } => self.save(&name, &content).map(|()| Outcome::Done),
             _ => return wrong(),
         };
         result.map_err(|error| Problem::Failed(error.to_string()))
     }
+
+    /// Reads a file from the folder of the plugin.
+    fn load(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let file = match File::open(self.own(name)?) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        let mut content = Vec::new();
+        file.take(LARGEST_FILE as u64 + 1).read_to_end(&mut content)?;
+        if content.len() > LARGEST_FILE { Err(too_large(name)) } else { Ok(Some(content)) }
+    }
+
+    /// Replaces a file in the folder of the plugin, or creates it.
+    fn save(&self, name: &str, content: &[u8]) -> io::Result<()> {
+        let path = self.own(name)?;
+        if content.len() > LARGEST_FILE {
+            return Err(too_large(name));
+        }
+        create_private(&self.folder)?;
+        if !path.try_exists()? && fs::read_dir(&self.folder)?.count() >= MOST_FILES {
+            return Err(io::Error::other("The plugin has too many files"));
+        }
+        write_whole(&path, content).map(drop)
+    }
+
+    /// Returns the path of a file in the folder of the plugin. Two names never mean the same file, also
+    /// not on Windows, and no name leads out of the folder.
+    fn own(&self, name: &str) -> io::Result<PathBuf> {
+        let is_letter = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        let is_plain = name.len() <= LONGEST_OWN_NAME
+            && name.bytes().all(|byte| is_letter(byte) || b".-_".contains(&byte))
+            && name.bytes().next().is_some_and(is_letter)
+            && !name.ends_with('.')
+            && !is_reserved(name);
+        if is_plain {
+            Ok(self.folder.join(name))
+        } else {
+            Err(io::Error::other("The plugin used a wrong file name"))
+        }
+    }
+}
+
+fn too_large(name: &str) -> io::Error {
+    io::Error::other(format!("{name} is too large"))
+}
+
+/// Creates a folder that other users of the computer cannot read.
+fn create_private(folder: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(folder)
 }
 
 /// Reads a part of a file, which is shorter only at its end.
@@ -302,7 +365,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         fs::write(path("plan.pdf"), "one two").unwrap();
-        let mut files = PluginFiles::default();
+        let mut files = PluginFiles::new(folder.path().join("own"));
         assert_eq!(files.select(&path("missing")).unwrap_err(), "The file does not exist");
         assert_eq!(files.select(&path("")).unwrap_err(), "This is a folder");
         let Opened { file, name, size } = files.select(&path("plan.pdf")).unwrap();
@@ -317,6 +380,41 @@ mod tests {
         assert_eq!(files.answer(finish.clone()), Ok(Outcome::Done));
         assert_eq!(files.answer(finish), Err(Problem::NotAllowed));
         assert_eq!(fs::read_to_string(path("plan.pdf")).unwrap(), "one two");
+    }
+
+    #[test]
+    fn a_plugin_has_files_only_in_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut files = PluginFiles::new(folder.path().join("plugin-data/one"));
+        let mut load = |name: &str| files.answer(Call::Load { name: name.into() });
+        assert_eq!(load("a.toml"), Ok(Outcome::Loaded(None)));
+        fs::write(folder.path().join("secret"), "no").unwrap();
+        let long = "a".repeat(LONGEST_OWN_NAME + 1);
+        let wrong =
+            ["", ".", "..", "../../secret", "a/b", "a\\b", "A", "a:b", ".a", "a.", "é", "a b"];
+        for name in wrong.into_iter().chain(["nul", "com1.toml", long.as_str()]) {
+            assert!(matches!(load(name), Err(Problem::Failed(_))), "{name}");
+        }
+        let mut save =
+            |name: &str, content: Vec<u8>| files.answer(Call::Save { name: name.into(), content });
+        for content in [vec![1; LARGEST_FILE], b"two".to_vec()] {
+            assert_eq!(save("a.toml", content), Ok(Outcome::Done));
+        }
+        assert!(save("a.toml", vec![1; LARGEST_FILE + 1]).is_err());
+        assert!(save("../a", Vec::new()).is_err());
+        for number in 1..MOST_FILES {
+            assert_eq!(save(&number.to_string(), Vec::new()), Ok(Outcome::Done));
+        }
+        assert!(save("last", Vec::new()).is_err(), "there are too many");
+        assert_eq!(save("1", b"new".to_vec()), Ok(Outcome::Done), "it replaces a file");
+        let loaded = files.answer(Call::Load { name: "a.toml".into() });
+        assert_eq!(loaded, Ok(Outcome::Loaded(Some(b"two".to_vec()))));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = files.folder.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[cfg(not(windows))]

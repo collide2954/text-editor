@@ -11,9 +11,10 @@ use text_editor_interface::{
     Answer, Call, FromPlugin, Outcome, Problem, QuestionId, RequestId, ToPlugin, encode,
 };
 use text_editor_plugin::Right;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{self, UnboundedSender};
 
 use super::files::PluginFiles;
+use super::network::Network;
 use super::runner::Program;
 use super::secrets::Secrets;
 use super::sound::Sound;
@@ -29,19 +30,21 @@ pub struct Services {
     files: Sender<FileJob>,
     secrets: Sender<(RequestId, Call)>,
     sound: RefCell<Sound>,
+    network: Network,
 }
 
 impl Services {
-    /// `tell` gets the messages for the user.
+    /// `arrivals` gets the messages about connections, and `tell` the messages for the user.
     pub fn new(
         program: &Program,
         reply: UnboundedSender<ToPlugin>,
+        arrivals: mpsc::Sender<ToPlugin>,
         tell: Arc<Mutex<impl Fn(Vec<u8>) + Send + 'static>>,
     ) -> Self {
         let (files, jobs) = channel();
-        let answer = reply.clone();
+        let (answer, folder) = (reply.clone(), program.folder.clone());
         thread::spawn(move || {
-            let mut files = PluginFiles::default();
+            let mut files = PluginFiles::new(folder);
             for job in jobs {
                 let message = match job {
                     FileJob::Call(request, call) => {
@@ -66,7 +69,8 @@ impl Services {
             }
         });
         let sound = RefCell::new(Sound::new(reply.clone()));
-        Self { rights: program.rights.clone(), reply, files, secrets, sound }
+        let network = Network::new(program.reach(), arrivals);
+        Self { rights: program.rights.clone(), reply, files, secrets, sound, network }
     }
 
     pub fn select(&self, question: QuestionId, path: String) {
@@ -82,7 +86,17 @@ impl Services {
             Call::Play { .. } | Call::StopPlayback | Call::Record | Call::StopRecording => {
                 Some(Right::Sound)
             }
-            Call::Read { .. } | Call::Append { .. } | Call::Finish { .. } => None,
+            // The network checks each address.
+            Call::Connect { .. } | Call::Send { .. } | Call::Disconnect { .. } => {
+                self.network.run(request, call);
+                return;
+            }
+            // The user has selected the file, or it is one of the plugin itself.
+            Call::Read { .. }
+            | Call::Append { .. }
+            | Call::Finish { .. }
+            | Call::Load { .. }
+            | Call::Save { .. } => None,
         };
         if right.is_some_and(|right| !self.rights.contains(&right)) {
             let result = Err(Problem::NotAllowed);

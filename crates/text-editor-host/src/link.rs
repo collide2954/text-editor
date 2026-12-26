@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{Listener, ListenerOptions, Stream};
 use serde::{Deserialize, Serialize};
-use text_editor_protocol::{read, write};
+use text_editor_plugin::INTERFACE;
+use text_editor_protocol::{VERSION, read, write};
 
 /// The timeout for the start of the background host.
 const START: Duration = Duration::from_secs(10);
@@ -75,9 +76,9 @@ pub enum FromBackground {
     },
 }
 
-/// Returns the version of this program and of its protocol.
+/// Returns the version of this program, of its protocol and of the plugin interface.
 pub fn version() -> String {
-    format!("{} {}", env!("CARGO_PKG_VERSION"), text_editor_protocol::VERSION)
+    format!("{} {VERSION} {INTERFACE}", env!("CARGO_PKG_VERSION"))
 }
 
 /// A connection to the background host.

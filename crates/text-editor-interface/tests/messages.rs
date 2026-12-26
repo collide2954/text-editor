@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Answer, Call, Calls, FileId, FromPlugin, Input, LONGEST_FRAME, Line, NewFile, Opened, Outcome,
-    Piece, Problem, RequestId, SelectedFile, ServiceEvent, ToPlugin, Tone, View, ViewId, decode,
-    difference, exchange, receive, send,
+    Answer, Call, Calls, ConnectionId, FileId, FromPlugin, Input, LONGEST_FRAME, Line, NewFile,
+    Opened, Outcome, Piece, Problem, RequestId, SelectedFile, ServiceEvent, ToPlugin, Tone, View,
+    ViewId, decode, difference, exchange, receive, send,
 };
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -60,6 +60,14 @@ fn a_secret_is_not_in_the_debug_output() {
     let text = format!("{answer:?} {saved:?} {written:?} {answered:?}");
     let replied = "Replied { request: RequestId(1), result: Ok(Secret(true)) }";
     assert_eq!(text, format!("Hidden SaveSecret Append {replied}"));
+    let (connection, data) = (ConnectionId(1), Vec::from(secret));
+    let sent = Call::Send { connection, data: data.clone() };
+    let received = ServiceEvent::Received { connection, data: data.clone() };
+    let loaded = Outcome::Loaded(Some(data));
+    assert_eq!(
+        format!("{sent:?} {received:?} {loaded:?}"),
+        "Send Received(1, 13) Loaded(Some(13))"
+    );
 }
 
 fn line(text: &str) -> Line {

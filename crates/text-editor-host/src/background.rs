@@ -2,14 +2,16 @@
 //! the window closes, and exits after the last plugin has ended.
 
 mod files;
+mod network;
 mod runner;
 mod secrets;
 mod services;
 mod sound;
+mod tls;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -56,6 +58,7 @@ struct Running {
 }
 
 struct Background {
+    data: PathBuf,
     packages: Packages,
     allowed: Allowed,
     runner: Runner,
@@ -83,6 +86,7 @@ pub fn run(data: &Path) -> io::Result<()> {
     let own = sender.clone();
     thread::spawn(move || accept(&listener, &own));
     let mut background = Background {
+        data: data.to_owned(),
         packages: Packages::new(data),
         allowed: Allowed::new(data),
         runner: Runner::new(Some(&data.join("compiled"))).map_err(io::Error::other)?,
@@ -272,6 +276,7 @@ impl Background {
         let program = Program {
             id: id.clone(),
             name: name.clone(),
+            folder: self.data.join("plugin-data").join(id),
             wasm: package.file(&code.wasm)?.to_vec(),
             rights: code.rights.iter().copied().collect(),
         };

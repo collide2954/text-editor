@@ -278,7 +278,7 @@ text-editor --plugin out/rust-1.0.0.tar.gz src/main.rs
 
 Each plugin has a source folder in `plugins`, with a manifest, `plugin.toml`, and the licenses of its
 files. The manifest has the `id` and the `version` of the plugin, and in `interface` the compatible
-versions of the plugin interface. This editor has version 1.5.0 of the interface, and installs the newest
+versions of the plugin interface. This editor has version 1.6.0 of the interface, and installs the newest
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
@@ -390,7 +390,12 @@ and the first command of the plugin waits until you allow it. A new version with
 | `downloads` | New files in the downloads folder |
 | `sound` | The speakers and the microphone |
 
-A plugin can also read a file that you select in one of its prompts. Other files are closed to it.
+The host opens the connections of a plugin and encrypts them with TLS. It accepts the certificates that the
+system trusts, and one other for each connection if you allow it in the plugin.
+
+A plugin can also read a file that you select in one of its prompts. It can store up to 64 files of 4 MB in
+`plugin-data/ID` next to the installed plugins. This needs no right, because the folder has only the data of
+the plugin itself. All other files are closed to it.
 
 The code runs in a background process of the host, which starts with the first command of a plugin. With
 `stays = true`, the plugin and its connections continue after the window closes, and the next window

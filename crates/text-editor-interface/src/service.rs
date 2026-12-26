@@ -16,6 +16,20 @@ pub struct RequestId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FileId(pub u32);
 
+/// The maximum number of connections of a plugin at the same time.
+pub const MOST_CONNECTIONS: usize = 51;
+
+/// The maximum number of bytes that wait for a server on one connection.
+pub const MOST_WAITING: usize = 1024 * 1024;
+
+/// The maximum size in bytes of a file in the folder of a plugin.
+pub const LARGEST_FILE: usize = 4 * 1024 * 1024;
+
+/// The ID of a connection, which the plugin chooses. Another connection can use it after the end of
+/// the first one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ConnectionId(pub u32);
+
 /// A call to the editor. Each one gets one [`Outcome`] or one [`Problem`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
@@ -62,6 +76,45 @@ pub enum Call {
     /// Records until [`Call::StopRecording`]. The samples arrive as [`ServiceEvent::Recorded`].
     Record,
     StopRecording,
+    /// Opens a connection to a server. The outcome arrives when the connection can transfer data, and
+    /// the events of the connection follow it.
+    Connect {
+        connection: ConnectionId,
+        host: String,
+        port: u16,
+        security: Security,
+    },
+    /// Sends data. The outcome arrives when the system has accepted all of it. If more than
+    /// [`MOST_WAITING`] bytes would wait, the call fails and sends nothing.
+    Send {
+        connection: ConnectionId,
+        data: Vec<u8>,
+    },
+    /// Closes a connection after the data of the earlier calls. Succeeds if it has already ended.
+    Disconnect {
+        connection: ConnectionId,
+    },
+    /// Reads a file from the folder of this plugin.
+    Load {
+        name: String,
+    },
+    /// Writes a whole file in the folder of this plugin. After a crash, it has the old or the new
+    /// content. A name has at most 64 characters of `a-z`, `0-9`, `.`, `-` and `_`, and starts with
+    /// a letter or a digit.
+    Save {
+        name: String,
+        content: Vec<u8>,
+    },
+}
+
+/// The protection of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Security {
+    /// Everyone on the way can read and change the data.
+    Plain,
+    /// TLS with a certificate that the system trusts. A certificate with the SHA-256 `trusted` is
+    /// also accepted, such as one that the owner of the server has made.
+    Tls { trusted: Option<[u8; 32]> },
 }
 
 impl fmt::Debug for Call {
@@ -79,6 +132,11 @@ impl fmt::Debug for Call {
             Self::StopPlayback => "StopPlayback",
             Self::Record => "Record",
             Self::StopRecording => "StopRecording",
+            Self::Connect { .. } => "Connect",
+            Self::Send { .. } => "Send",
+            Self::Disconnect { .. } => "Disconnect",
+            Self::Load { .. } => "Load",
+            Self::Save { .. } => "Save",
         })
     }
 }
@@ -97,6 +155,8 @@ pub enum Outcome {
     Finished {
         path: String,
     },
+    /// The content of a file in the folder of the plugin, or `None` if there is no such file.
+    Loaded(Option<Vec<u8>>),
 }
 
 impl fmt::Debug for Outcome {
@@ -108,6 +168,7 @@ impl fmt::Debug for Outcome {
             Self::Content(content) => write!(f, "Content({})", content.len()),
             Self::Created { file } => write!(f, "Created({})", file.0),
             Self::Finished { path } => write!(f, "Finished({path:?})"),
+            Self::Loaded(content) => write!(f, "Loaded({:?})", content.as_ref().map(Vec::len)),
         }
     }
 }
@@ -119,12 +180,51 @@ pub enum Problem {
     NotAllowed,
     /// A reason for the user.
     Failed(String),
+    /// The system does not trust the certificate of a server. `certificate` is its SHA-256, and
+    /// `reason` is for the user.
+    Untrusted { certificate: [u8; 32], reason: String },
+}
+
+/// The reason for the user.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAllowed => "The plugin is not allowed to do this",
+            Self::Failed(reason) | Self::Untrusted { reason, .. } => reason,
+        })
+    }
 }
 
 /// An event of a service without a request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServiceEvent {
     Recorded(Vec<i16>),
+    /// Data from a server.
+    Received {
+        connection: ConnectionId,
+        data: Vec<u8>,
+    },
+    /// A connection has ended. The reason is for the user, and `None` if the server has closed the
+    /// connection.
+    Disconnected {
+        connection: ConnectionId,
+        reason: Option<String>,
+    },
+}
+
+impl fmt::Debug for ServiceEvent {
+    /// Leaves out the data, which can contain a secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Recorded(samples) => write!(f, "Recorded({})", samples.len()),
+            Self::Received { connection, data } => {
+                write!(f, "Received({}, {})", connection.0, data.len())
+            }
+            Self::Disconnected { connection, reason } => {
+                write!(f, "Disconnected({}, {reason:?})", connection.0)
+            }
+        }
+    }
 }
 
 /// A file that the user has selected for the plugin.

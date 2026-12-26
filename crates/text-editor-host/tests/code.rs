@@ -1,6 +1,8 @@
 //! Tests of plugins with code. They use real processes and a small plugin in WebAssembly.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+#[path = "code/network.rs"]
+mod network;
 mod shared;
 
 use std::fs::{self, File};
@@ -52,13 +54,14 @@ struct Window {
 impl Window {
     /// Opens a window with a plugin.
     fn open(data: &Path, package: &[u8]) -> Self {
-        Self::with(data, shared::bring(package))
+        Self::with(data, shared::bring(package), &[])
     }
 
-    fn with(data: &Path, plugin: [Call; 2]) -> Self {
+    /// Opens a window with a plugin and with variables for its host.
+    fn with(data: &Path, plugin: [Call; 2], variables: &[(&str, &Path)]) -> Self {
         let (sender, news) = channel();
         let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
-        host.env("TEXT_EDITOR_DATA", data);
+        host.env("TEXT_EDITOR_DATA", data).envs(variables.iter().copied());
         let connection = Connection::start(|| Ok(host), move |news| drop(sender.send(news)));
         let window = Self { connection, news };
         for call in plugin {
@@ -279,7 +282,7 @@ fn a_plugin_from_a_file_has_no_rights_of_the_installed_one() {
     released.stop();
 
     let built = package("1.0.1", "rights = ['local']");
-    let window = Window::with(data.path(), shared::bring_file(&built));
+    let window = Window::with(data.path(), shared::bring_file(&built), &[]);
     window.start();
     assert_eq!(window.next(), missing("Fixture"));
     window.call(allow());

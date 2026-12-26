@@ -17,6 +17,8 @@ getrandom.workspace = true
 interprocess.workspace = true
 keyring-core.workspace = true
 portable-pty.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -25,6 +27,7 @@ text-editor-plugin.workspace = true
 text-editor-protocol.workspace = true
 text-editor-text.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
+tokio-rustls.workspace = true
 tree-sitter.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
@@ -43,6 +46,8 @@ rustix.workspace = true
 zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 proptest.workspace = true
+rcgen.workspace = true
 text-editor-window.workspace = true
 wasmparser.workspace = true

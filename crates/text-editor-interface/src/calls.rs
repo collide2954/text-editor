@@ -48,12 +48,8 @@ impl Calls {
         let (sender, outcome) = oneshot::channel();
         self.waiting.borrow_mut().insert(self.send(call), sender);
         async {
-            match outcome.await {
-                Ok(Ok(outcome)) => Ok(outcome),
-                Ok(Err(Problem::Failed(reason))) => Err(reason),
-                Ok(Err(Problem::NotAllowed)) => Err("The plugin is not allowed to do this".into()),
-                Err(_) => Err("The plugin has stopped".into()),
-            }
+            let outcome = outcome.await.map_err(|_| "The plugin has stopped")?;
+            outcome.map_err(|problem| problem.to_string())
         }
     }
 

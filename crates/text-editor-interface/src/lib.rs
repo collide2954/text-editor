@@ -32,7 +32,10 @@ pub use frame::{decode, encode};
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 pub use guest::{connect, run};
 pub use mirror::Mirror;
-pub use service::{Call, FileId, Opened, Outcome, Problem, RATE, RequestId, ServiceEvent};
+pub use service::{
+    Call, ConnectionId, FileId, LARGEST_FILE, MOST_CONNECTIONS, MOST_WAITING, Opened, Outcome,
+    Problem, RATE, RequestId, Security, ServiceEvent,
+};
 pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, difference};
 #[cfg(target_os = "wasi")]
 #[doc(hidden)]

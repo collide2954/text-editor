@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -16,7 +16,7 @@ use text_editor_plugin::{Right, hex};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::select;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, channel, unbounded_channel};
 use tokio::task::LocalSet;
 use tokio::time::{sleep, timeout};
 use wasmtime::component::{Component, Linker, ResourceTable};
@@ -26,6 +26,7 @@ use wasmtime_wasi::p2::bindings::Command;
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use super::network::{MOST_PARTS, Reach};
 use super::services::Services;
 
 /// The time in which a plugin must end after the end of its input.
@@ -52,8 +53,17 @@ pub enum Order {
 pub struct Program {
     pub id: String,
     pub name: String,
+    /// The folder for the files of the plugin.
+    pub folder: PathBuf,
     pub wasm: Vec<u8>,
     pub rights: BTreeSet<Right>,
+}
+
+impl Program {
+    pub fn reach(&self) -> Reach {
+        let has = |right| self.rights.contains(&right);
+        Reach { network: has(Right::Network), local: has(Right::Local) }
+    }
 }
 
 /// Returns the store for compiled code, unless its folder cannot be created.
@@ -184,7 +194,8 @@ async fn talk(
     };
     let tell = Arc::new(Mutex::new(tell));
     let (reply, mut replies) = unbounded_channel();
-    let services = Services::new(program, reply, Arc::clone(&tell));
+    let (network, mut arrivals) = channel(MOST_PARTS);
+    let services = Services::new(program, reply, network, Arc::clone(&tell));
     let writing = async {
         loop {
             let message = select! {
@@ -198,6 +209,7 @@ async fn talk(
                     }
                     None => break,
                 },
+                Some(message) = arrivals.recv() => message,
             };
             if send(&mut writer, &message).await.is_err() {
                 break;
@@ -243,14 +255,11 @@ struct State {
 
 impl State {
     fn new(program: &Program, editor: SocketAddr, token: &str, errors: &Errors) -> Self {
-        let has = |right| program.rights.contains(&right);
-        let (network, local) = (has(Right::Network), has(Right::Local));
+        let reach = program.reach();
         let is_allowed = move |address: SocketAddr, used| match used {
             // Each connection has a new local port.
             SocketAddrUse::TcpBind => address.port() == 0,
-            SocketAddrUse::TcpConnect if address == editor => true,
-            SocketAddrUse::TcpConnect if is_local(address.ip()) => local,
-            SocketAddrUse::TcpConnect => network,
+            SocketAddrUse::TcpConnect => address == editor || reach.has(address.ip()),
             _ => false,
         };
         let wasi = WasiCtx::builder()
@@ -259,7 +268,7 @@ impl State {
             // The check below decides about each address.
             .allow_tcp(true)
             .allow_udp(false)
-            .allow_ip_name_lookup(network || local)
+            .allow_ip_name_lookup(reach.network || reach.local)
             .socket_addr_check(move |address, used| {
                 let is_allowed = is_allowed(address, used);
                 Box::pin(async move { is_allowed })
@@ -268,12 +277,6 @@ impl State {
         let limits = StoreLimitsBuilder::new().memory_size(MEMORY).build();
         Self { wasi, table: ResourceTable::new(), limits }
     }
-}
-
-/// Whether an address is on this computer.
-fn is_local(address: IpAddr) -> bool {
-    let address = address.to_canonical();
-    address.is_loopback() || address.is_unspecified()
 }
 
 impl WasiView for State {
@@ -334,16 +337,6 @@ impl AsyncWrite for Errors {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_address_of_this_computer_is_local() {
-        for local in ["127.0.0.1", "127.8.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"] {
-            assert!(is_local(local.parse().unwrap()), "{local}");
-        }
-        for other in ["192.168.1.2", "149.154.167.50", "::ffff:8.8.8.8", "fe80::1"] {
-            assert!(!is_local(other.parse().unwrap()), "{other}");
-        }
-    }
 
     #[test]
     fn the_last_line_of_a_panic_is_its_reason() {

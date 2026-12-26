@@ -486,6 +486,8 @@ impl Computer {
                 }
                 Ok(Outcome::Done)
             }
+            // Telegram does not use the calls of later versions.
+            _ => Err(Problem::NotAllowed),
         };
         reply(ToPlugin::Replied { request, result });
     }
