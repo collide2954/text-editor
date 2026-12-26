@@ -15,6 +15,7 @@ use crate::colors::Colors;
 use crate::diff::smallest;
 use crate::differences::Differences;
 use crate::git_view::GitBuffer;
+use crate::journal::Owner;
 use crate::listing::Listing;
 use crate::mode::{self, FileState, ModeLine};
 use crate::path;
@@ -140,6 +141,11 @@ pub struct File {
     changes: VecDeque<Change>,
     /// The positions with a name, which move with the text.
     pub names: BTreeMap<char, usize>,
+    /// The buffer whose journal has the undo steps. After a move, it is not this one.
+    pub journal: Option<Owner>,
+    /// The revision that the journal could not store. It gets another chance after the next change
+    /// and after a save.
+    pub not_stored: Option<u64>,
 }
 
 impl File {
@@ -150,6 +156,59 @@ impl File {
             colors: Colors::new(text.clone()),
             document: Document::new(text),
             ..Self::default()
+        }
+    }
+
+    /// Continues with the document of an earlier window. Returns its unsaved changes, which the host
+    /// does not have yet.
+    pub fn restore(&mut self, mut document: Document) -> Change {
+        self.journal = self.owner();
+        document.keep_entries();
+        let disk = self.document.text();
+        if document.is_saved() || document.text() == disk {
+            let change = difference(document.text(), disk.to_string(), 0);
+            document.change(&change, None);
+            if !document.is_saved() {
+                let step = document.seal_step();
+                document.set_saved(Some(step));
+            }
+            document.select(&Selections::default());
+            self.document = document;
+            return Change::default();
+        }
+        let saved = document.saved().map(|step| document.text_of(step));
+        self.changed_on_disk = saved.is_none_or(|saved| saved != *disk);
+        let change = difference(disk, document.text().to_string(), 0);
+        self.document = document;
+        self.follow(&change);
+        self.follows = true;
+        change
+    }
+
+    /// Whether the journal has the text of this buffer.
+    pub const fn is_stored(&self) -> bool {
+        self.journal.is_some() && self.not_stored.is_none()
+    }
+
+    /// Whether the journal has the undo steps under an earlier path of the buffer.
+    pub fn has_moved(&self) -> bool {
+        match &self.journal {
+            Some(Owner::File(path)) => path != self.path(),
+            Some(Owner::Scratch) => !self.is_scratch(),
+            None => false,
+        }
+    }
+
+    /// Whether the buffer has text that can be saved, so that it belongs in the journal.
+    pub fn has_journal(&self) -> bool {
+        self.host.is_some() || self.is_scratch()
+    }
+
+    /// Returns the name of the buffer in the journal.
+    pub fn owner(&self) -> Option<Owner> {
+        match &self.host {
+            Some(host) => Some(Owner::File(host.path.clone())),
+            None => self.is_scratch().then_some(Owner::Scratch),
         }
     }
 
@@ -251,6 +310,11 @@ impl File {
             None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
             None => format!("{} has unfinished work", self.name()),
         }
+    }
+
+    /// Returns the end of the message that a file is not saved because the host has ended.
+    pub const fn recovery(&self) -> &'static str {
+        if self.is_stored() { ". The next start can recover it" } else { "" }
     }
 
     /// Whether the text differs from the one on the disk, or from the one that the host is writing.

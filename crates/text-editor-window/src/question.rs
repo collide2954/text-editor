@@ -1,5 +1,6 @@
 use text_editor_protocol::Project;
 
+use crate::journal::Owner;
 use crate::path;
 use crate::releases::Release;
 use crate::screen::moves_text;
@@ -18,6 +19,8 @@ pub enum Question {
     Install { id: String, name: String },
     /// Updates a plugin from the version `old` to a newer release.
     Update { release: Release, name: String, old: String },
+    /// Opens the buffers with unsaved text from a window that has ended without a question.
+    Recover { owners: Vec<Owner> },
 }
 
 /// Returns the path of a folder without line breaks and characters for the text direction, which
@@ -73,6 +76,21 @@ impl Question {
                 "Update the {name} plugin from {old} to {}? {yes} for yes, {no} for no",
                 release.version
             ),
+            Self::Recover { owners } => {
+                let names: Vec<_> = owners.iter().map(|owner| shown(owner.name())).collect();
+                let (names, have, them) = match &names[..] {
+                    [name] => (name.clone(), "has", "it"),
+                    [first, second] => (format!("{first} and {second}"), "have", "them"),
+                    names => {
+                        let first = names.first().map_or("", String::as_str);
+                        (format!("{first} and {} other files", names.len() - 1), "have", "them")
+                    }
+                };
+                format!(
+                    "{names} {have} unsaved changes from an earlier session. Open {them}? \
+                     {yes} for yes, {no} for no"
+                )
+            }
         }
     }
 
@@ -92,6 +110,9 @@ impl Question {
                 format!("The {name} plugin is not installed. Run install-plugin to install it")
             }
             Self::Update { name, old, .. } => format!("The {name} plugin remains at {old}"),
+            Self::Recover { .. } => {
+                "The journal keeps the unsaved changes. Run recover-files to open them".into()
+            }
         }
     }
 }

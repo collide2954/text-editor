@@ -12,6 +12,7 @@ mod git;
 mod git_view;
 mod growth;
 mod guide;
+mod journal;
 mod letters;
 mod links;
 mod macros;
@@ -62,6 +63,7 @@ use crate::command::{
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
 use crate::file::{File, Kept};
+use crate::journal::JournalJob;
 use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
@@ -78,6 +80,7 @@ use documents::Cursor;
 use git_view::{GitCall, GitView};
 use growth::{Growing, Growth};
 use guide::Guides;
+use journal::Journaling;
 use macros::Macros;
 pub use modal::KeyTable;
 use modal::{KeyTables, Modes, Putting, Registers, Repeat, Typing};
@@ -116,6 +119,8 @@ pub enum Effect {
     OpenPage(PageFormat, Vec<u8>),
     /// Stores the name of the last `M-x` command, so that the next session lists it first.
     Remember(String),
+    /// Sends a job to the thread of the journal.
+    Journal(JournalJob),
 }
 
 /// Whether [`Editor::look`] is due when the keyboard focus returns from the terminal to a file. A
@@ -429,6 +434,7 @@ pub struct Editor {
     /// The keys that wait for the text of the clipboard.
     queue: VecDeque<Key>,
     macros: Macros,
+    journaling: Journaling,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -515,6 +521,7 @@ impl Default for Editor {
             typing: None,
             queue: VecDeque::new(),
             macros: Macros::default(),
+            journaling: Journaling::default(),
             size: (24, 80),
         }
     }
@@ -918,6 +925,7 @@ impl Editor {
     fn press_one(&mut self, key: Key) -> Vec<Effect> {
         self.stop_motion();
         self.message.clear();
+        self.journaling.forget_names();
         self.last_saves.clear();
         self.pressed = None;
         self.edited = None;
@@ -1556,14 +1564,7 @@ impl Editor {
             Command::SwitchFile => self.ask_for_file(),
             Command::CloseFile if self.in_documentation() => return self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),
-            Command::CloseFile if self.is_modified() => {
-                let (file, unsaved) = (self.file().id(), self.file().not_saved());
-                let label = match file {
-                    Some(_) => "Save it (s), discard the changes (d) or cancel (n)?",
-                    None => "Discard it (d) or cancel (n)?",
-                };
-                self.ask(format!("{unsaved}. {label} "), Purpose::CloseChanged { file });
-            }
+            Command::CloseFile if self.is_modified() => self.ask_to_close(),
             Command::CloseFile => return self.close(self.file().id()),
             Command::RunCommand => self.ask("M-x ".into(), Purpose::RunCommand),
             Command::Save => {
@@ -1575,6 +1576,7 @@ impl Editor {
             Command::SaveAs => return self.ask_for_path(),
             Command::Revert => return self.ask_to_revert(),
             Command::SaveAll => return self.save_all(),
+            Command::RecoverFiles => return self.look_for_unsaved(),
             Command::StageFile => return self.stage(),
             Command::Commit => {
                 let file = self.file().id();

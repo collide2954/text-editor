@@ -52,7 +52,8 @@ impl Editor {
             let file = File::new(id, path, text);
             self.offer(file.name());
             self.files.push(file);
-            return (self.files.len() - 1, Vec::new());
+            let index = self.files.len() - 1;
+            return (index, self.restore(id, index).into_iter().collect());
         };
         if self.files[index].id() == Some(id) {
             return (index, Vec::new());
@@ -69,7 +70,8 @@ impl Editor {
         let old = self.current;
         let (rows, cells) = (self.file().view.rows, self.file().view.cells);
         if index != old && self.file().is_scratch() && !self.file().is_modified() {
-            self.files.remove(old);
+            let file = self.files.remove(old);
+            self.end_journal(file);
             index -= usize::from(index > old);
         }
         self.current = index;
@@ -223,17 +225,22 @@ impl Editor {
             let next = self.others("").first().copied().unwrap_or_default();
             self.show(next);
         }
-        self.files.remove(old);
+        let file = self.files.remove(old);
+        self.end_journal(file);
         self.current -= usize::from(self.current > old);
     }
 
     /// Returns the warning about unsaved changes for the quit prompt, if there are any.
     pub(super) fn unsaved(&self) -> Option<String> {
-        let mut unsaved = self.files.iter().filter(|file| file.is_modified());
-        let first = unsaved.next()?;
-        Some(match unsaved.count() {
-            0 => first.not_saved(),
-            more => format!("{} files are not saved", more + 1),
-        })
+        let unsaved: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
+        // Without a host, this does not discard the changes.
+        let is_kept = self.ended.is_some() && unsaved.iter().all(|file| file.is_stored());
+        let (warning, them) = match &unsaved[..] {
+            [] => return None,
+            [file] => (file.not_saved(), "it"),
+            files => (format!("{} files are not saved", files.len()), "them"),
+        };
+        let but = if is_kept { ", but the next start can recover " } else { "" };
+        Some(format!("{warning}{but}{}", if is_kept { them } else { "" }))
     }
 }

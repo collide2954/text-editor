@@ -63,7 +63,7 @@ impl Editor {
         let Some(index) = self.buffer_of(file) else { return Vec::new() };
         let open = &mut self.files[index];
         if let Some(reason) = &self.ended {
-            self.message = format!("{reason}, so {}", open.not_saved());
+            self.message = format!("{reason}, so {}{}", open.not_saved(), open.recovery());
             return Vec::new();
         }
         let step = open.document.seal_step();

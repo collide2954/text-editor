@@ -114,6 +114,7 @@ impl Editor {
             }
             Question::Trust { project, .. } => effects.push(self.trust(project, false)),
             Question::Install { id, .. } => return self.install(id),
+            Question::Recover { owners } => return self.recover(owners),
             Question::Update { release, name, .. } => {
                 self.message = format!("Downloading the {name} plugin {}", release.version);
                 return vec![Effect::Plugins(PluginJob::Download(Download::Update(release)))];

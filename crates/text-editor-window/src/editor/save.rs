@@ -148,7 +148,7 @@ impl Editor {
         let file = &mut self.files[index];
         if let Some(reason) = &self.ended {
             file.closes = false;
-            self.message = format!("{reason}, so {}", file.not_saved());
+            self.message = format!("{reason}, so {}{}", file.not_saved(), file.recovery());
             return Vec::new();
         }
         let step = file.document.seal_step();
@@ -181,6 +181,8 @@ impl Editor {
         match result {
             Ok(_) => {
                 file.document.set_saved(Some(step));
+                // The disk can have space again.
+                file.not_stored = None;
                 if again && file.is_modified() {
                     return self.save(id);
                 }
@@ -260,6 +262,7 @@ impl Editor {
         let files = self.files.iter().filter(|file| file.waits_to_be_written());
         let files: Vec<_> = files.filter_map(File::id).collect();
         if files.is_empty() {
+            self.end_journals();
             return vec![Effect::Quit];
         }
         self.message = "Saving files before quitting".into();
@@ -278,7 +281,11 @@ impl Editor {
         if !is_saved {
             self.last_saves.clear();
         }
-        (is_saved && self.last_saves.is_empty()).then_some(Effect::Quit)
+        if !is_saved || !self.last_saves.is_empty() {
+            return None;
+        }
+        self.end_journals();
+        Some(Effect::Quit)
     }
 
     /// Counts a finished save of `save-all`, and after the last one shows the number of saved

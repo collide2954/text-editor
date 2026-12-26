@@ -35,6 +35,7 @@ commands! {
     SaveAs "save-as" "Saves the text under another name, and continues in the new file."
     SaveAll "save-all" "Saves every changed file."
     Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
+    RecoverFiles "recover-files" "Opens the files with unsaved changes from an earlier session."
     SaveAndQuit "save-and-quit" "Saves the file and closes the editor. It asks the same as `quit`."
     Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."

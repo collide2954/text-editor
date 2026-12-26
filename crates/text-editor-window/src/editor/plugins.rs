@@ -24,7 +24,7 @@ impl Editor {
             Question::Run { plugin, .. } | Question::Rights { plugin, .. } => {
                 find(&before, plugin) == find(&plugins, plugin)
             }
-            Question::Trust { .. } => true,
+            Question::Trust { .. } | Question::Recover { .. } => true,
         });
         self.plugins = Some(plugins.clone());
         let mut effects = self.stop_replaced(&before);

@@ -28,8 +28,8 @@ use iced::system;
 use iced::theme::Mode;
 use iced::{Element, Event, Subscription, Task, Theme, clipboard, event, theme, window};
 use text_editor_window::{
-    Active, Command, Connection, Editor, Effect, Here, News, PluginNews, Plugins, Recent, Screen,
-    Settings, data_folder, settings_folder,
+    Active, Command, Connection, Editor, Effect, Here, Journal, JournalNews, News, PluginNews,
+    Plugins, Recent, Screen, Settings, data_folder, settings_folder,
 };
 
 use alarm::Alarms;
@@ -119,6 +119,7 @@ fn start(options: Options, data: PathBuf, own: Settings) -> ExitCode {
 enum Message {
     Input(Input),
     News(News),
+    Journal(JournalNews),
     Plugins(PluginNews),
     Limit(u64),
     Rested(Here),
@@ -148,6 +149,7 @@ fn browse(page: String) -> Task<Message> {
 struct App {
     editor: Editor,
     connection: Connection,
+    journal: Journal,
     plugins: Plugins,
     recent: Recent,
     alarms: Alarms<Message>,
@@ -164,11 +166,18 @@ struct App {
 impl App {
     fn new(options: &Options, data: &Path, settings: &Settings) -> (Self, Task<Message>) {
         let (sender, news) = unbounded();
-        let host = options.clone();
+        let own = sender.clone();
+        let journal = Journal::start(data, move |news| {
+            let _ = own.unbounded_send(Message::Journal(news));
+        });
+        let (host, reader) = (options.clone(), journal.reader());
         let connection = Connection::start(
             move || host.host_command(),
             move |news| {
-                let _ = sender.unbounded_send(news);
+                let before = reader.before(&news).map(Message::Journal);
+                for message in before.into_iter().chain([Message::News(news)]) {
+                    let _ = sender.unbounded_send(message);
+                }
             },
         );
         let (sender, plugin_news) = unbounded();
@@ -187,6 +196,7 @@ impl App {
         let mut app = Self {
             editor: Editor::default(),
             connection,
+            journal,
             plugins,
             recent,
             alarms: Alarms::start(move |message| {
@@ -214,7 +224,7 @@ impl App {
         }
         let tasks = [
             app.perform(effects),
-            Task::run(news, Message::News),
+            Task::stream(news),
             Task::run(plugin_news, Message::Plugins),
             Task::stream(alarms),
             #[cfg(windows)]
@@ -287,6 +297,7 @@ impl App {
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
             Message::News(News::Event(event)) => effects = self.editor.hear(event),
             Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
+            Message::Journal(news) => effects = self.editor.hear_journal(news),
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
@@ -307,7 +318,10 @@ impl App {
             }
             Message::Unfocused => self.editor.set_focus(false),
         }
-        let task = self.perform(effects);
+        // The journal comes first, because the last effect can quit.
+        let mut all = self.editor.journal();
+        all.append(&mut effects);
+        let task = self.perform(all);
         let resting = self.editor.resting();
         if resting != self.resting {
             self.resting = resting;
@@ -341,6 +355,10 @@ impl App {
                 self.recent.add(command);
                 Task::none()
             }
+            Effect::Journal(job) => {
+                self.journal.send(job);
+                Task::none()
+            }
             Effect::Copy(text) => clipboard::write(text),
             Effect::Paste => clipboard::read().map(Message::Pasted),
             Effect::OfferSelection(text) => clipboard::write_primary(text),
@@ -354,6 +372,7 @@ impl App {
             },
             Effect::Quit => {
                 self.pages = Pages::default();
+                self.journal.finish();
                 iced::exit()
             }
             Effect::Limit(call) => {

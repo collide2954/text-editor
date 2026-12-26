@@ -5829,6 +5829,7 @@ version = "2026.12.3"
 dependencies = [
  "bytes",
  "jiff 1.1.1",
+ "postcard",
  "proptest",
  "serde",
  "serde_json",

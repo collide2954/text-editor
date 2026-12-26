@@ -18,6 +18,16 @@ impl Editor {
         Vec::new()
     }
 
+    /// Shows the question about the unsaved text of a buffer before it closes.
+    pub(super) fn ask_to_close(&mut self) {
+        let (file, unsaved) = (self.file().id(), self.file().not_saved());
+        let label = match file {
+            Some(_) => "Save it (s), discard the changes (d) or cancel (n)?",
+            None => "Discard it (d) or cancel (n)?",
+        };
+        self.ask(format!("{unsaved}. {label} "), Purpose::CloseChanged { file });
+    }
+
     /// Saves the file if it has changed, and quits after that.
     pub(super) fn save_and_quit(&mut self) -> Vec<Effect> {
         let mut effects = if self.is_modified() { self.run(Command::Save) } else { Vec::new() };

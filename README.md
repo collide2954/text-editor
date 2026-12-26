@@ -171,6 +171,21 @@ unsaved changes is not touched. The minibuffer shows a warning, and the next sav
 the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
 deleted file stays open, and a save creates the file again.
 
+### After a crash
+
+The editor writes each change to a journal, so a crash does not lose unsaved text. The next start asks
+whether to open the files with unsaved changes, and `C-c y` opens them. Nothing changes on the disk until you
+save, and `M-x revert-file` discards the recovered changes. After `C-c n`, `M-x recover-files` opens the files
+later. This also works for `*scratch*`. If the computer itself crashes, the changes of the last five seconds
+can be missing.
+
+The undo steps of a file are in the journal too, so `C-/` continues to work after a restart. If you close a
+file and discard its unsaved changes, a redo brings them back the next time.
+
+The journal is in `~/.local/share/text-editor/journal`, and only your user can read it. It also contains text
+that you have typed and deleted again. The editor deletes the journal of a file 30 days after the last change
+of the file. Unsaved changes stay until you open the file again.
+
 ## Search
 
 A search moves the cursor to the next match while you type. It marks every match and shows their number
