@@ -231,7 +231,13 @@ impl Prompt {
     }
 
     const fn takes_folder(&self) -> bool {
-        matches!(self.purpose, Purpose::ListFolder | Purpose::MakeFolder | Purpose::TrustFolder)
+        matches!(
+            self.purpose,
+            Purpose::ListFolder
+                | Purpose::MakeFolder
+                | Purpose::TrustFolder
+                | Purpose::Plugin { form: Form::Folder, .. }
+        )
     }
 
     /// Whether a relative path starts at the home folder, and not at the folder of the file.

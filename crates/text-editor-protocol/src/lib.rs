@@ -21,7 +21,7 @@ pub use repository::{
     Remotes, Repository, StageAct, Target, Upstream, can_force,
 };
 
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -321,11 +321,13 @@ pub enum Call {
         plugin: String,
         message: Vec<u8>,
     },
-    /// Answers a question of a plugin with a file. The plugin gets access to this file only.
+    /// Answers a question of a plugin with a file or a folder. The plugin gets access to this file
+    /// only, or can read the files in the folder from then on.
     OpenForPlugin {
         plugin: String,
         question: u32,
         path: String,
+        is_folder: bool,
     },
     /// Ends the code of a plugin and its connections.
     StopPlugin {

@@ -115,12 +115,12 @@ pub enum Call {
         name: String,
         content: Vec<u8>,
     },
-    /// Reads a file of a [`Project`]. No link in its path can lead out of the project, and its size
-    /// is at most [`LARGEST_FILE`].
+    /// Reads a file of a [`Project`], or in a folder of a [`Form::Folder`](crate::Form::Folder). No
+    /// link in its path can lead out of it, and its size is at most [`LARGEST_FILE`].
     ReadFile {
         path: String,
     },
-    /// Returns the names of the files and folders in a folder of a [`Project`].
+    /// Returns the names of the files and folders in a folder that [`Call::ReadFile`] can read.
     ListFolder {
         path: String,
     },
@@ -174,6 +174,13 @@ pub enum Call {
     DeleteFolder {
         folder: FolderId,
     },
+    /// Reads at most [`LARGEST_PART`] bytes of a file that [`Call::ReadFile`] could read if it were
+    /// smaller. Another program can change the file between two calls.
+    ReadPart {
+        path: String,
+        start: u64,
+        length: u32,
+    },
 }
 
 /// A file that a folder gets.
@@ -226,6 +233,7 @@ impl fmt::Debug for Call {
             Self::Sync { .. } => "Sync",
             Self::CloseFolder { .. } => "CloseFolder",
             Self::DeleteFolder { .. } => "DeleteFolder",
+            Self::ReadPart { .. } => "ReadPart",
         })
     }
 }

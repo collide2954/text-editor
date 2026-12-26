@@ -46,11 +46,11 @@ const TOKEN: usize = 16;
 /// The maximum length of the error output that is kept.
 const ERRORS: usize = 4096;
 
-/// A message for a plugin, or a file that the user has selected for it.
+/// A message for a plugin, or a file or folder that the user has selected for it.
 #[derive(Debug)]
 pub enum Order {
     Tell(ToPlugin),
-    Select { question: QuestionId, path: String },
+    Select { question: QuestionId, path: String, is_folder: bool },
 }
 
 #[derive(Debug)]
@@ -63,6 +63,8 @@ pub struct Program {
     pub rights: BTreeSet<Right>,
     /// The data folder of the host.
     pub data: PathBuf,
+    /// The name under which the approvals of the plugin are stored.
+    pub holder: String,
     /// The path of this program.
     pub host: PathBuf,
     /// The programs that the plugin can run.
@@ -221,8 +223,8 @@ async fn talk(
                         services.notice(&message);
                         message
                     }
-                    Some(Order::Select { question, path }) => {
-                        services.select(question, path);
+                    Some(Order::Select { question, path, is_folder }) => {
+                        services.select(question, path, is_folder);
                         continue;
                     }
                     None => break,

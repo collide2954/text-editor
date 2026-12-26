@@ -44,11 +44,12 @@ pub enum ToBackground {
         plugin: String,
         body: Vec<u8>,
     },
-    /// Answers a question of a plugin with a file.
+    /// Answers a question of a plugin with a file or a folder.
     Select {
         plugin: String,
         question: u32,
         path: String,
+        is_folder: bool,
     },
     Stop {
         plugin: String,

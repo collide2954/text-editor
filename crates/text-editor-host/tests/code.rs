@@ -405,12 +405,51 @@ fn a_plugin_reads_the_file_that_the_user_selects() {
     fs::write(&path, "abcdef").unwrap();
     let open = |path: &Path| {
         let (plugin, path) = (PLUGIN.into(), path.to_str().unwrap().into());
-        window.call(Call::OpenForPlugin { plugin, question: 7, path });
+        window.call(Call::OpenForPlugin { plugin, question: 7, path, is_folder: false });
     };
     open(&path);
     assert_eq!(window.say(), "Ok(Content(3))");
     open(&data.path().join("missing"));
     assert_eq!(window.say(), "The file does not exist");
+    window.stop();
+}
+
+#[test]
+fn a_plugin_reads_a_selected_folder_also_in_the_next_session() {
+    let (data, package) = (tempfile::tempdir().unwrap(), package("1.0.0", ""));
+    let top = tempfile::tempdir().unwrap();
+    let top = dunce::canonicalize(top.path()).unwrap();
+    let folder = top.join("papers");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.txt"), "abcdef").unwrap();
+    fs::write(top.join("b.txt"), "abcdef").unwrap();
+    let part = |name: &Path| format!("part {}", name.to_str().unwrap());
+    let outside = format!("{} is not in the project", top.join("b.txt").display());
+
+    let window = Window::open(data.path(), &package);
+    window.start();
+    window.say();
+    window.run("ask-folder");
+    assert!(matches!(window.message(), FromPlugin::Ask { .. }));
+    let select = |path: &Path| {
+        let (plugin, path) = (PLUGIN.into(), path.to_str().unwrap().into());
+        window.call(Call::OpenForPlugin { plugin, question: 8, path, is_folder: true });
+        window.say()
+    };
+    assert_eq!(select(&folder.join("a.txt")), "This is not a folder");
+    assert_eq!(select(&folder), folder.to_str().unwrap());
+    assert_eq!(window.ask(&part(&folder.join("a.txt"))), "Ok(Content(3))");
+    assert_eq!(window.ask(&part(&top.join("b.txt"))), outside);
+    window.stop();
+    wait_for_exit(data.path());
+
+    let window = Window::open(data.path(), &package);
+    window.start();
+    window.say();
+    assert_eq!(window.ask(&part(&folder.join("a.txt"))), "Ok(Content(3))");
+    // The user takes the approvals back.
+    fs::remove_file(data.path().join("allowed")).unwrap();
+    assert!(window.ask(&part(&folder.join("a.txt"))).ends_with("is not in the project"));
     window.stop();
 }
 

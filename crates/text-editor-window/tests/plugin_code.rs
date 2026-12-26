@@ -481,7 +481,16 @@ fn the_user_answers_the_questions_of_the_plugin() {
     plugin.tell(&ask(4, "File: ", Form::File));
     plugin.session.write("a.png");
     plugin.session.press("RET");
-    let open = Call::OpenForPlugin { plugin: "chat".into(), question: 4, path: "~/a.png".into() };
+    let path = "~/a.png".into();
+    let open = Call::OpenForPlugin { plugin: "chat".into(), question: 4, path, is_folder: false };
+    assert_eq!(plugin.session.calls.last().unwrap().call, open);
+    // The editor names what the plugin gets.
+    plugin.tell(&ask(6, "Library: ", Form::Folder));
+    assert_eq!(plugin.bottom(), "Library (Chat can read it from now on): ~/");
+    plugin.session.write("papers");
+    plugin.session.press("RET");
+    let path = "~/papers".into();
+    let open = Call::OpenForPlugin { plugin: "chat".into(), question: 6, path, is_folder: true };
     assert_eq!(plugin.session.calls.last().unwrap().call, open);
 }
 

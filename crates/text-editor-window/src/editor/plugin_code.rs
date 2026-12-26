@@ -796,11 +796,19 @@ impl Editor {
         form: Form,
     ) -> Vec<Effect> {
         self.withdraw(plugin, Some(question));
-        let end = if form == Form::Confirmation { " (y/n) " } else { "" };
-        let label = format!("{}{end}", plain_name(label));
+        let label = plain_name(label);
+        let label = match form {
+            Form::Confirmation => format!("{label} (y/n) "),
+            // The plugin could leave this out.
+            Form::Folder => {
+                let name = self.name_of_plugin(plugin);
+                format!("{} ({name} can read it from now on): ", label.trim_end_matches([':', ' ']))
+            }
+            _ => label,
+        };
         let input = match &form {
             Form::Text { initial } => plain_name(initial),
-            Form::File => "~/".into(),
+            Form::File | Form::Folder => "~/".into(),
             Form::Hidden
             | Form::Confirmation
             | Form::Choice { .. }
@@ -880,10 +888,11 @@ impl Editor {
         input: String,
     ) -> Vec<Effect> {
         match form {
-            Form::File => {
+            Form::File | Form::Folder => {
                 self.code.expected = Some(plugin.clone());
                 let path = path::from_prompt(Some("~"), &input);
-                vec![to_host(Call::OpenForPlugin { plugin, question: question.0, path })]
+                let is_folder = *form == Form::Folder;
+                vec![to_host(Call::OpenForPlugin { plugin, question: question.0, path, is_folder })]
             }
             Form::Hidden => self.answer_plugin(&plugin, question, Some(Answer::Hidden(input))),
             _ => self.answer_plugin(&plugin, question, Some(Answer::Text(input))),

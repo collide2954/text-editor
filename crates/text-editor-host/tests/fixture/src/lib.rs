@@ -65,6 +65,11 @@ async fn serve() -> io::Result<()> {
                     label: "File: ".into(),
                     form: Form::File,
                 },
+                None if command == "ask-folder" => FromPlugin::Ask {
+                    question: QuestionId(8),
+                    label: "Folder: ".into(),
+                    form: Form::Folder,
+                },
                 None if command == "total" => FromPlugin::Say(format!("{total} bytes")),
                 None if command == "accept" => FromPlugin::Say(accept(listener.as_ref()).await),
                 None if command == "hear" => FromPlugin::Say(hear(socket.as_ref()).await),
@@ -127,6 +132,7 @@ async fn serve() -> io::Result<()> {
                 let call = Call::Read { file: file.file, start: 1, length: 3 };
                 FromPlugin::Call { request: RequestId(2), call }
             }
+            ToPlugin::Answered { answer: Some(Answer::Folder(path)), .. } => FromPlugin::Say(path),
             ToPlugin::Replied { result: Err(Problem::Failed(reason)), .. } => {
                 FromPlugin::Say(reason)
             }
@@ -203,6 +209,7 @@ fn service(command: &str) -> Option<Call> {
         "remove" => Call::DeleteFolder { folder: FolderId(first.parse().ok()?) },
         "load" => Call::Load { name: first.into() },
         "save" => Call::Save { name: first.into(), content: words.next()?.into() },
+        "part" => Call::ReadPart { path: first.into(), start: 1, length: 3 },
         _ => return None,
     })
 }

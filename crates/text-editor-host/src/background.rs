@@ -226,8 +226,8 @@ impl Background {
                     self.order(window, &plugin, Order::Tell(message));
                 }
             }
-            ToBackground::Select { plugin, question, path } => {
-                let order = Order::Select { question: QuestionId(question), path };
+            ToBackground::Select { plugin, question, path, is_folder } => {
+                let order = Order::Select { question: QuestionId(question), path, is_folder };
                 self.order(window, &plugin, order);
             }
             ToBackground::Stop { plugin } => {
@@ -292,6 +292,7 @@ impl Background {
             wasm: package.file(&code.wasm)?.to_vec(),
             rights: code.rights.iter().copied().collect(),
             data: self.data.clone(),
+            holder: holder.to_owned(),
             host: self.host.clone(),
             programs: code.programs.clone(),
         };

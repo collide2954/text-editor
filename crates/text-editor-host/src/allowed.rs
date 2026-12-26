@@ -7,8 +7,9 @@ use text_editor_protocol::PluginVersion;
 
 use crate::files::write_whole;
 
-/// The programs that the user has allowed each plugin to run, and the rights of its code. The file has
-/// one plugin and one program or right on each line. A plugin is given by its [`holder`].
+/// The programs that the user has allowed each plugin to run, the rights of its code, and the folders
+/// that it can read. The file has one plugin and one program, right or folder on each line. A plugin is
+/// given by its [`holder`]. Each check reads the file again, so that a removed line takes effect at once.
 #[derive(Debug)]
 pub struct Allowed {
     file: PathBuf,
@@ -54,7 +55,24 @@ impl Allowed {
     pub fn add_right(&self, plugin: &str, right: &str) -> io::Result<()> {
         self.add(plugin, &named(right))
     }
+
+    /// Returns the folders that the plugin can read, with all folders in them.
+    pub fn folders(&self, plugin: &str) -> Vec<PathBuf> {
+        let start = line(plugin, FOLDER);
+        let text = fs::read_to_string(&self.file).unwrap_or_default();
+        let folders = text.lines().filter_map(|line| line.strip_prefix(&start)).map(PathBuf::from);
+        // Every path starts with an empty one.
+        folders.filter(|folder| folder.is_absolute()).collect()
+    }
+
+    /// Allows the plugin to read a folder, which is a full path without control characters.
+    pub fn add_folder(&self, plugin: &str, folder: &str) -> io::Result<()> {
+        self.add(plugin, &format!("{FOLDER}{folder}"))
+    }
 }
+
+/// The start of the entry for a folder. The name of a program cannot have a colon.
+const FOLDER: &str = "folder: ";
 
 /// The character between the ID and the hash of a plugin that is not installed. No ID contains it.
 const FROM_FILE: char = '@';
@@ -129,5 +147,29 @@ mod tests {
         allowed.add_right("chat", "network").unwrap();
         assert!(allowed.has_right("chat", "network"));
         assert!(!allowed.has_right("chat", ".md files"));
+    }
+
+    #[test]
+    fn a_folder_belongs_to_one_plugin_until_its_line_is_gone() {
+        let place = tempfile::tempdir().unwrap();
+        let allowed = Allowed::new(place.path());
+        assert_eq!(allowed.folders("papers"), [] as [PathBuf; 0]);
+        let folders = ["one: two", "three"].map(|name| place.path().join(name));
+        for folder in &folders {
+            allowed.add_folder("papers", folder.to_str().unwrap()).unwrap();
+        }
+        allowed.add_folder("other", place.path().to_str().unwrap()).unwrap();
+        allowed.add_right("papers", "network").unwrap();
+        assert_eq!(allowed.folders("papers"), folders);
+        assert_eq!(allowed.folders("paper"), [] as [PathBuf; 0]);
+
+        let file = place.path().join("allowed");
+        let text = fs::read_to_string(&file).unwrap();
+        let kept: Vec<_> = text.lines().filter(|line| !line.ends_with("three")).collect();
+        fs::write(&file, kept.join("\n") + "\npapers: folder: \npapers: folder: a\n").unwrap();
+        assert_eq!(allowed.folders("papers"), folders[..1]);
+        allowed.forget("papers").unwrap();
+        assert_eq!(allowed.folders("papers"), [] as [PathBuf; 0]);
+        assert_eq!(allowed.folders("other"), [place.path()]);
     }
 }

@@ -350,6 +350,11 @@ pub enum Form {
     Recall {
         earlier: Vec<String>,
     },
+    /// The path of a folder. The plugin can read the files in it from then on, also in later sessions,
+    /// until the user removes the plugin. The editor adds this to the label. The answer is
+    /// [`Answer::Folder`], and [`Call::ReadPart`], [`Call::ReadFile`] and [`Call::ListFolder`] read
+    /// the folder.
+    Folder,
 }
 
 /// A row of a list in a prompt. The names of a list differ.
@@ -368,6 +373,8 @@ pub enum Answer {
     Hidden(String),
     Confirmed(bool),
     File(Opened),
+    /// The full path of a folder, which the plugin can store for the next session.
+    Folder(String),
 }
 
 impl std::fmt::Debug for Answer {
@@ -378,6 +385,7 @@ impl std::fmt::Debug for Answer {
             Self::Hidden(_) => f.write_str("Hidden"),
             Self::Confirmed(is_yes) => f.debug_tuple("Confirmed").field(is_yes).finish(),
             Self::File(file) => f.debug_tuple("File").field(file).finish(),
+            Self::Folder(path) => f.debug_tuple("Folder").field(path).finish(),
         }
     }
 }

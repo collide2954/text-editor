@@ -346,9 +346,9 @@ impl Host {
             Call::ToPlugin { plugin, message } => {
                 ToBackground::Message { plugin: plugin.clone(), body: message.clone() }
             }
-            Call::OpenForPlugin { plugin, question, path } => {
+            Call::OpenForPlugin { plugin, question, path, is_folder } => {
                 let (plugin, path) = (plugin.clone(), path.clone());
-                ToBackground::Select { plugin, question: *question, path }
+                ToBackground::Select { plugin, question: *question, path, is_folder: *is_folder }
             }
             Call::StopPlugin { plugin } => ToBackground::Stop { plugin: plugin.clone() },
             _ => return Ok(None),

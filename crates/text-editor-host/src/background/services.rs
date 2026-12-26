@@ -24,6 +24,7 @@ use super::sound::Sound;
 enum FileJob {
     Call(RequestId, Call),
     Select(QuestionId, String),
+    SelectFolder(QuestionId, String),
 }
 
 pub struct Services {
@@ -47,7 +48,7 @@ impl Services {
         arrivals: mpsc::Sender<ToPlugin>,
         tell: Arc<Mutex<impl Fn(Vec<u8>) + Send + 'static>>,
     ) -> Self {
-        let projects = Arc::new(Projects::new(&program.data));
+        let projects = Arc::new(Projects::new(&program.data, &program.holder));
         let (files, jobs) = channel();
         let (answer, folder) = (reply.clone(), program.folder.clone());
         let own = Arc::clone(&projects);
@@ -57,17 +58,18 @@ impl Services {
                 let message = match job {
                     FileJob::Call(request, call) => {
                         let result = match call {
-                            Call::ReadFile { .. } | Call::ListFolder { .. } => own.answer(&call),
+                            Call::ReadFile { .. }
+                            | Call::ListFolder { .. }
+                            | Call::ReadPart { .. } => own.answer(&call),
                             call => files.answer(call),
                         };
                         ToPlugin::Replied { request, result }
                     }
                     FileJob::Select(question, path) => {
-                        let file = files.select(&path).inspect_err(|error| {
-                            let said = encode(&FromPlugin::Say(error.clone())).unwrap_or_default();
-                            tell.lock().unwrap_or_else(PoisonError::into_inner)(said);
-                        });
-                        ToPlugin::Answered { question, answer: file.ok().map(Answer::File) }
+                        selected(question, files.select(&path).map(Answer::File), &tell)
+                    }
+                    FileJob::SelectFolder(question, path) => {
+                        selected(question, own.add_folder(&path).map(Answer::Folder), &tell)
                     }
                 };
                 let _ = answer.send(message);
@@ -97,8 +99,9 @@ impl Services {
         }
     }
 
-    pub fn select(&self, question: QuestionId, path: String) {
-        let _ = self.files.send(FileJob::Select(question, path));
+    pub fn select(&self, question: QuestionId, path: String, is_folder: bool) {
+        let job = if is_folder { FileJob::SelectFolder } else { FileJob::Select };
+        let _ = self.files.send(job(question, path));
     }
 
     /// Reads what the calls depend on from a message to the plugin.
@@ -150,7 +153,8 @@ impl Services {
                 let result = result.map_err(|problem| self.refuse(request, problem));
                 return result.is_ok();
             }
-            // The user has selected the file or trusts its project, or it is one of the plugin itself.
+            // The user has selected the file or its folder or trusts its project, or it is one of the
+            // plugin itself.
             // Only a plugin with the right can open a folder.
             Call::Read { .. }
             | Call::Append { .. }
@@ -159,6 +163,7 @@ impl Services {
             | Call::Save { .. }
             | Call::ReadFile { .. }
             | Call::ListFolder { .. }
+            | Call::ReadPart { .. }
             | Call::Delete { .. }
             | Call::Write { .. }
             | Call::Sync { .. }
@@ -176,6 +181,20 @@ impl Services {
         }
         false
     }
+}
+
+/// Returns the message for a plugin after the user has selected something. If it cannot be used, `tell`
+/// gets the reason for the user.
+fn selected(
+    question: QuestionId,
+    answer: Result<Answer, String>,
+    tell: &Mutex<impl Fn(Vec<u8>)>,
+) -> ToPlugin {
+    let answer = answer.map_err(|reason| {
+        let said = encode(&FromPlugin::Say(reason)).unwrap_or_default();
+        tell.lock().unwrap_or_else(PoisonError::into_inner)(said);
+    });
+    ToPlugin::Answered { question, answer: answer.ok() }
 }
 
 /// Returns the result of a call that belongs to another service.
