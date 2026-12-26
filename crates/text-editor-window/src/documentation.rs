@@ -155,9 +155,11 @@ impl Documentation {
         Self::new("*Completions*", "Completions", Wrap::Words, text)
     }
 
-    /// Creates the preview of a file.
-    pub fn preview(name: &str, text: &str) -> Self {
-        Self::new(name, "Preview", Wrap::Never, text)
+    /// Creates the preview of a file, or of a folder without code.
+    pub fn preview(name: &str, text: &str, is_code: bool) -> Self {
+        let preview = Self::new(name, "Preview", Wrap::Never, text);
+        let highlights = is_code.then(|| Box::new(Highlights::of_code(preview.text.line_count())));
+        Self { highlights, ..preview }
     }
 
     /// Creates the text of the scrollback and the screen of the terminal, with the cursor at its

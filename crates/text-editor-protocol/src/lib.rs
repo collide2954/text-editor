@@ -247,9 +247,9 @@ pub enum Call {
         file: FileId,
         action: ActionId,
     },
-    /// Requests the highlights of code from the documentation, in the language of a file.
+    /// Requests the highlights of code in the language of a file, which does not have to be open.
     Color {
-        file: FileId,
+        path: String,
         code: Vec<String>,
     },
     /// Requests the command that runs the test at a position. Without a position, the command runs

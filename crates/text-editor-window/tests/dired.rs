@@ -7,7 +7,7 @@ use session::Session;
 use session::listing::{
     file, folder, here, item, items, line, lines, listed, listing, names, show,
 };
-use text_editor_protocol::{Answer, Call, FileId, ItemKind, Problem, Standing};
+use text_editor_protocol::{Answer, Call, FileId, ItemKind, Kind, Problem, Span, Standing};
 use text_editor_window::{Effect, Tone};
 
 fn standing(path: &str, signs: &str) -> Standing {
@@ -414,6 +414,41 @@ fn a_preview_follows_the_cursor() {
     assert!(!session.calls.iter().any(|request| is_open(&request.call)), "no server starts");
     session.press("C-o");
     assert_eq!(preview(&mut session), None);
+}
+
+#[test]
+fn a_preview_has_the_colors_of_its_own_code() {
+    let mut session = listing();
+    session.press("n C-o");
+    let kinds = |session: &mut Session| {
+        let pane = session.editor.screen(20, 60).documentation.unwrap();
+        pane.rows.iter().flat_map(|row| &row.parts).filter_map(|part| part.kind).collect::<Vec<_>>()
+    };
+    let colors = |kind| Answer::Colors(vec![vec![vec![Span { start: 0, end: 2, kind }]; 2]]);
+    session.answer(Ok(Answer::Text("fn a() {}\n".into())));
+    let code = vec!["fn a() {}\n".to_owned()];
+    let asked = |session: &Session| session.last(|call| matches!(call, Call::Color { .. }));
+    let first = asked(&session);
+    let call = session.calls.last().unwrap().call.clone();
+    assert_eq!(call, Call::Color { path: "/home/work/a.rs".into(), code });
+    assert_eq!(kinds(&mut session), []);
+    session.reply(first, Ok(colors(Kind::Keyword)));
+    assert_eq!(kinds(&mut session), [Kind::Keyword]);
+
+    session.press("n");
+    let (id, _) = read(&session);
+    session.reply(id, Ok(Answer::Text("use b;\n".into())));
+    let old = asked(&session);
+    session.press("n");
+    let (id, _) = read(&session);
+    session.reply(id, Ok(Answer::Text("mod c;\n".into())));
+    session.reply(old, Ok(colors(Kind::Comment)));
+    assert_eq!(kinds(&mut session), [], "the colors are for another file");
+    // A folder has no code.
+    session.press("M-< n");
+    let (id, _) = read(&session);
+    session.reply(id, Ok(listed("/home/work/src", vec![file("lib.rs", 1, 0)])));
+    assert!(matches!(session.calls.last().unwrap().call, Call::Read { .. }));
 }
 
 #[test]

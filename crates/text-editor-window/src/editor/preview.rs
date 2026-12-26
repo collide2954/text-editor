@@ -50,14 +50,19 @@ impl Editor {
         }
     }
 
-    pub(super) fn receive_preview(&mut self, path: &str, result: Result<Answer, Problem>) {
-        let text = match result {
-            Ok(Answer::Text(text)) => text,
-            Ok(Answer::Folder(folder)) => Listing::new(folder).summary(),
-            Ok(_) => return,
-            Err(problem) => explain(&problem),
+    /// Shows the file in the preview, and requests its highlights.
+    pub(super) fn receive_preview(
+        &mut self,
+        path: &str,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
+        let (text, is_code) = match result {
+            Ok(Answer::Text(text)) => (text, true),
+            Ok(Answer::Folder(folder)) => (Listing::new(folder).summary(), false),
+            Ok(_) => return Vec::new(),
+            Err(problem) => (explain(&problem), false),
         };
-        let text = Documentation::preview(path::name(path), &text);
+        let text = Documentation::preview(path::name(path), &text, is_code);
         let (width, height) = (self.size.1, self.pane_height());
         // If the content is the same, the pane keeps its scroll position.
         if let Some(preview) = &mut self.covers.preview
@@ -69,6 +74,10 @@ impl Editor {
             if self.in_pane && self.cover == Some(Cover::Preview) {
                 self.search_again();
             }
+            if is_code {
+                return vec![self.ask_for_colors(Cover::Preview, path.into())];
+            }
         }
+        Vec::new()
     }
 }

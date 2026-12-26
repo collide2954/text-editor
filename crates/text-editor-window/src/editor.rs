@@ -150,8 +150,11 @@ enum Lookup {
     /// The type of a name, for the minibuffer.
     Title(Here),
     Documentation(Here),
-    /// The highlights of this code in the documentation.
-    Colors(Vec<String>),
+    /// The highlights of this code in a document.
+    Colors {
+        cover: Cover,
+        code: Vec<String>,
+    },
     /// The signature of the call around an argument.
     Signature(Argument),
     Definition {
@@ -1092,7 +1095,9 @@ impl Editor {
             (Some(Waiting::Standings { listing }), result) => {
                 self.receive_standings(&listing, result);
             }
-            (Some(Waiting::Preview { path }), result) => self.receive_preview(&path, result),
+            (Some(Waiting::Preview { path }), result) => {
+                return self.receive_preview(&path, result);
+            }
             (Some(Waiting::Plan(task)), result) => return self.receive_plan(task, result),
             (Some(Waiting::Work { task, steps }), result) => {
                 return self.receive_work(task, steps, result);
@@ -1182,7 +1187,7 @@ impl Editor {
         match lookup {
             Lookup::Title(here) => self.receive_title(here, result),
             Lookup::Documentation(here) => return self.receive_documentation(here, result),
-            Lookup::Colors(code) => self.receive_colors(&code, result),
+            Lookup::Colors { cover, code } => self.receive_colors(cover, &code, result),
             Lookup::Signature(argument) => return self.receive_signature(argument, result),
             Lookup::Definition { here, revisions } => {
                 return self.receive_definition(here, &revisions, result);

@@ -210,6 +210,11 @@ impl Host {
                 self.beside(id, move || preview(&path));
                 return Ok(None);
             }
+            Call::Color { path, code } => {
+                let later = Later::new(id, self.sender.clone());
+                self.plugins.color_code(&from_home(path), code.clone(), later);
+                return Ok(None);
+            }
             Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => {
                 self.work(id, call.clone());
                 return Ok(None);
@@ -279,7 +284,6 @@ impl Host {
             | Call::Symbols { file }
             | Call::ProjectSymbols { file, .. }
             | Call::Test { file, .. }
-            | Call::Color { file, .. }
             | Call::Format { file, .. } => {
                 self.files.check_sync(*file)?;
                 self.ask(id, *file, call.clone());
@@ -415,7 +419,6 @@ impl Host {
             Call::Symbols { .. } => Question::Symbols,
             Call::ProjectSymbols { query, .. } => Question::ProjectSymbols(query),
             Call::Test { position, .. } => return self.plugins.test(file, position, later),
-            Call::Color { code, .. } => return self.plugins.color_code(file, code, later),
             Call::Format { imports: true, .. } => Question::Organize,
             Call::Format { .. } => Question::Format,
             _ => return,

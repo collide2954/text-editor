@@ -92,7 +92,7 @@ fn the_documentation_has_colors_that_wrap_with_it() {
     session.press("C-h .");
     session.answer(Ok(Answer::Description { title: "fn one()".into(), text }));
     let code = vec!["fn one()".to_owned(), "let a = one();\nlet b = 2;".to_owned()];
-    assert_eq!(session.calls.last().unwrap().call, Call::Color { file: FILE, code });
+    assert_eq!(session.calls.last().unwrap().call, Call::Color { path: "/a.rs".into(), code });
     let shown = |session: &mut Session| {
         let rows = session.editor.screen(20, 24).documentation.unwrap().rows;
         let colors = rows.iter().map(|row| {

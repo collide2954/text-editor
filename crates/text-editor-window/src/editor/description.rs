@@ -67,12 +67,10 @@ impl Editor {
         match result {
             _ if self.here() != Some(here) || self.prompt.is_some() => {}
             Ok(Answer::Description { title, text }) if !(title.is_empty() && text.is_empty()) => {
-                let help = Documentation::help(&title, &text);
-                let code = help.code();
-                self.covers.help = Some(help);
+                self.covers.help = Some(Documentation::help(&title, &text));
                 self.read_in(Cover::Help);
-                let call = Call::Color { file: here.file, code: code.clone() };
-                return vec![self.send(call, Waiting::Lookup(Lookup::Colors(code)))];
+                let path = self.file().path().to_owned();
+                return vec![self.ask_for_colors(Cover::Help, path)];
             }
             Ok(_) => self.message = "No documentation found".into(),
             Err(problem) => self.message = explain(&problem),
@@ -80,12 +78,24 @@ impl Editor {
         Vec::new()
     }
 
-    /// Stores the highlights, unless the buffer shows other documentation by now.
-    pub(super) fn receive_colors(&mut self, code: &[String], result: Result<Answer, Problem>) {
-        if let (Ok(Answer::Colors(colors)), Some(help)) = (result, &mut self.covers.help)
-            && help.code() == code
+    /// Requests the highlights of the code in a document, in the language of the file at `path`.
+    pub(super) fn ask_for_colors(&mut self, cover: Cover, path: String) -> Effect {
+        let code = self.covers.get(cover).map_or_default(Documentation::code);
+        let call = Call::Color { path, code: code.clone() };
+        self.send(call, Waiting::Lookup(Lookup::Colors { cover, code }))
+    }
+
+    /// Stores the highlights, unless the document has other code by now.
+    pub(super) fn receive_colors(
+        &mut self,
+        cover: Cover,
+        code: &[String],
+        result: Result<Answer, Problem>,
+    ) {
+        if let (Ok(Answer::Colors(colors)), Some(text)) = (result, self.covers.get_mut(cover))
+            && text.code() == code
         {
-            help.color(colors);
+            text.color(colors);
         }
     }
 }

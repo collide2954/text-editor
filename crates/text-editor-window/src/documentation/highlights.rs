@@ -1,4 +1,4 @@
-//! The highlights of the documentation of a name.
+//! The highlights of the documentation of a name, or of the preview of a file.
 
 use std::ops::Range;
 
@@ -29,6 +29,16 @@ impl Highlights {
             headings: headings.collect(),
             code: code_in(lines),
             lines: lines.iter().map(|line| line.names.iter().map(name).collect()).collect(),
+            laid: Colors::default(),
+        }
+    }
+
+    /// Creates the highlights of a text that is only code.
+    pub fn of_code(line_count: usize) -> Self {
+        Self {
+            headings: Vec::new(),
+            code: std::iter::once(0..line_count).collect(),
+            lines: vec![Vec::new(); line_count],
             laid: Colors::default(),
         }
     }

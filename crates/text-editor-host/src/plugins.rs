@@ -616,11 +616,15 @@ impl Plugins {
         self.paint(id, painter::Job::Test(id, position, found));
     }
 
-    /// Highlights code in the language of a file.
-    pub fn color_code(&self, id: FileId, code: Vec<String>, later: Later) {
+    /// Highlights code in the language of a file. Without a grammar for it, the answer is empty.
+    pub fn color_code(&mut self, path: &Path, code: Vec<String>, later: Later) {
+        let grammar = |plugin: String| Some((self.all[&plugin].grammar(path)?, plugin));
+        let Some((index, plugin)) = self.owner(path).and_then(grammar) else {
+            return later.answer(Ok(Answer::Colors(Vec::new())));
+        };
         let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
         let tell = Box::new(|colors| later.answer(Ok(Answer::Colors(colors))));
-        self.paint(id, painter::Job::Color(code, tell));
+        self.painter((plugin, index)).send(painter::Job::Color(code, tell));
     }
 
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {
@@ -729,11 +733,15 @@ impl Plugins {
     fn color(&mut self, id: FileId) {
         let Some(key) = self.brush(id) else { return };
         let Some(file) = self.files.get(&id) else { return };
-        if !self.painters.contains_key(&key) {
-            let grammar = Arc::clone(&self.all[&key.0].grammars[key.1]);
-            self.painters.insert(key, Painter::start(grammar, Arc::clone(&self.tell)));
-        }
-        self.paint(id, painter::Job::Open(id, file.text.clone(), file.edits));
+        let job = painter::Job::Open(id, file.text.clone(), file.edits);
+        self.painter(key).send(job);
+    }
+
+    /// Returns the highlighter for a grammar, and starts it first if necessary.
+    fn painter(&mut self, key: (String, usize)) -> &Painter {
+        let grammar = &self.all[&key.0].grammars[key.1];
+        let start = || Painter::start(Arc::clone(grammar), Arc::clone(&self.tell));
+        self.painters.entry(key).or_insert_with(start)
     }
 
     /// Returns the project root of the servers for a file. If no server runs in `own`, but another

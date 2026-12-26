@@ -221,11 +221,15 @@ fn a_description_has_the_type_and_the_documentation() {
         passage("act(1);", Form::Code, None),
     ];
     assert!(text.ends_with(&expected), "{text:?}");
-    let code = vec![title];
-    let Ok(Answer::Colors(colors)) = session.ask(Call::Color { file: MAIN, code }) else {
-        panic!("no colors")
+    let mut colors = |path: &str| {
+        let call = Call::Color { path: path.into(), code: vec![title.clone()] };
+        let Ok(Answer::Colors(colors)) = session.ask(call) else { panic!("no colors") };
+        colors
     };
-    assert_eq!(colors[0][0][0], Span { start: 0, end: 2, kind: Kind::Keyword });
+    // The file of the path can be missing.
+    let keyword = Span { start: 0, end: 2, kind: Kind::Keyword };
+    assert_eq!(colors("/missing/file.rs")[0][0][0], keyword);
+    assert_eq!(colors("/missing/file.unknown"), Vec::<Vec<Vec<Span>>>::new());
     let nothing = Answer::Description { title: String::new(), text: Vec::new() };
     // The server can be busy again, and then it says so.
     session.ask_until(&describe("{\n "), |answer| *answer == nothing);

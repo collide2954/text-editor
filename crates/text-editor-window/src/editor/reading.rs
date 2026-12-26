@@ -43,7 +43,7 @@ pub struct Covers {
 }
 
 impl Covers {
-    fn get(&self, cover: Cover) -> Option<&Documentation> {
+    pub fn get(&self, cover: Cover) -> Option<&Documentation> {
         match cover {
             Cover::Help => self.help.as_ref(),
             Cover::Completions => self.completions.as_ref(),
@@ -54,7 +54,7 @@ impl Covers {
         }
     }
 
-    fn get_mut(&mut self, cover: Cover) -> Option<&mut Documentation> {
+    pub fn get_mut(&mut self, cover: Cover) -> Option<&mut Documentation> {
         match cover {
             Cover::Help => self.help.as_mut(),
             Cover::Completions => self.completions.as_mut(),
