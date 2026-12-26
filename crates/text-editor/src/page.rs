@@ -1364,8 +1364,11 @@ impl Page<'_> {
         if row.is_block {
             self.draw_fringe(brush, row.fringe, y);
         } else if !self.screen.is_listing {
-            let number = format!("{:>NUMBER$}", row.line);
-            brush.write(&number, FRINGE, y, self.look.grays.quiet);
+            // Only the first row of a wrapped line has a number.
+            if row.start == 0 {
+                let number = format!("{:>NUMBER$}", row.line);
+                brush.write(&number, FRINGE, y, self.look.grays.quiet);
+            }
             self.draw_fringe(brush, row.fringe, y);
         }
     }

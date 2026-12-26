@@ -130,8 +130,7 @@ fn line(name: &str, times: &[Duration], sent: u64) -> f64 {
 
 /// Returns whether the text scrolls with an animation from one screen to the next.
 fn glides(old: &Screen, new: &Screen) -> bool {
-    let top = |screen: &Screen| screen.rows.first().map(|row| row.line);
-    new.moves.text.is_some() && top(old) != top(new)
+    new.moves.text.is_some() && old.top != new.top
 }
 
 /// Returns whether a scroll that began this long ago is still animated. Its animation can be one
@@ -287,10 +286,9 @@ mod tests {
 
     #[test]
     fn only_a_text_that_moves_glides() {
-        let at = |line, text| {
-            let row = Row { line, ..Row::default() };
+        let at = |top, text| {
             let moves = Moves { text, ..Moves::default() };
-            Screen { rows: vec![row], moves, ..Screen::default() }
+            Screen { top, moves, ..Screen::default() }
         };
         assert!(glides(&at(1, None), &at(21, Some(1))));
         assert!(!glides(&at(1, None), &at(1, Some(1))));

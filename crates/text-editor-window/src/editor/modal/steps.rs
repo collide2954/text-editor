@@ -479,7 +479,7 @@ impl Editor {
         let has_view = self.prompt.is_none();
         let Focused { document, view, .. } = self.focused();
         view.follow(document);
-        has_view.then(|| view.shown_lines(document.text()))
+        has_view.then(|| view.whole_lines(document.text()))
     }
 
     /// Scrolls for a movement, and returns the movement and the number of its lines or rows.

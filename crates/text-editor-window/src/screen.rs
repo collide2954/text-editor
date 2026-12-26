@@ -612,6 +612,14 @@ impl View {
         self.heights.text.line(start).0..self.heights.text.line(end - 1).0 + 1
     }
 
+    /// Returns the visible lines without the first one if only its later rows are visible. They are at
+    /// least one.
+    pub fn whole_lines(&self, text: &Text) -> Range<usize> {
+        let Range { start, end } = self.shown_lines(text);
+        let is_cut = start + 1 < end && self.heights.row(start) < self.first();
+        start + usize::from(is_cut)..end
+    }
+
     /// Returns the visible rows of the text, counted without the blocks. They are at least one.
     fn shown_text(&self, text: &Text) -> Range<usize> {
         let rows = |spot| match spot {

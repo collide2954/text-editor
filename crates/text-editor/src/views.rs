@@ -9,7 +9,7 @@ use text_editor_interface::{
     QuestionId, Strip, Tone, View, ViewId, encode,
 };
 use text_editor_plugin::{Manifest, plugin_folder};
-use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Reply};
+use text_editor_protocol::{Answer, Call, Difference, Event, Fault, FileId, PluginVersion, Reply};
 use text_editor_window::{Code, CodeCommand, Contents, Editor, Effect, PluginNews};
 
 use crate::page::tests::assert_picture;
@@ -317,6 +317,35 @@ The hours of the south site are missing, so this list is not complete:
 
 The last week is the longest one.
 ";
+
+const NOTES: &str = "# Visits
+
+The visits of the north site are longer than those of the south site, and the color #b4552d marks them in \
+each plot. The hours of the south site are missing, so the last column of the table stays empty.
+
+The last week is the longest one.
+";
+
+/// The marks of the changes and of an error, the selection and the color go over the edges of the rows.
+#[test]
+fn wrapped_lines_look_as_they_did() {
+    const CELLS: usize = 56;
+    let mut session = Session { editor: Editor::default(), last: 0 };
+    session.editor.set_size(9, CELLS);
+    let effects = session.editor.open("/visits.md");
+    session.take(effects);
+    let (path, text) = ("/visits.md".into(), NOTES.into());
+    session.answer(Answer::Opened { file: FileId(0), path, text });
+    let start = NOTES.find("last column").unwrap();
+    let fault = Fault { start, end: start + 11, is_error: false, message: "Vague".into() };
+    let differences = vec![Difference { lines: 2..3, removed: 1 }];
+    let file = FileId(0);
+    session.editor.hear(Event::Faults { file, index: 0, edits: 0, faults: vec![fault] });
+    session.editor.hear(Event::Differences { file, edits: 0, differences });
+    session.editor.screen(9, CELLS);
+    session.press("down down M-f M-f M-f C-SPC down M-f");
+    assert_picture("wrapped", &session.editor.screen(9, CELLS), (560.0, 260.0), None);
+}
 
 /// Returns lines with text in the cells 0, 10 and 20.
 fn columns(tone: Tone, rows: &[[&str; 3]]) -> Vec<Line> {

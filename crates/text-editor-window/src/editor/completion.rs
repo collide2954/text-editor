@@ -232,7 +232,9 @@ impl Editor {
         let file = &self.files[self.current];
         let list = self.list.as_mut()?;
         let (row, _) = file.view.cell(file.document.text(), file.cursor())?;
-        let (_, cell) = file.view.cell(file.document.text(), list.start)?;
+        // A long name can start in the row above, and the list is then at the edge.
+        let start = file.view.cell(file.document.text(), list.start);
+        let cell = start.filter(|(own, _)| *own == row).map_or(0, |(_, cell)| cell);
         list.pane((row, cell), file.view.rows, file.view.cells)
     }
 }

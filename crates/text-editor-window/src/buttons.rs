@@ -85,7 +85,9 @@ impl Buttons {
         if placed.is_empty() && plugins.iter().all(|(_, buttons)| buttons.is_empty()) {
             return;
         }
-        for row in rows.iter_mut().filter(|row| !row.is_block && row.line > 0) {
+        // In a wrapped line, the button is after the last row.
+        let is_end = |row: &&mut Row| !row.is_block && row.line > 0 && row.next.is_none();
+        for row in rows.iter_mut().filter(is_end) {
             let Some(last) = row.parts.last() else { continue };
             let end = last.cell + length(&last.text);
             let line = row.line - 1;

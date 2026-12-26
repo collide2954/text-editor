@@ -1648,6 +1648,7 @@ impl Editor {
                 let all = Selection { anchor: 0, head: document.text().len() };
                 document.select(&Selections::new(vec![all]));
             }
+            Command::WrapLines => self.wrap_lines(),
             Command::GrowSelection => return self.grow_selection(),
             Command::ShrinkSelection => self.shrink_selection(),
             Command::GoToLine => self.ask_for_line(),
@@ -1665,8 +1666,7 @@ impl Editor {
             Command::GoBack | Command::GoForward => self.go_along(command == Command::GoBack),
             Command::NextFault => self.next_fault(),
             Command::SolveConflict => self.ask_about_conflict(),
-            Command::CursorAbove => self.add_cursor(true),
-            Command::CursorBelow => self.add_cursor(false),
+            Command::CursorAbove | Command::CursorBelow => self.add_cursor(command),
             Command::Copy => {
                 *self.focused().marking = false;
                 let text = self.copied();
@@ -1749,10 +1749,22 @@ impl Editor {
         self.changed([change])
     }
 
-    fn add_cursor(&mut self, above: bool) {
+    fn wrap_lines(&mut self) {
+        let name = self.file().label().to_owned();
+        self.message = match self.file_mut().toggle_wrap() {
+            Some(true) => format!("The long lines of {name} are wrapped"),
+            Some(false) => format!("The long lines of {name} scroll to the side"),
+            None => format!("The lines of {name} cannot be wrapped"),
+        };
+        // The kept columns are only right for the old rows.
+        self.modes.columns = modal::Columns::default();
+    }
+
+    fn add_cursor(&mut self, command: Command) {
+        let motion = if command == Command::CursorAbove { Motion::Up } else { Motion::Down };
         let Focused { document, view, .. } = self.focused();
         let mut moved = document.clone();
-        view.move_to(&mut moved, if above { Motion::Up } else { Motion::Down }, false);
+        view.move_to(&mut moved, motion, false);
         let all = document.selections().iter().chain(moved.selections().iter()).collect();
         document.select(&Selections::new(all));
     }

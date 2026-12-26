@@ -88,7 +88,7 @@ impl GitBuffer {
         match self {
             Self::Status(status) => status.fill_rows(&mut rows, view),
             Self::Log(commits) => commits.fill_rows(&mut rows, view, width),
-            Self::Message(_) => message::mark_long_title(&mut rows, view),
+            Self::Message(_) => message::mark_long_title(&mut rows, view, document.text()),
         }
         rows
     }

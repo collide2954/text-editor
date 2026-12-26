@@ -34,6 +34,7 @@ use super::options::Pick;
 use super::prompts::Purpose;
 use super::questions::Blocked;
 use super::{Editor, Effect, Opening, Waiting, bindings, explain};
+use crate::colors::Colors;
 use crate::command::{Command, GIT_COMMIT_KEYS, GIT_LOG_KEYS, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS};
 use crate::file::File;
 use crate::git_view::{GitBuffer, Status, Target, Toggled, shown_name};
@@ -193,7 +194,9 @@ pub enum GitQuestion {
 impl File {
     pub(super) fn of_git(buffer: GitBuffer, document: Document) -> Self {
         let mut file = Self::default();
-        (file.git, file.document) = (Some(Box::new(buffer)), document);
+        // The rows of a message follow the changes from this text.
+        let colors = Colors::new(document.text().clone());
+        (file.git, file.colors, file.document) = (Some(Box::new(buffer)), colors, document);
         file
     }
 

@@ -92,6 +92,7 @@ commands! {
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
+    WrapLines "wrap-lines" "Wraps the long lines of this buffer at word borders, or lets them scroll to the side again."
     GrowSelection "grow-selection" "Selects the next larger part of the syntax, such as an expression or a function."
     ShrinkSelection "shrink-selection" "Returns to the selection before it last grew."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
@@ -227,6 +228,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("switch-to-buffer", Command::SwitchFile),
     ("undo-redo", Command::Redo),
     ("vc-next-action", Command::Commit),
+    ("visual-line-mode", Command::WrapLines),
     ("write-file", Command::SaveAs),
     ("xref-find-apropos", Command::SearchSymbols),
     ("xref-find-definitions", Command::Define),

@@ -107,6 +107,48 @@ fn the_view_scrolls_as_in_vim() {
     }
 }
 
+/// Vim 9.1 has the same places in a window with 21 columns, with `linebreak` and with the space as the
+/// only end of a word. The rows of the first line start at the columns 1, 20 and 41.
+#[test]
+fn g_moves_by_the_rows_of_a_wrapped_line() {
+    const TEXT: &str = "one two three four five six seven eight nine ten\n\nelf";
+    let mut session = Session::new(TEXT, &table());
+    session.editor.set_size(24, 21);
+    session.editor.screen(24, 21);
+    for (keys, expected) in [
+        ("gj", (1, 24)),
+        ("gjgj", (1, 45)),
+        ("gjgjgj", (2, 1)),
+        ("gjgjgjgj", (3, 3)),
+        ("3gj", (2, 1)),
+        ("j", (2, 1)),
+        ("jk", (1, 5)),
+        ("gjj", (2, 1)),
+        ("$gk", (1, 40)),
+        ("$gkgk", (1, 19)),
+        ("g<down>g<up>", (1, 5)),
+        ("gj0", (1, 1)),
+        ("gj$", (1, 48)),
+    ] {
+        session.press("gg5|");
+        session.press(keys);
+        assert_eq!(session.place(), expected, "{keys}");
+    }
+    for (keys, expected) in [
+        ("dgj", "one  six seven eight nine ten\n\nelf"),
+        ("gjdgk", "one  six seven eight nine ten\n\nelf"),
+        ("vgjd", "one six seven eight nine ten\n\nelf"),
+        ("Vgjd", "\nelf"),
+        ("gjD", "one two three four five\n\nelf"),
+        ("dj", "elf"),
+    ] {
+        session.press("gg5|");
+        session.press(keys);
+        assert_eq!(session.text(), expected, "{keys}");
+        session.press("u");
+    }
+}
+
 /// The names after `:` are the ones that Vim users type without a thought.
 #[test]
 fn the_names_after_a_colon_run_commands() {

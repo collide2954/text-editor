@@ -26,6 +26,7 @@ mod path;
 mod picture;
 mod plugin_view;
 mod plugins;
+mod prose;
 mod question;
 mod recent;
 mod releases;

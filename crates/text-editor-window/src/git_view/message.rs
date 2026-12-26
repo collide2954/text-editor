@@ -1,6 +1,7 @@
 //! The message of the next commit.
 
 use text_editor_protocol::{CommitContent, Kind};
+use text_editor_text::Text;
 
 use crate::screen::{Part, Row, View, length};
 
@@ -36,10 +37,16 @@ impl Message {
     }
 }
 
-/// Draws the part of the first line after 72 cells in the color of comments.
-pub fn mark_long_title(rows: &mut [Row], view: &View) {
-    let Some(row) = rows.iter_mut().find(|row| row.line == 1) else { return };
-    let limit = TITLE.saturating_sub(view.left);
+/// Draws the part of the first line after 72 cells in the color of comments. The line can have more than
+/// one row.
+pub fn mark_long_title(rows: &mut [Row], view: &View, text: &Text) {
+    for row in rows.iter_mut().filter(|row| row.line == 1) {
+        let before = length(&text.slice(0..row.start));
+        mark_after(row, TITLE.saturating_sub(before + view.left));
+    }
+}
+
+fn mark_after(row: &mut Row, limit: usize) {
     let parts = std::mem::take(&mut row.parts);
     for part in parts {
         let mut own = String::new();

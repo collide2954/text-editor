@@ -9,7 +9,7 @@ use text_editor_protocol::{
     Event, FileId, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Problem, Project, Repository,
     StageAct, StepKind, Stopped, Upstream,
 };
-use text_editor_window::Tone;
+use text_editor_window::{Part, Tone};
 
 use Area::{Staged, Unstaged, Untracked};
 
@@ -751,7 +751,10 @@ fn writing() -> Session {
 fn a_commit_has_the_message_from_its_own_buffer() {
     let mut session = writing();
     let screen = session.editor.screen(40, 80);
-    assert_eq!(screen.mode.to_string(), "U:---  *commit*  All  (1,1)  Git:main  (Commit message)");
+    assert_eq!(
+        screen.mode.to_string(),
+        "U:---  *commit*  All  (1,1)  Git:main  (Commit message Wrap)"
+    );
     let below = screen.documentation.unwrap();
     assert_eq!(
         below.rows.iter().take(4).map(line).collect::<Vec<_>>(),
@@ -928,6 +931,37 @@ fn a_long_title_has_a_quiet_end() {
     assert_eq!(parts, [(0, 72), (72, 2)]);
     assert!(rows[0].parts[0].kind.is_none() && rows[0].parts[1].kind.is_some());
     assert_eq!(rows[1].parts.len(), 1);
+}
+
+#[test]
+fn a_title_with_two_rows_is_gray_after_the_same_letter() {
+    let mut session = writing();
+    // The first row has 11 words with 55 letters, and the 72nd letter is the second one of a word.
+    session.write(&"word ".repeat(16));
+    let rows = session.editor.screen(40, 58).rows;
+    assert_eq!((rows[0].next, rows[0].parts.len()), (Some(55), 1));
+    let parts = |parts: &[Part]| -> Vec<_> {
+        parts.iter().map(|part| (part.cell, part.text.clone(), part.kind.is_some())).collect()
+    };
+    let expected = [(0, "word word word wo".into(), false), (17, "rd word ".into(), true)];
+    assert_eq!(parts(&rows[1].parts), expected);
+}
+
+#[test]
+fn a_change_in_an_earlier_message_keeps_its_rows() {
+    let mut session = status(files());
+    session.press("c a");
+    asked_for(&session, CommitContent::Amended);
+    let text = format!("Title\n\n{}\n\nEnd", "word ".repeat(30));
+    session.answer(Ok(Answer::Draft(draft(&text, 7))));
+    let rows = |session: &mut Session| -> Vec<_> {
+        session.editor.screen(40, 58).rows.iter().map(|row| (row.line, row.start)).collect()
+    };
+    let expected = [(1, 0), (2, 0), (3, 0), (3, 55), (3, 110), (4, 0), (5, 0)];
+    assert_eq!(rows(&mut session), expected);
+    session.press("RET");
+    let below = expected.map(|(line, start)| (line + 1, start));
+    assert_eq!(rows(&mut session), [vec![(1, 0)], below.to_vec()].concat());
 }
 
 #[test]

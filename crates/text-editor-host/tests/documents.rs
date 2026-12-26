@@ -111,7 +111,7 @@ fn a_plugin_adds_to_a_file_after_a_yes() {
     let parts: Vec<_> = screen.rows.iter().map(|row| row.pictures.len()).collect();
     assert_eq!(parts, [0, 0, 1, 1, 1, 1, 0, 0, 0]);
     let screen = window.wait(|screen| !screen.mode.notes.is_empty());
-    assert_eq!(screen.mode.language, "Text:counted");
+    assert_eq!(screen.mode.language, "Text:counted Wrap");
     assert_eq!(screen.mode.notes, ["15 characters"]);
 
     window.press("RET");
@@ -131,5 +131,5 @@ fn a_plugin_adds_to_a_file_after_a_yes() {
     });
     let screen = window.wait(|screen| screen.bottom == "Fixture has stopped");
     assert_eq!(rows(&screen), ["", "One two", "", "three", ""]);
-    assert_eq!((screen.mode.language.as_str(), screen.documentation), ("Text", None));
+    assert_eq!((screen.mode.language.as_str(), screen.documentation), ("Text Wrap", None));
 }

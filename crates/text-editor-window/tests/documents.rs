@@ -803,6 +803,33 @@ fn a_click_on_a_button_runs_its_command_at_the_end_of_the_line() {
 }
 
 #[test]
+fn a_wrapped_line_has_its_block_and_its_button_after_the_last_row() {
+    let first = format!("cell {}", "word ".repeat(9).trim_end());
+    let mut notes = Notes::with(&format!("{first}\ntwo"));
+    notes.session.press("M-x");
+    notes.session.write("wrap-lines");
+    notes.press("RET");
+    notes.show(0, vec![block(7, &["a", "b"])]);
+    let shown = ["cell word word word word word word word", "word word", "|a", "|b", "two"];
+    let rows: Vec<_> = notes.rows().iter().map(|row| row.trim_end().to_owned()).collect();
+    assert_eq!(rows, shown);
+    assert_eq!(buttons(&mut notes), [(1, 11, "Run".into())]);
+    for (row, head) in [(0, 0), (1, first.len())] {
+        let effects = notes.session.editor.click_button(row);
+        notes.session.take(effects);
+        assert_eq!(notes.head(), head);
+    }
+    // The cursor goes over the block, and a row of the block belongs to the end of the line.
+    notes.press("C-n");
+    assert_eq!(notes.head(), first.len() + 4);
+    notes.press("C-p C-a");
+    assert_eq!(notes.head(), first.len() - "word word".len());
+    let effects = notes.session.editor.click(3, 0, false);
+    notes.session.take(effects);
+    assert_eq!(notes.head(), first.len());
+}
+
+#[test]
 fn a_click_starts_the_plugin() {
     let mut notes = Notes::installed("cell");
     let effects = notes.session.editor.click_button(0);

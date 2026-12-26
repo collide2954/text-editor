@@ -20,6 +20,7 @@ use crate::listing::Listing;
 use crate::mode::{self, FileState, ModeLine};
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
+use crate::prose;
 use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::Wrap;
 
@@ -87,6 +88,8 @@ pub struct File {
     width: usize,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
+    /// Whether the user wants wrapped lines in this buffer, or `None` without a choice.
+    wraps: Option<bool>,
     pub colors: Colors,
     /// The visible diagnostics, in the order of the text.
     faults: Vec<Fault>,
@@ -371,9 +374,50 @@ impl File {
         self.view.set_blocks(self.blocks.heights(self.document.text()), &self.document);
     }
 
+    /// Whether the file is prose, whose lines are wrapped.
+    fn has_prose(&self) -> bool {
+        self.git.is_some() || prose::is_prose(self.name())
+    }
+
+    /// Whether the lines of a file or of a message are wrapped.
+    fn wraps(&self) -> bool {
+        !self.is_listing() && self.wraps.unwrap_or_else(|| self.has_prose())
+    }
+
     /// Returns the rule by which the lines are wrapped, or `None` if they are not wrapped.
     fn wrap(&self) -> Option<Wrap> {
-        self.input_view().map(|view| view.wrap(self.width))
+        if let Some(view) = self.input_view() {
+            return Some(view.wrap(self.width));
+        }
+        // The width is not known before the first frame.
+        (self.wraps() && self.view.cells > 0).then(|| Wrap::words(self.view.cells))
+    }
+
+    /// Wraps the lines, or stops it. Returns whether they are wrapped now, or `None` if they never are.
+    pub fn toggle_wrap(&mut self) -> Option<bool> {
+        if self.is_listing() {
+            return None;
+        }
+        self.wraps = Some(!self.wraps());
+        self.renew_wrap();
+        self.wraps
+    }
+
+    /// Wraps the lines again after a change of the width or of the rule.
+    fn renew_wrap(&mut self) {
+        let (old, new) = (self.view.wrap(), self.wrap());
+        if old == new {
+            return;
+        }
+        let is_shown = self.view.shown().contains(&self.row_of_cursor());
+        self.view.set_wrap(new, &self.document);
+        if old.is_some() != new.is_some() {
+            // The cursor can be far to the right in a line that is no longer wrapped.
+            self.follows |= is_shown;
+            // The next movement up or down starts from the present cell of the cursor.
+            let selections = self.document.selections().clone();
+            self.document.select(&selections);
+        }
     }
 
     /// Wraps the input of a plugin view again after a change of the text.
@@ -423,7 +467,7 @@ impl File {
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
-        self.view.set_wrap(self.wrap(), &self.document);
+        self.renew_wrap();
         if std::mem::take(&mut self.follows) {
             self.view.follow(&self.document);
             let line = self.document.text().place(self.cursor()).line;
@@ -521,20 +565,21 @@ impl File {
         }
         if let Some(git) = &self.git {
             let mode = git.mode(&self.view, &self.document, self.is_modified());
-            return ModeLine { is_active, ..mode };
+            return ModeLine { is_active, language: self.with_wrap(mode.language), ..mode };
         }
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
         let language = self.language.as_ref().map_or("Text", |language| &language.name);
         let is_changed = self.is_modified();
+        let language: Vec<_> = iter::once(language).chain(self.standing(0)).collect();
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, is_changed),
             name: self.label().to_owned(),
             part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),
             branch: self.branch.clone(),
-            language: iter::once(language).chain(self.standing(0)).collect::<Vec<_>>().join(":"),
+            language: self.with_wrap(language.join(":")),
             notes: self.standing(1).map(str::to_owned).collect(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             warnings: self.faults.iter().filter(|fault| !fault.is_error).count(),
@@ -543,6 +588,11 @@ impl File {
             is_active,
             ..ModeLine::default()
         }
+    }
+
+    /// Adds the sign of wrapped lines to the language, as in the mode line of Emacs.
+    fn with_wrap(&self, language: String) -> String {
+        if self.view.wrap().is_some() { language + " Wrap" } else { language }
     }
 
     /// Returns the texts of the plugins at a place of the mode line.

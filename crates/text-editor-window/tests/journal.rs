@@ -168,6 +168,40 @@ fn unsaved_text_is_back_after_a_crash() {
     assert_eq!(window.text(), "two one\n");
 }
 
+/// The rows of the long lines belong to the unsaved text, and the row of the cursor is visible.
+#[test]
+fn recovered_prose_has_its_rows_and_its_place() {
+    let data = data();
+    let paragraph = "one two three four five six seven eight nine ten\n";
+    let disk = paragraph.repeat(5);
+    let mut window = Window::with(&data, "/notes.md", &disk);
+    window.press("M->");
+    window.write(&paragraph.replace('\n', "").repeat(2));
+    window.write(" end");
+    let text = window.text();
+    drop(window);
+
+    let mut window = Window::new(&data);
+    window.session.editor.set_size(6, 21);
+    window.session.editor.screen(6, 21);
+    window.press("C-c y");
+    window.answer_open(ID, "/notes.md", &disk);
+    assert_eq!(window.text(), text);
+    let rows = |window: &mut Window| -> Vec<_> {
+        let rows = window.session.editor.screen(6, 21).rows;
+        rows.iter().map(|row| (row.line, row.start, !row.cursors.is_empty())).collect()
+    };
+    let end = [(6, 0, false), (6, 19, false), (6, 40, false), (6, 56, false), (6, 76, false)];
+    assert_eq!(rows(&mut window), [&end[..], &[(6, 97, true)]].concat());
+    // The undo returns to the rows of the text on the disk.
+    while window.text() != disk {
+        window.press("C-/");
+    }
+    assert_eq!(rows(&mut window), [(6, 0, true)]);
+    window.press("C-p");
+    assert_eq!(rows(&mut window), [(5, 40, true), (6, 0, false)]);
+}
+
 #[test]
 fn a_file_that_is_opened_by_hand_answers_the_question() {
     let data = data();

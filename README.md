@@ -110,7 +110,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `TAB`, `C-n`, `C-p` | In the completion list, accept the completion, or select the next or previous one. `TAB` then jumps to the next placeholder |
 | `TAB`, `S-TAB` | Indent the line or the selected lines, or remove one indentation unit |
 | `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
-| `C-k` | Cut to the end of the line. Repeated cuts go to the clipboard together |
+| `C-k` | Cut to the end of the line, or of the row of a wrapped line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
@@ -155,6 +155,11 @@ lower.
 mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
+
+A long line of code scrolls to the side, and a long line of prose is wrapped at its words, without a change
+of the text. Prose is a file such as `.md`, `.txt` or `README`, or the message of a commit. As in the
+`visual-line-mode` of Emacs, `C-n`, `C-p`, `C-a`, `C-e` and `C-k` then go by the rows on the screen, and the
+mode line shows `Wrap`. `M-x wrap-lines` switches the wrapping of the present file.
 
 The editor marks the bracket at the cursor and its partner. It shows a color value such as `#3584e4` or
 `rgb(53, 132, 228)` on its own color, except in a comment. A short value such as `#fff` has to be a whole
@@ -1413,8 +1418,7 @@ mode, and a line below the text in replace mode or after an operator.
 | `"` and a letter | Use a register. `"_` drops the text, and `"+` is the clipboard |
 
 `j` and `k` move by lines, and `gj` and `gk` by the rows of a wrapped line. A count works before the
-movements, the changes and `@`. Sentences are missing, so `(`, `)`, `is` and `as` do
-nothing.
+movements, the changes and `@`. Sentences are missing, so `(`, `)`, `is` and `as` do nothing.
 
 `:` opens `M-x`, which then also knows `w`, `wa`, `q`, `qa`, `wq`, `x`, `b`, `e` with or without a path, and
 a line number. `:q!` still asks about unsaved changes. There is no `:s` and no other command of Vim after
