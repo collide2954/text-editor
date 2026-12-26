@@ -1,4 +1,4 @@
-use text_editor_protocol::{Answer, Call, Problem};
+use text_editor_protocol::{ActionId, Answer, Call, Problem};
 
 use super::prompts::{Prompt, Purpose};
 use super::rename::Rewrite;
@@ -12,12 +12,8 @@ impl Editor {
             return Vec::new();
         };
         let range = self.file().document.selections().primary().range();
-        vec![
-            self.send(
-                Call::Actions { file: here.file, range },
-                Waiting::Lookup(Lookup::Actions(here)),
-            ),
-        ]
+        let call = Call::Actions { file: here.file, range };
+        vec![self.send(call, Waiting::Lookup(Lookup::Actions(here)))]
     }
 
     /// Lists the code actions in the `*Completions*` pane, because their titles are not known
@@ -27,9 +23,9 @@ impl Editor {
             return;
         }
         match result {
-            Ok(Answer::Actions { list, actions }) if !actions.is_empty() => {
+            Ok(Answer::Actions(actions)) if !actions.is_empty() => {
                 let has_pane = actions.len() > 1;
-                let purpose = Purpose::Act { here, list, actions };
+                let purpose = Purpose::Act { here, actions };
                 let prompt = Prompt::new("Action: ".into(), String::new(), purpose);
                 self.prompt = Some(if has_pane { prompt.with_pane() } else { prompt });
                 self.file_mut().follows = true;
@@ -39,8 +35,8 @@ impl Editor {
         }
     }
 
-    pub(super) fn act(&mut self, here: Here, list: u64, action: usize, title: String) -> Effect {
-        let call = Call::Act { file: here.file, list, action };
+    pub(super) fn act(&mut self, here: Here, action: ActionId, title: String) -> Effect {
+        let call = Call::Act { file: here.file, action };
         let rewrite = Rewrite::Action(title);
         self.send(call, Waiting::Changes { rewrite, revisions: self.revisions() })
     }

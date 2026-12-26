@@ -1,7 +1,7 @@
 //! LSP code actions, which are the fixes and the refactorings for a range of a file.
 
 use serde_json::{Value, json};
-use text_editor_protocol::{Action, ActionKind};
+use text_editor_protocol::ActionKind;
 
 use super::imports;
 
@@ -32,9 +32,10 @@ pub fn can_resolve(capabilities: &Value) -> bool {
     capabilities["codeActionProvider"]["resolveProvider"] == true
 }
 
-/// Returns the code actions in a response, each with its LSP item. The fixes come first. An action
-/// is left out if it only runs a command of the server, because the client does not support that.
-pub fn read(result: &Value, can_resolve: bool) -> Vec<(Action, Value)> {
+/// Returns the title, the kind and the LSP item of each code action in a response, with the fixes
+/// first. An action is left out if it only runs a command of the server, because the client does not
+/// support that.
+pub fn read(result: &Value, can_resolve: bool) -> Vec<(String, ActionKind, Value)> {
     let items = result.as_array().into_iter().flatten();
     let action = |item: &Value| {
         let has_edits = item["edit"].is_object();
@@ -44,9 +45,9 @@ pub fn read(result: &Value, can_resolve: bool) -> Vec<(Action, Value)> {
         let name = item["kind"].as_str().unwrap_or_default();
         let kind = KINDS.iter().find(|(start, _)| name.starts_with(start));
         let kind = kind.map_or(ActionKind::Refactor, |(_, kind)| *kind);
-        is_usable.then(|| (Action { title, kind }, item.clone()))
+        is_usable.then(|| (title, kind, item.clone()))
     };
     let mut actions: Vec<_> = items.filter_map(action).collect();
-    actions.sort_by_key(|(action, item)| (action.kind, item["isPreferred"] != true));
+    actions.sort_by_key(|(_, kind, item)| (*kind, item["isPreferred"] != true));
     actions
 }

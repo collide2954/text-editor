@@ -224,8 +224,7 @@ pub enum Call {
     /// any file.
     Act {
         file: FileId,
-        list: u64,
-        action: usize,
+        action: ActionId,
     },
     /// Requests the command that runs the test at a position. Without a position, the command runs
     /// every test in the folder of the file.
@@ -496,8 +495,18 @@ pub struct Signature {
 /// A code action, which changes one or more files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
+    pub id: ActionId,
     pub title: String,
     pub kind: ActionKind,
+}
+
+/// The identifier of a code action in the last list of its language server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionId {
+    /// The index of the server in the manifest of its plugin.
+    pub server: usize,
+    pub list: u64,
+    pub entry: usize,
 }
 
 /// The kind of a code action, in the order of the list.
@@ -698,10 +707,7 @@ pub enum Answer {
     Changes(Vec<FileChange>),
     /// `None` if the position is not in a call.
     Signature(Option<Signature>),
-    Actions {
-        list: u64,
-        actions: Vec<Action>,
-    },
+    Actions(Vec<Action>),
     Folder(Folder),
     /// The current branch, and the files that differ from the last commit, including untracked and
     /// ignored ones. Without a repository, both are empty.

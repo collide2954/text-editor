@@ -286,7 +286,8 @@ features = ["diagnostics", "format"]
 
 `features` limits what the editor uses from a server. If two servers have a feature, the first one
 handles its requests. The diagnostics of all servers are shown together, but for the same range only those
-of one server. `options` has the `initializationOptions` for the start of the server, each `true` or
+of one server. `C-c a` lists the code actions of every server with `diagnostics`. The signature of a call is
+part of `completion`. `options` has the `initializationOptions` for the start of the server, each `true` or
 `false`. The one above prevents that `ty` runs `uv`, which you have not allowed. `roots` has the names of
 the files and folders that mark the project folder.
 

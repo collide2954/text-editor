@@ -9,6 +9,7 @@ mod disk;
 mod environment;
 mod files;
 mod folders;
+mod gathering;
 mod git;
 mod later;
 mod outlet;
@@ -348,7 +349,7 @@ impl Host {
             Call::Describe { position, .. } => Question::Describe(position),
             Call::Rename { position, name, .. } => Question::Rename(position, name),
             Call::Actions { range, .. } => Question::Actions(range),
-            Call::Act { list, action, .. } => Question::Act { list, action },
+            Call::Act { action, .. } => Question::Act(action),
             Call::Signature { position, .. } => Question::Signature(position),
             Call::Test { position, .. } => return self.plugins.test(file, position, later),
             Call::Format { imports: true, .. } => Question::Organize,

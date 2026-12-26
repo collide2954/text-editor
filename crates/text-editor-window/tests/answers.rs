@@ -9,8 +9,8 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
-    Action, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language, Problem, Request,
-    Signature, Spot,
+    Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language,
+    Problem, Request, Signature, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 
@@ -166,8 +166,11 @@ impl Host {
                 Answer::Description { title: "a".into(), text: choice.new.clone() }
             }
             Call::Actions { .. } => {
-                let action = |title: &str| Action { title: title.into(), kind: ActionKind::Fix };
-                Answer::Actions { list: 1, actions: vec![action("a"), action("b")] }
+                let action = |entry, title: &str| {
+                    let id = ActionId { server: 0, list: 1, entry };
+                    Action { id, title: title.into(), kind: ActionKind::Fix }
+                };
+                Answer::Actions(vec![action(0, "a"), action(1, "b")])
             }
             Call::Signature { .. } => {
                 let parameter = two(&Text::from(DISK));

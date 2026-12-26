@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use text_editor_plugin::{Feature, ServerProgram};
 use text_editor_protocol::{
-    Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState, Spot,
+    Action, ActionId, Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState,
+    Spot,
 };
 use text_editor_text::{Change, Edit, Side, Text};
 
@@ -84,10 +85,7 @@ pub enum Question {
     Actions(Range<usize>),
     Signature(usize),
     /// The edits of a code action from the last list.
-    Act {
-        list: u64,
-        action: usize,
-    },
+    Act(ActionId),
     /// Organizes the imports, or requests formatting if they are already correct.
     Organize,
     Format,
@@ -108,7 +106,7 @@ impl Question {
         match self {
             Self::Complete(_) | Self::Import { .. } | Self::Signature(_) => Feature::Completion,
             // A fix belongs to the server that reports the error.
-            Self::Actions(_) | Self::Act { .. } => Feature::Diagnostics,
+            Self::Actions(_) | Self::Act(_) => Feature::Diagnostics,
             Self::Define(_) => Feature::Definition,
             Self::Describe(_) => Feature::Hover,
             Self::Rename(..) => Feature::Rename,
@@ -118,7 +116,7 @@ impl Question {
 
     /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
-        matches!(self, Self::Define(_) | Self::Rename(..) | Self::Act { .. })
+        matches!(self, Self::Define(_) | Self::Rename(..) | Self::Act(_))
     }
 }
 
@@ -604,7 +602,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     json!({ "textDocument": document, "range": range, "context": context }),
                 )
             }
-            Question::Act { list, action } => return self.act(id, *list, *action, later),
+            Question::Act(action) => return self.act(id, *action, later),
             Question::Organize if !self.has.imports => {
                 return self.ask(id, Question::Format, later);
             }
@@ -668,13 +666,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     /// Requests the edits of a code action, unless the list already had them.
-    fn act(&mut self, id: FileId, number: u64, action: usize, later: Later) -> io::Result<()> {
-        let list = self.actions.as_ref().filter(|list| (list.number, list.file) == (number, id));
-        let Some(item) = list.and_then(|list| list.items.get(action)).cloned() else {
+    fn act(&mut self, id: FileId, action: ActionId, later: Later) -> io::Result<()> {
+        let is_same = |list: &&Actions| (list.number, list.file) == (action.list, id);
+        let list = self.actions.as_ref().filter(is_same);
+        let Some(item) = list.and_then(|list| list.items.get(action.entry)).cloned() else {
             later.answer(Err(Problem::Outdated));
             return Ok(());
         };
-        let question = Question::Act { list: number, action };
+        let question = Question::Act(action);
         let until = later.asked + question.limit();
         let waiting = Waiting { file: id, question, sought: None, later, until };
         if self.has.resolves_actions && !item["edit"].is_object() {
@@ -805,15 +804,20 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Signature(_) => Ok(Answer::Signature(signature::read(result))),
             Question::Actions(_) => {
                 let actions = actions::read(result, self.has.resolves_actions);
-                let (actions, items) = actions.into_iter().unzip();
+                let actions =
+                    actions.into_iter().enumerate().map(|(entry, (title, kind, item))| {
+                        let id = ActionId { server: self.start.index, list: id, entry };
+                        (Action { id, title, kind }, item)
+                    });
+                let (actions, items) = actions.unzip();
                 self.actions = Some(Actions { number: id, file: waiting.file, items });
-                Ok(Answer::Actions { list: id, actions })
+                Ok(Answer::Actions(actions))
             }
-            Question::Act { .. } if !result["edit"].is_object() => {
+            Question::Act(_) if !result["edit"].is_object() => {
                 let reason = "This action runs a command of the server, which is not supported yet";
                 Err(Problem::System(reason.into()))
             }
-            Question::Act { .. } => self.changes(&result["edit"]).map(Answer::Changes),
+            Question::Act(_) => self.changes(&result["edit"]).map(Answer::Changes),
             Question::Organize | Question::Format => {
                 self.unit.change(&text, result).map(Answer::Change)
             }
@@ -1035,7 +1039,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
-        Ok(Answer::Actions { actions, .. }) => actions.is_empty(),
+        Ok(Answer::Actions(actions)) => actions.is_empty(),
         Ok(Answer::Signature(signature)) => signature.is_none(),
         Err(problem) => *problem == Problem::Outdated,
         Ok(_) => false,
@@ -1080,7 +1084,7 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 #[cfg(test)]
 mod tests {
     use text_editor_plugin::Manifest;
-    use text_editor_protocol::{Action, ActionKind, FromHost, Reply, Signature};
+    use text_editor_protocol::{ActionKind, FromHost, Reply, Signature};
 
     use super::*;
 
@@ -1655,7 +1659,7 @@ mod tests {
             fix,
             { "title": "Best", "kind": "quickfix", "isPreferred": true, "edit": adding("b") },
         ]);
-        let act = |action| Question::Act { list: 1, action };
+        let act = |entry| Question::Act(ActionId { server: 0, list: 1, entry });
         let (messages, results) = consult_after(resolving(), "🦀ab cd", |ask| {
             vec![
                 Job::Heard(Ok(reports)),
@@ -1675,13 +1679,16 @@ mod tests {
         assert_eq!(parameters["context"]["diagnostics"], json!([report(3, 4)]));
         assert_eq!(parameters["range"]["start"], json!({ "line": 0, "character": 3 }));
         assert_eq!(messages[1]["params"], fix);
-        let action = |title: &str, kind| Action { title: title.into(), kind };
+        let action = |entry, title: &str, kind| {
+            let id = ActionId { server: 0, list: 1, entry };
+            Action { id, title: title.into(), kind }
+        };
         let actions = vec![
-            action("Best", ActionKind::Fix),
-            action("Import it", ActionKind::Fix),
-            action("Extract", ActionKind::Extract),
+            action(0, "Best", ActionKind::Fix),
+            action(1, "Import it", ActionKind::Fix),
+            action(2, "Extract", ActionKind::Extract),
         ];
-        assert_eq!(results[0], Ok(Answer::Actions { list: 1, actions }));
+        assert_eq!(results[0], Ok(Answer::Actions(actions)));
         assert_eq!(results[1..3], [Ok(added("use a;\n")), Ok(added("b"))]);
         assert_eq!(results[3], Err(Problem::Outdated));
         assert!(matches!(&results[4], Err(Problem::System(_))), "{results:?}");
@@ -1689,7 +1696,8 @@ mod tests {
 
     #[test]
     fn an_edit_makes_the_list_of_actions_void() {
-        let act = || Question::Act { list: 1, action: 0 };
+        let id = ActionId { server: 0, list: 1, entry: 0 };
+        let act = || Question::Act(id);
         let (messages, results) = consult("a", |ask| {
             vec![
                 ask(Question::Actions(0..0)),
@@ -1700,8 +1708,8 @@ mod tests {
             ]
         });
         assert_eq!(methods(&messages), ["textDocument/codeAction", "textDocument/didChange"]);
-        let action = Action { title: "A".into(), kind: ActionKind::Refactor };
-        assert_eq!(results[0], Ok(Answer::Actions { list: 1, actions: vec![action] }));
+        let action = Action { id, title: "A".into(), kind: ActionKind::Refactor };
+        assert_eq!(results[0], Ok(Answer::Actions(vec![action])));
         assert_eq!(results[1..], [Ok(added("b")), Err(Problem::Outdated)]);
     }
 

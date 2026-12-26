@@ -314,15 +314,13 @@ fn a_rename_changes_each_file_that_has_the_name() {
 fn act(session: &mut Session, text: &str, part: &str, title: &str) -> FileChange {
     let start = after(text, part) - part.chars().count();
     let ask = Call::Actions { file: MAIN, range: start..start };
-    let index = |answer: &Answer| {
-        let Answer::Actions { list, actions } = answer else { return None };
-        Some((*list, actions.iter().position(|action| action.title.contains(title))?))
+    let find = |answer: &Answer| {
+        let Answer::Actions(actions) = answer else { return None };
+        actions.iter().find(|action| action.title.contains(title)).map(|action| action.id)
     };
-    let answer = session.ask_until(&ask, |answer| index(answer).is_some());
-    let (list, action) = index(&answer).unwrap();
-    let Ok(Answer::Changes(changes)) = session.ask(Call::Act { file: MAIN, list, action }) else {
-        panic!("no changes")
-    };
+    let answer = session.ask_until(&ask, |answer| find(answer).is_some());
+    let act = Call::Act { file: MAIN, action: find(&answer).unwrap() };
+    let Ok(Answer::Changes(changes)) = session.ask(act) else { panic!("no changes") };
     let [change] = changes.try_into().unwrap();
     change
 }

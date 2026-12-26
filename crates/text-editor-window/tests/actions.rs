@@ -3,15 +3,17 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Action, ActionKind, Answer, Call, FileChange, FileId, Problem};
+use text_editor_protocol::{
+    Action, ActionId, ActionKind, Answer, Call, FileChange, FileId, Problem,
+};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Pane, Row};
 
 const A: FileId = FileId(0);
 const B: FileId = FileId(1);
 
-fn action(title: &str, kind: ActionKind) -> Action {
-    Action { title: title.into(), kind }
+fn action(entry: usize, title: &str, kind: ActionKind) -> Action {
+    Action { id: ActionId { server: 1, list: 7, entry }, title: title.into(), kind }
 }
 
 fn change(path: &str, text: &str) -> FileChange {
@@ -23,11 +25,11 @@ fn with_actions() -> Session {
     let mut session = Session::with("one two");
     session.press("C-c a");
     let actions = vec![
-        action("Import `HashMap`", ActionKind::Fix),
-        action("Import `BTreeMap`", ActionKind::Fix),
-        action("Extract into function", ActionKind::Extract),
+        action(0, "Import `HashMap`", ActionKind::Fix),
+        action(1, "Import `BTreeMap`", ActionKind::Fix),
+        action(2, "Extract into function", ActionKind::Extract),
     ];
-    session.answer(Ok(Answer::Actions { list: 7, actions }));
+    session.answer(Ok(Answer::Actions(actions)));
     session
 }
 
@@ -40,7 +42,7 @@ fn the_actions_are_for_the_cursor_or_the_selection() {
     let mut session = Session::with("one two");
     session.press("M-f C-c a");
     assert_eq!(session.calls[0].call, Call::Actions { file: A, range: 3..3 });
-    session.answer(Ok(Answer::Actions { list: 1, actions: Vec::new() }));
+    session.answer(Ok(Answer::Actions(Vec::new())));
     assert_eq!(session.editor.message(), "No code actions here");
     session.press("C-SPC M-b C-c a");
     assert_eq!(session.calls[1].call, Call::Actions { file: A, range: 0..3 });
@@ -61,7 +63,8 @@ fn the_list_opens_at_once_and_an_input_filters_it() {
     session.write("map imp");
     assert_eq!(offers(&session), ["Import `HashMap`", "Import `BTreeMap`"]);
     session.press("C-n RET");
-    assert_eq!(session.calls.last().unwrap().call, Call::Act { file: A, list: 7, action: 1 });
+    let id = action(1, "", ActionKind::Fix).id;
+    assert_eq!(session.calls.last().unwrap().call, Call::Act { file: A, action: id });
     assert!(matches!(session.editor.screen(20, 60).leaving, Some(Pane::Documentation(_))));
 }
 
@@ -95,8 +98,8 @@ fn an_action_can_change_a_file_that_is_not_open() {
 fn one_action_needs_no_pane() {
     let mut session = Session::with("one");
     session.press("C-c a");
-    let actions = vec![action("Import `HashMap`", ActionKind::Fix)];
-    session.answer(Ok(Answer::Actions { list: 1, actions }));
+    let actions = vec![action(0, "Import `HashMap`", ActionKind::Fix)];
+    session.answer(Ok(Answer::Actions(actions)));
     let screen = session.editor.screen(20, 60);
     assert!(screen.documentation.is_none());
     let hint = screen.hint.unwrap();
@@ -108,8 +111,8 @@ fn a_late_list_or_a_wrong_input_changes_nothing() {
     let mut session = Session::with("one");
     session.press("C-c a x");
     let list = session.last(|call| matches!(call, Call::Actions { .. }));
-    let actions = vec![action("A", ActionKind::Fix)];
-    session.reply(list, Ok(Answer::Actions { list: 1, actions }));
+    let actions = vec![action(0, "A", ActionKind::Fix)];
+    session.reply(list, Ok(Answer::Actions(actions)));
     assert!(session.editor.prompt().is_none());
 
     let mut session = with_actions();

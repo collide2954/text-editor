@@ -14,6 +14,7 @@ use crate::allowed::Allowed;
 use crate::code::{Excerpt, excerpt};
 use crate::environment::{Environment, Environments};
 use crate::files::{from_home, system};
+use crate::gathering::ask_for_actions;
 use crate::later::Later;
 use crate::outlet::Tell;
 use crate::packages::Packages;
@@ -415,11 +416,15 @@ impl Plugins {
     pub fn ask(&self, id: FileId, question: Question, later: Later) {
         let own = self.files.get(&id).and_then(|file| self.plugin(file));
         let Some((plugin, key)) = own else { return };
-        let is_able = |server: &ServerProgram| server.features.contains(&question.feature());
-        let able = plugin.servers.iter().enumerate().filter(|(_, server)| is_able(server));
-        let server =
-            able.map(|(index, _)| (key.clone(), index)).find_map(|own| self.servers.get(&own));
-        if let Some(server) = server {
+        let is_able = |(index, server): &(usize, &ServerProgram)| {
+            let is_own = !matches!(&question, Question::Act(action) if action.server != *index);
+            is_own && server.features.contains(&question.feature())
+        };
+        let able = plugin.servers.iter().enumerate().filter(is_able);
+        let mut servers = able.filter_map(|(index, _)| self.servers.get(&(key.clone(), index)));
+        if let Question::Actions(range) = &question {
+            ask_for_actions(servers, id, range, later);
+        } else if let Some(server) = servers.next() {
             server.send(server::Job::Ask(id, question, later));
         }
     }
@@ -1289,6 +1294,9 @@ while read -r _ length; do
     case $body in
     *'"initialize"'*) say '{{"id":0,"result":{{"capabilities":{{}}}}}}' ;;
     *'/hover"'*) say '{{"id":'$id',"result":{{"contents":"'$1'"}}}}' ;;
+    *'/codeAction"'*)
+        edit='"edit":{{"changes":{{"'$uri'":[{{'$range',"newText":"'$1'"}}]}}}}'
+        say '{{"id":'$id',"result":[{{"title":"'$1'",'$edit'}},{{"title":"fix of '$1'","kind":"quickfix",'$edit'}}]}}' ;;
     *'/formatting"'*) say '{{"id":'$id',"result":[{{'$range',"newText":"'$1'"}}]}}' ;;
     *'/didOpen"'*)
         opened=$((opened + 1))
@@ -1393,6 +1401,27 @@ done
         assert_eq!(pair.ask(Question::Format), Ok(Answer::Change(change)));
         pair.plugins.replace("rust", None);
         assert_eq!(pair.faults(2), [fault(0, 0, ""), fault(1, 0, "")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_actions_of_each_server_are_in_one_list() {
+        let mut pair = Pair::new();
+        pair.open(0, "a.rs");
+        pair.allow(&[0, 1]);
+        pair.faults(2);
+        let Ok(Answer::Actions(actions)) = pair.ask(Question::Actions(0..0)) else {
+            panic!("no actions")
+        };
+        let titles: Vec<_> = actions.iter().map(|action| action.title.as_str()).collect();
+        // The fixes come first, and the servers have the order of the manifest.
+        assert_eq!(titles, ["fix of types", "fix of rules", "types", "rules"]);
+        for (action, text) in actions.iter().zip(["types", "rules"]) {
+            let Ok(Answer::Changes(changes)) = pair.ask(Question::Act(action.id)) else {
+                panic!("no changes")
+            };
+            assert_eq!(changes[0].change.edits()[0].text, text);
+        }
     }
 
     #[cfg(unix)]

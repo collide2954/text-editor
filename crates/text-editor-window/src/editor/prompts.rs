@@ -1,5 +1,5 @@
 use text_editor_plugin::is_id;
-use text_editor_protocol::{Action, ActionKind, FileId};
+use text_editor_protocol::{Action, ActionId, ActionKind, FileId};
 use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::environments::{Found, Offer};
@@ -29,10 +29,8 @@ pub enum Purpose {
         here: Here,
         old: String,
     },
-    /// A choice from a list of code actions. `list` is its number on the host.
     Act {
         here: Here,
-        list: u64,
         actions: Vec<Action>,
     },
     /// `found` is empty until the response of the host. The user can type a folder before that.
@@ -227,12 +225,7 @@ enum Goal {
     Environment(FileId, Option<String>),
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
-    /// A code action, by its index in a list of the host.
-    Action {
-        here: Here,
-        list: u64,
-        action: usize,
-    },
+    Action(Here, ActionId),
 }
 
 /// A completion in a prompt.
@@ -346,15 +339,15 @@ impl Editor {
                 };
                 self.themes_for(input).into_iter().map(choice).collect()
             }
-            Purpose::Act { here, list, actions } => {
-                let choice = |(index, action): (usize, &Action)| Choice {
+            Purpose::Act { here, actions } => {
+                let choice = |action: &Action| Choice {
                     name: action.title.clone(),
                     detail: kind(action.kind).into(),
                     help: String::new(),
-                    goal: Goal::Action { here: *here, list: *list, action: index },
+                    goal: Goal::Action(*here, action.id),
                 };
-                let fits = |(_, action): &(usize, &Action)| has_words(&action.title, input);
-                actions.iter().enumerate().filter(fits).map(choice).collect()
+                let fits = |action: &&Action| has_words(&action.title, input);
+                actions.iter().filter(fits).map(choice).collect()
             }
             _ => Vec::new(),
         }
@@ -467,7 +460,7 @@ impl Editor {
             // The input can be a longer name from Emacs.
             Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            Goal::Plugin(_) | Goal::Environment(..) | Goal::Theme(_) | Goal::Action { .. } => {
+            Goal::Plugin(_) | Goal::Environment(..) | Goal::Theme(_) | Goal::Action(..) => {
                 String::new()
             }
         };
@@ -645,8 +638,8 @@ impl Editor {
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
-            (_, Some(Goal::Action { here, list, action })) => {
-                vec![self.act(here, list, action, name.unwrap_or_default())]
+            (_, Some(Goal::Action(here, action))) => {
+                vec![self.act(here, action, name.unwrap_or_default())]
             }
             (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),
