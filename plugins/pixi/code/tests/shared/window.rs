@@ -18,6 +18,8 @@ pub struct Window {
     heard: UnboundedReceiver<FromPlugin>,
     pub views: BTreeMap<ViewId, View>,
     pub shown: Option<ViewId>,
+    /// The line and the cell where the plugin has put the cursor.
+    pub cursor: (u32, u16),
     question: Cell<QuestionId>,
 }
 
@@ -49,6 +51,7 @@ impl Window {
                     self.views.get_mut(&view).unwrap().status = status;
                 }
                 FromPlugin::Show { view } => self.shown = Some(view),
+                FromPlugin::Go { line, cell, .. } => self.cursor = (line, cell),
                 message => return message,
             }
         }
@@ -197,8 +200,14 @@ pub async fn with_files(
     let (editor, calls) = unbounded_channel();
     let (other, heard) = unbounded_channel();
     let question = Cell::new(QuestionId(0));
-    let mut window =
-        Window { plugin: plugin.clone(), heard, views: BTreeMap::new(), shown: None, question };
+    let mut window = Window {
+        plugin: plugin.clone(),
+        heard,
+        views: BTreeMap::new(),
+        shown: None,
+        cursor: (0, 0),
+        question,
+    };
     tokio::select! {
         () = run(messages, editor) => panic!("the plugin has ended"),
         () = host(system, stored, calls, plugin, other) => panic!("the host has ended"),

@@ -3,7 +3,7 @@
 
 mod packages;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::time::Duration;
@@ -17,8 +17,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::sleep;
 
 use crate::{
-    Argument, Call, Change, Dependency, Environment, Group, Manifest, Output, Plan, Project,
-    Source, State, System, install, path, update,
+    Argument, Call, Change, Dependency, Environment, Group, Manifest, Output, Package, Plan,
+    Project, Source, State, System, install, path, update,
 };
 use packages::Packages;
 
@@ -30,6 +30,7 @@ const PAUSE: Duration = Duration::from_millis(150);
 /// The end of a row for a package that the search cannot find.
 const FROM_PYPI: &str = " from PyPI";
 const ALL_PACKAGES: &str = "all packages";
+const NO_PACKAGE: &str = "The cursor is not at a package";
 /// The file with the projects whose environments Pixi can install.
 const AGREED: &str = "installs.json";
 
@@ -41,6 +42,7 @@ pub async fn run(mut messages: UnboundedReceiver<ToPlugin>, editor: UnboundedSen
         questions: Questions::new(editor.clone()),
         editor,
         packages: RefCell::default(),
+        width: Cell::new(80),
     };
     let mut work: Option<Pin<Box<dyn Future<Output = ()> + '_>>> = None;
     loop {
@@ -59,18 +61,29 @@ pub async fn run(mut messages: UnboundedReceiver<ToPlugin>, editor: UnboundedSen
         };
         match message {
             ToPlugin::RunIn { command, project } => {
-                work = Some(Box::pin(desk.execute(command, project)));
+                work = Some(Box::pin(desk.execute(command, project, None)));
             }
             // The user is in the list of packages.
-            ToPlugin::Run { command, .. } => {
-                let at = desk.packages.borrow().as_ref().map(|packages| packages.at.clone());
-                work = at.map(|at| Box::pin(desk.execute(command, at)) as Pin<Box<_>>);
+            ToPlugin::Run { command, place } => {
+                let packages = desk.packages.borrow();
+                let item = place.and_then(|place| place.item);
+                work = packages.as_ref().map(|packages| {
+                    let package = item.and_then(|item| packages.package(item)).cloned();
+                    Box::pin(desk.execute(command, packages.at.clone(), package)) as Pin<Box<_>>
+                });
             }
             ToPlugin::Closed { .. } => drop(desk.packages.take()),
             // Another window has none of the views.
-            ToPlugin::Attached { .. } => {
+            ToPlugin::Attached { width, .. } => {
+                desk.width.set(width.into());
                 if let Some(packages) = desk.packages.borrow_mut().as_mut() {
-                    desk.tell(packages.show_again());
+                    desk.tell(packages.show_again(width.into()));
+                }
+            }
+            ToPlugin::Resized { width } => {
+                desk.width.set(width.into());
+                if let Some(packages) = desk.packages.borrow_mut().as_mut() {
+                    desk.tell(packages.draw(width.into()));
                 }
             }
             _ => {}
@@ -85,6 +98,8 @@ struct Desk {
     editor: UnboundedSender<FromPlugin>,
     /// The list of packages, while its view is open.
     packages: RefCell<Option<Packages>>,
+    /// The width of the window in cells.
+    width: Cell<usize>,
 }
 
 impl System for Desk {
@@ -125,10 +140,10 @@ impl Desk {
         }
     }
 
-    /// Runs a command, and shows the reason if it fails.
-    async fn execute(&self, command: String, at: At) {
+    /// Runs a command, and shows the reason if it fails. `package` is the one at the cursor.
+    async fn execute(&self, command: String, at: At, package: Option<Package>) {
         let result = match Project::of(&at.path, self).await {
-            Some(project) => self.follow(&command, at, &project).await,
+            Some(project) => self.follow(&command, at, &project, package).await,
             None => Err(format!("No Pixi project contains {}", path::name(&at.path))),
         };
         if let Err(reason) = result {
@@ -138,7 +153,13 @@ impl Desk {
 
     /// Runs a command of the manifest. If the user cancels a question, the command ends without a
     /// message.
-    async fn follow(&self, command: &str, at: At, project: &Project) -> Result<(), String> {
+    async fn follow(
+        &self,
+        command: &str,
+        at: At,
+        project: &Project,
+        package: Option<Package>,
+    ) -> Result<(), String> {
         let mut environments = project.environments(self).await?;
         environments.retain(|environment| environment.is_supported);
         // The environment in use is first in each list.
@@ -153,7 +174,15 @@ impl Desk {
             "pixi-remove" => self.remove(project, &environments[0]).await,
             "pixi-update" => self.update(project, &environments[0]).await,
             "pixi-packages" => self.list_packages(project, at, &environments).await,
-            "pixi-refresh" => self.refresh(project, &environments).await,
+            "pixi-refresh" => self.refresh(project, self.listed(&environments)?).await,
+            "pixi-update-package" => {
+                let Package { name, .. } = package.ok_or(NO_PACKAGE)?;
+                self.start(project, self.listed(&environments)?, update(&[name])).await
+            }
+            "pixi-remove-package" => {
+                let package = package.ok_or(NO_PACKAGE)?;
+                self.remove_package(project, self.listed(&environments)?, &package).await
+            }
             _ => Ok(()),
         }
     }
@@ -291,6 +320,37 @@ impl Desk {
         self.start(project, environment, change.remove()).await
     }
 
+    /// Removes a package of the list from its place in the manifest, after a question.
+    async fn remove_package(
+        &self,
+        project: &Project,
+        environment: &Environment,
+        package: &Package,
+    ) -> Result<(), String> {
+        let mut places = self.dependencies(project).await?;
+        places.retain(|one| package.is_from(one) && environment.has(&one.group));
+        let Package { name, .. } = package;
+        let index = if let [place] = &*places {
+            let question = format!("Remove {name} from {} ({})?", project.name(), place.place());
+            let answer = self.questions.ask(question, Form::Confirmation).await;
+            (answer == Some(Answer::Confirmed(true))).then_some(0)
+        } else if places.is_empty() {
+            let file = path::name(project.manifest());
+            return Err(format!("{file} does not name {name}"));
+        } else {
+            let names: Vec<_> = places.iter().map(Dependency::place).collect();
+            let rows = places.iter().zip(&names).map(|(one, name)| Row {
+                name,
+                detail: one.requirement.clone().unwrap_or_default(),
+                ..Row::default()
+            });
+            self.choose_row(&format!("Remove {name} from: "), rows).await
+        };
+        let Some(index) = index else { return Ok(()) };
+        let change = Change::from(places.swap_remove(index));
+        self.start(project, environment, change.remove()).await
+    }
+
     async fn update(&self, project: &Project, environment: &Environment) -> Result<(), String> {
         let mut dependencies = self.dependencies(project).await?;
         dependencies.sort_by(|one, other| one.name.cmp(&other.name));
@@ -341,20 +401,24 @@ impl Desk {
         let mut packages = self.packages.borrow_mut();
         let packages = packages.get_or_insert_with(|| Packages::new(at.clone()));
         packages.at = at;
-        self.tell(packages.show(project, environment, &contents));
+        self.tell(packages.show(project, environment, &contents, self.width.get()));
         self.tell(vec![FromPlugin::Show { view: packages::VIEW }]);
         Ok(())
     }
 
-    async fn refresh(&self, project: &Project, environments: &[Environment]) -> Result<(), String> {
-        let name = self.packages.borrow().as_ref().map(|own| own.environment.clone());
-        let Some(environment) = environments.iter().find(|own| Some(&own.name) == name.as_ref())
-        else {
-            return Err("The environment does not exist any more".into());
-        };
+    /// Returns the environment of the list of packages.
+    fn listed<'a>(&self, environments: &'a [Environment]) -> Result<&'a Environment, String> {
+        let packages = self.packages.borrow();
+        let name = packages.as_ref().map(|packages| &packages.environment);
+        let mut environments = environments.iter();
+        let environment = environments.find(|own| Some(&own.name) == name);
+        environment.ok_or_else(|| "The environment does not exist any more".into())
+    }
+
+    async fn refresh(&self, project: &Project, environment: &Environment) -> Result<(), String> {
         let contents = project.contents(environment, self).await?;
         if let Some(packages) = self.packages.borrow_mut().as_mut() {
-            self.tell(packages.show(project, environment, &contents));
+            self.tell(packages.show(project, environment, &contents, self.width.get()));
         }
         Ok(())
     }

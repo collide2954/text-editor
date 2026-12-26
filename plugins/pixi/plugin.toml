@@ -38,6 +38,18 @@ help = "Installs an environment, or updates it to the lock file."
 project = true
 
 [[command]]
+name = "pixi-update-package"
+help = "Updates the package at the cursor to the newest version that the manifest allows."
+views = ["pixi-packages"]
+keys = ["u"]
+
+[[command]]
+name = "pixi-remove-package"
+help = "Removes the package at the cursor from the project."
+views = ["pixi-packages"]
+keys = ["d"]
+
+[[command]]
 name = "pixi-refresh"
 help = "Reads the packages in the list again."
 views = ["pixi-packages"]

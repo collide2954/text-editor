@@ -533,7 +533,7 @@ the project:
 | Command | Action |
 |:--|:--|
 | `pixi-run` | Run a task in the terminal. The prompt lists the tasks of all environments, and asks for their arguments |
-| `pixi-packages` | List the packages of an environment with their versions in `*packages*`. `g` reads them again |
+| `pixi-packages` | List the packages of an environment with their versions in `*packages*`. The lines above the list explain its keys |
 | `pixi-add` | Add a package. The prompt searches the channels of the project, and `NAME from PyPI` adds a Python package |
 | `pixi-remove`, `pixi-update` | Remove a package, or update one or all of them |
 | `pixi-install` | Install an environment, or update it to the lock file |

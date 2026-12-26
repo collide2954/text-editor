@@ -53,6 +53,15 @@ pub struct Dependency {
     pub platform: Option<String>,
 }
 
+impl Source {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Conda => "Conda",
+            Self::PyPi => "PyPI",
+        }
+    }
+}
+
 impl Dependency {
     /// Returns the place in the manifest in words, such as `feature lint, host`.
     pub fn place(&self) -> String {
@@ -66,7 +75,7 @@ impl Dependency {
             Table::Host => Some("host"),
             Table::Build => Some("build"),
         };
-        let source = (self.source == Source::PyPi).then_some("PyPI");
+        let source = (self.source == Source::PyPi).then_some(self.source.name());
         let platform = self.platform.as_deref();
         let words = [Some(&*group), table, platform, source].into_iter().flatten();
         words.collect::<Vec<_>>().join(", ")

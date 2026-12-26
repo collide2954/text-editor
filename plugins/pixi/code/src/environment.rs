@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use crate::{Project, Source, System, path};
+use crate::{Dependency, Group, Project, Source, System, path};
 
 /// An environment that the manifest defines. It can be missing on the disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +43,28 @@ pub struct Package {
     pub is_direct: bool,
     /// Whether the folder has this version.
     pub is_installed: bool,
+}
+
+impl Environment {
+    /// Whether the environment has the packages of a group.
+    pub fn has(&self, group: &Group) -> bool {
+        match group {
+            Group::Default => self.features.iter().any(|name| name == "default"),
+            Group::Feature(name) => self.features.contains(name),
+            Group::Environment(name) => self.name == *name,
+        }
+    }
+}
+
+impl Package {
+    /// Whether a line of the manifest is for this package.
+    pub fn is_from(&self, dependency: &Dependency) -> bool {
+        let is_same = match self.source {
+            Source::Conda => self.name.eq_ignore_ascii_case(&dependency.name),
+            Source::PyPi => normal(&self.name, '_') == normal(&dependency.name, '_'),
+        };
+        is_same && self.source == dependency.source
+    }
 }
 
 /// The output of `pixi info --json`.

@@ -240,7 +240,15 @@ async fn the_packages_of_the_manifest_are_the_first_in_the_list() {
         assert_eq!(rows, ["default | default", "lint | lint, default"]);
         window.choose("default");
         window.settle().await;
-        assert_eq!(window.lines(), ["jq | 1.8.2 | Conda", "libjq | 1.8.2 | Conda"]);
+        let keys = [
+            "u | update the package | g | read the packages again",
+            "d | remove the package | q | close this list",
+        ];
+        let head = "Package | Version | Source | State";
+        let packages =
+            ["jq | 1.8.2 | Conda | in the manifest", "libjq | 1.8.2 | Conda | dependency"];
+        assert_eq!(window.lines(), [&keys, &["", head], &packages[..]].concat());
+        assert_eq!(window.cursor, (4, 2));
         let view = &window.views[&ViewId(1)];
         assert_eq!((&*view.name, &*view.kind), ("*packages*", "pixi-packages"));
         assert_eq!(view.status, "default of p, 2 packages");
@@ -250,13 +258,19 @@ async fn the_packages_of_the_manifest_are_the_first_in_the_list() {
         window.choices("List packages of environment: ").await;
         window.choose("lint");
         window.settle().await;
-        let expected = ["ruff | 0.14 | PyPI | not installed"];
-        assert_eq!(window.lines(), expected);
+        let expected = "ruff | 0.14 | PyPI | in the manifest, not installed";
+        assert_eq!(window.lines()[4..], [expected]);
         assert_eq!(window.views[&ViewId(1)].status, "lint of p, 1 packages, not installed");
         window.views.clear();
         window.tell(ToPlugin::Attached { zone: "UTC".into(), width: 80 });
         window.settle().await;
-        assert_eq!(window.lines(), expected);
+        assert_eq!(window.lines()[4..], [expected]);
+        assert_eq!(window.cursor, (4, 2));
+        window.tell(ToPlugin::Resized { width: 40 });
+        window.settle().await;
+        let keys = ["u | update the package", "d | remove the package"];
+        assert_eq!(window.lines()[..2], keys);
+        assert_eq!(window.lines()[6..], [expected]);
 
         // A command in the view belongs to the same project.
         let place = Place { view: ViewId(1), line: 0, item: None, input: None, cursor: None };
@@ -275,6 +289,84 @@ async fn the_packages_of_the_manifest_are_the_first_in_the_list() {
     })
     .await;
     system.outputs.retain(|(start, _)| !start.starts_with("list"));
+}
+
+/// Runs a command at a line of the list of packages.
+fn at_line(window: &Window, command: &str, text: &str) {
+    let lines = &window.views[&ViewId(1)].lines;
+    let line = lines.iter().position(|line| line.pieces.iter().any(|piece| piece.text == text));
+    let line = line.unwrap();
+    let place = Place {
+        view: ViewId(1),
+        line: u32::try_from(line).unwrap(),
+        item: lines[line].item,
+        input: None,
+        cursor: None,
+    };
+    window.tell(ToPlugin::Run { command: command.into(), place: Some(place) });
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_package_at_the_cursor_is_updated_or_removed() {
+    with(&project(), async |window| {
+        command(window, "pixi-packages");
+        window.choices("List packages of environment: ").await;
+        window.choose("default");
+        window.settle().await;
+        at_line(window, "pixi-update-package", "libjq");
+        assert_eq!(ran(window).await, "update -- libjq");
+        window.settle().await;
+
+        for (is_yes, question) in [false, true].map(|yes| (yes, "Remove jq from p (default)?")) {
+            at_line(window, "pixi-remove-package", "jq");
+            assert_eq!(window.question().await, (question.into(), Form::Confirmation));
+            window.answer(Some(Answer::Confirmed(is_yes)));
+            if is_yes {
+                assert_eq!(ran(window).await, "remove -- jq");
+            }
+            window.settle().await;
+        }
+        at_line(window, "pixi-remove-package", "libjq");
+        assert_eq!(window.said().await, "pixi.toml does not name libjq");
+        for command in ["pixi-remove-package", "pixi-update-package"] {
+            at_line(window, command, "Package");
+            assert_eq!(window.said().await, "The cursor is not at a package");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_package_with_more_than_one_place_is_removed_from_the_chosen_one() {
+    const PACKAGES: &str = r#"[
+      {"name": "jq", "version": "1.8.2", "build": "h_1", "kind": "conda", "is_explicit": true},
+      {"name": "My_Tool", "version": "1", "build": null, "kind": "pypi", "is_explicit": true}
+    ]"#;
+    let manifest = format!("{MANIFEST}my-tool = '*'\n[feature.win.dependencies]\njq = '*'\n");
+    let mut system = project();
+    system.files.insert("/p/pixi.toml".into(), manifest);
+    system.outputs.retain(|(start, _)| !start.ends_with("lint"));
+    let list = "list --json --frozen --no-install --environment lint";
+    with(&system.output(list, PACKAGES), async |window| {
+        command(window, "pixi-packages");
+        window.choices("List packages of environment: ").await;
+        window.choose("lint");
+        window.settle().await;
+        // The feature `win` is not in this environment.
+        at_line(window, "pixi-remove-package", "jq");
+        let rows = window.choices("Remove jq from: ").await;
+        assert_eq!(rows, ["default | >=1.8", "feature lint | *"]);
+        window.choose("feature lint");
+        assert_eq!(window.question().await.0, CONSENT);
+        window.answer(Some(Answer::Confirmed(true)));
+        assert_eq!(ran(window).await, "remove --feature lint -- jq");
+        window.settle().await;
+        at_line(window, "pixi-remove-package", "My_Tool");
+        assert_eq!(window.question().await.0, "Remove My_Tool from p (feature lint, PyPI)?");
+        window.answer(Some(Answer::Confirmed(true)));
+        assert_eq!(ran(window).await, "remove --pypi --feature lint -- my-tool");
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
