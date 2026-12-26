@@ -69,6 +69,9 @@ The window follows the light or dark setting of the desktop. Scrolling, panes an
 about 0.1 s. The animations are off if reduced motion is on in GNOME, or if animation effects are off in
 Windows.
 
+`cargo xtask source out` writes the source of the last commit into a zip file in `out`. The file contains
+neither the history nor the files for Git, such as `.gitignore` and `.github`.
+
 ## Keys
 
 The key bindings are those of Emacs, and `M-x` lists every command. Besides the keys for movement and

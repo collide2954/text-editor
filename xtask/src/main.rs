@@ -4,6 +4,7 @@ mod grammar;
 mod icons;
 mod plugin;
 mod prose;
+mod source;
 
 use std::env;
 use std::path::Path;
@@ -14,7 +15,8 @@ cargo xtask grammars fetch
 cargo xtask icons
 cargo xtask plugin pack ID FOLDER
 cargo xtask plugin fits MANIFEST
-cargo xtask prose [FOLDER]";
+cargo xtask prose [FOLDER]
+cargo xtask source FOLDER";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
         ["plugin", "fits", manifest] => plugin::fits(Path::new(manifest)),
         ["prose"] => prose::check(root, &root.with_file_name("prose-style")),
         ["prose", rules] => prose::check(root, Path::new(rules)),
+        ["source", folder] => source::pack(root, Path::new(folder)),
         _ => Err(USAGE.into()),
     };
     match result {
