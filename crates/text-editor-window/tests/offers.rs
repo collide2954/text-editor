@@ -191,6 +191,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("rust", ".rs"),
         ("studio", ".qmd"),
         ("telegram", "chat client"),
+        ("toml-json-yaml", ".toml .json .geojson .webmanifest .jsonc .yaml .yml .cff"),
         ("typescript", ".ts .mts .cts .tsx"),
         ("vim", "key bindings"),
         ("which-key", "key hints"),

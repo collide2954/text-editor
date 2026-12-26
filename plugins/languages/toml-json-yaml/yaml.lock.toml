@@ -1,0 +1,18 @@
+name = "tree-sitter-yaml"
+version = "0.7.1"
+commit = "9632edc32eb86966a482fcb3c9a7f4bb78ae0ddb"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-yaml.wasm"
+url = "https://registry.npmjs.org/@tree-sitter-grammars/tree-sitter-yaml/-/tree-sitter-yaml-0.7.1.tgz"
+member = "package/tree-sitter-yaml.wasm"
+size = 189255
+sha256 = "e752dc21c3591df9b45692fe417d101f45d1828c28c44d79005f4066dc7e4e91"
+
+[[file]]
+name = "LICENSE"
+url = "https://registry.npmjs.org/@tree-sitter-grammars/tree-sitter-yaml/-/tree-sitter-yaml-0.7.1.tgz"
+member = "package/LICENSE"
+size = 1105
+sha256 = "2d181298822a124f6d106118dcc69c8d4d26ac668559be29682c452e712b0947"

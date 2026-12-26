@@ -378,8 +378,9 @@ only programs of the editor, and `xtask/tests/programs.rs` fails if the workspac
 
 A language plugin contains a tree-sitter grammar in WebAssembly. The Go, Python and Rust plugins also have
 the names of their language servers, which you install yourself: `gopls`, `ty` and `ruff`, or
-`rust-analyzer`. The HTML, JavaScript and TypeScript plugins have no language server. If a server ends
-unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes.
+`rust-analyzer`. The plugins for HTML, for JavaScript, for TypeScript, and for TOML, JSON and YAML work
+without a language server. If a server ends unexpectedly, it restarts at the next edit or save, at most 3
+times in 10 minutes.
 
 `extensions` has the files that the plugin is for, and `filenames` the whole names of others, such as
 `Cargo.lock`. A whole name takes precedence over the extension of any plugin.
@@ -396,8 +397,8 @@ for example the scripts and the styles in HTML. `tags = "html"` or `tags = "jsx"
 indentation.
 
 A grammar can have a `language`, the name in the mode line, and its own `comment`, `comment_end`, `indent`,
-`block`, `block_text` and `item` in place of those of the plugin. This is a grammar
-for YAML:
+`block`, `block_text` and `item` in place of those of the plugin. This is a part of the plugin for TOML, JSON
+and YAML:
 
 ```toml
 [[grammar]]

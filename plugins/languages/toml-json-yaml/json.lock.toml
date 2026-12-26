@@ -1,0 +1,18 @@
+name = "tree-sitter-json"
+version = "0.24.8"
+commit = "ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-json.wasm"
+url = "https://registry.npmjs.org/tree-sitter-json/-/tree-sitter-json-0.24.8.tgz"
+member = "package/tree-sitter-json.wasm"
+size = 5596
+sha256 = "d2119fb98d5912719b13f9458574f8608d2d29dfbe45f6be1f860ea1fe2a2405"
+
+[[file]]
+name = "LICENSE"
+url = "https://registry.npmjs.org/tree-sitter-json/-/tree-sitter-json-0.24.8.tgz"
+member = "package/LICENSE"
+size = 1080
+sha256 = "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"

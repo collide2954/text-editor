@@ -35,6 +35,12 @@ pub const ALL: &[Known] = &[
     Known { id: "studio", name: "Studio", kind: "notebook", extensions: &["qmd"] },
     Known { id: "telegram", name: "Telegram", kind: "chat client", extensions: &[] },
     Known {
+        id: "toml-json-yaml",
+        name: "TOML, JSON and YAML",
+        kind: "language",
+        extensions: &["toml", "json", "geojson", "webmanifest", "jsonc", "yaml", "yml", "cff"],
+    },
+    Known {
         id: "typescript",
         name: "TypeScript",
         kind: "language",
@@ -44,8 +50,38 @@ pub const ALL: &[Known] = &[
     Known { id: "which-key", name: "which-key", kind: "key hints", extensions: &[] },
 ];
 
-/// Returns the plugin for the extension of a file name.
+/// The whole names of other files, by the ID of their plugin.
+const FILENAMES: &[(&str, &[&str])] = &[(
+    "toml-json-yaml",
+    &[
+        "Cargo.lock",
+        "Pipfile",
+        "pdm.lock",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "composer.lock",
+        "deno.lock",
+        "flake.lock",
+        "bun.lock",
+        "devcontainer.json",
+        "jsconfig.json",
+        "tsconfig.json",
+        ".clang-format",
+        ".clang-tidy",
+        ".clangd",
+        ".condarc",
+        ".yamllint",
+        "pixi.lock",
+        "pubspec.lock",
+    ],
+)];
+
+/// Returns the plugin for a file name. A whole name takes precedence over an extension.
 pub fn for_file(name: &str) -> Option<Known> {
+    if let Some((id, _)) = FILENAMES.iter().find(|(_, names)| names.contains(&name)) {
+        return find(id).copied();
+    }
     let extension = path::extension(name)?;
     let takes = |known: &&Known| known.extensions.contains(&extension);
     ALL.iter().find(takes).copied()
@@ -53,6 +89,11 @@ pub fn for_file(name: &str) -> Option<Known> {
 
 pub fn find(id: &str) -> Option<&'static Known> {
     ALL.iter().find(|known| known.id == id)
+}
+
+/// Returns the whole names of the files that a plugin is for.
+pub fn filenames(id: &str) -> &'static [&'static str] {
+    FILENAMES.iter().find(|(own, _)| *own == id).map_or(&[], |(_, names)| names)
 }
 
 /// Returns the display name of a plugin, or its ID if the plugin is not in the list.
@@ -84,9 +125,20 @@ mod tests {
                     &*extensions.leak()
                 })
             );
+            assert_eq!(filenames(known.id), manifest.filenames);
             folders += 1;
         }
         assert_eq!(ALL.len(), folders);
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_name() {
+        for name in ["Cargo.lock", ".clang-format", "Cargo.toml", "package.json", "tsconfig.json"] {
+            assert_eq!(for_file(name).unwrap().id, "toml-json-yaml", "{name}");
+        }
+        for name in ["cargo.lock", "a.lock", ".prettierrc", "a.ipynb", "Pipfile.txt"] {
+            assert_eq!(for_file(name), None, "{name}");
+        }
     }
 
     #[test]

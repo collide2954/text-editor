@@ -199,6 +199,10 @@ pub mod tests {
         read("html")
     }
 
+    pub fn toml_json_yaml() -> Plugin {
+        read("toml-json-yaml")
+    }
+
     fn read(id: &str) -> Plugin {
         let (package, packed) =
             pack_folder(&Path::new("../../plugins/languages").join(id)).unwrap();

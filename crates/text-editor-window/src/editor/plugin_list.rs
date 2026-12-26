@@ -125,12 +125,18 @@ impl Entry<'_> {
     fn details(&self) -> Vec<(&str, String)> {
         let file = self.active.and_then(|own| own.file.clone());
         let mut details: Vec<_> = file.map(|file| ("From", file)).into_iter().collect();
-        let extensions: Vec<_> = match self.manifest {
-            Some(manifest) => manifest.extensions.iter().map(String::as_str).collect(),
-            None => catalog::find(self.id).map_or_default(|known| known.extensions.to_vec()),
+        let known = catalog::find(self.id).map_or(&[][..], |known| known.extensions);
+        let (extensions, names): (Vec<_>, Vec<_>) = match self.manifest {
+            Some(Manifest { extensions, filenames, .. }) => (
+                extensions.iter().map(String::as_str).collect(),
+                filenames.iter().map(String::as_str).collect(),
+            ),
+            None => (known.to_vec(), catalog::filenames(self.id).to_vec()),
         };
-        if !extensions.is_empty() {
-            details.push(("Files", format!(".{}", extensions.join(" ."))));
+        let files = extensions.iter().map(|own| format!(".{own}"));
+        let files: Vec<_> = files.chain(names.into_iter().map(String::from)).collect();
+        if !files.is_empty() {
+            details.push(("Files", files.join(" ")));
         }
         let Some(manifest) = self.manifest else {
             if self.active.is_some() {
@@ -552,6 +558,7 @@ mod tests {
             newest("rust", "1.1.0"),
             ("studio".into(), Ok(Newest::default())),
             ("telegram".into(), Ok(Newest::default())),
+            newest("toml-json-yaml", "1.0.0"),
             newest("typescript", "1.0.0"),
             ("vim".into(), Ok(Newest::default())),
             ("which-key".into(), Ok(Newest::default())),
@@ -574,6 +581,7 @@ mod tests {
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, 1.0.0 is available", Tone::Quiet),
+            ("not installed, 1.0.0 is available", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
             ("not installed, no release yet", Tone::Quiet),
         ];
@@ -586,6 +594,6 @@ mod tests {
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
         assert_eq!(states(&editor)[11].0, "installed, GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 17 plugins");
+        assert_eq!(editor.message(), "Could not check 1 of 18 plugins");
     }
 }

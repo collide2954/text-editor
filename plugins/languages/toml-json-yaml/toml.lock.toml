@@ -1,0 +1,18 @@
+name = "tree-sitter-toml"
+version = "0.7.0"
+commit = "64b56832c2cffe41758f28e05c756a3a98d16f41"
+license = "MIT"
+
+[[file]]
+name = "tree-sitter-toml.wasm"
+url = "https://registry.npmjs.org/@tree-sitter-grammars/tree-sitter-toml/-/tree-sitter-toml-0.7.0.tgz"
+member = "package/tree-sitter-toml.wasm"
+size = 24040
+sha256 = "1ac6a83826c35a68857f8325e00c78f6bcbef4eb6db3931a6cf3041f76e5e09f"
+
+[[file]]
+name = "LICENSE"
+url = "https://registry.npmjs.org/@tree-sitter-grammars/tree-sitter-toml/-/tree-sitter-toml-0.7.0.tgz"
+member = "package/LICENSE"
+size = 1116
+sha256 = "b727eee929bee836e8102cecf749a795b199f291b58c885bcd81cae727ac5a46"

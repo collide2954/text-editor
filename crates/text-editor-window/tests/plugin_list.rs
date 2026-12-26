@@ -53,7 +53,7 @@ fn set_size(session: &mut Session, rows: usize, cells: usize) {
 fn listed() -> Session {
     let mut session = Session::new();
     session.open(FileId(0), "/work/a.txt", "text");
-    set_size(&mut session, 24, 90);
+    set_size(&mut session, 25, 90);
     let contents =
         || Contents { manifests: vec![Manifest::read(MANIFEST).unwrap()], ..Contents::default() };
     let plugins = vec![version("rust", "1.0.0"), chat()];
@@ -65,7 +65,7 @@ fn listed() -> Session {
 }
 
 fn rows(session: &mut Session) -> Vec<String> {
-    let rows = session.editor.screen(24, 90).rows.into_iter();
+    let rows = session.editor.screen(25, 90).rows.into_iter();
     let text = |row: text_editor_window::Row| {
         let mut line = String::new();
         for piece in row.pieces {
@@ -110,37 +110,38 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
     assert_eq!(
         list(&mut session),
         [
-            "  Plugin              Version   Kind              State",
-            "  Adwaita                       theme             not installed",
-            "  Adwaita mode line             mode line         not installed",
-            "  Bevel                         theme             not installed",
-            "  BitTorrent                    torrent client    not installed",
-            "  Chat                0.2.0                       installed from chat.wasm",
-            "  Go                            language          not installed",
-            "  HTML                          language          not installed",
-            "  IRC                           chat client       not installed",
-            "  JavaScript                    language          not installed",
-            "  Modus                         theme             not installed",
-            "  Pixi                          package manager   not installed",
-            "  Python                        language          not installed",
-            "  Rust                1.0.0     language          installed",
-            "  Studio                        notebook          not installed",
-            "  Telegram                      chat client       not installed",
-            "  TypeScript                    language          not installed",
-            "  Vim                           key bindings      not installed",
-            "  which-key                     key hints         not installed",
+            "  Plugin                Version   Kind              State",
+            "  Adwaita                         theme             not installed",
+            "  Adwaita mode line               mode line         not installed",
+            "  Bevel                           theme             not installed",
+            "  BitTorrent                      torrent client    not installed",
+            "  Chat                  0.2.0                       installed from chat.wasm",
+            "  Go                              language          not installed",
+            "  HTML                            language          not installed",
+            "  IRC                             chat client       not installed",
+            "  JavaScript                      language          not installed",
+            "  Modus                           theme             not installed",
+            "  Pixi                            package manager   not installed",
+            "  Python                          language          not installed",
+            "  Rust                  1.0.0     language          installed",
+            "  Studio                          notebook          not installed",
+            "  Telegram                        chat client       not installed",
+            "  TOML, JSON and YAML             language          not installed",
+            "  TypeScript                      language          not installed",
+            "  Vim                             key bindings      not installed",
+            "  which-key                       key hints         not installed",
         ]
     );
-    let screen = session.editor.screen(24, 90);
+    let screen = session.editor.screen(25, 90);
     assert_eq!((screen.mode.name.as_str(), screen.mode.is_active), ("*plugins*", true));
     assert!(screen.mode.details().contains("2 active"), "{}", screen.mode.details());
     assert_eq!(screen.bottom, "", "the page has the keys");
     session.press("q");
-    assert_eq!(session.editor.screen(24, 90).mode.name, "a.txt");
+    assert_eq!(session.editor.screen(25, 90).mode.name, "a.txt");
     // The second list is the same buffer, so the file is the other one.
     run(&mut session, "list-plugins");
     session.press("C-x k");
-    assert_eq!(session.editor.screen(24, 90).mode.name, "a.txt");
+    assert_eq!(session.editor.screen(25, 90).mode.name, "a.txt");
 }
 
 #[test]
@@ -193,14 +194,19 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 19);
+    assert_eq!(list(&mut session).len(), 20);
     go_to(&mut session, "Python");
     session.press("RET");
-    let rust = "  Rust                1.0.0     language          installed";
+    let rust = "  Rust                  1.0.0     language          installed";
     assert_eq!(list(&mut session)[13..15], ["    Files     .py .pyi", rust]);
     go_to(&mut session, "Telegram");
     session.press("RET");
     assert_eq!(list(&mut session)[17], "              The details are in its package");
+    go_to(&mut session, "TOML");
+    session.press("RET");
+    let files =
+        "    Files     .toml .json .geojson .webmanifest .jsonc .yaml .yml .cff Cargo.lock Pipfile";
+    assert_eq!(list(&mut session)[19], files);
 }
 
 #[test]
@@ -298,7 +304,7 @@ fn a_question_names_the_file_of_a_plugin_that_is_not_from_a_release() {
         session.editor.hear(event);
         session.press("C-g");
         session.press("C-n");
-        assert_eq!(session.editor.screen(24, 90).bottom, question);
+        assert_eq!(session.editor.screen(25, 90).bottom, question);
         session.press("C-c y");
     }
 }

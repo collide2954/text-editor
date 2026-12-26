@@ -13,22 +13,30 @@ use text_editor_plugin::Package;
 use text_editor_protocol::{Call, Event, FromHost};
 
 /// A text for each extension that a plugin takes, with something to color if the plugin has a grammar.
-const SAMPLES: [(&str, &str); 15] = [
+const SAMPLES: [(&str, &str); 23] = [
+    ("cff", "title: a\n"),
     ("cjs", "// a\n"),
     ("cts", "let a: string;\n"),
+    ("geojson", "{ \"a\": 1 }\n"),
     ("go", "// a\npackage a\n"),
     ("htm", "<p>a</p>\n"),
     ("html", "<script>let a;</script>\n"),
     ("js", "let a = <b />;\n"),
     ("jsx", "let a = <b />;\n"),
+    ("json", "{ \"a\": 1 }\n"),
+    ("jsonc", "// a\n"),
     ("mjs", "// a\n"),
     ("mts", "let a: string;\n"),
     ("py", "# a\ndef a(): pass\n"),
     ("pyi", "# a\ndef a(): ...\n"),
     ("qmd", "```{python}\n1 + 1\n```\n"),
     ("rs", "// a\nfn a() {}\n"),
+    ("toml", "a = 1\n"),
     ("ts", "let a = <string>b;\n"),
     ("tsx", "let a: b = <c />;\n"),
+    ("webmanifest", "{ \"a\": 1 }\n"),
+    ("yaml", "a: 1\n"),
+    ("yml", "a: 1\n"),
 ];
 
 #[test]

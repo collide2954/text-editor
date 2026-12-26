@@ -247,6 +247,39 @@ fn a_file_has_the_tags_of_its_own_grammar() {
 }
 
 #[test]
+fn a_file_has_the_language_of_its_own_grammar() {
+    let toml = ("TOML", Some("#"), "    ", None);
+    let json = ("JSON", None, "  ", None);
+    let comments = ("JSONC", Some("//"), "  ", None);
+    let yaml = ("YAML", Some("#"), "  ", Some(':'));
+    for (name, expected) in [
+        ("a.toml", toml),
+        ("Cargo.lock", toml),
+        ("a.json", json),
+        ("composer.lock", json),
+        ("a.jsonc", comments),
+        // The whole name takes precedence over the extension.
+        ("tsconfig.json", comments),
+        ("a.yml", yaml),
+        ("pixi.lock", yaml),
+        (".clang-format", yaml),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(name);
+        fs::write(&path, "").unwrap();
+        let mut calls = bring(&plugin("toml-json-yaml")).to_vec();
+        calls.push(Call::Open { path: path.to_str().unwrap().into() });
+        let said = talk(data.path(), calls);
+        let [Some(language)] = &languages(&said)[..] else { panic!("one language") };
+        let Language { name: own, comment, indent, block, item, block_text, .. } = language;
+        let own = (own.as_str(), comment.as_deref(), indent.as_deref().unwrap(), *block);
+        assert_eq!(own, expected, "{name}");
+        assert_eq!((item.is_some(), block_text.is_empty()), (block.is_some(), block.is_none()));
+        assert_eq!(questions(&said), [] as [&str; 0]);
+    }
+}
+
+#[test]
 fn a_whole_name_takes_precedence_over_the_extension_of_another_plugin() {
     let named = |id: &str, files: &str| {
         let manifest =

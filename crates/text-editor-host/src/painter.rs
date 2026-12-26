@@ -596,7 +596,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::plugin::tests::{failing, hanging, html, rust};
+    use crate::plugin::tests::{failing, hanging, html, rust, toml_json_yaml};
 
     const PARTS: [&str; 13] = [
         "",
@@ -714,6 +714,36 @@ mod tests {
     #[test]
     fn colors_of_the_changed_lines_fit_those_of_the_rest() {
         check_changes(&rust().grammars.remove(0), START, &PARTS);
+    }
+
+    #[test]
+    fn colors_after_a_fault_fit_the_whole_file() {
+        const PARTS: [&str; 14] =
+            ["", "\n", "\"", "'", "- ", ": ", " ", "[", "{", "|\n", "&", "#", "é", "\n  a: b\n"];
+        let start = "on: [push]\njobs:\n  - é: \"b\" # c\n    run: |\n      echo\n";
+        check_changes(&toml_json_yaml().grammars[3], start, &PARTS);
+    }
+
+    #[test]
+    fn colors_go_on_after_a_fault() {
+        let grammar = &toml_json_yaml().grammars[3];
+        let mut brush = Brush::new(grammar).unwrap();
+        let mut colors = |text: &str| brush.lines(&mut Painted::new(Text::from(text), 0)).unwrap();
+        let rest = "    steps:\n      - run: 1\n  test:\n".repeat(3);
+        let whole = colors(&format!("jobs:\n  lint:\n{rest}"));
+        for fault in
+            ["    a: b: c\n", "    a: &\n", "    \"a\" b\n", "    a: 1\n   x:\n", "    a: @b\n"]
+        {
+            let lines = colors(&format!("jobs:\n  lint:\n{fault}{rest}"));
+            let from = lines.len() - rest.split('\n').count();
+            assert_eq!(lines[..2], whole[..2], "{fault}");
+            assert_eq!(lines[from..], whole[2..], "{fault}");
+        }
+        // Without the key, nothing after a fault has colors.
+        brush.resumes = false;
+        let text = format!("jobs:\n  lint:\n    a: b: c\n{rest}");
+        let lines = brush.lines(&mut Painted::new(Text::from(text.as_str()), 0)).unwrap();
+        assert!(lines[3..].iter().all(Vec::is_empty));
     }
 
     #[test]

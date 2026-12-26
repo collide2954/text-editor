@@ -1,0 +1,81 @@
+id = "toml-json-yaml"
+name = "TOML, JSON and YAML"
+version = "1.0.0"
+interface = "^1.21"
+extensions = ["toml", "json", "geojson", "webmanifest", "jsonc", "yaml", "yml", "cff"]
+filenames = [
+    "Cargo.lock",
+    "Pipfile",
+    "pdm.lock",
+    "poetry.lock",
+    "uv.lock",
+    "Pipfile.lock",
+    "composer.lock",
+    "deno.lock",
+    "flake.lock",
+    "bun.lock",
+    "devcontainer.json",
+    "jsconfig.json",
+    "tsconfig.json",
+    ".clang-format",
+    ".clang-tidy",
+    ".clangd",
+    ".condarc",
+    ".yamllint",
+    "pixi.lock",
+    "pubspec.lock",
+]
+
+[[grammar]]
+name = "toml"
+language = "TOML"
+wasm = "toml/tree-sitter-toml.wasm"
+highlights = "toml.scm"
+extensions = ["toml"]
+filenames = ["Cargo.lock", "Pipfile", "pdm.lock", "poetry.lock", "uv.lock"]
+comment = "#"
+# Cargo writes its arrays with this unit.
+indent = "    "
+
+[[grammar]]
+name = "json"
+language = "JSON"
+wasm = "json/tree-sitter-json.wasm"
+highlights = "json.scm"
+extensions = ["json", "geojson", "webmanifest"]
+filenames = ["Pipfile.lock", "composer.lock", "deno.lock", "flake.lock"]
+indent = "  "
+
+# The programs that read these files allow comments in them.
+[[grammar]]
+name = "json"
+language = "JSONC"
+wasm = "json/tree-sitter-json.wasm"
+highlights = "json.scm"
+extensions = ["jsonc"]
+filenames = ["bun.lock", "devcontainer.json", "jsconfig.json", "tsconfig.json"]
+comment = "//"
+indent = "  "
+
+[[grammar]]
+name = "yaml"
+language = "YAML"
+wasm = "yaml/tree-sitter-yaml.wasm"
+highlights = "yaml.scm"
+extensions = ["yaml", "yml", "cff"]
+filenames = [
+    ".clang-format",
+    ".clang-tidy",
+    ".clangd",
+    ".condarc",
+    ".yamllint",
+    "pixi.lock",
+    "pubspec.lock",
+]
+comment = "#"
+indent = "  "
+block = ":"
+block_text = ["|", "|-", "|+", ">", ">-", ">+"]
+item = "-"
+# The parser stops at a line with a wrong indentation, and in line 32767.
+resume = true

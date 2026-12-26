@@ -419,6 +419,136 @@ fn a_go_file_has_the_colors_of_its_grammar() {
 }
 
 #[test]
+fn a_toml_file_has_the_colors_of_its_grammar() {
+    use Kind::{Comment, Constant, Keyword, Text, Type};
+    let lines: &[(&str, &[(&str, Kind)])] = &[
+        ("# é", &[("# é", Comment)]),
+        (
+            "name = \"a\\n\" # b",
+            &[("name", Type), ("\"a", Text), ("\\n", Constant), ("\"", Text), ("# b", Comment)],
+        ),
+        ("[package]", &[("package", Keyword)]),
+        ("[a.'b c'.d]", &[("a.'b c'.d", Keyword)]),
+        ("[[bin]]", &[("bin", Keyword)]),
+        ("\"a b\".c = 'é'", &[("\"a b\".c", Type), ("'é'", Text)]),
+        (
+            "n = [1, -2.5, true]",
+            &[("n", Type), ("1", Constant), ("-2.5", Constant), ("true", Constant)],
+        ),
+        (
+            "t = { a = 0xff, b = \"c\" }",
+            &[("t", Type), ("a", Type), ("0xff", Constant), ("b", Type), ("\"c\"", Text)],
+        ),
+        ("d = 1979-05-27T07:32:00Z", &[("d", Type), ("1979-05-27T07:32:00Z", Constant)]),
+        ("e = 1979-05-27", &[("e", Type), ("1979-05-27", Constant)]),
+        ("f = 07:32:00", &[("f", Type), ("07:32:00", Constant)]),
+        ("s = \"\"\"", &[("s", Type), ("\"\"\"", Text)]),
+        ("[no] # comment", &[("[no] # comment", Text)]),
+        ("\"\"\"", &[("\"\"\"", Text)]),
+    ];
+    check("toml-json-yaml", "a.toml", lines);
+    check("toml-json-yaml", "Cargo.lock", lines);
+}
+
+#[test]
+fn a_json_file_has_the_colors_of_its_grammar() {
+    use Kind::{Comment, Constant, Text, Type};
+    let lines: &[(&str, &[(&str, Kind)])] = &[
+        ("{", &[]),
+        ("  \"é\": \"a\\n\",", &[("\"é\"", Type), ("\"a", Text), ("\\n", Constant), ("\"", Text)]),
+        (
+            "  \"a\": [\"b\", 1, -2.5e3],",
+            &[("\"a\"", Type), ("\"b\"", Text), ("1", Constant), ("-2.5e3", Constant)],
+        ),
+        ("  \"c\": { \"d\": true },", &[("\"c\"", Type), ("\"d\"", Type), ("true", Constant)]),
+        ("  // é", &[("// é", Comment)]),
+        ("  \"e\": null", &[("\"e\"", Type), ("null", Constant)]),
+        ("}", &[]),
+    ];
+    for name in ["a.json", "a.jsonc", "a.webmanifest", "flake.lock", "tsconfig.json"] {
+        check("toml-json-yaml", name, lines);
+    }
+}
+
+#[test]
+fn a_yaml_file_has_the_colors_of_its_grammar() {
+    use Kind::{Comment, Constant, Function, Keyword, Text, Type};
+    let lines: &[(&str, &[(&str, Kind)])] = &[
+        ("%YAML 1.2", &[("%YAML 1.2", Keyword)]),
+        ("---", &[]),
+        ("# é #3584e4", &[("# é #3584e4", Comment)]),
+        ("name: a b", &[("name", Type), ("a b", Text)]),
+        (
+            "\"on\": [push, 'é', \"\\n\"]",
+            &[
+                ("\"on\"", Type),
+                ("push", Text),
+                ("'é'", Text),
+                ("\"", Text),
+                ("\\n", Constant),
+                ("\"", Text),
+            ],
+        ),
+        ("jobs: &all", &[("jobs", Type), ("&all", Function)]),
+        ("  - uses: a/b@v1 # c", &[("uses", Type), ("a/b@v1", Text), ("# c", Comment)]),
+        (
+            "    with: { d: 1, e: 2.5 }",
+            &[("with", Type), ("d", Type), ("1", Constant), ("e", Type), ("2.5", Constant)],
+        ),
+        ("  - if: true", &[("if", Type), ("true", Constant)]),
+        ("    run: |", &[("run", Type), ("|", Keyword)]),
+        ("      a: b # no comment", &[("      a: b # no comment", Text)]),
+        ("  - *all", &[("*all", Function)]),
+        ("tag: !!str 1", &[("tag", Type), ("!!str", Keyword), ("1", Constant)]),
+        ("none: ~", &[("none", Type), ("~", Constant)]),
+        ("date: 2026-12-26", &[("date", Type), ("2026-12-26", Constant)]),
+        (
+            "time: 2001-12-14 21:59:43.10 -5",
+            &[("time", Type), ("2001-12-14 21:59:43.10 -5", Constant)],
+        ),
+    ];
+    for name in ["a.yml", "CITATION.cff", "pixi.lock", ".clang-format"] {
+        check("toml-json-yaml", name, lines);
+    }
+}
+
+/// The lines after a fault, and those before it, keep their colors while the user types.
+#[test]
+fn a_fault_in_a_data_file_leaves_the_other_colors() {
+    for (name, start, faults, rest) in [
+        (
+            "a.toml",
+            "[a]\nb = 1\n",
+            &["c", "c =", "c = \"", "c = { d = 1", "c.", "[c"][..],
+            "\n[d]\ne = \"f\"\n[[g]]\nh = true # i\n",
+        ),
+        (
+            "a.json",
+            "{\n  \"a\": 1,\n",
+            &["  \"", "  \"b", "  \"b\"", "  \"b\": {", "  b", "  \"b\": tr,"][..],
+            "  \"d\": 1,\n  \"e\": { \"f\": \"g\" },\n  \"h\": true\n}\n",
+        ),
+        (
+            "a.yaml",
+            "a:\n  b: 1\n",
+            &["  c", "  c: \"", "  c: [1", "  c: *", "  c: d: e", "  c: @", " c:", "  -", "  c: {"]
+                [..],
+            "  d:\n    - e: f\n      g: true # h\n",
+        ),
+    ] {
+        let colors = |text: &str| colors_of(&plugin("toml-json-yaml"), name, text, Vec::new());
+        let whole = colors(&format!("{start}{rest}"));
+        let above = start.matches('\n').count();
+        for fault in faults {
+            let lines = colors(&format!("{start}{fault}\n{rest}"));
+            assert_eq!(lines[..above], whole[..above], "{name} {fault}");
+            // The line below the fault can belong to it.
+            assert_eq!(lines[above + 2..], whole[above + 1..], "{name} {fault}");
+        }
+    }
+}
+
+#[test]
 fn a_file_without_a_plugin_has_no_colors() {
     let lines = colors("a.txt", "fn main() {}", Vec::new());
     assert_eq!(lines, Vec::<Vec<Span>>::new());
