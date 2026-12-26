@@ -767,13 +767,13 @@ impl Plugins {
 }
 
 /// Returns the nearest parent folder with one of these names in it, or else the folder of the file.
-/// An earlier name takes precedence over a nearer folder. A hidden name does not count in the home
-/// folder, which can be a repository with the settings of the user.
+/// An earlier name takes precedence over a nearer folder. The home folder is only the root of the
+/// files directly in it, because a yes for one of them would otherwise include every download.
 fn root(path: &Path, names: &[String]) -> PathBuf {
     let folder = path.parent().unwrap_or(path);
     let nearest = |name: &String| {
         let found = folder.ancestors().find(|folder| folder.join(name).exists());
-        found.filter(|folder| !name.starts_with('.') || !has_home(folder))
+        found.filter(|folder| !has_home(folder))
     };
     names.iter().find_map(nearest).unwrap_or(folder).to_owned()
 }
@@ -819,6 +819,16 @@ mod tests {
         assert_eq!(root(&inner.join("lib.rs"), &names), work.path());
         assert_eq!(root(&inner.join("lib.rs"), &names[1..]), work.path().join("crates/a"));
         assert_eq!(root(&inner.join("lib.rs"), &[]), inner);
+    }
+
+    #[test]
+    fn a_build_file_in_the_home_folder_is_only_for_the_files_next_to_it() {
+        let home = dunce::canonicalize(std::env::home_dir().unwrap()).unwrap();
+        // The folder above the home folder contains this name.
+        let names = [home.file_name().unwrap().to_str().unwrap().to_owned()];
+        let clone = home.join("downloads-of-a-test/clone");
+        assert_eq!(root(&clone.join("a.py"), &names), clone);
+        assert_eq!(root(&home.join("a.py"), &names), home);
     }
 
     /// Folders with one file each, and a server that finds each name in one of them.
