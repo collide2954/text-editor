@@ -789,6 +789,58 @@ fn a_long_input_is_wrapped_and_the_cursor_moves_by_rows() {
     assert_eq!(other.text(), "");
 }
 
+#[test]
+fn a_key_table_goes_by_lines_or_by_rows() {
+    let mut plugin = Plugin::with(room(0..2));
+    plugin.session.write(&"words ".repeat(20));
+    plugin.session.press("S-RET");
+    plugin.session.write("end");
+    // The first line of the input has the rows 2 to 5, and each one but the last has 6 words.
+    assert_eq!(plugin.rows().len(), 7);
+    plugin.session.editor.set_key_table(Some(read(TABLE).unwrap()));
+    plugin.session.press("ESC");
+    let place = |plugin: &Plugin| {
+        let document = plugin.session.editor.document();
+        let place = document.text().place(document.selections().cursor());
+        (place.line - 2, place.column)
+    };
+    for (keys, expected) in [
+        ("k", (0, 2)),
+        ("+", (0, 38)),
+        ("2 +", (0, 110)),
+        ("+", (1, 2)),
+        ("- -", (0, 74)),
+        ("w -", (0, 42)),
+        // A movement by lines goes on from the column, and one by rows from the cell.
+        ("j", (1, 2)),
+        ("k", (0, 42)),
+        ("-", (0, 6)),
+    ] {
+        plugin.session.press(keys);
+        assert_eq!(place(&plugin), expected, "{keys}");
+    }
+    plugin.session.press("d +");
+    assert!(plugin.rows()[2].starts_with("> words words words"), "{:?}", plugin.rows());
+    assert_eq!(plugin.session.text().matches("words").count(), 14);
+}
+
+#[test]
+fn in_lines_with_one_row_a_movement_by_rows_goes_by_lines() {
+    let mut session = Session::with("one two\nab\nthree four");
+    session.editor.set_key_table(Some(read(TABLE).unwrap()));
+    let cursor = |session: &Session| session.editor.document().selections().cursor();
+    session.press("w +");
+    assert_eq!(cursor(&session), 9);
+    session.press("+");
+    assert_eq!(cursor(&session), 15);
+    // As a target, the row is not a whole line.
+    session.press("d -");
+    assert_eq!(session.text(), "one two\nae four");
+    // The input of a prompt has one row.
+    session.press(": a b ESC - +");
+    assert_eq!(session.editor.prompt().unwrap().input, "ab");
+}
+
 /// A key of the user or a message of the plugin.
 #[derive(Clone, Debug)]
 enum Step {

@@ -11,7 +11,7 @@ use text_editor_text::{
 };
 
 use super::registers::{CLIPBOARD, Origin};
-use super::{AfterBlock, Ends};
+use super::{AfterBlock, Columns, Ends};
 use crate::command::Command;
 use crate::documentation::Documentation;
 use crate::editor::marks::LAST_JUMP;
@@ -19,6 +19,7 @@ use crate::editor::prompts::Purpose;
 use crate::editor::reading::Focused;
 use crate::editor::{Editor, Effect, Prompt};
 use crate::key::Key;
+use crate::screen::View;
 
 /// The open prompt, the number of the questions, and whether the terminal has the keyboard focus.
 pub(in crate::editor) type Asked = (Option<Discriminant<Purpose>>, usize, bool);
@@ -344,7 +345,8 @@ impl Editor {
             _ => 0..0,
         };
         let mut is_around = false;
-        let columns = self.kept_columns(&heads);
+        let columns = self.kept_columns(&heads, goal.is_by_rows());
+        let view = self.view_of_rows();
         let (types, changed) = (self.types(), self.modes.changed.clone());
         let reaches = self.with_document(|document| {
             let text = document.text();
@@ -381,7 +383,16 @@ impl Editor {
                         let column = columns.get(place).copied().unwrap_or(0);
                         let lines = count.unwrap_or(1);
                         let last = if types { text.line_count() - 1 } else { text.last_line() };
-                        vertical(text, head, (goal == Goal::Up, lines, last), column, used)?
+                        if goal.is_by_rows() {
+                            let by = (lines, goal == Goal::RowUp);
+                            let head = view.rows_away(text, head, by, (last, column))?;
+                            let line = text.place(head).line;
+                            // An operator goes to the place where the cursor would be.
+                            let used = if used == Use::Target { Use::Cursor } else { used };
+                            position(text, head.min(text.last_place(line, used)))
+                        } else {
+                            vertical(text, head, (goal == Goal::Up, lines, last), column, used)?
+                        }
                     }
                 };
                 Some((head, reach))
@@ -394,13 +405,29 @@ impl Editor {
         reaches
     }
 
-    /// Returns the column that each cursor keeps in movements up and down.
-    fn kept_columns(&mut self, heads: &[usize]) -> Vec<usize> {
-        if let Some((_, columns)) = self.modes.columns.as_ref().filter(|(own, _)| own == heads) {
-            return columns.clone();
+    /// Returns the view with the rows of the document with the keyboard focus. The input of a prompt has
+    /// one row.
+    fn view_of_rows(&mut self) -> View {
+        if self.prompt.is_some() { View::default() } else { self.focused().view.clone() }
+    }
+
+    /// Returns the column that each cursor keeps in movements up and down, or its cell in movements by
+    /// rows.
+    fn kept_columns(&mut self, heads: &[usize], is_by_rows: bool) -> Vec<usize> {
+        let Columns { list, is_by_rows: was_by_rows } = &self.modes.columns;
+        let is_same = is_by_rows == *was_by_rows
+            // After a movement to the end of the line, both stay at the end.
+            || list.iter().all(|(_, column)| *column == usize::MAX);
+        if is_same && list.iter().map(|(head, _)| head).eq(heads) {
+            return list.iter().map(|(_, column)| *column).collect();
         }
+        let view = self.view_of_rows();
         self.with_document(|document| {
-            heads.iter().map(|head| document.text().place(*head).column).collect()
+            let text = document.text();
+            let column = |head: &usize| {
+                if is_by_rows { view.cell_in_row(text, *head) } else { text.place(*head).column }
+            };
+            heads.iter().map(column).collect()
         })
     }
 
@@ -455,7 +482,7 @@ impl Editor {
         has_view.then(|| view.shown_lines(document.text()))
     }
 
-    /// Scrolls for a movement, and returns the movement and the number of its lines.
+    /// Scrolls for a movement, and returns the movement and the number of its lines or rows.
     fn scroll_for(&mut self, by: Scroll, is_down: bool) -> Option<(Goal, usize)> {
         let head = self.heads().last().copied()?;
         if self.prompt.is_some() {
@@ -469,9 +496,15 @@ impl Editor {
         // A key can arrive before the view has followed the last one.
         view.follow(document);
         let text = document.text();
-        let lines = view.scroll_with((by, is_down), count, head, text);
+        let rows = view.scroll_with((by, is_down), count, head, text);
+        let goal = match (view.wrap().is_some(), is_down) {
+            (true, true) => Goal::RowDown,
+            (true, false) => Goal::RowUp,
+            (false, true) => Goal::Down,
+            (false, false) => Goal::Up,
+        };
         // The cursor of a scroll by lines moves with the text.
-        (lines > 0).then_some((if is_down { Goal::Down } else { Goal::Up }, lines))
+        (rows > 0).then_some((goal, rows))
     }
 
     /// Moves the cursors, or the ends of the selections.
@@ -485,7 +518,9 @@ impl Editor {
         let used = self.used();
         let heads = self.heads();
         let columns = match goal {
-            Goal::Up | Goal::Down => self.kept_columns(&heads),
+            Goal::Up | Goal::Down | Goal::RowUp | Goal::RowDown => {
+                self.kept_columns(&heads, goal.is_by_rows())
+            }
             Goal::Text(Movement::LineEnd) => vec![usize::MAX; heads.len()],
             _ => Vec::new(),
         };
@@ -499,9 +534,10 @@ impl Editor {
         } else {
             self.set_cursors(reaches.iter().map(|(_, reach)| reach.head).collect());
         }
-        self.modes.columns = None;
+        self.modes.columns = Columns::default();
         if columns.len() == heads.len() && !columns.is_empty() {
-            self.modes.columns = Some((self.heads(), columns));
+            let list = self.heads().into_iter().zip(columns).collect();
+            self.modes.columns = Columns { list, is_by_rows: goal.is_by_rows() };
         }
         if let Some(&old) = heads.last().filter(|_| is_jump) {
             self.save_jump(old);

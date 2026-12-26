@@ -88,6 +88,15 @@ pub(in crate::editor) enum AfterBlock {
     At(usize),
 }
 
+/// The places in the line that movements up and down keep.
+#[derive(Debug, Default)]
+pub struct Columns {
+    /// The position of each cursor with its column in the line, or with its cell in the row after a
+    /// movement by rows.
+    list: Vec<(usize, usize)>,
+    is_by_rows: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Modes {
     /// The mode of the file or of the pane.
@@ -107,8 +116,7 @@ pub struct Modes {
     /// The mode of the last selection, and whether it went to the end of each line.
     pub(in crate::editor) old: Option<(usize, bool)>,
     pub(in crate::editor) find: Option<Find>,
-    /// The columns that movements up and down keep, with the cursors that they belong to.
-    pub(in crate::editor) columns: Option<(Vec<usize>, Vec<usize>)>,
+    pub(in crate::editor) columns: Columns,
     /// The range of the text that a command changed last.
     pub(in crate::editor) changed: Range<usize>,
     /// Whether the last command left the cursor on a line with only its indentation.

@@ -1395,7 +1395,7 @@ mode, and a line below the text in replace mode or after an operator.
 
 | Keys | Action |
 |:--|:--|
-| `h j k l`, `w b e ge`, `W B E gE`, `0 ^ $ g_`, `\|`, `gg G`, `{ }`, `%`, `f F t T ; ,`, `[(`, `])` | Move the cursor |
+| `h j k l`, `gj gk`, `w b e ge`, `W B E gE`, `0 ^ $ g_`, `\|`, `gg G`, `{ }`, `%`, `f F t T ; ,`, `[(`, `])` | Move the cursor |
 | `d c y`, `> < =`, `gu gU g~`, `gc` | Operators, which take a movement or a text object. Twice, they take lines |
 | `iw aw iW aW`, `ip ap`, `it at`, quotes and brackets | Text objects |
 | `x X s S D C Y p P gp gP J gJ ~ r R` | Change the text |
@@ -1412,7 +1412,8 @@ mode, and a line below the text in replace mode or after an operator.
 | `u`, `C-r`, `.` | Undo, redo, or repeat the last change |
 | `"` and a letter | Use a register. `"_` drops the text, and `"+` is the clipboard |
 
-A count works before the movements, the changes and `@`. Sentences are missing, so `(`, `)`, `is` and `as` do
+`j` and `k` move by lines, and `gj` and `gk` by the rows of a wrapped line. A count works before the
+movements, the changes and `@`. Sentences are missing, so `(`, `)`, `is` and `as` do
 nothing.
 
 `:` opens `M-x`, which then also knows `w`, `wa`, `q`, `qa`, `wq`, `x`, `b`, `e` with or without a path, and

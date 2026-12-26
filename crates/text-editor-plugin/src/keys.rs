@@ -186,6 +186,9 @@ pub enum Goal {
     Text(Movement),
     Up,
     Down,
+    /// The row above, which can be another part of the same line if the line is wrapped.
+    RowUp,
+    RowDown,
     /// Searches for the character in the line.
     Find {
         is_forward: bool,
@@ -224,6 +227,10 @@ pub enum Goal {
 }
 
 impl Goal {
+    pub const fn is_by_rows(self) -> bool {
+        matches!(self, Self::RowUp | Self::RowDown)
+    }
+
     /// Whether the movement can go far, so that the user can return to the position before it.
     pub const fn is_jump(self) -> bool {
         match self {
@@ -301,6 +308,8 @@ const OPERATORS: &[(&str, Operator)] = &[
 const GOALS: &[(&str, Goal)] = &[
     ("up", Goal::Up),
     ("down", Goal::Down),
+    ("row-up", Goal::RowUp),
+    ("row-down", Goal::RowDown),
     ("find", Goal::Find { is_forward: true, is_before: false }),
     ("find-before", Goal::Find { is_forward: true, is_before: true }),
     ("find-backward", Goal::Find { is_forward: false, is_before: false }),
