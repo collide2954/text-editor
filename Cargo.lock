@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "iced",
  "iced_test",
@@ -5707,7 +5707,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-fixture"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "text-editor-interface",
  "tokio",
@@ -5715,7 +5715,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-host"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -5757,7 +5757,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-interface"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "jiff 1.1.1",
  "png",
@@ -5772,7 +5772,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-plugin"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "flate2",
  "proptest",
@@ -5787,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-protocol"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "postcard",
  "proptest",
@@ -5797,7 +5797,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-text"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "postcard",
  "proptest",
@@ -5809,7 +5809,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-vim"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -5821,7 +5821,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-window"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "bytes",
  "jiff 1.1.1",
@@ -6421,7 +6421,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-bittorrent"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "bytes",
  "fastrand",
@@ -6443,7 +6443,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-irc"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "base64 0.22.1",
  "jiff 1.1.1",
@@ -6461,7 +6461,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-pixi"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "proptest",
  "serde",
@@ -6475,7 +6475,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-studio"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -6499,7 +6499,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-telegram"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "futures-util",
  "grammers-client",
@@ -6517,7 +6517,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-which-key"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "proptest",
  "text-editor-interface",
@@ -7765,7 +7765,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "kurbo 0.13.2",
  "serde",
