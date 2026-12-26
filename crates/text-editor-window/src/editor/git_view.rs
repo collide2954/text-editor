@@ -35,13 +35,11 @@ pub struct GitView {
     shows: bool,
     /// Whether the buffer appears as soon as the prompt closes.
     is_late: bool,
-    /// Whether the state has to be read again after a search in the buffer.
+    /// Whether the state has to be read again after a search or a jump to a label in the buffer.
     is_old: bool,
     /// The text of the last message without a commit, and whether it was for a change of the last
     /// commit.
     canceled: Option<(bool, String)>,
-    /// The last discard. Its message stays when an open file loads the version without the changes.
-    discarded: Option<Arrangement>,
 }
 
 impl Default for GitView {
@@ -54,7 +52,6 @@ impl Default for GitView {
             is_late: false,
             is_old: false,
             canceled: None,
-            discarded: None,
         }
     }
 }
@@ -230,8 +227,9 @@ impl Editor {
             }
         };
         let index = self.status_index();
-        if index == Some(self.current) && self.is_searching() {
-            // The matches of the search belong to the lines that are visible now.
+        let marks_lines = self.is_searching() || self.asks_for_letters();
+        if index == Some(self.current) && marks_lines {
+            // The matches and the labels belong to the lines that are visible now.
             self.git_view.is_old = true;
             return;
         }
@@ -258,8 +256,8 @@ impl Editor {
         }
     }
 
-    /// Shows the buffer that waited for a prompt to close, or reads the state that has changed during
-    /// a search.
+    /// Shows the buffer that waited for a prompt to close, or reads the state again that has
+    /// changed during a search or a jump.
     pub(super) fn show_late_status(&mut self) -> Vec<Effect> {
         if self.prompt.is_some() {
             return Vec::new();
@@ -355,10 +353,7 @@ impl Editor {
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         match result {
-            Ok(_) => {
-                self.message.clone_from(&own.about);
-                self.git_view.discarded = (own.act == StageAct::Discard).then_some(own);
-            }
+            Ok(_) => self.message = own.about,
             Err(Problem::Outdated) => {
                 self.message =
                     "The files are different now. Nothing has changed, look again".into();
@@ -368,14 +363,6 @@ impl Editor {
             }
         }
         self.refresh_status()
-    }
-
-    /// Whether the message in the minibuffer is about discarded changes in this file.
-    pub(super) fn tells_a_discard_in(&self, path: &str) -> bool {
-        self.git_view.discarded.as_ref().is_some_and(|own| {
-            own.about == self.message
-                && own.parts.iter().any(|part| full(&own.folder, &part.path) == path)
-        })
     }
 
     /// Folds or unfolds the change at the cursor.

@@ -16,7 +16,7 @@ impl Editor {
         // The next save creates the file again, so it has nothing to overwrite.
         self.files[index].changed_on_disk = false;
         if !self.is_moving(id) {
-            self.message = format!("{} was deleted on disk", self.files[index].name());
+            self.tell_of_disk(format!("{} was deleted on disk", self.files[index].name()));
         }
         Vec::new()
     }
@@ -93,16 +93,27 @@ impl Editor {
         let document = &self.files[index].document;
         let selections = with_their_lines(document.selections(), document.text(), &change);
         let effects = self.change(index, &change, None);
-        let is_discard = self.tells_a_discard_in(self.files[index].path());
         let file = &mut self.files[index];
         file.document.select(&selections);
         let step = file.document.seal_step();
         file.document.set_saved(Some(step));
         file.changed_on_disk = false;
-        if reverts || !effects.is_empty() && !is_discard {
-            self.message = format!("Reloaded {}", self.files[index].name());
+        let text = format!("Reloaded {}", self.files[index].name());
+        if reverts {
+            self.message = text;
+        } else if !effects.is_empty() {
+            self.tell_of_disk(text);
         }
         effects
+    }
+
+    /// Shows a message about a file that follows the disk. A message in a buffer of the Git view stays,
+    /// because the same change of the disk can be the reason for it, such as a discard, or a commit
+    /// that did not happen.
+    fn tell_of_disk(&mut self, text: String) {
+        if self.file().git.is_none() || self.message.is_empty() {
+            self.message = text;
+        }
     }
 
     pub(super) fn ask_to_revert(&mut self) -> Vec<Effect> {

@@ -417,6 +417,25 @@ fn the_message_of_a_discard_stays_when_the_file_is_loaded_again() {
     assert_eq!(session.editor.message(), "Reloaded a.rs");
 }
 
+/// The discard deletes a new file, which is no news then.
+#[test]
+fn the_message_of_a_discard_stays_when_the_file_is_gone() {
+    let mut session = status(vec![change(Untracked, "src/a.rs", ChangeState::New, 1)]);
+    session.press("n k y");
+    let call = session.last(|call| matches!(call, Call::Arrange { .. }));
+    session.reply(call, Ok(Answer::Done));
+    let text = session.editor.message().to_owned();
+    assert!(text.contains("src/a.rs"), "{text}");
+    let gone = || Event::DiskChanged { file: FileId(0), is_gone: true };
+    let effects = session.editor.hear(gone());
+    session.take(effects);
+    assert_eq!(session.editor.message(), text);
+    session.press("up");
+    let effects = session.editor.hear(gone());
+    session.take(effects);
+    assert_eq!(session.editor.message(), "a.rs was deleted on disk");
+}
+
 #[test]
 fn a_file_with_unsaved_text_has_to_be_saved_first() {
     let mut session = status(files());
@@ -532,6 +551,23 @@ fn a_search_in_the_buffer_keeps_its_lines() {
     tell(&mut session, Vec::new());
     assert_eq!(here(&mut session), " three");
     session.press("RET");
+    tell(&mut session, Vec::new());
+    assert_eq!(lines(&mut session).last().unwrap(), "No changes");
+}
+
+/// The labels stand for the lines that the user saw when they appeared.
+#[test]
+fn the_labels_for_a_jump_keep_the_lines_of_the_buffer() {
+    let mut session = opened();
+    session.press("M-<");
+    assert_eq!(here(&mut session), "Head:     main  Add a list");
+    session.press("g C-' s r");
+    let labels: Vec<_> =
+        session.editor.screen(40, 80).rows.into_iter().flat_map(|row| row.labels).collect();
+    assert_eq!(labels.len(), 2, "one for each name in src");
+    tell(&mut session, Vec::new());
+    session.press(&labels[1].text);
+    assert_eq!(here(&mut session), "deleted    src/b.rs");
     tell(&mut session, Vec::new());
     assert_eq!(lines(&mut session).last().unwrap(), "No changes");
 }
@@ -695,6 +731,24 @@ fn a_commit_of_other_changes_shows_them_first() {
     session.press("C-c C-c");
     let last = &session.calls.last().unwrap().call;
     assert!(matches!(last, Call::CommitDraft { id: 8, .. }), "{last:?}");
+}
+
+/// The program that changed the staged files can also have changed an open file. The editor loads it
+/// after the answer about the commit, and the user still has to see why there is no commit.
+#[test]
+fn the_reason_for_no_commit_stays_when_a_file_is_loaded_again() {
+    let mut session = writing();
+    session.write("Count");
+    session.press("C-c C-c");
+    session.answer(Err(Problem::Outdated));
+    session.answer(Ok(Answer::Draft(Draft { files: Vec::new(), ..draft("", 8) })));
+    reload(&mut session, "one\ntwo\nthree\n");
+    let text = "The changes are different now. Look at them and commit again";
+    assert_eq!((session.editor.name(), session.editor.message()), ("*commit*", text));
+    // Without a message, the next change of the file is told.
+    session.press("C-f");
+    reload(&mut session, "four\n");
+    assert_eq!(session.editor.message(), "Reloaded a.rs");
 }
 
 #[test]
