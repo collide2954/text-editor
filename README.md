@@ -247,6 +247,10 @@ versions of the plugin interface. This editor has version 1.4.0 of the interface
 compatible release. `text-editor-window` contains a list of the plugins, so the editor can offer a plugin
 without an internet connection.
 
+A plugin with code is WebAssembly, so the same package works on Linux and on Windows. The editor refuses a
+package with a script or a program for one operating system. `text-editor` and `text-editor-host` are the
+only programs of the editor, and `xtask/tests/programs.rs` fails if the workspace gets another one.
+
 The Go, Python and Rust plugins contain a tree-sitter grammar in WebAssembly and the names of their
 language servers, which you install yourself: `gopls`, `ty` and `ruff`, or `rust-analyzer`. If a server ends
 unexpectedly, it restarts at the next edit or save, at most 3 times in 10 minutes. `comment` is the line

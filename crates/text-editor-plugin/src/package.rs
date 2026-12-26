@@ -18,6 +18,8 @@ const LONGEST_CONTENT: usize = 64 * 1024 * 1024;
 const MOST_FILES: usize = 200;
 const LONGEST_PATH: usize = 100;
 const MANIFEST: &str = "plugin.toml";
+/// The first bytes of a WebAssembly file.
+const WEBASSEMBLY: &[u8] = b"\0asm";
 /// The code for an unknown operating system in a gzip header.
 const NO_SYSTEM: u8 = 255;
 
@@ -32,7 +34,7 @@ pub struct Package {
 
 impl Package {
     /// Reads a package. It returns an error for everything that a plugin does not need, such as
-    /// links and unusual file names.
+    /// links, unusual file names and programs for one operating system.
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let content = unpack(bytes)?;
         let mut files = BTreeMap::new();
@@ -48,6 +50,9 @@ impl Package {
             entry.read_to_end(&mut file).map_err(damaged)?;
             if file.len() as u64 != entry.size() {
                 return Err("the package is truncated".into());
+            }
+            if !is_portable(&file) {
+                return Err(format!("{name} is not text or WebAssembly"));
             }
             if files.insert(name.clone(), file).is_some() {
                 return Err(format!("the package contains {name} twice"));
@@ -169,6 +174,13 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
         return Err("the package has trailing data".into());
     }
     Ok(content)
+}
+
+/// Whether a file is WebAssembly, or text that no system runs as a script. The same package has to
+/// work on each operating system.
+fn is_portable(file: &[u8]) -> bool {
+    let is_text = || !file.contains(&0) && std::str::from_utf8(file).is_ok();
+    file.starts_with(WEBASSEMBLY) || !file.starts_with(b"#!") && is_text()
 }
 
 fn check_name(name: &str) -> Result<()> {

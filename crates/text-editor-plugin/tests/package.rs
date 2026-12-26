@@ -85,6 +85,20 @@ fn only_plain_files_are_taken() {
 }
 
 #[test]
+fn a_package_has_only_text_and_webassembly() {
+    let elf = b"\x7fELF\x02\x01\x01\0".as_slice();
+    let windows = b"MZ\x90\0\x03\0\0\0".as_slice();
+    let mac = b"\xcf\xfa\xed\xfe\x07\0\0\x01".as_slice();
+    for program in [elf, windows, mac, b"#!/bin/sh\n", b"\xff"] {
+        let error = refusal(&with_entry("bin/a", EntryType::Regular, program));
+        assert_eq!(error, "bin/a is not text or WebAssembly", "{program:?}");
+    }
+    for file in ["", "a text with é", "\0asm\x01\0\0\0"] {
+        assert!(Package::read(&with_entry("b", EntryType::Regular, file.as_bytes())).is_ok());
+    }
+}
+
+#[test]
 fn a_package_has_limits() {
     let large = vec![0; 65 * 1024 * 1024];
     let packed = with_entry("large", EntryType::Regular, &large);
