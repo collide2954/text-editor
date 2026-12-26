@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -219,6 +219,15 @@ pub enum Call {
     References {
         file: FileId,
         position: usize,
+    },
+    /// Requests the symbols of a file, such as its functions and types.
+    Symbols {
+        file: FileId,
+    },
+    /// Requests the symbols that match a query, from the project of a file.
+    ProjectSymbols {
+        file: FileId,
+        query: String,
     },
     /// Requests the syntax nodes around each position.
     SyntaxNodes {
@@ -503,6 +512,19 @@ pub struct Reference {
     pub text: String,
 }
 
+/// A named part of a file, such as a function or a type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Symbol {
+    pub name: String,
+    /// The kind as a word, such as `function`. It can be empty.
+    pub kind: String,
+    /// The name of the symbol around this one. It can be empty.
+    pub container: String,
+    pub spot: Spot,
+    /// The number of its line, from 0.
+    pub line: usize,
+}
+
 /// The signature of a called function.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
@@ -729,6 +751,12 @@ pub enum Answer {
     Signature(Option<Signature>),
     Actions(Vec<Action>),
     References(Vec<Reference>),
+    /// The symbols of a file in their order there, or those of a project with the best match first.
+    Symbols {
+        /// The project folder of the language server.
+        root: String,
+        symbols: Vec<Symbol>,
+    },
     /// The nodes around each position, from the innermost to the outermost.
     SyntaxNodes(Vec<Vec<Range<usize>>>),
     Folder(Folder),

@@ -8,6 +8,7 @@ mod imports;
 mod place;
 mod signature;
 mod snippet;
+mod symbols;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use text_editor_plugin::{Feature, ServerProgram};
 use text_editor_protocol::{
     Action, ActionId, Answer, Event, Fault, FileChange, FileId, Problem, Reference, ServerId,
-    ServerState, Spot,
+    ServerState, Spot, Symbol,
 };
 use text_editor_text::{Change, Edit, Side, Text};
 
@@ -87,6 +88,9 @@ pub enum Question {
     Signature(usize),
     References(usize),
     SyntaxNodes(Vec<usize>),
+    Symbols,
+    /// The symbols of the project that match a query.
+    ProjectSymbols(String),
     /// The edits of a code action from the last list.
     Act(ActionId),
     /// Organizes the imports, or requests formatting if they are already correct.
@@ -110,7 +114,11 @@ impl Question {
             Self::Complete(_) | Self::Import { .. } | Self::Signature(_) => Feature::Completion,
             // A fix belongs to the server that reports the error.
             Self::Actions(_) | Self::Act(_) => Feature::Diagnostics,
-            Self::Define(_) | Self::References(_) | Self::SyntaxNodes(_) => Feature::Definition,
+            Self::Define(_)
+            | Self::References(_)
+            | Self::SyntaxNodes(_)
+            | Self::Symbols
+            | Self::ProjectSymbols(_) => Feature::Definition,
             Self::Describe(_) => Feature::Hover,
             Self::Rename(..) => Feature::Rename,
             Self::Organize | Self::Format => Feature::Format,
@@ -119,7 +127,14 @@ impl Question {
 
     /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
-        matches!(self, Self::Define(_) | Self::References(_) | Self::Rename(..) | Self::Act(_))
+        matches!(
+            self,
+            Self::Define(_)
+                | Self::References(_)
+                | Self::ProjectSymbols(_)
+                | Self::Rename(..)
+                | Self::Act(_)
+        )
     }
 }
 
@@ -349,6 +364,10 @@ struct Actions {
     items: Vec<Value>,
 }
 
+/// The files of a response by their LSP address. Each has its path, the text that the server has, the
+/// changes that it has not received, and the text with these changes.
+type Files<'a> = BTreeMap<&'a str, (String, Text, Change, Text)>;
+
 /// A pending request.
 struct Waiting {
     file: FileId,
@@ -448,6 +467,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "codeAction": actions::support(),
                     "signatureHelp": signature::support(),
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 },
                 "experimental": { "serverStatusNotification": true },
             },
@@ -578,11 +598,12 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     }
 
     fn ask(&mut self, id: FileId, question: Question, later: Later) -> io::Result<()> {
-        if matches!(question, Question::Actions(_)) {
-            // Only the newest list is stored, so a late response to an older request would replace
-            // the list that the window shows.
+        if matches!(question, Question::Actions(_) | Question::ProjectSymbols(_)) {
+            // The window shows only the newest list. A late response to an older request for actions
+            // would replace it, and a search sends a request for each character of the query.
+            let kind = std::mem::discriminant(&question);
             self.drop_questions(&Problem::Outdated, |waiting| {
-                matches!(waiting.question, Question::Actions(_))
+                std::mem::discriminant(&waiting.question) == kind
             })?;
         }
         let Some(file) = self.files.get(&id) else { return Ok(()) };
@@ -591,19 +612,26 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
         let at = |position: &usize| json!({ "textDocument": document, "position": self.unit.write(&text, *position) });
         let (method, parameters) = match &question {
             Question::Import { list, entry } => return self.import(id, *list, *entry, later),
-            Question::Complete(position) => ("completion", at(position)),
-            Question::Define(position) => ("definition", at(position)),
-            Question::Describe(position) => ("hover", at(position)),
-            Question::Signature(position) => ("signatureHelp", at(position)),
+            Question::Complete(position) => ("textDocument/completion", at(position)),
+            Question::Define(position) => ("textDocument/definition", at(position)),
+            Question::Describe(position) => ("textDocument/hover", at(position)),
+            Question::Signature(position) => ("textDocument/signatureHelp", at(position)),
             Question::SyntaxNodes(positions) => {
                 let place = |position: &usize| self.unit.write(&text, *position);
                 let positions: Vec<_> = positions.iter().map(place).collect();
-                ("selectionRange", json!({ "textDocument": document, "positions": positions }))
+                (
+                    "textDocument/selectionRange",
+                    json!({ "textDocument": document, "positions": positions }),
+                )
             }
+            Question::Symbols => {
+                ("textDocument/documentSymbol", json!({ "textDocument": document }))
+            }
+            Question::ProjectSymbols(query) => ("workspace/symbol", symbols::search(query)),
             Question::References(position) => {
                 let mut parameters = at(position);
                 parameters["context"] = json!({ "includeDeclaration": true });
-                ("references", parameters)
+                ("textDocument/references", parameters)
             }
             // While the project loads, a rename can miss files. The user cannot see that, and an
             // incomplete rename breaks the program.
@@ -611,14 +639,14 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Rename(position, name) => {
                 let mut parameters = at(position);
                 parameters["newName"] = name.as_str().into();
-                ("rename", parameters)
+                ("textDocument/rename", parameters)
             }
             Question::Actions(range) => {
                 let place = |position| self.unit.write(&text, position);
                 let context = json!({ "diagnostics": self.reports(file, range), "triggerKind": 1 });
                 let range = json!({ "start": place(range.start), "end": place(range.end) });
                 (
-                    "codeAction",
+                    "textDocument/codeAction",
                     json!({ "textDocument": document, "range": range, "context": context }),
                 )
             }
@@ -631,18 +659,18 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
                     "end": self.unit.write(&text, text.len()) });
                 let context = imports::context();
                 (
-                    "codeAction",
+                    "textDocument/codeAction",
                     json!({ "textDocument": document, "range": range, "context": context }),
                 )
             }
             Question::Format => {
                 let options = json!({ "tabSize": 4, "insertSpaces": true });
-                ("formatting", json!({ "textDocument": document, "options": options }))
+                ("textDocument/formatting", json!({ "textDocument": document, "options": options }))
             }
         };
         let until = later.asked + question.limit();
         let waiting = Waiting { file: id, question, sought: None, later, until };
-        self.request(&format!("textDocument/{method}"), &parameters, waiting)
+        self.request(method, &parameters, waiting)
     }
 
     fn request(&mut self, method: &str, parameters: &Value, waiting: Waiting) -> io::Result<()> {
@@ -823,6 +851,10 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Rename(..) => self.changes(result).map(Answer::Changes),
             Question::Signature(_) => Ok(Answer::Signature(signature::read(result))),
             Question::References(_) => self.references(result).map(Answer::References),
+            Question::Symbols => {
+                Ok(self.symbols(symbols::of_file(result, &file.path, &text, self.unit)))
+            }
+            Question::ProjectSymbols(query) => Ok(self.symbols(self.matches(result, query))),
             Question::SyntaxNodes(_) => {
                 let nodes = result.as_array().into_iter().flatten().map(|node| {
                     let nodes = std::iter::successors(Some(node), |node| node.get("parent"));
@@ -884,31 +916,42 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
     /// Converts the result of a request for references. A file can contain many of them, so its text
     /// is read only once.
     fn references(&self, result: &Value) -> Result<Vec<Reference>, Problem> {
-        let mut files = BTreeMap::new();
-        let mut found = Vec::new();
-        for place in result.as_array().into_iter().flatten() {
-            let Some(uri) = place["uri"].as_str() else { continue };
-            let Some(own) = address::file(uri) else { continue };
-            let (path, text, unsaved, newest) = match files.entry(uri) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let (path, text, unsaved) = self.text_of(&own)?;
-                    let mut newest = text.clone();
-                    unsaved.apply(&mut newest).map_err(|_| Problem::BadChange)?;
-                    entry.insert((path, text, unsaved, newest))
-                }
-            };
-            let Some(position) = self.unit.read(text, &place["range"]["start"]) else { continue };
-            let is_new = |edit: &Edit| edit.range.start < position && position < edit.range.end;
-            if unsaved.edits().iter().any(is_new) {
-                return Err(not_saved(path));
+        let mut files = Files::new();
+        let places = result.as_array().into_iter().flatten();
+        places.filter_map(|place| self.place(&mut files, place).transpose()).collect()
+    }
+
+    /// Returns the start of an LSP `Location` with its line, or `None` if the location is invalid.
+    fn place<'v>(
+        &self,
+        files: &mut Files<'v>,
+        place: &'v Value,
+    ) -> Result<Option<Reference>, Problem> {
+        let Some(uri) = place["uri"].as_str() else { return Ok(None) };
+        let Some(own) = address::file(uri) else { return Ok(None) };
+        let (path, text, unsaved, newest) = match files.entry(uri) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let (path, text, unsaved) = self.text_of(&own)?;
+                let mut newest = text.clone();
+                unsaved.apply(&mut newest).map_err(|_| Problem::BadChange)?;
+                entry.insert((path, text, unsaved, newest))
             }
-            let position = unsaved.map(position, Side::After);
-            let line = newest.place(position).line;
-            let text = newest.line(line).unwrap_or_default().trim().to_owned();
-            found.push(Reference { spot: Spot { path: path.clone(), position }, line, text });
+        };
+        let start = self.unit.read(text, &place["range"]["start"]);
+        let Some(position) = start else { return Ok(None) };
+        let is_new = |edit: &Edit| edit.range.start < position && position < edit.range.end;
+        if unsaved.edits().iter().any(is_new) {
+            return Err(not_saved(path));
         }
-        Ok(found)
+        let position = unsaved.map(position, Side::After);
+        let line = newest.place(position).line;
+        let text = newest.line(line).unwrap_or_default().trim().to_owned();
+        Ok(Some(Reference { spot: Spot { path: path.clone(), position }, line, text }))
+    }
+
+    fn symbols(&self, symbols: Vec<Symbol>) -> Answer {
+        Answer::Symbols { root: self.start.root.to_string_lossy().into_owned(), symbols }
     }
 
     /// Returns the change that corrects the imports of a file, or `None` if there is none.
@@ -1100,6 +1143,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
         Ok(Answer::References(found)) => found.is_empty(),
+        Ok(Answer::Symbols { symbols, .. }) => symbols.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
         Ok(Answer::Actions(actions)) => actions.is_empty(),
         Ok(Answer::Signature(signature)) => signature.is_none(),
@@ -1521,6 +1565,83 @@ mod tests {
         assert_eq!(messages[0]["params"]["positions"], json!([place(2), place(0)]));
         let nodes = |nodes| Ok(Answer::SyntaxNodes(nodes));
         assert_eq!(results, [nodes(vec![vec![1..3, 0..5], vec![0..5]]), nodes(Vec::new())]);
+    }
+
+    fn symbol(name: &str, kind: &str, container: &str, spot: (&str, usize), line: usize) -> Symbol {
+        let spot = Spot { path: spot.0.into(), position: spot.1 };
+        Symbol { name: name.into(), kind: kind.into(), container: container.into(), spot, line }
+    }
+
+    #[test]
+    fn the_symbols_of_a_file_are_a_tree_or_a_list() {
+        let at = |line: u64, character: u64| {
+            let place = json!({ "line": line, "character": character });
+            json!({ "start": place, "end": place })
+        };
+        let field =
+            json!({ "name": "b", "kind": 8, "range": at(1, 0), "selectionRange": at(1, 2) });
+        let tree = json!([
+            { "name": "f", "kind": 12, "range": at(2, 0), "selectionRange": at(2, 0) },
+            { "name": "A", "kind": 23, "range": at(0, 0), "selectionRange": at(0, 2),
+              "children": [field] },
+        ]);
+        let list = json!([
+            { "name": "g", "kind": 99, "location": { "uri": OWN, "range": at(2, 0) },
+              "containerName": "m" },
+            { "name": "none", "kind": 1 },
+        ]);
+        let (messages, results) = consult("🦀A\n  b\nf", |ask| {
+            let ask = || ask(Question::Symbols);
+            vec![ask(), answer(1, tree), ask(), answer(2, list), ask(), answer(3, Value::Null)]
+        });
+        assert_eq!(messages[0]["method"], "textDocument/documentSymbol");
+        let own = |position| ("/work/a b.rs", position);
+        let tree = vec![
+            symbol("A", "struct", "", own(1), 0),
+            symbol("b", "field", "A", own(5), 1),
+            symbol("f", "function", "", own(7), 2),
+        ];
+        let list = vec![symbol("g", "", "m", own(7), 2)];
+        let answers = [tree, list, Vec::new()]
+            .map(|symbols| Ok(Answer::Symbols { root: "/work".into(), symbols }));
+        assert_eq!(results, answers);
+    }
+
+    #[test]
+    fn a_search_has_the_best_match_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(folder.path()).unwrap().join("b.rs");
+        std::fs::write(&path, "//\r\n🦀 ab\r\n").unwrap();
+        let item = |name: &str, uri: &str, line: u64, character: u64| {
+            let place = json!({ "line": line, "character": character });
+            let location = json!({ "uri": uri, "range": { "start": place, "end": place } });
+            json!({ "name": name, "kind": 12, "containerName": "m", "location": location })
+        };
+        let there = uri(&path);
+        let found = json!([
+            item("a_b", OWN, 0, 0),
+            item("cab", OWN, 0, 1),
+            item("abc", OWN, 0, 1),
+            item("gone", "file:///work/gone.rs", 0, 0),
+            item("Ab", there.as_str(), 1, 3),
+        ]);
+        let (messages, results) = consult("ab", |ask| {
+            let ask = |query: &str| ask(Question::ProjectSymbols(query.into()));
+            vec![ask("a"), ask("ab"), answer(2, found), failure(1, -32801)]
+        });
+        assert_eq!(methods(&messages), ["workspace/symbol", "$/cancelRequest", "workspace/symbol"]);
+        assert_eq!(messages[2]["params"]["query"], "ab");
+        let found = |name: &str, path: &str, position, line| {
+            symbol(name, "function", "m", (path, position), line)
+        };
+        let symbols = vec![
+            found("Ab", path.to_str().unwrap(), 5, 1),
+            found("abc", "/work/a b.rs", 1, 0),
+            found("cab", "/work/a b.rs", 1, 0),
+            found("a_b", "/work/a b.rs", 0, 0),
+        ];
+        let answer = Answer::Symbols { root: "/work".into(), symbols };
+        assert_eq!(results, [Err(Problem::Outdated), Ok(answer)]);
     }
 
     #[test]

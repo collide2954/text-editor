@@ -263,6 +263,8 @@ impl Host {
             | Call::Signature { file, .. }
             | Call::References { file, .. }
             | Call::SyntaxNodes { file, .. }
+            | Call::Symbols { file }
+            | Call::ProjectSymbols { file, .. }
             | Call::Test { file, .. }
             | Call::Format { file, .. } => {
                 self.files.check_sync(*file)?;
@@ -355,6 +357,8 @@ impl Host {
             Call::Signature { position, .. } => Question::Signature(position),
             Call::References { position, .. } => Question::References(position),
             Call::SyntaxNodes { positions, .. } => Question::SyntaxNodes(positions),
+            Call::Symbols { .. } => Question::Symbols,
+            Call::ProjectSymbols { query, .. } => Question::ProjectSymbols(query),
             Call::Test { position, .. } => return self.plugins.test(file, position, later),
             Call::Format { imports: true, .. } => Question::Organize,
             Call::Format { .. } => Question::Format,

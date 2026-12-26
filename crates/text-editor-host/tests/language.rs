@@ -372,6 +372,48 @@ fn the_references_of_a_name_are_in_each_file() {
 }
 
 #[test]
+fn the_symbols_of_a_file_and_of_the_project_are_found() {
+    let text = "mod other;\n\nstruct Point {\n    é: u8,\n}\n\nimpl Point {\n    fn act() {}\n}\n\nfn main() {}\n";
+    let other = "// é 🦀\r\npub fn act_twice() {}\r\npub struct Active;\r\n";
+    let files = [("src/main.rs", text), ("src/other.rs", other)];
+    let Some(mut session) = Session::open(&files) else { return };
+    session.allow();
+    let is_list =
+        |answer: &Answer| matches!(answer, Answer::Symbols { symbols, .. } if !symbols.is_empty());
+    let answer = session.ask_until(&Call::Symbols { file: MAIN }, is_list);
+    let Answer::Symbols { symbols, .. } = answer else { unreachable!() };
+    let found: Vec<_> = symbols
+        .iter()
+        .map(|symbol| (symbol.name.as_str(), symbol.kind.as_str(), symbol.container.as_str()))
+        .collect();
+    let expected = [
+        ("other", "module", ""),
+        ("Point", "struct", ""),
+        ("é", "field", "Point"),
+        ("impl Point", "", ""),
+        ("act", "function", "impl Point"),
+        ("main", "function", ""),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!((symbols[4].spot.position, symbols[4].line), (after(text, "    fn "), 7));
+
+    let ask = Call::ProjectSymbols { file: MAIN, query: "act".into() };
+    let has_all =
+        |answer: &Answer| matches!(answer, Answer::Symbols { symbols, .. } if symbols.len() == 3);
+    let Answer::Symbols { root, symbols } = session.ask_until(&ask, has_all) else {
+        unreachable!()
+    };
+    let main = session.path("src/main.rs");
+    assert_eq!(Path::new(&main).ancestors().nth(2), Some(Path::new(&root)));
+    let names: Vec<_> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+    assert_eq!(names[0], "act");
+    let twice = symbols.iter().find(|symbol| symbol.name == "act_twice").unwrap();
+    let position = after(&other.replace("\r\n", "\n"), "pub fn ");
+    assert_eq!(twice.spot, Spot { path: session.path("src/other.rs"), position });
+    assert_eq!((twice.line, twice.kind.as_str()), (1, "function"));
+}
+
+#[test]
 fn the_syntax_nodes_grow_from_a_name_to_the_file() {
     let text = "// é 🦀\nfn main() {\n    drop(1 + 23);\n}\n";
     let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
