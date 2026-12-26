@@ -9,6 +9,9 @@
 
 #[cfg(feature = "tokio")]
 mod calls;
+pub mod chat;
+#[cfg(feature = "clock")]
+pub mod clock;
 #[cfg(feature = "tokio")]
 mod exchange;
 mod frame;
@@ -16,6 +19,7 @@ mod frame;
 mod guest;
 mod mirror;
 pub mod picture;
+mod secret;
 mod service;
 pub mod text;
 mod view;
@@ -32,6 +36,7 @@ pub use frame::{decode, encode};
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 pub use guest::{connect, run};
 pub use mirror::Mirror;
+pub use secret::Secret;
 pub use service::{
     Call, ConnectionId, FileId, LARGEST_FILE, MOST_CONNECTIONS, MOST_WAITING, Opened, Outcome,
     Problem, RATE, RequestId, Security, ServiceEvent,

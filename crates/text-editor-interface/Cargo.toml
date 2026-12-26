@@ -11,9 +11,12 @@ repository.workspace = true
 workspace = true
 
 [features]
+clock = ["dep:jiff"]
 tokio = ["dep:tokio"]
 
 [dependencies]
+# A plugin cannot read the time zones of the computer.
+jiff = { workspace = true, features = ["tzdb-bundle-always"], optional = true }
 postcard.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
