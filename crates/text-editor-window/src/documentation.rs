@@ -13,7 +13,7 @@ use crate::differences::Differences;
 use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
 use crate::question::shown;
-use crate::screen::{Covered, Row, View};
+use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::{Breaks, UNLIMITED, row_starts};
 
 /// The layout of a line that is wider than the pane.
@@ -277,6 +277,15 @@ impl Documentation {
     /// because the query does not see the line breaks of the wrapping.
     pub fn find(&self, query: &Query) -> Vec<Range<usize>> {
         query.find(&self.text).iter().map(|found| self.laid_range(found)).collect()
+    }
+
+    /// Returns the visible matches of a query as ranges in `document`.
+    pub fn find_shown(&self, query: &Query) -> Vec<Range<usize>> {
+        let shown = self.view.shown_lines(self.document.text());
+        let mut rows: Vec<Row> = shown.map(|line| Row::empty(line + 1)).collect();
+        let found = self.find(query);
+        self.mark_found(&mut rows, &found, None);
+        found_in(&rows, &found)
     }
 
     /// Returns the rest of the word at a position in `document`, without the line breaks of the

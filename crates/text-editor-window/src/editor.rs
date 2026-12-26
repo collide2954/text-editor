@@ -11,6 +11,7 @@ mod files;
 mod git;
 mod growth;
 mod guide;
+mod letters;
 mod links;
 mod macros;
 mod marks;
@@ -568,6 +569,9 @@ impl Editor {
             self.end_search();
             self.show_waiting();
         }
+        if self.size != (rows, cells) {
+            self.close_letters();
+        }
         let has_new_width = self.size.1 != cells;
         self.size = (rows, cells);
         let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
@@ -613,9 +617,11 @@ impl Editor {
             covering.cover(guide.len());
         }
         self.refresh_search();
+        self.renew_labels_in(true);
         let documentation = completions.or_else(|| {
             let mut pane = self.cover_pane(is_active)?;
             self.mark_matches_in_pane(&mut pane.rows);
+            self.label_rows_in_pane(&mut pane.rows);
             Some(pane)
         });
         let own_mode = self.shown_mode().0.filter(|_| is_active);
@@ -640,6 +646,8 @@ impl Editor {
         let has_pane = pane.is_some();
         self.file_mut().fit(rows, cells, width, has_icons);
         self.file_mut().cover(if has_pane { 0 } else { guide.len() });
+        // The visible lines of the file are known only now.
+        self.renew_labels_in(false);
         let list = self.list_pane();
         let question = self.shown_question();
         let is_asking = self.prompt.as_ref().is_some_and(Prompt::is_question);
@@ -652,7 +660,7 @@ impl Editor {
             has_question,
         });
         let wants_key = match &self.prompt {
-            Some(prompt) => prompt.is_question() || !self.types(),
+            Some(prompt) => prompt.is_question() || !self.types() || self.has_labels(),
             None => !self.pending.is_empty() || self.in_documentation() || !self.types(),
         };
         let note = self.guides.note().map(str::to_owned);
@@ -660,6 +668,7 @@ impl Editor {
         let rows = |shown| {
             let mut rows = self.file().rows(shown, &self.code.pictures);
             self.mark_matches(&mut rows);
+            self.label_rows(&mut rows);
             rows
         };
         let file = self.file();
@@ -1588,9 +1597,9 @@ impl Editor {
             Command::GrowSelection => return self.grow_selection(),
             Command::ShrinkSelection => self.shrink_selection(),
             Command::GoToLine => self.ask_for_line(),
-            Command::Search | Command::SearchBackward => {
-                self.ask_for_search(command == Command::Search);
-            }
+            Command::GoToLetters => self.ask_for_letters(),
+            Command::Search => self.ask_for_search(true),
+            Command::SearchBackward => self.ask_for_search(false),
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),
             Command::Rename => self.ask_for_name(),

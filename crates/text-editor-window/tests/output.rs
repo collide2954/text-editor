@@ -366,7 +366,7 @@ fn a_new_command_in_the_terminal_shows_the_shell() {
 /// current match.
 fn found(session: &mut Session) -> Vec<(usize, usize, usize, bool)> {
     let rows = pane(session).rows.into_iter().enumerate();
-    let cells = |row, Found { cells, is_current }| (row, cells.start, cells.end, is_current);
+    let cells = |row, Found { cells, is_current, .. }| (row, cells.start, cells.end, is_current);
     rows.flat_map(|(row, line)| line.found.into_iter().map(move |found| cells(row, found)))
         .collect()
 }

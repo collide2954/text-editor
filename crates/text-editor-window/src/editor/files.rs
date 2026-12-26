@@ -64,6 +64,7 @@ impl Editor {
         if !self.in_pane {
             // The search belongs to the previous file, which has closed after a save.
             self.close_search();
+            self.close_letters();
         }
         let old = self.current;
         let (rows, cells) = (self.file().view.rows, self.file().view.cells);

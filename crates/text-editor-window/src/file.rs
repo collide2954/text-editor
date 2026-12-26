@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
 use text_editor_text::{
-    Arguments, Change, Document, Edit, Motion, Selection, Selections, Side, Syntax, Text,
+    Arguments, Change, Document, Edit, Motion, Query, Selection, Selections, Side, Syntax, Text,
     arguments, brackets_at,
 };
 
@@ -17,7 +17,7 @@ use crate::listing::Listing;
 use crate::mode::{self, FileState, ModeLine};
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
-use crate::screen::{Covered, Row, View};
+use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::{Breaks, row_starts};
 
 /// Number of changes that are kept, so that a late response can be mapped to the current version.
@@ -301,6 +301,22 @@ impl File {
     /// Updates the view after a change of the blocks. The line of the cursor keeps its row.
     pub fn show_blocks(&mut self) {
         self.view.set_heights(self.blocks.heights(self.document.text()), &self.document);
+    }
+
+    /// Returns the matches of a query in the visible lines.
+    pub fn find_shown(&self, query: &Query) -> Vec<Range<usize>> {
+        let (text, is_plain) = (self.document.text(), self.plugin_view.is_none());
+        let shown = self.view.lines_in(&self.view.shown());
+        let mut rows: Vec<Row> = shown.map(|line| Row::empty(line + 1)).collect();
+        let lines = if is_plain { self.view.shown_lines(text) } else { 0..text.line_count() };
+        let range = text.line_start(lines.start)..text.line_end(lines.end - 1);
+        let found = query.find(&Text::from(text.slice(range.clone()).as_str()));
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|found| found.start + range.start..found.end + range.start)
+            .collect();
+        self.mark_found(&mut rows, &found, None);
+        found_in(&rows, &found)
     }
 
     /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.

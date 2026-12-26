@@ -49,7 +49,7 @@ pub use plugins::{
 };
 pub use recent::Recent;
 pub use releases::Release;
-pub use screen::{Found, Fringe, Hint, Mark, Pane, Part, Row, Screen};
+pub use screen::{Found, Fringe, Hint, Label, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
 pub use settings::Settings;
 pub use terminal::{TerminalPane, rest};

@@ -39,8 +39,17 @@ pub struct Mark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub cells: Range<usize>,
+    /// The index of the match among all matches.
+    pub index: usize,
     /// Whether the cursor is at this match.
     pub is_current: bool,
+}
+
+/// The keys that jump to a place in a row. They cover the text there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub cell: usize,
+    pub text: String,
 }
 
 /// The marks in the fringes on both sides of a row.
@@ -72,6 +81,9 @@ pub struct Row {
     pub links: Vec<Range<usize>>,
     /// The matches of a search.
     pub found: Vec<Found>,
+    pub labels: Vec<Label>,
+    /// Whether the text is gray, so that the labels stand out.
+    pub is_dimmed: bool,
     /// The cells of the bracket at the cursor and of its partner.
     pub brackets: Vec<Range<usize>>,
     pub is_current: bool,
@@ -85,6 +97,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Creates a row without text for a line, counted from 1.
+    pub fn empty(line: usize) -> Self {
+        Self { line, ..Self::default() }
+    }
+
     /// Creates a row without highlights.
     pub fn plain(text: &str) -> Self {
         Self { parts: vec![Part { cell: 0, text: text.into(), kind: None }], ..Self::default() }
@@ -95,6 +112,24 @@ impl Row {
             return joined(&self.pieces);
         }
         self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// Replaces the characters in these cells with spaces.
+    pub fn clear(&mut self, cells: &Range<usize>) {
+        let pieces = self.pieces.iter_mut().map(|piece| (piece.cell, &mut piece.text));
+        let parts = self.parts.iter_mut().map(|part| (part.cell, &mut part.text));
+        for (mut at, text) in pieces.chain(parts) {
+            *text = text.chars().fold(String::new(), |mut text, character| {
+                let own = at..at + width(character, at);
+                at = own.end;
+                if own.start < cells.end && cells.start < own.end {
+                    text.extend(own.map(|_| ' '));
+                } else {
+                    text.push(character);
+                }
+                text
+            });
+        }
     }
 }
 
@@ -560,7 +595,7 @@ impl View {
         }
         let content = text.line(line).unwrap_or_default();
         let shown = self.left..self.left + self.cells;
-        let mut found: Vec<(usize, Found)> = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
         let mut at = 0;
         // The line ending counts as one cell, as in a selection.
         for (position, character) in (start..).zip(content.chars().chain(['\n'])) {
@@ -571,16 +606,14 @@ impl View {
             let Some(range) = matches.get(index).filter(|_| at < shown.end) else { break };
             if range.contains(&position) && next > shown.start && next > at {
                 let cells = at.max(shown.start) - shown.start..next.min(shown.end) - shown.start;
-                match found.last_mut().filter(|(last, _)| *last == index) {
-                    Some((_, last)) => last.cells.end = cells.end,
-                    None => {
-                        found.push((index, Found { cells, is_current: current == Some(index) }));
-                    }
+                match found.last_mut().filter(|last| last.index == index) {
+                    Some(last) => last.cells.end = cells.end,
+                    None => found.push(Found { cells, index, is_current: current == Some(index) }),
                 }
             }
             at = next;
         }
-        found.into_iter().map(|(_, found)| found).collect()
+        found
     }
 
     fn row(&self, document: &Document, line: usize, spans: &[Span]) -> Row {
@@ -638,6 +671,14 @@ pub fn joined(pieces: &[Piece]) -> String {
 pub fn visible(text: &str, shown: &Range<usize>) -> Option<(usize, String)> {
     let (parts, _) = parts(text, shown, &[]);
     parts.into_iter().next().map(|part| (part.cell, part.text))
+}
+
+/// Returns the matches that start in one of the rows, in which they are marked.
+pub fn found_in(rows: &[Row], matches: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut indexes: Vec<usize> =
+        rows.iter().flat_map(|row| row.found.iter().map(|found| found.index)).collect();
+    indexes.dedup();
+    indexes.into_iter().filter_map(|index| matches.get(index).cloned()).collect()
 }
 
 /// Returns the width of a character that starts at the cell `at` of its line.

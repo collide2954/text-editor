@@ -332,7 +332,7 @@ fn a_search_in_a_listing_marks_the_names() {
     session.press("C-s b 1 0");
     let screen = session.editor.screen(20, 60);
     assert_eq!((screen.note.as_str(), screen.rows[4].cursors.as_slice()), ("1 of 1", &[5][..]));
-    let cells = Found { cells: 2..5, is_current: true };
+    let cells = Found { cells: 2..5, index: 0, is_current: true };
     assert_eq!(screen.rows[4].found, [cells]);
     assert!(line(&screen.rows[4]).starts_with("  b10.rs"));
     session.press("RET RET");
@@ -687,12 +687,12 @@ fn a_match_in_the_path_of_a_listing_hides_no_name() {
     assert_eq!(lines(&mut session), shown);
     let first = session.editor.screen(20, 60).rows.remove(0);
     assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  /home/work:", &[12][..]));
-    assert_eq!(first.found, [Found { cells: 7..12, is_current: true }]);
+    assert_eq!(first.found, [Found { cells: 7..12, index: 0, is_current: true }]);
     // A narrow window shows the end of the path.
     session.editor.set_size(20, 10);
     let first = session.editor.screen(20, 10).rows.remove(0);
     assert_eq!((line(&first).as_str(), first.cursors.as_slice()), ("  \u{2026}e/work:", &[9][..]));
-    assert_eq!(first.found, [Found { cells: 4..9, is_current: true }]);
+    assert_eq!(first.found, [Found { cells: 4..9, index: 0, is_current: true }]);
     session.press("RET");
     session.editor.click(0, 5, false);
     assert_eq!(session.editor.screen(20, 10).rows[0].cursors, [5]);
@@ -718,6 +718,6 @@ fn a_new_name_in_a_listing_has_its_mark_while_the_renames_are_shown() {
         let start = text.chars().position(|character| character == 'z').unwrap();
         let cells = start..start + 5;
         assert_eq!(row.cursors, [cells.end]);
-        assert_eq!(row.found, [Found { cells, is_current: true }]);
+        assert_eq!(row.found, [Found { cells, index: 0, is_current: true }]);
     }
 }

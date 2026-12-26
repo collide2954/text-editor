@@ -52,6 +52,7 @@ commands! {
     StartOfFile "start-of-file" "Moves to the start of the file."
     EndOfFile "end-of-file" "Moves to the end of the file."
     GoToLine "go-to-line" "Jumps to a line, or to a line and a column as in 120:8."
+    GoToLetters "go-to-letters" "Labels every place on the screen with the two letters that you type. A label jumps there."
     Search "search" "Searches forward while you type. In the prompt, it moves to the next match."
     SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
@@ -142,6 +143,7 @@ commands! {
 /// The names of commands in Emacs. `M-x` finds a command by the start of such a name, and shows the
 /// name of the command in this editor.
 pub const ALIASES: &[(&str, Command)] = &[
+    ("avy-goto-char-2", Command::GoToLetters),
     ("backward-char", Command::Left),
     ("backward-word", Command::WordLeft),
     ("beginning-of-buffer", Command::StartOfFile),
@@ -305,6 +307,7 @@ impl Command {
                 | Self::Search
                 | Self::SearchBackward
                 | Self::GoToLine
+                | Self::GoToLetters
         )
     }
 
@@ -465,6 +468,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-end", Command::EndOfFile),
     ("M-g g", Command::GoToLine),
     ("M-g M-g", Command::GoToLine),
+    ("C-'", Command::GoToLetters),
+    ("M-g c", Command::GoToLetters),
     ("C-s", Command::Search),
     ("C-r", Command::SearchBackward),
     ("M-.", Command::Define),

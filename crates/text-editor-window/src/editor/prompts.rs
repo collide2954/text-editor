@@ -7,6 +7,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 use super::choices::Choices;
 use super::environments::{Found, Offer};
 use super::files::Buffer;
+use super::letters::Targets;
 use super::names::Names;
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
@@ -99,6 +100,7 @@ pub enum Purpose {
         file: Option<FileId>,
     },
     Search(Box<Search>),
+    Letters(Targets),
     /// `task` is `None` until the host sends the plan, and until then `y` is ignored.
     Work {
         task: Option<Task>,
@@ -885,6 +887,9 @@ impl Editor {
         if self.is_searching() {
             return self.press_in_search(key);
         }
+        if self.asks_for_letters() {
+            return self.press_in_letters(key);
+        }
         let mut effects = self.ask_for_names();
         if let Some(names) = self.prompt.as_mut().and_then(|prompt| prompt.names.as_mut()) {
             names.cancel_delay();
@@ -985,6 +990,10 @@ impl Editor {
     /// Inserts the first line of the pasted string into the prompt, unless the prompt is a
     /// question. Returns whether a prompt is open.
     pub(super) fn paste_in_prompt(&mut self, text: &str) -> bool {
+        if self.asks_for_letters() {
+            self.paste_letters(text);
+            return true;
+        }
         let Some(prompt) = &mut self.prompt else { return false };
         if !prompt.purpose.is_question() {
             prompt.insert(text.lines().next().unwrap_or_default());

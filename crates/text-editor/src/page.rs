@@ -1277,7 +1277,7 @@ impl Page<'_> {
         }
         if let Some(RowIcon { cell, icon, is_ignored }) = row.icon {
             let is_accented = icon == Icon::Folder && !is_ignored;
-            let color = if is_accented { grays.accent } else { grays.quiet };
+            let color = if is_accented && !row.is_dimmed { grays.accent } else { grays.quiet };
             // The lines of an icon are sharp only at a whole pixel.
             let x = (start + float(cell) * advance).round();
             brush.write_in(ICONS, glyph(icon), x, y, color);
@@ -1286,13 +1286,22 @@ impl Page<'_> {
             let is_bold = matches!(piece.tone, Tone::Folder | Tone::Head | Tone::Differs);
             let font = if is_bold { BOLD } else { FONT };
             let x = start + float(piece.cell) * advance;
-            brush.write_in(font, &piece.text, x, y, grays.tone(piece.tone));
+            let color = if row.is_dimmed { grays.quiet } else { grays.tone(piece.tone) };
+            brush.write_in(font, &piece.text, x, y, color);
         }
         for part in &row.parts {
             let x = start + float(part.cell) * advance;
-            brush.write(&part.text, x, y, grays.code(part.kind));
+            let color = if row.is_dimmed { grays.quiet } else { grays.code(part.kind) };
+            brush.write(&part.text, x, y, color);
         }
-        for mark in &row.faults {
+        for label in &row.labels {
+            let x = start + float(label.cell) * advance;
+            let width = float(cells(&label.text)) * advance;
+            let area = Rectangle { x, y, width, height: line };
+            brush.fill_round(area, self.look.space.round / 2.0, grays.warning);
+            brush.write_in(BOLD, &label.text, x, y, grays.page);
+        }
+        for mark in row.faults.iter().filter(|_| !row.is_dimmed) {
             let color = if mark.is_error { grays.error } else { grays.warning };
             let x = start + float(mark.cells.start) * advance;
             brush.fill(x, y + line - 2.0, float(mark.cells.len()) * advance, 2.0, color);
@@ -1709,7 +1718,7 @@ pub mod tests {
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
     use text_editor_window::{
-        FileState, Found, Grid, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
+        FileState, Found, Grid, Label, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
     };
 
     use super::*;
@@ -2305,14 +2314,14 @@ pub mod tests {
     /// A search with the mark, with matches on each color of the code and on the other lines.
     fn with_matches() -> Screen {
         let mut screen = screen();
-        let found = |cells| Found { cells, is_current: false };
+        let found = |cells| Found { cells, index: 0, is_current: false };
         screen.rows[0].found = vec![found(0..2), found(5..11)];
         screen.rows[0].selected[0] = 3..11;
         screen.rows[1].selected.push(0..19);
         screen.rows[1].found = vec![
             found(4..7),
             found(8..13),
-            Found { cells: 16..19, is_current: true },
+            Found { cells: 16..19, index: 0, is_current: true },
             found(21..25),
         ];
         screen.rows[1].faults.clear();
@@ -2321,6 +2330,22 @@ pub mod tests {
         let bottom = "Search: let u8".to_owned();
         let note = "3 of 6".into();
         Screen { bottom_cursor: Some(bottom.len()), bottom, note, hint: None, ..screen }
+    }
+
+    /// Labels of one and of two letters, where the text below them is gray.
+    fn with_labels() -> Screen {
+        let mut screen = screen();
+        for row in &mut screen.rows {
+            row.is_dimmed = true;
+            row.selected.clear();
+        }
+        for (row, cell, text) in [(0, 0, "s"), (0, 5, "ma"), (1, 4, "a"), (1, 16, "d")] {
+            let row = &mut screen.rows[row];
+            row.clear(&(cell..cell + text.len()));
+            row.labels.push(Label { cell, text: text.into() });
+        }
+        let bottom = "Go to letters: le".to_owned();
+        Screen { bottom_cursor: Some(bottom.len()), bottom, hint: None, ..screen }
     }
 
     /// A file that has just gone down by a page.
@@ -2421,6 +2446,7 @@ pub mod tests {
             ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
+            ("labels", with_labels(), 480.0, 200.0),
             ("servers", with_servers(), 760.0, 240.0),
             ("pictures", with_pictures(), 480.0, 250.0),
             ("guide", with_guide(screen()), 600.0, 200.0),

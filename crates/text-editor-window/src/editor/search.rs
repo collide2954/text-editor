@@ -16,7 +16,7 @@ use crate::screen::{Row, View};
 
 /// The selections and the scroll position of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Position {
+pub struct Position {
     selections: Selections,
     view: View,
 }
@@ -184,7 +184,7 @@ impl Search {
 impl Editor {
     /// Returns the document with the keyboard focus, for a search and `go-to-line`. Returns `None` in
     /// the terminal, which does not support them.
-    fn searched(&mut self) -> Option<Focused<'_>> {
+    pub(super) fn searched(&mut self) -> Option<Focused<'_>> {
         let has_document = !self.in_pane || self.in_documentation() && self.covering().is_some();
         has_document.then(|| self.focused())
     }
@@ -404,11 +404,13 @@ impl Editor {
         }
     }
 
-    /// Ends the search with the cursor at the match, and saves the start for `go-back`.
+    /// Ends the search with the cursor at the match, and saves the start for `go-back`. Also closes
+    /// the prompt of `go-to-letters`.
     pub(super) fn end_search(&mut self) {
         if let Some(search) = self.close_search() {
             self.save_jump(search.start.selections.primary().head);
         }
+        self.close_letters();
     }
 
     /// Ends the search and returns to its start.
@@ -445,7 +447,7 @@ impl Editor {
     /// Restores a position, and then moves the cursor to the head of `found`, which is a match or an
     /// empty selection. The view scrolls if they would not be visible. With an active mark, the
     /// selection is extended.
-    fn reach(&mut self, from: Option<&Position>, found: Option<Selection>) {
+    pub(super) fn reach(&mut self, from: Option<&Position>, found: Option<Selection>) {
         let Some(Focused { document, view, marking, .. }) = self.searched() else { return };
         let old = view.first();
         if let Some(from) = from {
@@ -504,7 +506,7 @@ impl Editor {
 /// The answer to the repetition of a search before the first one.
 pub(super) const NO_SEARCH: &str = "No earlier search";
 
-const SWITCH: &str = "Press C-x o to switch to the file first";
+pub(super) const SWITCH: &str = "Press C-x o to switch to the file first";
 
 /// Reads a line such as `120`, or a line and a column such as `120:8`. Both count from 1.
 fn place(input: &str) -> Option<Place> {

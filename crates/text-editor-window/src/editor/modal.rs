@@ -166,12 +166,13 @@ impl Editor {
         self.key_tables.own.as_ref().map(|own| &own.file)
     }
 
-    /// Returns the place with the keyboard focus and its first mode. The terminal, a search and a
-    /// question do not have modes.
+    /// Returns the place with the keyboard focus and its first mode. The terminal, a search,
+    /// `go-to-letters` and a question do not have modes.
     fn spot(&self) -> Option<(Spot, usize)> {
         let start = self.table()?.start;
         if let Some(prompt) = &self.prompt {
-            let has_modes = !prompt.is_question() && !self.is_searching();
+            let has_modes =
+                !prompt.is_question() && !self.is_searching() && !self.asks_for_letters();
             return has_modes.then(|| (Spot::Prompt(discriminant(&prompt.purpose)), start.prompt));
         }
         if self.in_pane {
