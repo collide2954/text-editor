@@ -64,7 +64,7 @@ impl Grammar {
 }
 
 fn language(manifest: &Manifest, grammar: Option<&GrammarFiles>) -> Language {
-    let Rules { name, comment, comment_end, indent, block, block_text, item } =
+    let Rules { name, comment, comment_end, indent, block, block_text, item, prose } =
         manifest.rules(grammar);
     let tags = grammar.and_then(|grammar| grammar.tags);
     Language {
@@ -75,6 +75,7 @@ fn language(manifest: &Manifest, grammar: Option<&GrammarFiles>) -> Language {
         block,
         block_text: block_text.to_vec(),
         item,
+        is_prose: prose,
         tags: tags.map(|tags| match tags {
             TagSyntax::Html => Tags::Html,
             TagSyntax::Jsx => Tags::Jsx,

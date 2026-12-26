@@ -581,6 +581,8 @@ pub struct Language {
     pub block_text: Vec<String>,
     /// The sign of a list item, whose lines are indented like the text after the sign.
     pub item: Option<char>,
+    /// Whether the files are prose, whose long lines are wrapped.
+    pub is_prose: bool,
     /// The syntax of the tags, if the language has some.
     pub tags: Option<Tags>,
 }

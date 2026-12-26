@@ -6,7 +6,9 @@ mod session;
 use proptest::prelude::*;
 use session::listing::listing;
 use session::{Session, line};
-use text_editor_protocol::{Answer, Call, Difference, Entry, Event, Fault, FileId, Kind, Span};
+use text_editor_protocol::{
+    Answer, Call, Difference, Entry, Event, Fault, FileId, Kind, Language, Span,
+};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Effect, Novelty, Row, Screen};
 
@@ -348,6 +350,25 @@ fn a_change_from_outside_keeps_the_rows_on_the_screen() {
     session.reply(call, Ok(Answer::Change(change)));
     let new = draw(&mut session).rows[0].clone();
     assert_eq!((new.line, new.start), (12, 19));
+}
+
+#[test]
+fn the_plugin_of_a_language_tells_whether_it_is_prose() {
+    let tell = |session: &mut Session, is_prose: Option<bool>| {
+        let language = |is_prose| Language { name: "A".into(), is_prose, ..Language::default() };
+        let language = is_prose.map(language);
+        session.editor.hear(Event::Language { file: FILE, language });
+        texts(session).len()
+    };
+    let mut session = open("/paper.qmd", TEXT);
+    assert_eq!(texts(&mut session).len(), 3);
+    assert_eq!([Some(true), Some(false), None].map(|own| tell(&mut session, own)), [5, 3, 3]);
+    // Without a plugin, the name decides.
+    let mut session = open("/CMakeLists.txt", TEXT);
+    assert_eq!([Some(false), None, Some(true)].map(|own| tell(&mut session, own)), [3, 5, 5]);
+    // The choice of the user stays.
+    run(&mut session, "wrap-lines");
+    assert_eq!([Some(true), None].map(|own| tell(&mut session, own)), [3, 3]);
 }
 
 #[test]

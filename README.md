@@ -544,14 +544,17 @@ is the last character of a line before an indented block, for a language without
 With `block`, `block_text` can have the words at the end of a line before an indented text, and `item` the
 sign of a list item. A new line in an item has the indentation of the text after the sign.
 
+With `prose = true`, the editor wraps the long lines of the files. This field needs `interface = "^1.22"`. For
+a file with a plugin, only this field counts, and not the name of the file, because a `CMakeLists.txt` is code.
+
 `[grammar]` can be a list. Then `extensions` and `filenames` have the files that each grammar is for, and an
 empty list of `extensions` stands for code inside another language. The query in `injections` finds such code,
 for example the scripts and the styles in HTML. `tags = "html"` or `tags = "jsx"` adds the tags to the
 indentation.
 
 A grammar can have a `language`, the name in the mode line, and its own `comment`, `comment_end`, `indent`,
-`block`, `block_text` and `item` in place of those of the plugin. This is a part of the plugin for TOML, JSON
-and YAML:
+`block`, `block_text`, `item` and `prose` in place of those of the plugin. This is a part of the plugin for
+TOML, JSON and YAML:
 
 ```toml
 [[grammar]]

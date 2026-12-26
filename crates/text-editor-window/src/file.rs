@@ -374,9 +374,14 @@ impl File {
         self.view.set_blocks(self.blocks.heights(self.document.text()), &self.document);
     }
 
-    /// Whether the file is prose, whose lines are wrapped.
+    /// Whether the file is prose, whose lines are wrapped. The plugin of its language decides this alone,
+    /// because a file such as `CMakeLists.txt` can be code.
     fn has_prose(&self) -> bool {
-        self.git.is_some() || prose::is_prose(self.name())
+        self.git.is_some()
+            || match &self.language {
+                Some(language) => language.is_prose,
+                None => prose::is_prose(self.name()),
+            }
     }
 
     /// Whether the lines of a file or of a message are wrapped.

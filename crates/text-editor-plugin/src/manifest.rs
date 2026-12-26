@@ -90,6 +90,9 @@ pub struct Manifest {
     /// The sign of a list item, such as `-`, for a language with `block`. The lines of an item have the
     /// indentation of the text after the sign.
     pub item: Option<char>,
+    /// Whether the files are prose, whose long lines the editor wraps.
+    #[serde(default)]
+    pub prose: bool,
     /// The grammars. A manifest has one `[grammar]` or a list of `[[grammar]]`.
     #[serde(default, rename = "grammar", deserialize_with = "one_or_more")]
     pub grammars: Vec<GrammarFiles>,
@@ -144,6 +147,8 @@ pub struct GrammarFiles {
     #[serde(default)]
     pub block_text: Vec<String>,
     pub item: Option<char>,
+    /// Whether the files are prose. It replaces `prose` of the plugin.
+    pub prose: Option<bool>,
     /// The file with the query for code in the languages of the other grammars, such as a script in
     /// HTML. It captures the code as `@injection.content`, and sets `injection.language` to the name
     /// of a grammar.
@@ -319,10 +324,12 @@ impl Manifest {
             block: self.block,
             block_text: &self.block_text,
             item: self.item,
+            prose: self.prose,
         };
         let Some(own) = grammar else { return rules };
         rules.name = own.language.as_deref().unwrap_or(rules.name);
         rules.indent = own.indent.as_deref().or(rules.indent);
+        rules.prose = own.prose.unwrap_or(rules.prose);
         if own.comment.is_some() || own.comment_end.is_some() {
             rules.comment = own.comment.as_deref();
             rules.comment_end = own.comment_end.as_deref();
@@ -356,6 +363,7 @@ pub struct Rules<'a> {
     pub block: Option<char>,
     pub block_text: &'a [String],
     pub item: Option<char>,
+    pub prose: bool,
 }
 
 impl Rules<'_> {
@@ -704,6 +712,20 @@ mod tests {
         assert_eq!(rules("indent = '\t'").1, [some("<!--"), some("-->"), some("\t")]);
         let own = rules("block = '='\nblock_text = ['|']");
         assert_eq!(own, ("A".into(), signs, Some('='), vec!["|".into()], None));
+    }
+
+    #[test]
+    fn a_file_is_prose_if_its_plugin_or_its_grammar_says_so() {
+        for (plugin, grammar, expected) in [
+            ("", "", [false; 2]),
+            ("prose = true", "", [true; 2]),
+            ("", "prose = true", [false, true]),
+            ("prose = true", "prose = false", [true, false]),
+        ] {
+            let manifest = with_grammar(plugin, grammar).unwrap();
+            let own = [None, manifest.grammars.first()].map(|own| manifest.rules(own).prose);
+            assert_eq!(own, expected, "{plugin} {grammar}");
+        }
     }
 
     #[test]

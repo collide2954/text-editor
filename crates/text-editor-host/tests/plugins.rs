@@ -280,6 +280,28 @@ fn a_file_has_the_language_of_its_own_grammar() {
 }
 
 #[test]
+fn a_quarto_document_is_prose_and_a_rust_file_is_not() {
+    let manifest = |id: &str, more: &str| {
+        let text = format!("id = '{id}'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n{more}\n");
+        pack(&[("plugin.toml".to_owned(), text.into_bytes())].into()).unwrap().1
+    };
+    let packages =
+        [manifest("a", "extensions = ['qmd']\nprose = true"), manifest("b", "extensions = ['rs']")];
+    let data = tempfile::tempdir().unwrap();
+    let active = packages.iter().map(|package| version(package)).collect();
+    let mut calls = vec![Call::Plugins { active }];
+    calls.extend(packages.map(|bytes| Call::Package { bytes }));
+    for name in ["a.qmd", "a.rs"] {
+        let path = data.path().join(name);
+        fs::write(&path, "").unwrap();
+        calls.push(Call::Open { path: path.to_str().unwrap().into() });
+    }
+    let languages = languages(&talk(data.path(), calls));
+    let is_prose = |language: &Option<Language>| language.as_ref().map(|own| own.is_prose);
+    assert_eq!(languages.iter().map(is_prose).collect::<Vec<_>>(), [Some(true), Some(false)]);
+}
+
+#[test]
 fn a_whole_name_takes_precedence_over_the_extension_of_another_plugin() {
     let named = |id: &str, files: &str| {
         let manifest =
