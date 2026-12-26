@@ -16,7 +16,7 @@ use text_editor_protocol::{
 };
 
 use super::patch::{FilePatch, quoted};
-use super::{command, first_line, only_look, own_filters};
+use super::{command, first_line, log, only_look, own_filters};
 use crate::files::system;
 use crate::trusted::repository;
 
@@ -195,12 +195,16 @@ impl Look {
             }
         };
         let last = head.has_commit.then(|| self.last_commit()).flatten();
+        let distance = head.upstream.as_ref().and_then(|upstream| upstream.distance);
+        let [unpushed, unpulled] = log::sides(self, distance.unwrap_or_default())?;
         Ok(Repository {
             folder: self.project.folder.clone(),
             branch: head.branch,
             last,
             upstream: head.upstream,
             merges: self.merged(),
+            unpushed,
+            unpulled,
             files: entries.iter().map(file).collect(),
         })
     }
@@ -312,7 +316,15 @@ impl Look {
         let mut git = self.command();
         git.args(PLAIN_DIFF).args(["--raw", "-z"]).args(arguments).arg("--").args(paths);
         let (bytes, is_cut) = read_up_to(&mut git, LONGEST_ANSWER)?;
-        Ok(Diffs::read(&bytes, is_cut))
+        Ok(Diffs::read(&bytes, is_cut, false))
+    }
+
+    /// Returns the changes of a merge that none of its parents has.
+    pub fn merge_diffs(&self, commit: &str, parents: &[&str]) -> Result<Diffs, String> {
+        let mut git = self.command();
+        git.args(PLAIN_DIFF).args(["--raw", "-z", "--cc", commit]).args(parents).arg("--");
+        let (bytes, is_cut) = read_up_to(&mut git, LONGEST_ANSWER)?;
+        Ok(Diffs::read(&bytes, is_cut, true))
     }
 
     /// Returns the paths that a filter of the repository changes.
@@ -374,7 +386,9 @@ pub struct DiffOfFile {
 }
 
 impl Diffs {
-    fn read(bytes: &[u8], is_cut: bool) -> Self {
+    /// Reads the output of Git. In the diffs of a merge, each record is for all parents. Without a merge,
+    /// such a record stands for a file with a conflict, and Git writes no diff for it.
+    fn read(bytes: &[u8], is_cut: bool, is_merge: bool) -> Self {
         let id = number(&bytes);
         let mut files = Vec::new();
         let mut rest = bytes;
@@ -387,14 +401,13 @@ impl Diffs {
             };
             let fields = String::from_utf8_lossy(fields);
             let sign = fields.rsplit(' ').next().and_then(|sign| sign.chars().next());
-            let has_two = matches!(sign, Some('R' | 'C'));
+            let has_two = !is_merge && matches!(sign, Some('R' | 'C'));
             let path = if has_two { second } else { first };
             let from = has_two.then(|| String::from_utf8_lossy(first).into_owned());
             let length =
                 fields.len() + first.len() + 2 + if has_two { second.len() + 1 } else { 0 };
             rest = rest.get(length..).unwrap_or_default();
-            // A file with a conflict has a record without a diff.
-            if fields.starts_with("::") || sign == Some('U') {
+            if !is_merge && fields.starts_with("::") || sign == Some('U') {
                 continue;
             }
             let is_submodule = fields.contains("160000");
@@ -409,7 +422,11 @@ impl Diffs {
                 ChangeState::Renamed { from } => from,
                 _ => &file.path,
             };
-            let start = format!("diff --git {} {}\n", quoted("a/", from), quoted("b/", &file.path));
+            let start = if is_merge {
+                format!("diff --cc {}\n", quoted("", &file.path))
+            } else {
+                format!("diff --git {} {}\n", quoted("a/", from), quoted("b/", &file.path))
+            };
             if !rest.starts_with(start.as_bytes()) {
                 // Git shows no diff for the file, or the output has ended too early.
                 let is_missing = is_cut && start.as_bytes().starts_with(rest);
@@ -421,6 +438,10 @@ impl Diffs {
             let is_whole = !is_cut || !after.is_empty();
             file.bytes = (is_whole && own.len() <= LONGEST_DIFF).then(|| own.to_vec());
             rest = after;
+        }
+        if is_merge {
+            // Git has combined the other files without a change of the user.
+            files.retain(|file| file.bytes.as_ref().is_none_or(|bytes| !bytes.is_empty()));
         }
         Self { files, id }
     }

@@ -681,7 +681,7 @@ fn the_git_view_keeps_its_keys() {
     };
     session.press("C-x g");
     let files = vec![new("a"), new("b")];
-    session.answer(Ok(Answer::Repository(Repository { files, ..Repository::default() })));
+    session.answer(Ok(Answer::Repository(Box::new(Repository { files, ..Repository::default() }))));
     assert_eq!(mode(&mut session).0, "[V]");
     assert_eq!(session.editor.name(), "*git*");
     session.press("j j j s");

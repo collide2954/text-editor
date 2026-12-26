@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use text_editor_protocol::{Area, Call, ChangeState, LastCommit, Problem, Upstream};
+use text_editor_protocol::{Area, Call, ChangeState, GitStep, LastCommit, Problem, Upstream};
 
 use super::{Session, lines, run, write_program};
 
@@ -175,7 +175,6 @@ fn a_look_starts_no_program_of_the_repository() {
         ("core.fsmonitor", program("fsmonitor")),
         ("core.pager", program("pager")),
         ("pager.diff", program("pager")),
-        ("gpg.program", program("gpg")),
         ("log.showSignature", "true".into()),
         ("diff.submodule", "log".into()),
     ] {
@@ -202,4 +201,22 @@ fn a_look_starts_no_program_of_the_repository() {
     // The same question in a terminal starts them.
     session.git(&["diff"]);
     assert!(ran.exists());
+
+    // A signed commit starts the program for its signature.
+    fs::remove_file(&ran).unwrap();
+    let gpg = session.path(".git/gpg");
+    write_program(&gpg, &format!("#!/bin/sh\necho gpg >> '{}'\n", ran.display()));
+    session.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n a\n -----END PGP SIGNATURE-----\n\n";
+    let signed =
+        session.git(&["cat-file", "commit", "HEAD"]).replacen("\n\n", &format!("\n{signature}"), 1);
+    session.write(".git/signed", signed);
+    let id = session.git(&["hash-object", "-t", "commit", "-w", ".git/signed"]).trim().to_owned();
+    session.git(&["update-ref", "HEAD", &id]);
+    assert_eq!(session.look(&[]).last.unwrap().title, "Start");
+    session.step(GitStep::Log { count: 9 }).unwrap();
+    session.step(GitStep::Show { id }).unwrap();
+    assert!(!ran.exists(), "{}", session.read("ran"));
+    session.git(&["log"]);
+    assert_eq!(session.read("ran"), "gpg\n");
 }

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::branches::{DeletedBranch, Start, Switch};
+use crate::log::Commit;
 
 /// The branch of a repository and its changes since the last commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +17,10 @@ pub struct Repository {
     pub upstream: Option<Upstream>,
     /// The branch or the commit that a merge in progress brings in.
     pub merges: Option<String>,
+    /// The last commits that the upstream does not have. `Upstream::distance` counts all of them.
+    pub unpushed: Vec<Commit>,
+    /// The last commits that only the upstream has.
+    pub unpulled: Vec<Commit>,
     /// The changed files, in the order of the areas and then of the paths.
     pub files: Vec<ChangedFile>,
 }
@@ -184,6 +189,15 @@ pub enum GitStep {
         is_sure: bool,
     },
     RestoreBranch(DeletedBranch),
+    /// Finds the last commits of the current branch, and at most `count` of them.
+    Log {
+        count: usize,
+    },
+    /// Reads a commit with its changes.
+    Show {
+        /// The hash.
+        id: String,
+    },
 }
 
 impl GitStep {

@@ -150,7 +150,7 @@ fn the_git_view_takes_the_selected_lines() {
         diff: Some(Diff { notes: Vec::new(), hunks: vec![hunk.clone()], is_divisible: true }),
     };
     let files = vec![file(Area::Unstaged), file(Area::Staged)];
-    session.answer(Answer::Repository(Repository { files, ..Repository::default() }));
+    session.answer(Answer::Repository(Box::new(Repository { files, ..Repository::default() })));
     let mut arranged = |keys: &str, question: &str| {
         session.calls.clear();
         session.press(keys);

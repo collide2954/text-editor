@@ -299,7 +299,7 @@ impl Editor {
     fn receive_state(&mut self, result: Result<Answer, Problem>) {
         let shows = std::mem::take(&mut self.git_view.shows);
         let repository = match result {
-            Ok(Answer::Repository(repository)) => repository,
+            Ok(Answer::Repository(repository)) => *repository,
             Ok(_) => return,
             Err(problem) => {
                 self.message = explain(&problem);

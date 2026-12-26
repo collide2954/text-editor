@@ -23,7 +23,7 @@ fn refresh(session: &mut Session) {
     let call = session.last(|call| matches!(call, Call::Repository { .. }));
     let branch = Some("main".into());
     let repository = Repository { folder: "/work".into(), branch, ..Repository::default() };
-    session.reply(call, Ok(Answer::Repository(repository)));
+    session.reply(call, Ok(Answer::Repository(Box::new(repository))));
 }
 
 fn branch(name: &str, commit: &str) -> Branch {

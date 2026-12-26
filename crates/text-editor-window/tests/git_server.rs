@@ -27,7 +27,7 @@ fn refresh(session: &mut Session) {
         last: Some(LastCommit { id: "a1b2c3d".into(), title: "Add a list".into() }),
         ..Repository::default()
     };
-    session.reply(call, Ok(Answer::Repository(repository)));
+    session.reply(call, Ok(Answer::Repository(Box::new(repository))));
 }
 
 fn branch(name: &str) -> RemoteBranch {

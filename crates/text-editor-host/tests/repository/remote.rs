@@ -16,10 +16,10 @@ use text_editor_protocol::{
 use super::{Session, run, shared, write_program};
 
 /// A repository with a server, and another one that pushes to the same server.
-struct Pair {
-    session: Session,
-    server: TempDir,
-    other: TempDir,
+pub struct Pair {
+    pub session: Session,
+    pub server: TempDir,
+    pub other: TempDir,
 }
 
 fn on_origin(branch: &str) -> RemoteBranch {
@@ -78,7 +78,7 @@ impl Session {
 
 impl Pair {
     /// Both repositories have the same commit on `main`, which follows `origin/main`.
-    fn new(files: &[(&str, &str)]) -> Self {
+    pub fn new(files: &[(&str, &str)]) -> Self {
         let pair = Self::with(Session::new(files));
         pair.session.git(&["push", "--quiet", "--set-upstream", "origin", "main"]);
         run(pair.other.path(), &["pull", "--quiet", "origin", "main"]);
@@ -107,7 +107,7 @@ impl Pair {
     }
 
     /// The other person commits a file and pushes the branch.
-    fn other_pushes(&self, name: &str, text: &str, branch: &str) {
+    pub fn other_pushes(&self, name: &str, text: &str, branch: &str) {
         let folder = self.other.path();
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -117,7 +117,7 @@ impl Pair {
         run(folder, &["push", "--quiet", "origin", &format!("HEAD:{branch}")]);
     }
 
-    fn on_server(&self, branch: &str) -> String {
+    pub fn on_server(&self, branch: &str) -> String {
         run(self.server.path(), &["rev-parse", branch]).trim().to_owned()
     }
 }

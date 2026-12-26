@@ -95,7 +95,6 @@ fn repository() -> Repository {
         branch: Some("main".into()),
         last: Some(LastCommit { id: "4f1c2ab".into(), title: "Describe the counter".into() }),
         upstream: Some(Upstream { name: "origin/main".into(), distance: Some((1, 0)) }),
-        merges: None,
         files: vec![
             file(Area::Untracked, "notes.txt", ChangeState::New),
             file(Area::Unstaged, "src/count.rs", ChangeState::Modified),
@@ -103,6 +102,7 @@ fn repository() -> Repository {
             file(Area::Staged, "README.md", ChangeState::Modified),
             file(Area::Staged, "main.rs", ChangeState::Renamed { from: "print.rs".into() }),
         ],
+        ..Repository::default()
     }
 }
 
@@ -110,9 +110,9 @@ fn repository() -> Repository {
 fn the_git_view_looks_as_it_did() {
     let mut session = Session::new();
     session.press("C-x g");
-    session.answer(Answer::Repository(repository()));
+    session.answer(Answer::Repository(Box::new(repository())));
     session.press("n n TAB");
-    session.answer(Answer::Repository(repository()));
+    session.answer(Answer::Repository(Box::new(repository())));
     session.press("n down down down down C-SPC down C-e");
     session.assert_picture("git");
 

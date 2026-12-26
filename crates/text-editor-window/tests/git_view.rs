@@ -52,15 +52,15 @@ fn repository(files: Vec<ChangedFile>) -> Repository {
         branch: Some("main".into()),
         last: Some(LastCommit { id: "a1b2c3d".into(), title: "Add a list".into() }),
         upstream: Some(Upstream { name: "origin/main".into(), distance: Some((2, 0)) }),
-        merges: None,
         files,
+        ..Repository::default()
     }
 }
 
 /// Gives the last request for the state of the repository its answer.
 fn tell(session: &mut Session, files: Vec<ChangedFile>) {
     let call = session.last(|call| matches!(call, Call::Repository { .. }));
-    session.reply(call, Ok(Answer::Repository(repository(files))));
+    session.reply(call, Ok(Answer::Repository(Box::new(repository(files)))));
 }
 
 /// An editor that shows these changes.
@@ -177,7 +177,7 @@ fn a_state_of_the_branch_has_its_words() {
         merges: Some("other".into()),
         ..repository(Vec::new())
     };
-    session.reply(call, Ok(Answer::Repository(state)));
+    session.reply(call, Ok(Answer::Repository(Box::new(state))));
     assert_eq!(
         lines(&mut session)[..3],
         [
@@ -189,7 +189,7 @@ fn a_state_of_the_branch_has_its_words() {
     session.press("g");
     let call = session.last(|call| matches!(call, Call::Repository { .. }));
     let state = Repository { last: None, upstream: None, ..repository(Vec::new()) };
-    session.reply(call, Ok(Answer::Repository(state)));
+    session.reply(call, Ok(Answer::Repository(Box::new(state))));
     assert_eq!(lines(&mut session)[0], "Head:     main  no commits yet");
 }
 
@@ -372,7 +372,7 @@ fn an_older_view_is_read_again() {
     // Only the answer to the last request counts.
     let old = session.calls.last().unwrap().id;
     session.press("g");
-    session.reply(old, Ok(Answer::Repository(repository(Vec::new()))));
+    session.reply(old, Ok(Answer::Repository(Box::new(repository(Vec::new())))));
     assert_eq!(here(&mut session), "modified   src/a.rs");
 }
 

@@ -3,6 +3,7 @@
 //! Each message has a length prefix, a little-endian `u32`, and a body in the postcard format.
 
 mod branches;
+mod log;
 mod repository;
 
 use std::io::{self, ErrorKind, Read, Write};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
 pub use branches::{Branch, Branched, Branches, DeletedBranch, Start, Switch};
+pub use log::{Commit, Committer, Log, WholeCommit};
 pub use repository::{
     Area, ChangeState, ChangedFile, ChosenPart, Combination, Combine, Combined, CommitContent,
     Diff, Discard, Draft, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Push, RemoteBranch,
@@ -937,7 +939,7 @@ pub enum Answer {
         /// The folder of the environment in use.
         environment: Option<String>,
     },
-    Repository(Repository),
+    Repository(Box<Repository>),
     Draft(Draft),
     /// The ID of the changes that `Arrange` has discarded.
     Discarded {
@@ -965,6 +967,8 @@ pub enum Answer {
     Combined(Combined),
     Branches(Box<Branches>),
     Branched(Branched),
+    Log(Box<Log>),
+    Commit(Box<WholeCommit>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

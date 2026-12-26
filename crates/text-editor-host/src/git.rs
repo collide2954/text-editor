@@ -3,6 +3,7 @@ mod branches;
 mod combine;
 mod commit;
 mod discarded;
+mod log;
 mod look;
 mod network;
 mod patch;
@@ -194,7 +195,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
         match call {
             Call::Repository { folder, open } => {
                 let repository = Look::new(Path::new(folder))?.repository(open);
-                repository.map(Answer::Repository).map_err(Problem::System)
+                repository.map(|own| Answer::Repository(Box::new(own))).map_err(Problem::System)
             }
             Call::Arrange { folder, act, parts } => {
                 let id = arrange::arrange(&look(folder)?, *act, parts, &self.stores)?;
@@ -224,6 +225,14 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 GitStep::Branches => {
                     let branches = branches::list(&Look::new(Path::new(folder))?);
                     branches.map(|own| Answer::Branches(Box::new(own))).map_err(Problem::System)
+                }
+                GitStep::Log { count } => {
+                    let log = log::log(&Look::new(Path::new(folder))?, *count);
+                    log.map(|own| Answer::Log(Box::new(own))).map_err(Problem::System)
+                }
+                GitStep::Show { id } => {
+                    let commit = log::show(&Look::new(Path::new(folder))?, id)?;
+                    Ok(Answer::Commit(Box::new(commit)))
                 }
                 GitStep::Switch(_)
                 | GitStep::CreateBranch { .. }

@@ -7,6 +7,8 @@ mod arrange;
 mod branches;
 #[path = "repository/commit.rs"]
 mod commit;
+#[path = "repository/log.rs"]
+mod log;
 #[path = "repository/look.rs"]
 mod look;
 #[path = "repository/remote.rs"]
@@ -148,7 +150,7 @@ impl Session {
         let open = open.iter().map(|(area, path)| (*area, (*path).to_owned())).collect();
         let answer = self.ask(Call::Repository { folder: self.folder(), open });
         let Ok(Answer::Repository(repository)) = answer else { panic!("{answer:?}") };
-        repository
+        *repository
     }
 
     /// The state of one file with its diff.

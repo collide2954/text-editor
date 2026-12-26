@@ -92,7 +92,7 @@ impl Origin {
 }
 
 /// Returns the hash of a commit from its hash or from the full name of a reference.
-fn commit(look: &Look, name: &str) -> Result<String, Problem> {
+pub fn commit(look: &Look, name: &str) -> Result<String, Problem> {
     let commit = look.git(&["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]);
     commit.map(|commit| commit.trim_end().to_owned()).map_err(|_| Problem::Outdated)
 }
