@@ -227,6 +227,12 @@ fn clean(mut line: Line) -> Line {
     line
 }
 
+/// Returns a row of the list above the minibuffer.
+pub fn guide_row(line: Line, width: usize) -> Row {
+    let (pieces, _) = drawn(&clean(line), &Pictures::new(), width);
+    Row { pieces, ..Row::default() }
+}
+
 fn text(line: &Line) -> String {
     let mut text = String::new();
     let mut end = 0;

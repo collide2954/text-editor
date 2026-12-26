@@ -206,8 +206,7 @@ impl Plugin {
             ToPlugin::Closed { view } => self.close(view),
             ToPlugin::Replied { request, result } => self.receive_reply(request, result),
             ToPlugin::Service(event) => self.receive_event(event),
-            // These are for commands in a project and for a search.
-            ToPlugin::RunIn { .. } | ToPlugin::Typed { .. } => {}
+            _ => {}
         }
         self.finish();
     }

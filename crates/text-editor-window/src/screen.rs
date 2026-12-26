@@ -132,6 +132,9 @@ pub struct Screen {
     pub bottom_strong: Range<usize>,
     /// The text at the right end of the minibuffer, such as the number of matches of a search.
     pub note: String,
+    /// The list above the minibuffer with the keys that can follow. The rows of the pane above it, or
+    /// else those of the file, leave out as many rows.
+    pub guide: Vec<Row>,
     pub terminal: Option<TerminalPane>,
     /// The read-only document that covers the terminal.
     pub documentation: Option<DocumentationPane>,
@@ -168,7 +171,37 @@ pub struct View {
     pub cells: usize,
 }
 
+/// A view before and after the list above the minibuffer has covered its last rows.
+#[derive(Clone, Copy, Debug)]
+pub struct Covered {
+    whole: View,
+    rest: View,
+}
+
 impl View {
+    /// Leaves out the last `count` rows. The view scrolls only if the line of the cursor would no
+    /// longer be visible.
+    pub fn cover(&mut self, count: usize, line: usize, covered: &mut Option<Covered>) {
+        let rows = self.rows.saturating_sub(count).max(1);
+        let is_known = |old: &Covered| old.whole == *self && old.rest.rows == rows;
+        let last_top =
+            if self.lines().contains(&line) { (line + 1).saturating_sub(rows) } else { 0 };
+        let rest = Self { top: self.top.max(last_top), rows, ..*self };
+        let rest = covered.filter(is_known).map_or(rest, |old| old.rest);
+        *covered = (count > 0).then_some(Covered { whole: *self, rest });
+        *self = rest;
+    }
+
+    /// Returns to the view before [`View::cover`]. If the user has scrolled in the meantime, the text
+    /// stays where it is.
+    pub fn uncover(&mut self, covered: &mut Option<Covered>) {
+        let Some(Covered { whole, rest }) = covered else { return };
+        if *self != *rest {
+            (*whole, *rest) = (Self { rows: whole.rows, ..*self }, *self);
+        }
+        *self = *whole;
+    }
+
     /// Scrolls by the smallest distance that makes the cursor visible.
     pub fn follow(&mut self, document: &Document) {
         self.reveal(document.text(), document.selections().primary().head);

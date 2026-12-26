@@ -17,6 +17,7 @@ mod exchange;
 mod frame;
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 mod guest;
+mod guide;
 pub mod keys;
 mod mirror;
 pub mod picture;
@@ -38,6 +39,7 @@ pub use frame::stream::{LONGEST_FRAME, receive, send};
 pub use frame::{decode, encode};
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 pub use guest::{connect, run};
+pub use guide::{Binding, Guide, Pending};
 pub use mirror::Mirror;
 #[cfg(feature = "tokio")]
 pub use questions::Questions;
@@ -59,8 +61,10 @@ pub struct QuestionId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PictureId(pub u64);
 
-/// A message from the editor to a plugin.
+/// A message from the editor to a plugin. A later version of the interface can add messages, so a plugin
+/// ignores those that it does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ToPlugin {
     /// A window uses the plugin now. The plugin sends its views again, because this can be another
     /// window than before.
@@ -118,6 +122,10 @@ pub enum ToPlugin {
         question: QuestionId,
         text: String,
     },
+    /// The incomplete key sequence of the user, or `None` as soon as it ends. Only a plugin with a
+    /// command for the view `guide` gets this. It never contains text of the user, a key in a prompt
+    /// or a key in the terminal.
+    Pending(Option<Pending>),
 }
 
 /// A message from a plugin to the editor.
@@ -212,6 +220,8 @@ pub enum FromPlugin {
         line: u32,
         cell: u16,
     },
+    /// Shows the keys that can follow, or replaces the list that is visible.
+    Guide(Guide),
 }
 
 /// The kind of answer that a question needs.

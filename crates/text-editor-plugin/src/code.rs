@@ -7,6 +7,10 @@ const LONGEST_HELP: usize = 100;
 const MOST_COMMANDS: usize = 64;
 const MOST_KEYS: usize = 4;
 
+/// The kind of view for the commands of the list above the minibuffer, which shows the keys that can
+/// follow an incomplete key sequence. A plugin with such a command gets these keys.
+pub const GUIDE: &str = "guide";
+
 /// The code of a plugin, which is a WebAssembly component. It can use nothing of the system except
 /// what the user has allowed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -76,7 +80,8 @@ pub struct CodeCommand {
     /// command of the editor or of another plugin.
     pub name: String,
     pub help: String,
-    /// The kinds of views that have the command. Without one, it is available everywhere.
+    /// The kinds of views that have the command. Without one, it is available everywhere. The kind
+    /// [`GUIDE`] is not a view.
     #[serde(default)]
     pub views: Vec<String>,
     /// The keys in these views, such as `C-c C-a`.

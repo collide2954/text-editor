@@ -2,9 +2,10 @@ use std::rc::Rc;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Answer, Call, Calls, ConnectionId, FileId, FromPlugin, Input, LONGEST_FRAME, Line, NewFile,
-    Opened, Outcome, Piece, Problem, RequestId, SelectedFile, ServiceEvent, ToPlugin, Tone, View,
-    ViewId, decode, difference, exchange, receive, send,
+    Answer, Binding, Call, Calls, ConnectionId, FileId, FromPlugin, Guide, Input, LONGEST_FRAME,
+    Line, NewFile, Opened, Outcome, Pending, Piece, Problem, QuestionId, RequestId, SelectedFile,
+    ServiceEvent, ToPlugin, Tone, View, ViewId, decode, difference, encode, exchange, receive,
+    send,
 };
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -47,6 +48,24 @@ async fn a_damaged_stream_is_an_error() {
         assert!(receive(&mut &*damaged).await.is_err());
     }
     assert!(decode::<ToPlugin>(&[255]).is_err());
+}
+
+#[test]
+fn a_new_message_does_not_change_the_older_ones() {
+    let save = Binding { keys: "C-s".into(), command: "save".into(), help: "Saves.".into() };
+    let pending = Pending { number: 1, keys: "C-x".into(), next: vec![save], width: 80, lines: 6 };
+    let pending = ToPlugin::Pending(Some(pending));
+    assert_eq!(decode::<ToPlugin>(&encode(&pending).unwrap()).unwrap(), pending);
+    let guide = FromPlugin::Guide(Guide { number: 1, lines: vec![line("a")], note: "b".into() });
+    assert_eq!(decode::<FromPlugin>(&encode(&guide).unwrap()).unwrap(), guide);
+    // The first byte is the number of the variant, which older plugins know.
+    let service = ToPlugin::Service(ServiceEvent::Recorded(Vec::new()));
+    let call = Call::LoadSecret { name: "a".into() };
+    let call = FromPlugin::Call { request: RequestId(1), call };
+    assert_eq!((encode(&service).unwrap()[0], encode(&call).unwrap()[0]), (8, 15));
+    let typed = ToPlugin::Typed { question: QuestionId(1), text: "a".into() };
+    let point = FromPlugin::Point { view: ViewId(1), line: 0, cell: 0 };
+    assert_eq!((encode(&typed).unwrap()[0], encode(&point).unwrap()[0]), (10, 17));
 }
 
 #[test]

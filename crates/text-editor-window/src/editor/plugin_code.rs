@@ -8,7 +8,7 @@ use text_editor_interface::{
     Answer, Call as PluginCall, Form, FromPlugin, Outcome, Place, Program, Project, QuestionId,
     RequestId, ToPlugin, View, ViewId, decode, encode,
 };
-use text_editor_plugin::{CodeCommand, Right};
+use text_editor_plugin::{CodeCommand, GUIDE, Right};
 use text_editor_protocol::{Answer as HostAnswer, Call, PluginVersion, Problem, Request};
 
 use super::choices::Choices;
@@ -25,7 +25,7 @@ use crate::plugins::Code;
 use crate::terminal::{Input, rest};
 
 /// The keys of the plugin commands in one kind of view.
-type Keys = HashMap<Vec<Key>, String>;
+pub(super) type Keys = HashMap<Vec<Key>, String>;
 
 /// The code of a plugin that runs for this window.
 #[derive(Debug, Default)]
@@ -81,6 +81,31 @@ impl PluginCode {
         })
     }
 
+    /// Returns the description of a command.
+    pub fn help_of(&self, name: &str) -> Option<&str> {
+        self.command(name).map(|(_, command)| command.help.as_str())
+    }
+
+    /// Returns the keys of a plugin in one kind of view.
+    pub fn keys_of(&self, plugin: &str, view: &str) -> Option<&Keys> {
+        self.keys.get(&(plugin.to_owned(), view.to_owned()))
+    }
+
+    /// Returns the plugins that list the keys after an incomplete key sequence.
+    pub fn guides(&self) -> impl Iterator<Item = &str> {
+        let is_guide = |command: &CodeCommand| command.views.iter().any(|view| view == GUIDE);
+        let guides = self.active.iter().filter(move |code| code.commands.iter().any(is_guide));
+        guides.map(|code| code.id.as_str())
+    }
+
+    pub fn is_running(&self, plugin: &str) -> bool {
+        self.running.contains_key(plugin)
+    }
+
+    pub const fn has_focus(&self) -> bool {
+        self.has_focus
+    }
+
     /// Returns the commands of all active plugins.
     pub fn commands(&self) -> impl Iterator<Item = &CodeCommand> {
         self.active.iter().flat_map(|code| &code.commands)
@@ -131,13 +156,27 @@ const fn to_host(call: Call) -> Effect {
 
 impl Editor {
     /// Records whether the window has the keyboard focus. Without it, a plugin treats nothing as
-    /// read.
-    pub const fn set_focus(&mut self, has_focus: bool) {
+    /// read, and the list of the next keys closes.
+    pub fn set_focus(&mut self, has_focus: bool) {
         self.code.has_focus = has_focus;
+        if !has_focus {
+            self.guides.close();
+        }
     }
 
-    /// Replaces the commands of the active plugins.
-    pub(super) fn receive_commands(&mut self, active: Vec<Code>) {
+    /// Replaces the commands of the active plugins. A command such as `chat-room` can belong to the
+    /// plugin `chat` and to the plugin `chat-room`. It then belongs to the one with the longer ID.
+    pub(super) fn receive_commands(&mut self, mut active: Vec<Code>) {
+        let ids: Vec<_> =
+            active.iter().map(|code| (code.id.len(), code.commands.clone())).collect();
+        for code in &mut active {
+            let others = || ids.iter().filter(|(length, _)| *length > code.id.len());
+            let is_taken = |name: &str| {
+                others().any(|(_, commands)| commands.iter().any(|command| command.name == name))
+            };
+            code.commands.retain(|command| !is_taken(&command.name));
+        }
+        self.guides.renew();
         self.code.keys.clear();
         for code in &active {
             for CodeCommand { name, views, keys, .. } in &code.commands {
@@ -170,7 +209,7 @@ impl Editor {
     /// Returns the keys of the plugin that has the current view.
     pub(super) fn plugin_keys(&self) -> Option<&Keys> {
         let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane)?;
-        self.code.keys.get(&(view.plugin.clone(), view.kind.clone()))
+        self.code.keys_of(&view.plugin, &view.kind)
     }
 
     /// Whether the cursor is in a view of a plugin without an input.
@@ -287,7 +326,7 @@ impl Editor {
         }
     }
 
-    fn start_plugin(&mut self, plugin: &str, command: Option<&str>) -> Effect {
+    pub(super) fn start_plugin(&mut self, plugin: &str, command: Option<&str>) -> Effect {
         let name = self.name_of_plugin(plugin);
         let running = Running { name, waiting: Some(Vec::new()), ..Running::default() };
         self.code.running.insert(plugin.to_owned(), running);
@@ -315,11 +354,19 @@ impl Editor {
             }
             Err(problem) => {
                 self.code.running.remove(plugin);
+                let is_guide = self.code.guides().any(|guide| guide == plugin);
                 match command {
                     Some(command) => {
                         self.receive_refusal(problem, Blocked::PluginCommand(command));
                     }
-                    None => self.message = explain(&problem),
+                    // The host has not received the package yet, so the next key sequence tries again.
+                    None if is_guide && problem == Problem::UnknownPlugin => {}
+                    None => {
+                        if is_guide {
+                            self.guides.stop(plugin);
+                        }
+                        self.message = explain(&problem);
+                    }
                 }
                 Vec::new()
             }
@@ -444,6 +491,7 @@ impl Editor {
             }
             // The host answers the other calls.
             FromPlugin::Call { .. } => {}
+            FromPlugin::Guide(guide) => self.show_guide(plugin, guide),
         }
         Vec::new()
     }
@@ -538,6 +586,7 @@ impl Editor {
             return;
         }
         self.withdraw(plugin, None);
+        self.guides.close_of(plugin);
         self.code.shown.take_if(|(own, _)| own == plugin);
         for file in &mut self.files {
             if let Some(view) = file.plugin_view.as_deref_mut().filter(|view| view.plugin == plugin)
@@ -551,6 +600,13 @@ impl Editor {
         };
         while let Some(index) = self.files.iter().position(is_over) {
             self.close_view(index);
+        }
+        if self.code.guides().any(|guide| guide == plugin) {
+            // Another window has started it. This one starts it again for its next key sequence.
+            if !self.code.has_focus {
+                return;
+            }
+            self.guides.stop(plugin);
         }
         self.message = plain_name(reason);
     }
@@ -669,9 +725,10 @@ impl Editor {
         Vec::new()
     }
 
-    /// Reports the visible lines to the plugin of the current view, if they have changed. The window
-    /// calls this after each frame.
+    /// Reports the visible lines to the plugin of the current view, if they have changed, and the
+    /// pending keys to the plugins that list what can follow. The window calls this after each frame.
     pub fn after_screen(&mut self) -> Vec<Effect> {
+        let mut effects = self.tell_pending();
         let file = self.file();
         let view = file.plugin_view.as_deref().filter(|view| !view.has_ended);
         let shown = view.map(|view| {
@@ -687,10 +744,9 @@ impl Editor {
             (view.plugin.clone(), message)
         });
         if self.code.shown == shown {
-            return Vec::new();
+            return effects;
         }
         let old = std::mem::replace(&mut self.code.shown, shown.clone());
-        let mut effects = Vec::new();
         if let Some((plugin, ToPlugin::Shown { view, .. })) = old
             && !matches!(&shown, Some((own, ToPlugin::Shown { view: new, .. })) if (own, new) == (&plugin, &view))
             && let Some(index) = self.view(&plugin, view)

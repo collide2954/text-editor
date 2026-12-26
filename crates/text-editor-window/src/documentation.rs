@@ -10,7 +10,7 @@ use crate::differences::Differences;
 use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
 use crate::question::shown;
-use crate::screen::{Row, View};
+use crate::screen::{Covered, Row, View};
 use crate::wrapping::{Breaks, UNLIMITED, row_starts};
 
 /// The layout of a line that is wider than the pane.
@@ -42,6 +42,7 @@ pub struct Documentation {
     /// The text with the line breaks of the wrapping, and the selections in it.
     pub document: Document,
     pub view: View,
+    covered: Option<Covered>,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     /// Whether the mark is active, so that movements extend the selection.
@@ -162,6 +163,7 @@ impl Documentation {
     /// Sets the size of the pane. Another width wraps the lines again, and the selections stay on
     /// their text.
     pub fn fit(&mut self, width: usize, height: usize) {
+        self.view.uncover(&mut self.covered);
         self.follows |= (self.width, self.view.rows) != (width, height);
         if self.width != width {
             self.width = width;
@@ -173,6 +175,12 @@ impl Documentation {
             self.view.follow(&self.document);
         }
         self.scroll(0);
+    }
+
+    /// Leaves out the last rows of the pane after [`Documentation::fit`].
+    pub fn cover(&mut self, count: usize) {
+        let line = self.document.text().place(self.document.selections().primary().head).line;
+        self.view.cover(count, line, &mut self.covered);
     }
 
     /// Scrolls the view, up to the last page.

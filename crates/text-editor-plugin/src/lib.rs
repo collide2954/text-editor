@@ -8,7 +8,7 @@ mod theme;
 use std::path::PathBuf;
 use std::{env, io};
 
-pub use code::{CodeCommand, CodeFile, Right};
+pub use code::{CodeCommand, CodeFile, GUIDE, Right};
 pub use manifest::{
     Feature, GrammarFiles, Head, INTERFACE, Interpreter, Manifest, ServerProgram, TagSyntax,
     TestCommands, is_id,

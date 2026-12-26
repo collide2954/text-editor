@@ -68,19 +68,21 @@ impl Space {
     }
 
     /// Returns the areas of the window, relative to its top left corner. `open` is the height of
-    /// the pane below the file, and `hidden` its part below the edge of the window.
-    fn areas(&self, size: Size, open: f32, hidden: f32) -> Areas {
-        let Self { gap, pad, bar, .. } = *self;
+    /// the pane below the file, and `hidden` its part below the edge of the window. `guide` is the
+    /// number of rows in the list above the minibuffer.
+    fn areas(&self, size: Size, open: f32, hidden: f32, guide: usize) -> Areas {
+        let Self { gap, pad, bar, line, .. } = *self;
         let (start, width) = (gap + pad, size.width - 2.0 * gap);
         let row = |y| Rectangle { x: gap, y, width, height: bar };
         let rows = |y, end| Rectangle { x: start, y, width: width - 2.0 * pad, height: end - y };
-        let bottom = size.height - gap - bar;
+        let end = size.height - gap;
+        let bottom = end - bar - float(guide) * line;
         let pane_mode = row(bottom - bar + hidden);
         let mode = row(bottom - bar - (open - hidden));
         Areas {
             file: rows(start, mode.y),
             pane: rows(mode.y + bar + start, pane_mode.y),
-            bottom: rows(bottom, bottom + bar),
+            bottom: rows(bottom, end),
             mode,
             pane_mode,
         }
@@ -99,6 +101,7 @@ struct Areas {
     mode: Rectangle,
     pane: Rectangle,
     pane_mode: Rectangle,
+    /// The minibuffer and the list above it.
     bottom: Rectangle,
 }
 
@@ -426,6 +429,12 @@ impl<'a> Page<'a> {
         pane.map_or((0.0, false), |(rows, is_active)| (self.look.space.pane(rows), is_active))
     }
 
+    /// Returns the areas of the window for the height of the pane below the file, which is `hidden`
+    /// below the edge of the window.
+    fn areas(&self, size: Size, pane: f32, hidden: f32) -> Areas {
+        self.look.space.areas(size, pane, hidden, self.screen.guide.len())
+    }
+
     /// Returns the input for a turn of the mouse wheel, or `None` until the turns add up to a line.
     /// `is_below` is set if the mouse is below the file.
     fn wheel(&self, state: &mut State, delta: mouse::ScrollDelta, is_below: bool) -> Option<Input> {
@@ -525,7 +534,7 @@ impl<'a> Page<'a> {
     fn click(&self, state: &State, at: Point, size: Size) -> Option<Input> {
         let line = self.look.space.line;
         let (pane, _) = self.pane();
-        let areas = self.look.space.areas(size, pane, 0.0);
+        let areas = self.areas(size, pane, 0.0);
         let in_file = within(at, areas.file);
         let list = self.list_area(state.advance).filter(|area| area.contains(in_file));
         if let Some(area) = list {
@@ -556,11 +565,12 @@ impl<'a> Page<'a> {
     fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
         let (screen, advance) = (self.screen, state.advance);
         let space = &self.look.space;
-        let Areas { file, pane, bottom, .. } = space.areas(bounds.size(), self.open_height(), 0.0);
+        let Areas { file, pane, bottom, .. } = self.areas(bounds.size(), self.open_height(), 0.0);
         let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
         let (area, x, y) = if screen.bottom_cursor.is_some() {
             let (_, cell) = self.bottom(text_cells(bottom.width, advance));
-            (bottom, EDGE + float(cell) * advance, space.inset())
+            let y = bottom.height - space.bar + space.inset();
+            (bottom, EDGE + float(cell) * advance, y)
         } else if let Some((row, cell)) = terminal.and_then(|pane| pane.grid.cursor) {
             (pane, EDGE + f32::from(cell) * advance, f32::from(row) * space.line)
         } else {
@@ -748,7 +758,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         let space = &self.look.space;
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
-                let Areas { file, .. } = space.areas(bounds.size(), 0.0, 0.0);
+                let Areas { file, .. } = space.areas(bounds.size(), 0.0, 0.0, 0);
                 let rows = whole(file.height / space.line).max(1);
                 let cells =
                     whole((file.width - gutter(state.advance) - FRINGE) / state.advance).max(1);
@@ -805,7 +815,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let Areas { file, mode, pane_mode, .. } =
-                    space.areas(bounds.size(), self.pane().0, 0.0);
+                    self.areas(bounds.size(), self.pane().0, 0.0);
                 let end = pane_mode.y + pane_mode.height;
                 let is_in_pane = (mode.y + mode.height..end).contains(&at.y);
                 if at.y <= mode.y {
@@ -819,7 +829,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let start = self.row_start(state.advance);
-                let areas = space.areas(bounds.size(), self.pane().0, 0.0);
+                let areas = self.areas(bounds.size(), self.pane().0, 0.0);
                 if let Some(input) = state.drag(at, start, &areas, space.line) {
                     shell.publish(input);
                 }
@@ -830,7 +840,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                 }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let last = space.areas(bounds.size(), self.pane().0, 0.0).mode.y;
+                let last = self.areas(bounds.size(), self.pane().0, 0.0).mode.y;
                 let is_below = cursor.position_in(bounds).is_some_and(|at| at.y > last);
                 if let Some(input) = self.wheel(state, *delta, is_below) {
                     shell.publish(input);
@@ -858,7 +868,7 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         let space = &self.look.space;
         let height = self.open_height();
         let hidden = self.on_pixel(height * (1.0 - motion.pane()));
-        let areas = space.areas(bounds.size(), height, hidden);
+        let areas = self.areas(bounds.size(), height, hidden);
         let mut brush = Brush {
             renderer,
             window: bounds,
@@ -875,7 +885,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             // The lower edge of the text moves with the pane, between its positions without and
             // with a pane.
             let taken = float(rows - rest(*rows).min(*rows)) * motion.pane();
-            let end = self.on_pixel((float(*rows) - taken) * space.line);
+            // The list above the minibuffer takes its rows from the pane, if there is one.
+            let covered = if height == 0.0 { self.screen.guide.len() } else { 0 };
+            let end = self.on_pixel((float(*rows) - float(covered) - taken) * space.line);
             self.draw_gliding_rows(&mut brush, shift, end);
             self.draw_list(&mut brush, motion.list(), shift, end);
         } else {
@@ -1367,23 +1379,27 @@ impl Page<'_> {
         }
     }
 
-    /// Draws the minibuffer as the last row of the lowest pane. `hint_alpha` is the opacity of the
-    /// hint, which can fade in.
+    /// Draws the list of the next keys and the minibuffer as the last rows of the lowest pane.
+    /// `hint_alpha` is the opacity of the hint, which can fade in.
     fn draw_bottom<Renderer>(&self, brush: &mut Brush<'_, Renderer>, hint_alpha: f32)
     where
         Renderer: Draw,
     {
         let (screen, Look { grays, space }) = (self.screen, self.look);
-        let (advance, line_height, y) = (brush.advance, space.line, space.inset());
+        let (advance, line_height) = (brush.advance, space.line);
         // An opening or closing pane extends behind the minibuffer, so the minibuffer needs its own
         // layer.
         let Rectangle { x, width, height, .. } = brush.area;
+        let y = height - space.bar + space.inset();
         let whole =
             Rectangle { x: -x, y: 0.0, width: brush.window.width, height: height + space.gap };
         brush.renderer.start_layer(brush.place(whole.x, whole.y, whole.width, whole.height));
         brush.fill(whole.x, whole.y, whole.width, whole.height, grays.window);
         let page = Rectangle { x: -space.pad, y: 0.0, width: width + 2.0 * space.pad, height };
         brush.fill_round(page, border::bottom(space.corner), grays.page);
+        for (index, row) in screen.guide.iter().enumerate() {
+            self.draw_text(brush, row, EDGE, float(index) * line_height, false);
+        }
         let room = text_cells(width, advance);
         let (line, cursor) = self.bottom(room);
         let parts = self.emphasized(room);
@@ -1824,6 +1840,27 @@ pub mod tests {
         }
     }
 
+    /// The keys that can follow C-x, above the minibuffer.
+    fn with_guide(screen: Screen) -> Screen {
+        let columns = [
+            (0, [("b", "switch-file"), ("d", "dired"), ("k", "close-file")]),
+            (18, [("p", "1 key"), ("v", "2 keys"), ("C-c", "quit")]),
+            (33, [("C-f", "open-file"), ("C-j", "dired-jump"), ("C-s", "save")]),
+        ];
+        let piece = |cell, text: &str, tone| Piece { cell, text: text.into(), tone };
+        let mut guide = vec![Row::default(); 3];
+        for (start, keys) in columns {
+            let name = start + keys.iter().map(|(key, _)| key.len()).max().unwrap() + 2;
+            for (row, (key, command)) in guide.iter_mut().zip(keys) {
+                let pieces = [piece(start, key, Tone::Plain), piece(name, command, Tone::Quiet)];
+                row.pieces.extend(pieces);
+            }
+        }
+        let bottom = "C-x-".to_owned();
+        let note = "1 of 2, C-h n shows the next page".to_owned();
+        Screen { guide, bottom, note, bottom_label: 0, bottom_cursor: None, hint: None, ..screen }
+    }
+
     /// A terminal that names the line of a file.
     fn with_link() -> Screen {
         let mut screen = with_terminal();
@@ -2163,6 +2200,8 @@ pub mod tests {
             ("search", with_matches(), 480.0, 200.0),
             ("servers", with_servers(), 760.0, 240.0),
             ("pictures", with_pictures(), 480.0, 250.0),
+            ("guide", with_guide(screen()), 600.0, 200.0),
+            ("guide-terminal", with_guide(with_terminal()), 600.0, 260.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
@@ -2190,6 +2229,7 @@ pub mod tests {
             ("adwaita-marks", with_marks(), 584.0, 240.0),
             ("adwaita-completions", with_completions(), 480.0, 260.0),
             ("adwaita-dired", with_icons(), 480.0, 260.0),
+            ("adwaita-guide", with_guide(screen()), 600.0, 240.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
@@ -2461,6 +2501,21 @@ pub mod tests {
     fn a_letter_of_a_command_does_not_go_to_an_input_method() {
         let screen = Screen { wants_key: true, ..screen() };
         assert_eq!(Window::new().show(&screen, 0).1, InputMethod::Disabled);
+    }
+
+    #[test]
+    fn a_click_on_the_keys_that_can_follow_does_nothing() {
+        let click = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let click = |screen: &Screen, y| reported(screen, Point::new(40.0, y), [click.clone()]);
+        let bottom = 200.0 - BAR;
+        let [file, terminal] = [screen(), with_terminal()].map(with_guide);
+        // The list has the 3 rows above the minibuffer.
+        for y in [bottom - 1.0, bottom - 2.5 * LINE] {
+            assert_eq!((click(&file, y), click(&terminal, y)), (Vec::new(), Vec::new()), "{y}");
+        }
+        let mode = bottom - 3.0 * LINE - 1.0;
+        assert_eq!(click(&terminal, mode), [Input::ClickPane(None)]);
+        assert_eq!(click(&screen(), bottom - BAR - 2.5 * LINE).len(), 1);
     }
 
     #[test]

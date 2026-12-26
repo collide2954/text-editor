@@ -9,6 +9,7 @@ mod environments;
 mod files;
 mod git;
 mod growth;
+mod guide;
 mod links;
 mod names;
 mod outcomes;
@@ -64,6 +65,7 @@ pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
 use growth::{Growing, Growth};
+use guide::Guides;
 use plugin_code::PluginCode;
 use plugin_list::PluginList;
 pub use prompts::Prompt;
@@ -382,6 +384,7 @@ pub struct Editor {
     leaving: Option<Pane>,
     tracker: Tracker,
     code: PluginCode,
+    guides: Guides,
     plugin_list: PluginList,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
@@ -453,6 +456,7 @@ impl Default for Editor {
             leaving: None,
             tracker: Tracker::default(),
             code: PluginCode::default(),
+            guides: Guides::default(),
             plugin_list: PluginList::default(),
             size: (24, 80),
         }
@@ -553,11 +557,13 @@ impl Editor {
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         let (height, is_active) = (height(rows), self.in_pane);
         let width = self.size.1;
+        let guide = self.guide_rows(rows).to_vec();
         let completions = self.completions_pane(height);
         if completions.is_none()
             && let Some(covering) = self.covering_mut()
         {
             covering.fit(width, height);
+            covering.cover(guide.len());
         }
         self.refresh_search();
         let documentation = completions.or_else(|| {
@@ -578,11 +584,13 @@ impl Editor {
             height,
             is_active,
         });
+        let terminal = terminal.map(|pane| pane.cover(guide.len()));
         let has_pane = terminal.is_some() || documentation.is_some();
         let all = rows;
         let rows = if has_pane { rest(rows) } else { rows };
         let has_icons = self.theme().is_some_and(|theme| theme.file.icons);
         self.file_mut().fit(rows, cells, width, has_icons);
+        self.file_mut().cover(if has_pane { 0 } else { guide.len() });
         let list = self.list_pane();
         let question = self.shown_question();
         let hint = self.hint();
@@ -596,7 +604,8 @@ impl Editor {
             Some(prompt) => prompt.is_question(),
             None => !self.pending.is_empty() || self.in_documentation(),
         };
-        let note = self.search_note();
+        let note = self.guides.note().map(str::to_owned);
+        let note = note.unwrap_or_else(|| self.search_note());
         let no_pictures = Pictures::new();
         let pictures = self.pictures().unwrap_or(&no_pictures);
         let rows = |lines| {
@@ -631,6 +640,7 @@ impl Editor {
             bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
             bottom_strong,
             note,
+            guide,
             hint,
             leaving: self.leaving.clone(),
             terminal,
@@ -739,6 +749,9 @@ impl Editor {
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         self.kills.has_continued = false;
         let mut effects = self.press_one(key);
+        if self.pending.is_empty() {
+            self.guides.close();
+        }
         if !self.kills.has_continued {
             self.kills = Kills::default();
         }
@@ -805,6 +818,9 @@ impl Editor {
         }
         if self.keys.keys().any(|keys| keys.starts_with(&self.pending)) {
             return Vec::new();
+        }
+        if let Some(effects) = self.press_in_guide() {
+            return effects;
         }
         if let [Key { shift: true, .. }] = self.pending.as_slice()
             && let Some(&command) = self.keys.get([Key { shift: false, ..key }].as_slice())

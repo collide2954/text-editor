@@ -4,6 +4,7 @@ use text_editor_text::{Place, Selection, Selections};
 use super::{Editor, Effect, Opening, Waiting, explain};
 use crate::documentation::Documentation;
 use crate::link::Link;
+use crate::terminal::first_row;
 
 impl Editor {
     /// Moves the keyboard focus to the file, after a click on its mode line.
@@ -27,6 +28,8 @@ impl Editor {
             }
         } else {
             let link = self.terminal.as_ref().zip(at).and_then(|(terminal, (row, cell))| {
+                let covered = self.guide_rows(self.size.0).len();
+                let row = row + first_row(&terminal.grid, self.pane_height(), covered);
                 let mut links = terminal.links.iter();
                 links.find(|link| link.row == row && link.cells.contains(&cell)).cloned()
             });

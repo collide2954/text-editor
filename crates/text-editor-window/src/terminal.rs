@@ -61,6 +61,22 @@ pub struct TerminalPane {
 }
 
 impl TerminalPane {
+    /// Leaves out the last `count` rows, or some of the first ones if the cursor is in the last.
+    #[must_use]
+    pub fn cover(mut self, count: usize) -> Self {
+        let first = first_row(&self.grid, self.height, count);
+        self.height = self.height.saturating_sub(count).max(1);
+        self.grid.rows.drain(..first.min(self.grid.rows.len()));
+        if let Some((row, _)) = &mut self.grid.cursor {
+            *row = row.saturating_sub(u16::try_from(first).unwrap_or(u16::MAX));
+        }
+        self.links.retain(|link| link.row >= first);
+        for link in &mut self.links {
+            link.row -= first;
+        }
+        self
+    }
+
     pub fn mode(&self) -> ModeLine {
         ModeLine {
             signs: "U:%*-".into(),
@@ -71,6 +87,13 @@ impl TerminalPane {
             ..ModeLine::default()
         }
     }
+}
+
+/// Returns the first visible row of a pane that leaves out `count` of its `height` rows.
+pub fn first_row(grid: &Grid, height: usize, count: usize) -> usize {
+    let cursor = grid.cursor.filter(|_| count > 0);
+    let rows = height.saturating_sub(count).max(1);
+    cursor.map_or(0, |(row, _)| (usize::from(row) + 1).saturating_sub(rows))
 }
 
 /// Returns the height of the pane below the file in a window with `rows` rows.

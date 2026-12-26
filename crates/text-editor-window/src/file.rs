@@ -14,7 +14,7 @@ use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
 use crate::path;
 use crate::plugin_view::{Pictures, PluginView};
-use crate::screen::{Row, View};
+use crate::screen::{Covered, Row, View};
 use crate::wrapping::{Breaks, row_starts};
 
 /// Number of changes that are kept, so that a late response can be mapped to the current version.
@@ -93,6 +93,7 @@ pub struct File {
     pub plugin_view: Option<Box<PluginView>>,
     pub document: Document,
     pub view: View,
+    covered: Option<Covered>,
     /// The width of the window in cells.
     width: usize,
     /// The selections after the last movement by rows in an input, and the drawn document with them.
@@ -282,6 +283,7 @@ impl File {
     /// Sets the size of the view. `width` is the full width of the window, and `cells` is the width
     /// without the line numbers. A listing is drawn without line numbers and uses `width`.
     pub fn fit(&mut self, rows: usize, cells: usize, width: usize, has_icons: bool) {
+        self.view.uncover(&mut self.covered);
         if let Some(listing) = &mut self.listing {
             listing.has_icons = has_icons;
         }
@@ -299,6 +301,14 @@ impl File {
             if self.listing.is_some() && line == 0 || self.plugin_view.is_some() {
                 self.view.left = 0;
             }
+        }
+    }
+
+    /// Leaves out the last rows of the view after [`File::fit`].
+    pub fn cover(&mut self, count: usize) {
+        if count > 0 || self.covered.is_some() {
+            let line = self.row_of_cursor();
+            self.view.cover(count, line, &mut self.covered);
         }
     }
 
