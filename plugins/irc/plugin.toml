@@ -1,0 +1,77 @@
+id = "irc"
+name = "IRC"
+version = "1.0.0"
+interface = "^1.6"
+
+[code]
+wasm = "irc.wasm"
+stays = true
+rights = ["network", "local", "keyring"]
+
+[[command]]
+name = "irc"
+help = "Lists the IRC networks with their channels, or asks for the first network."
+
+[[command]]
+name = "irc-open"
+help = "Opens the channel or the conversation at the cursor, or the messages of the server."
+views = ["irc"]
+keys = ["RET"]
+
+[[command]]
+name = "irc-join"
+help = "Joins a channel in the network at the cursor, or starts a conversation with a person."
+views = ["irc"]
+keys = ["j"]
+
+[[command]]
+name = "irc-leave"
+help = "Leaves the channel at the cursor, or removes the conversation from the list."
+views = ["irc"]
+keys = ["k"]
+
+[[command]]
+name = "irc-add"
+help = "Adds a network or a bouncer."
+views = ["irc"]
+keys = ["a"]
+
+[[command]]
+name = "irc-edit"
+help = "Changes the settings of the network at the cursor."
+views = ["irc"]
+keys = ["e"]
+
+[[command]]
+name = "irc-remove"
+help = "Removes the network at the cursor with its password."
+views = ["irc"]
+keys = ["D"]
+
+[[command]]
+name = "irc-connect"
+help = "Connects the network at the cursor, or closes its connection."
+views = ["irc"]
+keys = ["c"]
+
+[[command]]
+name = "irc-trust"
+help = "Trusts the certificate of the network at the cursor, which the system does not trust."
+views = ["irc"]
+keys = ["t"]
+
+[[command]]
+name = "irc-send"
+help = "Sends the message, or runs the command in it, such as /join."
+views = ["irc-chat"]
+keys = ["RET", "C-c C-c"]
+
+[[command]]
+name = "irc-complete"
+help = "Completes the nick, the channel or the command before the cursor."
+views = ["irc-chat"]
+keys = ["TAB"]
+
+[[command]]
+name = "irc-disconnect"
+help = "Ends all connections, which otherwise stay when the editor closes."

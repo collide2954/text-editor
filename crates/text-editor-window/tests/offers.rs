@@ -180,6 +180,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("adwaita", "theme"),
         ("go", ".go"),
         ("html", ".html .htm"),
+        ("irc", "chat client"),
         ("javascript", ".js .mjs .cjs .jsx"),
         ("pixi", "package manager"),
         ("python", ".py .pyi"),

@@ -1,8 +1,8 @@
 # text-editor
 
 A text editor in Rust with the keys, the minibuffer and the built-in help of Emacs. It does not have an
-extension language. Each programming language, each theme and the Telegram client is a separate plugin with
-its own version and download. All code of plugins is WebAssembly.
+extension language. Each programming language, each theme and each chat client is a separate plugin with its
+own version and download. All code of plugins is WebAssembly.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
@@ -569,6 +569,45 @@ Linux, sound requires PipeWire with its PulseAudio server, or PulseAudio.
 
 A message counts as read when the window has the focus and the pane with the cursor shows the message. The
 mode line shows the number of chats with new messages, without the muted ones.
+
+## IRC
+
+`M-x install-plugin` installs the plugin `irc`. The first `M-x irc` asks for a network: its name, the server,
+your nick, and a login with a password if the network has one. `*irc*` then lists the networks with their
+channels and conversations. Each of these has its own buffer.
+
+The server can be a bouncer such as `soju` or `znc`, or an IRC server. For `soju`, one login is enough, and
+all of its networks appear in the list. `znc` has a login for each network, such as `ada/libera`. Without a
+bouncer, the client joins its channels again after each start.
+
+| Key in `*irc*` | Action |
+|:--|:--|
+| `RET`, `n`, `p`, `q` | Open the chat, go to the next or the previous line, or close the list |
+| `j` | Join a channel, or start a conversation with a person |
+| `k` | Leave the channel, or remove the conversation from the list |
+| `a`, `e`, `D` | Add, edit or remove a network |
+| `c` | Connect the network, or close its connection |
+| `t` | Trust the certificate of the server |
+
+In a channel, `RET` sends the message, `S-RET` inserts a line break, and `TAB` completes a nick, a channel or
+a command. These commands start with a slash: `/away`, `/back`, `/connect`, `/disconnect`, `/invite`, `/join`,
+`/kick`, `/me`, `/mode`, `/msg`, `/names`, `/nick`, `/notice`, `/part`, `/query`, `/quit`, `/quote`, `/topic`
+and `/whois`. Two slashes send a message that starts with one.
+
+The connections use TLS unless you refuse it for a network. If the system does not trust the certificate of a
+server, the list shows its fingerprint. Compare it with the one of your bouncer, and press `t` to trust only
+this certificate.
+
+The connections stay when you close the editor, and a bouncer then shows you as away. `M-x irc-disconnect`
+ends them. After a lost connection, the client connects again after 4 seconds, and later every five
+minutes. A message that was not sent returns to the input.
+
+The mode line shows the number of chats with new private messages or with your nick. The names of the people
+who join and leave are in one line between two messages. The client keeps the last 2000 messages of each chat
+in memory and does not write them to the disk. Older messages come from the server if it stores them.
+
+The networks are in `~/.local/share/text-editor/plugin-data/irc/networks.toml`, which you can also edit. The
+plugin reads the file when it starts. The passwords are only in the keyring.
 
 ## Use
 

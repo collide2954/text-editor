@@ -2,8 +2,9 @@
 
 pub mod listing;
 
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
-use text_editor_window::{Editor, Effect, Key};
+use text_editor_plugin::Manifest;
+use text_editor_protocol::{Answer, Call, FileId, PluginVersion, Problem, Reply, Request};
+use text_editor_window::{Code, Contents, Editor, Effect, Key, PluginNews, Row};
 
 /// An editor with a list of its calls in place of a host.
 pub struct Session {
@@ -27,6 +28,21 @@ impl Session {
     pub fn with(text: &str) -> Self {
         let mut session = Self::new();
         session.open(FileId(0), "/a.rs", text);
+        session
+    }
+
+    /// An editor with a file and an active plugin that has code.
+    pub fn with_plugin(manifest: &str) -> Self {
+        let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
+        let version =
+            PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32], file: None };
+        let code = Code { id, name, rights: code.unwrap().rights, commands };
+        let contents = Contents { code: vec![code], ..Contents::default() };
+        let (plugins, message) = (vec![version], String::new());
+        let mut session = Self::with("text");
+        let effects =
+            session.editor.hear_plugins(PluginNews::Active { plugins, contents, message });
+        session.take(effects);
         session
     }
 
@@ -85,4 +101,18 @@ impl Session {
     pub fn text(&self) -> String {
         self.editor.document().text().to_string()
     }
+}
+
+/// A row as one text, with its parts in their cells.
+pub fn line(row: &Row) -> String {
+    let parts = row.parts.iter().map(|part| (part.cell, &part.text));
+    let mut parts: Vec<_> =
+        row.pieces.iter().map(|piece| (piece.cell, &piece.text)).chain(parts).collect();
+    parts.sort();
+    let mut line = String::new();
+    for (cell, text) in parts {
+        assert!(line.chars().count() <= cell, "{row:?}");
+        line = format!("{line:cell$}{text}");
+    }
+    line
 }

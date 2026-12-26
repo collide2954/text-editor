@@ -60,6 +60,7 @@ text-editor-window = { path = "crates/text-editor-window" }
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 toml = "0.9.8"
+toml_edit = { version = "0.25.22", features = ["serde"] }
 toml_parser = "1.1.7"
 tree-sitter = { version = "0.27.3", features = ["wasm"] }
 unicode-segmentation = "1.12.0"

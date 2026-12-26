@@ -1,9 +1,9 @@
 //! A listing of a folder with a few files.
 
 use text_editor_protocol::{Answer, Folder, Item, ItemKind};
-use text_editor_window::Row;
 
 use super::Session;
+pub use super::line;
 
 /// Noon on 9 September 2001, which is the same day in most places.
 pub const OLD: i64 = 1_000_036_800;
@@ -42,16 +42,6 @@ pub fn show(session: &mut Session, path: &str, items: Vec<Item>) {
     let effects = session.editor.open(path);
     session.take(effects);
     session.answer(Ok(listed(path, items)));
-}
-
-/// A row as one text, with its parts in their cells.
-pub fn line(row: &Row) -> String {
-    let mut line = String::new();
-    for piece in &row.pieces {
-        assert!(line.chars().count() <= piece.cell, "{row:?}");
-        line = format!("{line:0$}{1}", piece.cell, piece.text);
-    }
-    line
 }
 
 pub fn lines(session: &mut Session) -> Vec<String> {
