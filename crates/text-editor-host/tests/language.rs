@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use text_editor_protocol::{
-    Answer, Call, Entry, Event, FileChange, FileId, Problem, Reply, Request, ServerId, ServerState,
-    Service, Signature, Spot,
+    Answer, Call, Entry, Event, FileChange, FileId, Problem, Reference, Reply, Request, ServerId,
+    ServerState, Service, Signature, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
@@ -341,6 +341,34 @@ fn an_action_imports_a_name_and_another_adds_the_arms_of_a_match() {
     arms.change.apply(&mut new).unwrap();
     let new = new.to_string();
     assert!(new.contains("A::One => ") && new.contains("A::Two(_) => "), "{new}");
+}
+
+#[test]
+fn the_references_of_a_name_are_in_each_file() {
+    let text =
+        "mod other;\n\nfn main() {\n    // é 🦀\n    let é = other::act();\n    drop(é);\n}\n";
+    let other = "// é 🦀\r\npub fn act() -> u8 {\r\n    1\r\n}\r\n";
+    let files = [("src/main.rs", text), ("src/other.rs", other)];
+    let Some(mut session) = Session::open(&files) else { return };
+    session.allow();
+    let ask = Call::References { file: MAIN, position: after(text, "other::a") };
+    let has_both =
+        |answer: &Answer| matches!(answer, Answer::References(found) if found.len() == 2);
+    let Answer::References(mut found) = session.ask_until(&ask, has_both) else {
+        panic!("no references")
+    };
+    found.sort_by(|one, other| one.spot.path.cmp(&other.spot.path));
+    let reference = |name: &str, text: &str, part: &str, line, content: &str| Reference {
+        spot: Spot { path: session.path(name), position: after(text, part) },
+        line,
+        text: content.into(),
+    };
+    let other = other.replace("\r\n", "\n");
+    let expected = [
+        reference("src/main.rs", text, "other::", 4, "let é = other::act();"),
+        reference("src/other.rs", &other, "pub fn ", 1, "pub fn act() -> u8 {"),
+    ];
+    assert_eq!(found, expected);
 }
 
 #[test]

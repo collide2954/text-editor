@@ -10,11 +10,11 @@ use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
     Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language,
-    Problem, Request, Signature, Spot,
+    Problem, Reference, Request, Signature, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 41] = [
+const KEYS: [&str; 42] = [
     "a",
     "b",
     "a",
@@ -46,6 +46,7 @@ const KEYS: [&str; 41] = [
     "C-x C-s",
     "M-.",
     "M-,",
+    "M-?",
     "C-c r c RET",
     "C-c a",
     "RET",
@@ -161,6 +162,14 @@ impl Host {
             Call::Define { .. } => {
                 let position = choice.places[0].index(text_of(path).len() + 1);
                 Answer::Spots(vec![Spot { path: path.into(), position }])
+            }
+            Call::References { .. } => {
+                let position = choice.places[0].index(text_of(path).len() + 1);
+                let found = |path: &str, position| {
+                    let spot = Spot { path: path.into(), position };
+                    Reference { spot, line: 0, text: "a".into() }
+                };
+                Answer::References(vec![found("/a.rs", 0), found(path, position)])
             }
             Call::Describe { .. } => {
                 Answer::Description { title: "a".into(), text: choice.new.clone() }

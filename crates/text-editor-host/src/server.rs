@@ -9,6 +9,7 @@ mod place;
 mod signature;
 mod snippet;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::ops::Range;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use text_editor_plugin::{Feature, ServerProgram};
 use text_editor_protocol::{
-    Action, ActionId, Answer, Event, Fault, FileChange, FileId, Problem, ServerId, ServerState,
-    Spot,
+    Action, ActionId, Answer, Event, Fault, FileChange, FileId, Problem, Reference, ServerId,
+    ServerState, Spot,
 };
 use text_editor_text::{Change, Edit, Side, Text};
 
@@ -84,6 +85,7 @@ pub enum Question {
     /// The code actions for a range.
     Actions(Range<usize>),
     Signature(usize),
+    References(usize),
     /// The edits of a code action from the last list.
     Act(ActionId),
     /// Organizes the imports, or requests formatting if they are already correct.
@@ -107,7 +109,7 @@ impl Question {
             Self::Complete(_) | Self::Import { .. } | Self::Signature(_) => Feature::Completion,
             // A fix belongs to the server that reports the error.
             Self::Actions(_) | Self::Act(_) => Feature::Diagnostics,
-            Self::Define(_) => Feature::Definition,
+            Self::Define(_) | Self::References(_) => Feature::Definition,
             Self::Describe(_) => Feature::Hover,
             Self::Rename(..) => Feature::Rename,
             Self::Organize | Self::Format => Feature::Format,
@@ -116,7 +118,7 @@ impl Question {
 
     /// Whether the response can contain positions in other files.
     const fn is_wide(&self) -> bool {
-        matches!(self, Self::Define(_) | Self::Rename(..) | Self::Act(_))
+        matches!(self, Self::Define(_) | Self::References(_) | Self::Rename(..) | Self::Act(_))
     }
 }
 
@@ -585,6 +587,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
             Question::Signature(position) => ("signatureHelp", at(position)),
+            Question::References(position) => {
+                let mut parameters = at(position);
+                parameters["context"] = json!({ "includeDeclaration": true });
+                ("references", parameters)
+            }
             // While the project loads, a rename can miss files. The user cannot see that, and an
             // incomplete rename breaks the program.
             Question::Rename(..) if self.state == ServerState::Loading => return Ok(()),
@@ -802,6 +809,7 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             }
             Question::Rename(..) => self.changes(result).map(Answer::Changes),
             Question::Signature(_) => Ok(Answer::Signature(signature::read(result))),
+            Question::References(_) => self.references(result).map(Answer::References),
             Question::Actions(_) => {
                 let actions = actions::read(result, self.has.resolves_actions);
                 let actions =
@@ -848,6 +856,36 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             }
         }
         Ok(Answer::Spots(spots))
+    }
+
+    /// Converts the result of a request for references. A file can contain many of them, so its text
+    /// is read only once.
+    fn references(&self, result: &Value) -> Result<Vec<Reference>, Problem> {
+        let mut files = BTreeMap::new();
+        let mut found = Vec::new();
+        for place in result.as_array().into_iter().flatten() {
+            let Some(uri) = place["uri"].as_str() else { continue };
+            let Some(own) = address::file(uri) else { continue };
+            let (path, text, unsaved, newest) = match files.entry(uri) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let (path, text, unsaved) = self.text_of(&own)?;
+                    let mut newest = text.clone();
+                    unsaved.apply(&mut newest).map_err(|_| Problem::BadChange)?;
+                    entry.insert((path, text, unsaved, newest))
+                }
+            };
+            let Some(position) = self.unit.read(text, &place["range"]["start"]) else { continue };
+            let is_new = |edit: &Edit| edit.range.start < position && position < edit.range.end;
+            if unsaved.edits().iter().any(is_new) {
+                return Err(not_saved(path));
+            }
+            let position = unsaved.map(position, Side::After);
+            let line = newest.place(position).line;
+            let text = newest.line(line).unwrap_or_default().trim().to_owned();
+            found.push(Reference { spot: Spot { path: path.clone(), position }, line, text });
+        }
+        Ok(found)
     }
 
     /// Returns the change that corrects the imports of a file, or `None` if there is none.
@@ -1038,6 +1076,7 @@ fn has_nothing(result: &Result<Answer, Problem>) -> bool {
         Ok(Answer::Entries { entries, .. }) => entries.is_empty(),
         Ok(Answer::Description { title, .. }) => title.is_empty(),
         Ok(Answer::Spots(spots)) => spots.is_empty(),
+        Ok(Answer::References(found)) => found.is_empty(),
         Ok(Answer::Changes(changes)) => changes.is_empty(),
         Ok(Answer::Actions(actions)) => actions.is_empty(),
         Ok(Answer::Signature(signature)) => signature.is_none(),
@@ -1440,6 +1479,39 @@ mod tests {
         let here = Spot { path: "/work/a b.rs".into(), position: 2 };
         let expected = [vec![there.clone()], vec![here, there], Vec::new()];
         assert_eq!(results, expected.map(|spots| Ok(Answer::Spots(spots))));
+    }
+
+    #[test]
+    fn references_have_the_content_of_their_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(folder.path()).unwrap().join("b.rs");
+        std::fs::write(&path, "//\r\n  🦀 ab(ab)\r\n").unwrap();
+        let place = |uri: &str, line, character| {
+            let place = json!({ "line": line, "character": character });
+            json!({ "uri": uri, "range": { "start": place, "end": place } })
+        };
+        let there = uri(&path);
+        let there = there.as_str();
+        let found = json!([place(OWN, 0, 0), place(there, 1, 5), place(there, 1, 8)]);
+        let (messages, results) = consult("ab", |ask| {
+            let ask = || ask(Question::References(1));
+            vec![ask(), answer(1, found), ask(), answer(2, Value::Null)]
+        });
+        assert_eq!(messages[0]["method"], "textDocument/references");
+        assert_eq!(messages[0]["params"]["context"], json!({ "includeDeclaration": true }));
+        let found = |path: &str, position, line, text: &str| Reference {
+            spot: Spot { path: path.into(), position },
+            line,
+            text: text.into(),
+        };
+        let there = path.to_str().unwrap();
+        let expected = vec![
+            found("/work/a b.rs", 0, 0, "ab"),
+            found(there, 7, 1, "🦀 ab(ab)"),
+            found(there, 10, 1, "🦀 ab(ab)"),
+        ];
+        let expected = [expected, Vec::new()].map(|found| Ok(Answer::References(found)));
+        assert_eq!(results, expected);
     }
 
     #[test]

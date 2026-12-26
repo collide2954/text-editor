@@ -6,8 +6,8 @@ download.
 
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
-terminal. Language servers provide diagnostics, completion, go to definition, documentation, rename and
-formatting. Split panes, settings and SSH are still missing.
+terminal. Language servers provide diagnostics with their fixes, completion, signatures, definitions,
+references, documentation, rename and formatting. Split panes, settings and SSH are still missing.
 
 | Crate | Contents |
 |:--|:--|
@@ -90,6 +90,7 @@ editing, these are the main ones:
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition, or go back |
+| `M-?` | List every use of the name at the cursor. Type to filter the list, and `RET` jumps to the selected one |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
 | `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. `RET` applies the selected one |
@@ -287,7 +288,7 @@ features = ["diagnostics", "format"]
 `features` limits what the editor uses from a server. If two servers have a feature, the first one
 handles its requests. The diagnostics of all servers are shown together, but for the same range only those
 of one server. `C-c a` lists the code actions of every server with `diagnostics`. The signature of a call is
-part of `completion`. `options` has the `initializationOptions` for the start of the server, each `true` or
+part of `completion`, and the references are part of `definition`. `options` has the `initializationOptions` for the start of the server, each `true` or
 `false`. The one above prevents that `ty` runs `uv`, which you have not allowed. `roots` has the names of
 the files and folders that mark the project folder.
 

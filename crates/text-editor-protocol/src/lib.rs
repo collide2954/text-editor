@@ -215,6 +215,11 @@ pub enum Call {
         file: FileId,
         range: Range<usize>,
     },
+    /// Requests every use of the name at a position, with its definition.
+    References {
+        file: FileId,
+        position: usize,
+    },
     /// Requests the signature of the call around a position.
     Signature {
         file: FileId,
@@ -483,6 +488,16 @@ pub struct Entry {
     pub stops: Vec<Range<usize>>,
 }
 
+/// A use of a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    pub spot: Spot,
+    /// The number of its line, from 0.
+    pub line: usize,
+    /// The content of its line, without the indentation.
+    pub text: String,
+}
+
 /// The signature of a called function.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
@@ -708,6 +723,7 @@ pub enum Answer {
     /// `None` if the position is not in a call.
     Signature(Option<Signature>),
     Actions(Vec<Action>),
+    References(Vec<Reference>),
     Folder(Folder),
     /// The current branch, and the files that differ from the last commit, including untracked and
     /// ignored ones. Without a repository, both are empty.

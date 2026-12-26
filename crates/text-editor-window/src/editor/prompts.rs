@@ -1,9 +1,10 @@
 use text_editor_plugin::is_id;
-use text_editor_protocol::{Action, ActionId, ActionKind, FileId};
+use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Reference};
 use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::environments::{Found, Offer};
 use super::files::Buffer;
+use super::references::References;
 use super::search::Search;
 use super::themes::PLAIN;
 use super::work::{Kind, Task};
@@ -38,6 +39,8 @@ pub enum Purpose {
         file: FileId,
         found: Found,
     },
+    /// A choice from the references of a name.
+    Visit(References),
     InstallPlugin,
     RestorePlugin,
     Overwrite {
@@ -203,6 +206,7 @@ impl Prompt {
             | Purpose::SwitchFile
             | Purpose::RestorePlugin
             | Purpose::SelectTheme
+            | Purpose::Visit(_)
             | Purpose::Act { .. } => true,
             Purpose::InstallPlugin => !is_id(&self.input),
             _ => false,
@@ -226,6 +230,8 @@ enum Goal {
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
     Action(Here, ActionId),
+    /// The index of a reference.
+    Reference(usize),
 }
 
 /// A completion in a prompt.
@@ -339,6 +345,18 @@ impl Editor {
                 };
                 self.themes_for(input).into_iter().map(choice).collect()
             }
+            Purpose::Visit(References { places, .. }) => {
+                let choice = |(index, (name, found)): (usize, &(String, Reference))| Choice {
+                    name: name.clone(),
+                    detail: found.text.clone(),
+                    help: String::new(),
+                    goal: Goal::Reference(index),
+                };
+                let fits = |(_, (name, found)): &(usize, &(String, Reference))| {
+                    has_words(&format!("{name} {}", found.text), input)
+                };
+                places.iter().enumerate().filter(fits).map(choice).collect()
+            }
             Purpose::Act { here, actions } => {
                 let choice = |action: &Action| Choice {
                     name: action.title.clone(),
@@ -413,9 +431,15 @@ impl Editor {
     /// Selects the next or the previous completion, and wraps around at the ends.
     fn choose(&mut self, forward: bool) {
         let count = self.offered().len().max(1);
+        let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
+        self.choose_at((chosen + if forward { 1 } else { count - 1 }) % count);
+    }
+
+    /// Selects a completion by its index, and scrolls it into view.
+    pub(super) fn choose_at(&mut self, chosen: usize) {
         let height = self.pane_height();
         let Some(prompt) = &mut self.prompt else { return };
-        prompt.chosen = (prompt.chosen + if forward { 1 } else { count - 1 }) % count;
+        prompt.chosen = chosen;
         let first = (prompt.chosen + 1).saturating_sub(height);
         prompt.top = prompt.top.map(|top| top.clamp(first, prompt.chosen));
     }
@@ -460,9 +484,11 @@ impl Editor {
             // The input can be a longer name from Emacs.
             Goal::Command(_) => return self.write_in_prompt(&only.name),
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
-            Goal::Plugin(_) | Goal::Environment(..) | Goal::Theme(_) | Goal::Action(..) => {
-                String::new()
-            }
+            Goal::Plugin(_)
+            | Goal::Environment(..)
+            | Goal::Theme(_)
+            | Goal::Action(..)
+            | Goal::Reference(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -638,6 +664,7 @@ impl Editor {
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
+            (purpose, Some(Goal::Reference(index))) => self.visit(purpose, index),
             (_, Some(Goal::Action(here, action))) => {
                 vec![self.act(here, action, name.unwrap_or_default())]
             }
@@ -667,6 +694,7 @@ impl Editor {
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
                     Purpose::Act { .. } => "action",
+                    Purpose::Visit(_) => "reference",
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

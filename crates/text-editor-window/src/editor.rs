@@ -15,6 +15,7 @@ mod prompts;
 mod questions;
 mod quit;
 mod reading;
+mod references;
 mod rename;
 mod save;
 mod save_as;
@@ -114,6 +115,10 @@ enum Lookup {
     /// The signature of the call around an argument.
     Signature(Argument),
     Definition {
+        here: Here,
+        revisions: Revisions,
+    },
+    References {
         here: Here,
         revisions: Revisions,
     },
@@ -868,6 +873,9 @@ impl Editor {
             Lookup::Definition { here, revisions } => {
                 return self.receive_definition(here, &revisions, result);
             }
+            Lookup::References { here, revisions } => {
+                self.receive_references(here, revisions, result);
+            }
             Lookup::Actions(here) => self.receive_actions(here, result),
         }
         Vec::new()
@@ -1231,6 +1239,7 @@ impl Editor {
             Command::Describe => return self.ask_for_documentation(),
             Command::Rename => self.ask_for_name(),
             Command::Actions => return self.ask_for_actions(),
+            Command::References => return self.ask_for_references(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),

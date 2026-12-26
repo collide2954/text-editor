@@ -54,6 +54,7 @@ commands! {
     Search "search" "Searches forward while you type. In the prompt, it moves to the next match."
     SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
+    References "find-references" "Lists every use of the name at the cursor, and jumps to one."
     GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
@@ -163,6 +164,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("vc-next-action", Command::Commit),
     ("write-file", Command::SaveAs),
     ("xref-find-definitions", Command::Define),
+    ("xref-find-references", Command::References),
     ("xref-go-back", Command::GoBack),
     ("yank", Command::Paste),
 ];
@@ -367,6 +369,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-r", Command::SearchBackward),
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
+    ("M-?", Command::References),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
     ("C-c a", Command::Actions),

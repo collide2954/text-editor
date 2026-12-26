@@ -1,7 +1,7 @@
 use text_editor_protocol::{Answer, Call, FileId, Problem, Spot};
 use text_editor_text::{Selection, Selections, Side};
 
-use super::{Editor, Effect, Lookup, Opening, Waiting, explain};
+use super::{Editor, Effect, Lookup, Waiting, explain};
 
 /// The position of the cursor in a revision of a file. If two values are equal, neither the cursor
 /// nor the document has changed.
@@ -63,12 +63,7 @@ impl Editor {
             self.message = "No definition found".into();
             return Vec::new();
         };
-        let Some(index) = self.with_path(&path) else {
-            let waiting = Waiting::Open(Opening::Definition { here, position });
-            return vec![self.send(Call::Open { path }, waiting)];
-        };
-        self.jump(here, index, position, self.revision_of(index, revisions));
-        Vec::new()
+        self.go_to_spot(here, revisions, path, position)
     }
 
     /// Jumps to a position that refers to an older revision of a file, and saves the current
