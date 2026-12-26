@@ -12,11 +12,13 @@ workspace = true
 
 [features]
 clock = ["dep:jiff"]
+http = ["dep:httparse", "dep:url", "tokio"]
 jpeg = ["dep:zune-jpeg"]
 png = ["dep:png"]
 tokio = ["dep:tokio"]
 
 [dependencies]
+httparse = { workspace = true, optional = true }
 # A plugin cannot read the time zones of the computer.
 jiff = { workspace = true, features = ["tzdb-bundle-always"], optional = true }
 png = { workspace = true, optional = true }
@@ -24,11 +26,16 @@ postcard.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
 unicode-width.workspace = true
+url = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "http"
+required-features = ["http"]
 
 [[test]]
 name = "messages"

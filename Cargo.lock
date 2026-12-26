@@ -5759,6 +5759,7 @@ dependencies = [
 name = "text-editor-interface"
 version = "2026.12.3"
 dependencies = [
+ "httparse",
  "jiff 1.1.1",
  "png",
  "postcard",
@@ -5766,6 +5767,7 @@ dependencies = [
  "serde",
  "tokio",
  "unicode-width",
+ "url",
  "wasip2",
  "zune-jpeg",
 ]
@@ -6429,7 +6431,6 @@ dependencies = [
  "fastrand",
  "frostwire-dht",
  "futures-util",
- "httparse",
  "proptest",
  "sha1",
  "sha2 0.10.9",

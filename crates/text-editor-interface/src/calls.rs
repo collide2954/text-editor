@@ -1,5 +1,6 @@
 //! The calls of a plugin to the editor.
 
+mod connection;
 mod programs;
 
 use std::cell::{Cell, RefCell};
@@ -11,9 +12,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::{
-    Call, FileId, FromPlugin, Opened, OpenedFolder, Outcome, Problem, RequestId, ServiceEvent,
-    ToPlugin,
+    Call, ConnectionId, FileId, FromPlugin, Opened, OpenedFolder, Outcome, Problem, RequestId,
+    ServiceEvent, ToPlugin,
 };
+pub use connection::Connection;
+use connection::{Event, FIRST};
 use programs::Part;
 pub use programs::{LARGEST_OUTPUT, ProgramOutput, RunningProgram};
 
@@ -29,6 +32,8 @@ pub struct Calls {
     recordings: RefCell<VecDeque<(RequestId, UnboundedSender<Vec<i16>>)>>,
     /// The receivers of the output of each program.
     programs: RefCell<HashMap<RequestId, UnboundedSender<Part>>>,
+    next_connection: Cell<u32>,
+    connections: RefCell<HashMap<ConnectionId, UnboundedSender<Event>>>,
 }
 
 impl Calls {
@@ -40,6 +45,8 @@ impl Calls {
             waiting: RefCell::default(),
             recordings: RefCell::default(),
             programs: RefCell::default(),
+            next_connection: Cell::new(FIRST),
+            connections: RefCell::default(),
         }
     }
 
@@ -104,7 +111,26 @@ impl Calls {
                 }
                 None
             }
+            ToPlugin::Service(ServiceEvent::Received { connection, data })
+                if connection.0 >= FIRST =>
+            {
+                self.tell(connection, Ok(data));
+                None
+            }
+            ToPlugin::Service(ServiceEvent::Disconnected { connection, reason })
+                if connection.0 >= FIRST =>
+            {
+                self.tell(connection, Err(reason));
+                None
+            }
             message => Some(message),
+        }
+    }
+
+    /// Forwards an event, unless the plugin has closed the connection.
+    fn tell(&self, connection: ConnectionId, event: Event) {
+        if let Some(sender) = self.connections.borrow().get(&connection) {
+            let _ = sender.send(event);
         }
     }
 }

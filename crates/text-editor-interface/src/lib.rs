@@ -22,6 +22,8 @@ mod frame;
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 mod guest;
 mod guide;
+#[cfg(feature = "http")]
+pub mod http;
 pub mod keys;
 mod mirror;
 pub mod path;
@@ -36,7 +38,9 @@ mod view;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "tokio")]
-pub use calls::{Calls, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, SelectedFile};
+pub use calls::{
+    Calls, Connection, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, SelectedFile,
+};
 pub use document::{
     Block, BlockId, BlockMirror, Button, ButtonIcon, ButtonMirror, Document, DocumentEvent,
     DocumentId, DocumentPlace, TextEdit, edited,
