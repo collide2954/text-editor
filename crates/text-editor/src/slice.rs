@@ -85,7 +85,7 @@ impl Project {
     fn open_without_trust(&self, file: &str) -> (Session, Screen) {
         let mut session = self.start(file);
         session.wait("open", |screen| screen.mode.name == file.rsplit('/').next().unwrap());
-        session.wait("question", |screen| screen.bottom.contains("plugin to run"));
+        session.wait("question", |screen| screen.bottom.contains("to run rust-analyzer"));
         session.press("C-c y");
         let is_asked = |screen: &Screen| screen.bottom.starts_with("Trust the project");
         let screen = session.wait("trust", is_asked);
