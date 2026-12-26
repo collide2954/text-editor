@@ -1,12 +1,12 @@
 //! Tests of the connections and the files of a plugin, with real servers on this computer.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use rcgen::{BasicConstraints, IsCa};
@@ -169,12 +169,16 @@ fn a_slow_plugin_stops_the_server() {
     let window = started(data.path(), &["local"], &[]);
     let (port, sent) = serve(|mut stream| {
         let part = vec![b'a'; 1024 * 1024];
-        stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut sent = 0;
-        while sent < ALL {
+        // On Windows, a write with a timeout can send its data although it fails.
+        stream.set_nonblocking(true).unwrap();
+        let (mut sent, mut last) = (0, Instant::now());
+        while sent < ALL && last.elapsed() < Duration::from_secs(1) {
             match stream.write(&part) {
-                Ok(count) => sent += count,
-                Err(_) => break,
+                Ok(count) => (sent, last) = (sent + count, Instant::now()),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
             }
         }
         sent

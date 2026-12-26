@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       # On Linux, the test of the store for secrets needs a keyring that is open.
       - if: runner.os == 'Linux'
         run: |
