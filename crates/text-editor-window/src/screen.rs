@@ -16,6 +16,7 @@ use crate::mode::{self, ModeLine};
 use crate::moves::Moves;
 use crate::picture::{Picture, PictureRow};
 use crate::plugin_view::AllPictures;
+use crate::swatch::{Swatch, swatches};
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
@@ -82,6 +83,8 @@ pub struct Row {
     /// The matches of a search.
     pub found: Vec<Found>,
     pub labels: Vec<Label>,
+    /// The color values, which no part crosses.
+    pub swatches: Vec<Swatch>,
     /// Whether the text is gray, so that the labels stand out.
     pub is_dimmed: bool,
     /// The cells of the bracket at the cursor and of its partner.
@@ -112,6 +115,27 @@ impl Row {
             return joined(&self.pieces);
         }
         self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// Divides the part around a cell, so that another part starts there.
+    fn divide(&mut self, cell: usize) {
+        let around = self
+            .parts
+            .iter()
+            .position(|part| part.cell < cell && cell < part.cell + length(&part.text));
+        let Some(index) = around else { return };
+        let part = &mut self.parts[index];
+        let mut at = part.cell;
+        let start = part.text.char_indices().find(|(_, character)| {
+            let is_there = at >= cell;
+            at += width(*character, at);
+            is_there
+        });
+        if let Some((start, _)) = start {
+            let text = part.text.split_off(start);
+            let kind = part.kind;
+            self.parts.insert(index + 1, Part { cell, text, kind });
+        }
     }
 
     /// Replaces the characters in these cells with spaces.
@@ -625,6 +649,16 @@ impl View {
         let is_cut = [self.left > 0 && !content.is_empty(), goes_on];
         let fringe = Fringe { is_cut, ..Fringe::default() };
         let mut row = Row { line: line + 1, parts, fringe, ..Row::default() };
+        for (columns, color) in swatches(&content, spans) {
+            let cells = cell(&content, columns.start)..cell(&content, columns.end);
+            let cells = cells.start.max(shown.start)..cells.end.min(shown.end);
+            if !cells.is_empty() {
+                let cells = cells.start - self.left..cells.end - self.left;
+                row.divide(cells.start);
+                row.divide(cells.end);
+                row.swatches.push(Swatch { cells, color });
+            }
+        }
         for cursor in document.selections().cursors() {
             if (start..=end).contains(&cursor) {
                 let cell = cell(&content, cursor - start);

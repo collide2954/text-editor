@@ -4,7 +4,7 @@ use text_editor_protocol::{
     Answer, Call, Difference, Event, Fault, FileId, Kind, Language, Reply, Request, ServerId,
     ServerState, Service, Span,
 };
-use text_editor_window::{Editor, Effect, Fringe, Novelty, Screen};
+use text_editor_window::{Editor, Effect, Fringe, Novelty, Rgb, Screen, Swatch};
 
 fn editor(text: &str) -> Editor {
     let mut editor = Editor::default();
@@ -53,6 +53,30 @@ fn a_tab_and_a_wide_letter_take_their_cells() {
     let row = &editor.screen(1, 40).rows[0];
     assert_eq!(row.text(), "a   漢b");
     assert_eq!(row.cursors, [7]);
+}
+
+#[test]
+fn a_color_value_is_a_swatch_with_parts_of_its_own() {
+    let mut editor = editor("\u{6f22} = #3584e4;\n#ffffff");
+    let screen = editor.screen(2, 40);
+    let row = &screen.rows[0];
+    let parts: Vec<_> = row.parts.iter().map(|part| (part.cell, part.text.as_str())).collect();
+    assert_eq!(parts, [(0, "\u{6f22} = "), (5, "#3584e4"), (12, ";")]);
+    assert_eq!(row.swatches, [Swatch { cells: 5..12, color: Rgb(0x35, 0x84, 0xe4) }]);
+    assert_eq!(screen.rows[1].swatches, [Swatch { cells: 0..7, color: Rgb(255, 255, 255) }]);
+}
+
+#[test]
+fn a_swatch_at_an_edge_of_the_window_is_cut() {
+    let mut editor = editor("a = #3584e4;");
+    editor.set_size(1, 8);
+    let row = editor.screen(1, 8).rows.remove(0);
+    assert_eq!(row.swatches, [Swatch { cells: 4..8, color: Rgb(0x35, 0x84, 0xe4) }]);
+    press(&mut editor, "end");
+    let row = editor.screen(1, 8).rows.remove(0);
+    let [Swatch { cells, .. }] = row.swatches.as_slice() else { panic!("{row:?}") };
+    assert_eq!((cells.start, row.parts[0].cell), (0, 0));
+    assert_eq!(row.parts[0].text.len(), cells.end);
 }
 
 #[test]

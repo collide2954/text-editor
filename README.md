@@ -152,7 +152,9 @@ mouse wheel opens it too, and returns to the shell after the last line. The shel
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
 
-The editor marks the bracket at the cursor and its partner.
+The editor marks the bracket at the cursor and its partner. It shows a color value such as `#3584e4` or
+`rgb(53, 132, 228)` on its own color, except in a comment. A short value such as `#fff` has to be a whole
+string or a constant.
 
 Indentation follows the brackets of the code. `RET` indents the new line, one unit deeper after an opening
 bracket, and a closing bracket at the start of a line returns to the line of its opening bracket. In HTML

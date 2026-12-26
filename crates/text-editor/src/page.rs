@@ -21,8 +21,8 @@ use iced::{
 use text_editor_window::{
     Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
     ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon,
-    Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells,
-    cut, cut_start, rest,
+    Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone,
+    cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -235,6 +235,17 @@ impl From<&ThemeColors> for Grays {
             comment: color(colors.comment),
         }
     }
+}
+
+/// Returns black or white, whichever is easier to read on a color.
+fn ink(Rgb(red, green, blue): Rgb) -> Color {
+    let color = Color::from_rgb8(red, green, blue);
+    let has_white = color.relative_contrast(Color::WHITE) > color.relative_contrast(Color::BLACK);
+    if has_white { Color::WHITE } else { Color::BLACK }
+}
+
+const fn meet(one: &Range<usize>, other: &Range<usize>) -> bool {
+    one.start < other.end && other.start < one.end
 }
 
 impl From<ThemeSpace> for Space {
@@ -1255,6 +1266,17 @@ impl Page<'_> {
                 brush.fill_round(area, self.look.space.round, light);
             }
         }
+        let covered = || row.selected.iter().chain(row.found.iter().map(|found| &found.cells));
+        let swatches: Vec<&Swatch> = row
+            .swatches
+            .iter()
+            .filter(|swatch| !row.is_dimmed && !covered().any(|cells| meet(cells, &swatch.cells)))
+            .collect();
+        for swatch in &swatches {
+            let x = start + float(swatch.cells.start) * advance;
+            let width = float(swatch.cells.len()) * advance;
+            self.draw_swatch(brush, Rectangle { x, y, width, height: line }, swatch.color);
+        }
         for range in &row.selected {
             let x = start + float(range.start) * advance;
             brush.fill(x, y, float(range.len()) * advance, line, grays.selection);
@@ -1291,7 +1313,12 @@ impl Page<'_> {
         }
         for part in &row.parts {
             let x = start + float(part.cell) * advance;
-            let color = if row.is_dimmed { grays.quiet } else { grays.code(part.kind) };
+            let swatch = swatches.iter().find(|swatch| swatch.cells.contains(&part.cell));
+            let color = match swatch {
+                Some(swatch) => ink(swatch.color),
+                None if row.is_dimmed => grays.quiet,
+                None => grays.code(part.kind),
+            };
             brush.write(&part.text, x, y, color);
         }
         for label in &row.labels {
@@ -1316,6 +1343,23 @@ impl Page<'_> {
         let shape = if has_keys { self.screen.cursor } else { Cursor::Bar };
         for cell in &row.cursors {
             self.draw_cursor(brush, &texts, (start, *cell, y), shape, cursor_color);
+        }
+    }
+
+    /// Draws the background of a color value. A color that is hard to see on the page has an edge.
+    fn draw_swatch<Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        area: Rectangle,
+        Rgb(red, green, blue): Rgb,
+    ) {
+        let (grays, radius) = (&self.look.grays, self.look.space.round / 2.0);
+        let color = Color::from_rgb8(red, green, blue);
+        if color.relative_contrast(grays.page) < 1.2 {
+            brush.fill_round(area, radius, grays.divider);
+            brush.fill_round(area.shrink(1.0), (radius - 1.0).max(0.0), color);
+        } else {
+            brush.fill_round(area, radius, color);
         }
     }
 
@@ -2348,6 +2392,32 @@ pub mod tests {
         Screen { bottom_cursor: Some(bottom.len()), bottom, hint: None, ..screen }
     }
 
+    /// Color values, of which two have the color of the page of a version and one is selected.
+    fn with_swatches() -> Screen {
+        let row = |line: usize, value: &str, color| {
+            let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
+            let name = ["page", "text", "accent", "warning"][line - 1];
+            Row {
+                line,
+                parts: vec![
+                    part(0, &format!("{name:8}= \""), None),
+                    part(11, value, Some(Kind::Text)),
+                    part(18, "\"", None),
+                ],
+                swatches: vec![Swatch { cells: 11..18, color }],
+                ..Row::default()
+            }
+        };
+        let mut rows = vec![
+            row(1, "#ffffff", Rgb(255, 255, 255)),
+            row(2, "#1d1d20", Rgb(0x1d, 0x1d, 0x20)),
+            row(3, "#3584e4", Rgb(0x35, 0x84, 0xe4)),
+            row(4, "#e5a50a", Rgb(0xe5, 0xa5, 0x0a)),
+        ];
+        rows[3].selected.push(11..18);
+        Screen { rows, bottom: String::new(), bottom_cursor: None, hint: None, ..screen() }
+    }
+
     /// A file that has just gone down by a page.
     fn after_a_scroll() -> [Screen; 2] {
         let row = |line: usize| Row {
@@ -2447,6 +2517,7 @@ pub mod tests {
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
             ("labels", with_labels(), 480.0, 200.0),
+            ("swatches", with_swatches(), 480.0, 200.0),
             ("servers", with_servers(), 760.0, 240.0),
             ("pictures", with_pictures(), 480.0, 250.0),
             ("guide", with_guide(screen()), 600.0, 200.0),

@@ -27,6 +27,7 @@ mod releases;
 mod screen;
 mod settings;
 mod shelf;
+mod swatch;
 mod terminal;
 mod wrapping;
 
@@ -52,6 +53,7 @@ pub use releases::Release;
 pub use screen::{Found, Fringe, Hint, Label, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
 pub use settings::Settings;
+pub use swatch::Swatch;
 pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::keys::Cursor;
 pub use text_editor_plugin::{
