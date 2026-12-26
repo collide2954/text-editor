@@ -1,6 +1,7 @@
 //! The `*git*` buffer, which shows the changes of a repository. Its keys stage and discard them.
 
 mod commit;
+mod undo;
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -11,6 +12,8 @@ use text_editor_protocol::{
     Repository, StageAct,
 };
 use text_editor_text::{Document, Lock, Place, Selection, Selections, Text};
+
+use undo::Undo;
 
 use super::dired::Reading;
 use super::prompts::Purpose;
@@ -41,6 +44,8 @@ pub struct GitView {
     /// The text of the last message without a commit, and whether it was for a change of the last
     /// commit.
     canceled: Option<(bool, String)>,
+    /// The discard that was the last act.
+    undo: Option<Undo>,
 }
 
 impl Default for GitView {
@@ -53,6 +58,7 @@ impl Default for GitView {
             is_late: false,
             is_old: false,
             canceled: None,
+            undo: None,
         }
     }
 }
@@ -78,6 +84,10 @@ pub enum GitCall {
         is_again: bool,
     },
     Commit,
+    LastDiscard {
+        folder: String,
+    },
+    Undo(Undo),
 }
 
 /// An action of the Git view that waits for the trust of the user.
@@ -85,6 +95,7 @@ pub enum GitCall {
 pub enum GitAct {
     Arrange(Arrangement),
     Commit,
+    Undo(Undo),
 }
 
 /// A question of the Git view.
@@ -96,6 +107,8 @@ pub enum GitQuestion {
     CommitAll,
     /// The last commit is already on a server.
     AmendPushed(Box<Draft>),
+    /// Brings a discard back that was not the last act.
+    Undo(Undo),
 }
 
 impl File {
@@ -208,6 +221,8 @@ impl Editor {
                 }
             }
             (GitCall::Commit, result) => return self.receive_committed(result),
+            (GitCall::LastDiscard { folder }, result) => self.receive_last_discard(folder, result),
+            (GitCall::Undo(own), result) => return self.receive_undone(own, result),
             (GitCall::Draft { .. }, Err(problem)) => self.message = explain(&problem),
             (GitCall::State | GitCall::Draft { .. }, _) => {}
         }
@@ -334,6 +349,7 @@ impl Editor {
                 vec![self.send(call, Waiting::Git(GitCall::Arrange(own)))]
             }
             GitAct::Commit => self.finish_message(),
+            GitAct::Undo(own) => self.undo_discard(own),
         }
     }
 
@@ -349,6 +365,7 @@ impl Editor {
                 self.open_message(CommitContent::Amended, *draft);
                 Vec::new()
             }
+            GitQuestion::Undo(own) => self.undo_discard(own),
         }
     }
 
@@ -358,7 +375,15 @@ impl Editor {
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         match result {
-            Ok(_) => self.message = own.about,
+            Ok(answer) => {
+                self.message = own.about;
+                let Arrangement { folder, parts, .. } = own;
+                let paths = parts.into_iter().map(|part| part.path).collect();
+                self.git_view.undo = match answer {
+                    Answer::Discarded { id } => Some(Undo { folder, id, paths }),
+                    _ => None,
+                };
+            }
             Err(Problem::Outdated) => {
                 self.message =
                     "The files are different now. Nothing has changed, look again".into();
@@ -478,7 +503,11 @@ fn fitting(act: StageAct, mut parts: Vec<ChosenPart>) -> Result<Vec<ChosenPart>,
 /// Returns the names of some files for a sentence. The minibuffer has one line, so only the first
 /// ones have a name.
 fn names<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> String {
-    let mut names: Vec<String> = files.map(shown_name).collect();
+    named(files.map(shown_name))
+}
+
+fn named(names: impl Iterator<Item = String>) -> String {
+    let mut names: Vec<String> = names.collect();
     if names.len() > 3 {
         let more = names.len() - 2;
         names.truncate(2);

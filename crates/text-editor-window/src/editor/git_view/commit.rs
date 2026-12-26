@@ -165,6 +165,7 @@ impl Editor {
         match result {
             Ok(Answer::Committed { summary }) => {
                 self.message = format!("Committed {summary}");
+                self.git_view.undo = None;
                 self.close_message();
             }
             Ok(_) => {}

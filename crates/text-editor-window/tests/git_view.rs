@@ -5,9 +5,9 @@ mod session;
 
 use session::{Session, line};
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Draft, Event,
-    FileId, Hunk, HunkLine, HunkLineKind, LastCommit, Problem, Project, Repository, StageAct,
-    Upstream,
+    Answer, Area, Call, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Discard, Draft,
+    Event, FileId, GitStep, Hunk, HunkLine, HunkLineKind, LastCommit, Problem, Project, Repository,
+    StageAct, Upstream,
 };
 use text_editor_window::Tone;
 
@@ -406,10 +406,7 @@ fn a_discard_names_the_changes_and_asks() {
 /// The file on the disk is another one after a discard, and the user has to see where the text is.
 #[test]
 fn the_message_of_a_discard_stays_when_the_file_is_loaded_again() {
-    let mut session = opened();
-    session.press("k y");
-    let call = session.last(|call| matches!(call, Call::Arrange { .. }));
-    session.reply(call, Ok(Answer::Done));
+    let mut session = after_a_discard();
     reload(&mut session, "one\ntwo\nthree\n");
     let text = "Discarded src/a.rs. A copy stays for 30 days";
     assert_eq!(session.editor.message(), text);
@@ -436,6 +433,107 @@ fn the_message_of_a_discard_stays_when_the_file_is_gone() {
     let effects = session.editor.hear(gone());
     session.take(effects);
     assert_eq!(session.editor.message(), "a.rs was deleted on disk");
+}
+
+/// Discards `src/a.rs` as a whole, and returns the session after the answer of the host.
+fn after_a_discard() -> Session {
+    let mut session = opened();
+    session.press("k y");
+    let call = session.last(|call| matches!(call, Call::Arrange { .. }));
+    session.reply(call, Ok(Answer::Discarded { id: "9-1".into() }));
+    assert_eq!(session.editor.message(), "Discarded src/a.rs. A copy stays for 30 days");
+    session
+}
+
+fn undo_of(id: &str) -> Call {
+    Call::Git { folder: "/work".into(), step: GitStep::UndoDiscard { id: id.into() } }
+}
+
+#[test]
+fn an_undo_brings_the_last_discard_back() {
+    let mut session = after_a_discard();
+    session.press("C-/");
+    assert_eq!(session.calls.last().unwrap().call, undo_of("9-1"));
+    session.answer(Ok(Answer::Restored { paths: vec!["src/a.rs".into()] }));
+    assert_eq!(session.editor.message(), "Brought back src/a.rs");
+    // The view shows the change again.
+    assert!(matches!(session.calls.last().unwrap().call, Call::Repository { .. }));
+    // The next undo is about an earlier discard, so it asks.
+    session.press("C-z");
+    let last = Call::Git { folder: "/work".into(), step: GitStep::LastDiscard };
+    assert_eq!(session.calls.last().unwrap().call, last);
+}
+
+#[test]
+fn an_undo_of_an_older_discard_asks_first() {
+    let mut session = status(files());
+    let last = Call::Git { folder: "/work".into(), step: GitStep::LastDiscard };
+    let paths = vec!["src/a.rs".into(), "new/".into()];
+    for (age, ago) in [
+        (3, "just now"),
+        (60, "1 minute ago"),
+        (7_300, "2 hours ago"),
+        (90_000, "1 day ago"),
+        (30 * 86_400, "30 days ago"),
+    ] {
+        session.press("C-z");
+        assert_eq!(session.calls.last().unwrap().call, last);
+        let discard = Discard { id: "5-1".into(), paths: paths.clone(), age };
+        session.answer(Ok(Answer::LastDiscard(Some(discard))));
+        let label = format!("Bring back src/a.rs and new/, discarded {ago}? (y/n) ");
+        assert_eq!(session.editor.prompt().unwrap().label, label);
+        session.press("n");
+    }
+    assert_eq!(session.calls.last().unwrap().call, last);
+    session.press("C-z");
+    let discard = Discard { id: "5-1".into(), paths, age: 0 };
+    session.answer(Ok(Answer::LastDiscard(Some(discard))));
+    session.press("y");
+    assert_eq!(session.calls.last().unwrap().call, undo_of("5-1"));
+    session.answer(Err(Problem::System("src/a.rs is different now".into())));
+    assert_eq!(session.editor.message(), "src/a.rs is different now");
+    session.press("C-z");
+    session.answer(Ok(Answer::LastDiscard(None)));
+    assert_eq!(session.editor.message(), "There are no discarded changes");
+}
+
+/// The user expects that an undo is about the last act, so a discard before it needs the question.
+#[test]
+fn an_undo_after_another_act_asks_first() {
+    let mut session = after_a_discard();
+    session.press("M-< n n n s");
+    let call = session.last(|call| matches!(call, Call::Arrange { .. }));
+    session.reply(call, Ok(Answer::Done));
+    session.press("C-z");
+    assert!(matches!(
+        session.calls.last().unwrap().call,
+        Call::Git { step: GitStep::LastDiscard, .. }
+    ));
+}
+
+#[test]
+fn an_undo_does_not_touch_a_file_with_unsaved_text() {
+    let mut session = after_a_discard();
+    session.press("C-x b a . r s RET x C-x g");
+    tell(&mut session, files());
+    let count = session.calls.len();
+    session.press("C-z");
+    assert_eq!(session.editor.message(), "Save src/a.rs first");
+    assert_eq!(session.calls.len(), count);
+}
+
+#[test]
+fn an_undo_waits_for_the_trust() {
+    let mut session = after_a_discard();
+    session.press("C-z");
+    let project = Project { folder: "/work".into(), has_subfolders: true };
+    session.answer(Err(Problem::NotTrusted { project, program: "Git".into() }));
+    tell(&mut session, files());
+    assert!(session.editor.screen(40, 80).has_question);
+    session.press("C-c y");
+    let undo = session.last(|call| *call == undo_of("9-1"));
+    session.reply(undo, Ok(Answer::Restored { paths: vec!["src/a.rs".into()] }));
+    assert_eq!(session.editor.message(), "Brought back src/a.rs");
 }
 
 #[test]

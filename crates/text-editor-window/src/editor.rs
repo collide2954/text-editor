@@ -1595,7 +1595,7 @@ impl Editor {
             Command::OpenTerminal => return self.open_terminal(),
             Command::ReadTerminal => return self.read_terminal(),
             Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
-            Command::Undo if self.in_listing() => return self.undo_in_listing(),
+            Command::Undo if self.has_own_undo() => return self.undo_in_view(),
             Command::Quit => return self.ask_to_quit(),
             Command::SaveAndQuit => return self.save_and_quit(),
             Command::Cancel => {
