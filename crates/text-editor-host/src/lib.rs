@@ -179,6 +179,12 @@ impl Host {
         }
     }
 
+    fn look_at_all(&mut self) {
+        self.watcher.look();
+        self.files.all().for_each(|file| self.look(file));
+        self.plugins.look();
+    }
+
     /// Sends the line endings of a file and whether it is read-only, and requests its Git state.
     fn look(&self, file: FileId) {
         if let Some(kept) = self.files.kept(file) {
@@ -186,6 +192,17 @@ impl Host {
         }
         if let Ok(path) = self.files.path(file) {
             self.git.look(file, path);
+        }
+    }
+
+    /// Leaves a call to the thread for the work with files or to the one for Git.
+    fn queue(&mut self, id: u64, call: Call) {
+        match call {
+            Call::Standings { folder } => {
+                self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
+            }
+            Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => self.work(id, call),
+            _ => self.git.view(call, Later::new(id, self.sender.clone())),
         }
     }
 
@@ -216,22 +233,21 @@ impl Host {
                 self.plugins.color_code(&from_home(path), code.clone(), later);
                 return Ok(None);
             }
-            Call::Plan { .. } | Call::Work { .. } | Call::TakeBack { .. } => {
-                self.work(id, call.clone());
-                return Ok(None);
-            }
             Call::StartPlugin { .. }
             | Call::AllowRights { .. }
             | Call::ToPlugin { .. }
             | Call::OpenForPlugin { .. }
             | Call::StopPlugin { .. }
             | Call::ProjectFor { .. } => return self.run_for_plugin(call),
-            Call::Standings { folder } => {
-                self.git.standings(folder.into(), Later::new(id, self.sender.clone()));
-                return Ok(None);
-            }
-            Call::Repository { .. } | Call::Arrange { .. } => {
-                self.git.view(call.clone(), Later::new(id, self.sender.clone()));
+            Call::Plan { .. }
+            | Call::Work { .. }
+            | Call::TakeBack { .. }
+            | Call::Standings { .. }
+            | Call::Repository { .. }
+            | Call::Arrange { .. }
+            | Call::Draft { .. }
+            | Call::CommitDraft { .. } => {
+                self.queue(id, call.clone());
                 return Ok(None);
             }
             Call::Edit { file, change } => return self.edit(*file, change).map(|()| None),
@@ -252,14 +268,11 @@ impl Host {
                 self.plugins.use_environment(*file, folder.as_deref())?
             }
             Call::Look => {
-                self.watcher.look();
-                self.files.all().for_each(|file| self.look(file));
-                self.plugins.look();
+                self.look_at_all();
                 return Ok(None);
             }
-            Call::Stage { file } => return self.start_git(id, *file, Action::Stage),
-            Call::Commit { file, message } => {
-                return self.start_git(id, *file, Action::Commit { message: message.clone() });
+            Call::Stage { file } | Call::Commit { file, .. } => {
+                return self.start_git(id, *file, call);
             }
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
@@ -298,12 +311,11 @@ impl Host {
         Ok(Some(answer))
     }
 
-    fn start_git(
-        &mut self,
-        id: u64,
-        file: FileId,
-        action: Action,
-    ) -> Result<Option<Answer>, Problem> {
+    fn start_git(&mut self, id: u64, file: FileId, call: &Call) -> Result<Option<Answer>, Problem> {
+        let action = match call {
+            Call::Commit { message, .. } => Action::Commit { message: message.clone() },
+            _ => Action::Stage,
+        };
         self.git.start(id, self.files.path(file)?, action);
         Ok(None)
     }

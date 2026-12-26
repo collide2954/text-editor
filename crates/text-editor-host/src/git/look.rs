@@ -64,7 +64,7 @@ pub struct Entry {
     pub area: Area,
     pub path: String,
     pub state: ChangeState,
-    /// Whether the path has no replacement character for a byte that is not UTF-8.
+    /// Whether the path is without a replacement character for a byte that is not UTF-8.
     pub has_exact_path: bool,
     /// A number for the fields of the entry.
     pub id: u64,
@@ -86,7 +86,7 @@ impl Entry {
 pub enum Found {
     Patch(FilePatch),
     TooLarge,
-    /// Git has no diff, for example if only the line ends on the disk differ.
+    /// Git shows no diff, for example if only the line ends on the disk differ.
     Nothing,
 }
 
@@ -329,8 +329,8 @@ impl Look {
         let arguments = ["check-attr", "-z", "filter", "--"];
         let list = self.git(&[&arguments[..], paths].concat()).unwrap_or_default();
         let parts: Vec<_> = list.split('\0').collect();
-        let filtered = parts.chunks_exact(3).filter(|parts| own.contains(parts[2]));
-        filtered.map(|parts| parts[0].to_owned()).collect()
+        let filtered = parts.as_chunks().0.iter().filter(|[_, _, name]| own.contains(*name));
+        filtered.map(|[path, ..]| (*path).to_owned()).collect()
     }
 }
 
@@ -411,7 +411,7 @@ impl Diffs {
             };
             let start = format!("diff --git {} {}\n", quoted("a/", from), quoted("b/", &file.path));
             if !rest.starts_with(start.as_bytes()) {
-                // Git has no diff for the file, or the output has ended too early.
+                // Git shows no diff for the file, or the output has ended too early.
                 let is_missing = is_cut && start.as_bytes().starts_with(rest);
                 file.bytes = (!is_missing).then(Vec::new);
                 continue;
@@ -435,6 +435,10 @@ impl Diffs {
 }
 
 impl DiffOfFile {
+    pub fn diff(&self) -> Diff {
+        self.compared(0).diff()
+    }
+
     fn compared(&self, entry: u64) -> Compared {
         match self.bytes.as_deref() {
             None => Compared::new(entry, Found::TooLarge, &[]),

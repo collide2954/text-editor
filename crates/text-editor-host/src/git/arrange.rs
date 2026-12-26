@@ -1,4 +1,4 @@
-//! Stages, unstages and discards whole files or some of their lines.
+//! Stages and discards whole files or some of their lines, or takes them out of the staged changes.
 //!
 //! Each act first compares the state of the repository with the one that the window shows. If they
 //! differ, it changes nothing.
@@ -21,7 +21,7 @@ const APPLY: [&str; 4] = ["apply", "--whitespace=nowarn", "--no-ignore-whitespac
 
 type Done = Result<(), Problem>;
 
-/// What the acts need besides the repository.
+/// The folders that the acts need besides the repository.
 #[derive(Debug)]
 pub struct Stores {
     pub discarded: Discarded,
@@ -223,10 +223,10 @@ fn removal(look: &Look, chosen: &Chosen, entries: &[Entry]) -> Result<Removal, P
 }
 
 /// Checks that the lines of a patch can go away.
-fn checked(look: &Look, path: &str, patch: Vec<u8>, is_staged: bool) -> Result<Removal, Problem> {
+fn checked(look: &Look, name: &str, patch: Vec<u8>, is_staged: bool) -> Result<Removal, Problem> {
     let is_free = apply(look, &["--reverse", "--check"], &patch).is_ok();
     if is_staged && !is_free {
-        let text = format!("{path} has unstaged changes beside these. Discard or stage them first");
+        let text = format!("{name} has unstaged changes beside these. Discard or stage them first");
         return Err(Problem::System(text));
     }
     Ok(Removal::Lines { patch, is_staged })

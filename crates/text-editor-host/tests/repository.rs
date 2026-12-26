@@ -3,6 +3,8 @@
 
 #[path = "repository/arrange.rs"]
 mod arrange;
+#[path = "repository/commit.rs"]
+mod commit;
 #[path = "repository/look.rs"]
 mod look;
 mod shared;

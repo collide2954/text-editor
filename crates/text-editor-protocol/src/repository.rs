@@ -53,7 +53,7 @@ pub struct ChangedFile {
     /// The path relative to the top folder, with `/` as the separator.
     pub path: String,
     pub state: ChangeState,
-    /// A number for everything that the window knows about this change. It is another one as soon as
+    /// A number for everything that the window has about this change. It is another one as soon as
     /// the state or the visible diff would be another one.
     pub id: u64,
     /// The diff, if the window has asked for it.
@@ -112,7 +112,7 @@ pub enum HunkLineKind {
     Kept,
     Old,
     New,
-    /// A line of Git, which says that the line above it has no line break.
+    /// A line of Git, which says that the line above it ends without a line break.
     Note,
 }
 
@@ -141,4 +141,27 @@ pub enum StageAct {
     Unstage,
     /// Removes the changes from the working tree. The host keeps them for 30 days.
     Discard,
+}
+
+/// The content of a new commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CommitContent {
+    Staged,
+    /// All changes in the files that Git tracks.
+    Tracked,
+    /// The last commit with the staged changes, which replaces the last commit.
+    Amended,
+}
+
+/// A commit that the user can still describe.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    /// The start of the message, such as the one of the commit that changes. It can be empty.
+    pub message: String,
+    /// A number for the content of the commit.
+    pub id: u64,
+    /// The branch on a server that already has the commit that changes.
+    pub pushed_to: Option<String>,
+    /// The changed files with their diffs.
+    pub files: Vec<ChangedFile>,
 }

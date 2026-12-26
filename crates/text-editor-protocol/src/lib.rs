@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
 pub use repository::{
-    Area, ChangeState, ChangedFile, ChosenPart, Diff, Hunk, HunkLine, HunkLineKind, LastCommit,
-    Repository, StageAct, Upstream,
+    Area, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Draft, Hunk, HunkLine,
+    HunkLineKind, LastCommit, Repository, StageAct, Upstream,
 };
 
 pub const VERSION: u32 = 22;
@@ -336,12 +336,26 @@ pub enum Call {
         folder: String,
         open: Vec<(Area, String)>,
     },
-    /// Stages, unstages or discards parts of the changes in a repository. If one of them differs from
-    /// what the window shows, the host changes nothing and answers with `Outdated`.
+    /// Stages or discards parts of the changes in a repository, or takes them out of the staged ones.
+    /// If one of them differs from what the window shows, the host changes nothing and answers with
+    /// `Outdated`.
     Arrange {
         folder: String,
         act: StageAct,
         parts: Vec<ChosenPart>,
+    },
+    /// Requests what a commit in a repository would contain.
+    Draft {
+        folder: String,
+        content: CommitContent,
+    },
+    /// Commits what the `Draft` with this `id` contains, or answers with `Outdated` if the content is
+    /// another one now.
+    CommitDraft {
+        folder: String,
+        content: CommitContent,
+        id: u64,
+        message: String,
     },
 }
 
@@ -907,6 +921,7 @@ pub enum Answer {
         environment: Option<String>,
     },
     Repository(Repository),
+    Draft(Draft),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

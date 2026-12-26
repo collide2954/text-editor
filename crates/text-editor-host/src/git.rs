@@ -1,4 +1,5 @@
 mod arrange;
+mod commit;
 mod discarded;
 mod look;
 mod patch;
@@ -142,7 +143,7 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 Ok(Job::View(call, later)) => {
                     later.answer(self.view(&call));
-                    if !matches!(call, Call::Repository { .. }) {
+                    if matches!(call, Call::Arrange { .. } | Call::CommitDraft { .. }) {
                         self.looks.clone_from(&self.open);
                     }
                 }
@@ -169,6 +170,13 @@ impl<Tell: Fn(Event)> Watch<Tell> {
             }
             Call::Arrange { folder, act, parts } => {
                 arrange::arrange(&look(folder)?, *act, parts, &self.stores).map(|()| Answer::Done)
+            }
+            Call::Draft { folder, content } => {
+                commit::draft(&Look::new(Path::new(folder))?, *content).map(Answer::Draft)
+            }
+            Call::CommitDraft { folder, content, id, message } => {
+                let summary = commit::commit(&look(folder)?, *content, *id, message)?;
+                Ok(Answer::Committed { summary })
             }
             _ => Err(Problem::BadChange),
         }
@@ -353,6 +361,12 @@ fn output(folder: &Path, fill: impl Fn(&mut Command) -> &mut Command) -> Result<
 /// Runs a Git command that reads an input, and returns its output, or the first line of its error
 /// message.
 fn run_with_input(git: &mut Command, input: Vec<u8>) -> Result<Vec<u8>, String> {
+    let output = run_with_output(git, input)?;
+    if output.status.success() { Ok(output.stdout) } else { Err(first_line(&output)) }
+}
+
+/// Runs a Git command that reads an input, and returns its output also if it has failed.
+fn run_with_output(git: &mut Command, input: Vec<u8>) -> Result<Output, String> {
     let git = git.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let start = |error| format!("Could not start Git: {error}");
     let mut git = git.spawn().map_err(start)?;
@@ -364,10 +378,18 @@ fn run_with_input(git: &mut Command, input: Vec<u8>) -> Result<Vec<u8>, String> 
     });
     let output = git.wait_with_output().map_err(start)?;
     let _ = writing.map(thread::JoinHandle::join);
-    if output.status.success() { Ok(output.stdout) } else { Err(first_line(&output)) }
+    Ok(output)
 }
 
-/// Creates a Git command in a folder. It has no input and asks for nothing.
+/// Returns all that a command has written, such as the explanation of a hook.
+fn said(output: &Output) -> String {
+    let text = [&output.stdout[..], &output.stderr[..]].concat();
+    let text = String::from_utf8_lossy(&text);
+    let text = text.trim();
+    if text.is_empty() { first_line(output) } else { text.to_owned() }
+}
+
+/// Creates a Git command in a folder. It runs without input and never waits for an answer.
 fn command(folder: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(folder).stdin(Stdio::null());

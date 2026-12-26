@@ -38,7 +38,7 @@ impl Side {
     fn read(text: &str) -> Option<Self> {
         let (start, count) = text.get(1..)?.split_once(',').unwrap_or((text.get(1..)?, "1"));
         let (start, count): (usize, usize) = (start.parse().ok()?, count.parse().ok()?);
-        // Git gives an empty side the number of the line before it.
+        // Git writes the number of the line before it for an empty side.
         Some(Self { first: if count == 0 { start } else { start.checked_sub(1)? }, count })
     }
 
@@ -162,8 +162,8 @@ impl FilePatch {
         chosen: &BTreeSet<usize>,
         direction: Direction,
     ) -> Option<Vec<u8>> {
-        let mut patch = self.head_of_part(path, direction);
-        let start = patch.len();
+        let mut part = self.head_of_part(path, direction);
+        let start = part.len();
         let mut index = 0;
         // The number of lines by which the patch has moved the lines after it.
         let mut shift = 0;
@@ -187,10 +187,12 @@ impl FilePatch {
             };
             let old = Side { first: old_first, count: old }.text();
             let new = Side { first: new_first, count: new }.text();
-            patch.extend(format!("@@ -{old} +{new} @@\n").into_bytes());
-            lines.iter().for_each(|line| line.write(&mut patch));
+            part.extend(format!("@@ -{old} +{new} @@\n").into_bytes());
+            for line in lines {
+                line.write(&mut part);
+            }
         }
-        (patch.len() > start).then_some(patch)
+        (part.len() > start).then_some(part)
     }
 
     /// Returns the header of a patch for a part of the lines. The file stays in place, unless the
@@ -406,7 +408,9 @@ pub fn quoted(prefix: &str, name: &str) -> String {
             '\u{b}' => text.push_str("\\v"),
             '\u{c}' => text.push_str("\\f"),
             '\r' => text.push_str("\\r"),
-            _ if is_special(character) => text.push_str(&format!("\\{:03o}", u32::from(character))),
+            _ if is_special(character) => {
+                text.extend(format!("\\{:03o}", u32::from(character)).chars());
+            }
             _ => text.push(character),
         }
     }
@@ -453,19 +457,19 @@ mod tests {
         direction: Direction,
     ) -> String {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("a b");
-        fs::write(&path, text).unwrap();
+        let file = folder.path().join("a b");
+        fs::write(&file, text).unwrap();
         if let Some(part) = patch.part("a b", chosen, direction) {
             let back = if direction == Direction::Backward { "--reverse" } else { "--no-reverse" };
             git(folder.path(), &["apply", "--whitespace=nowarn", back, "-"], &part);
             assert_ne!(
-                fs::read_to_string(&path).unwrap(),
+                fs::read_to_string(&file).unwrap(),
                 text,
                 "{}",
                 String::from_utf8_lossy(&part)
             );
         }
-        fs::read_to_string(&path).unwrap()
+        fs::read_to_string(&file).unwrap()
     }
 
     /// The same text without Git. A line without a break gets one if another line follows it.
