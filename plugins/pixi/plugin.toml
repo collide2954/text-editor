@@ -1,0 +1,44 @@
+id = "pixi"
+name = "Pixi"
+version = "1.0.0"
+interface = "^1.7"
+
+[code]
+wasm = "pixi.wasm"
+programs = ["pixi"]
+
+[[command]]
+name = "pixi-run"
+help = "Runs a task of the project in the terminal."
+project = true
+
+[[command]]
+name = "pixi-packages"
+help = "Lists the packages of an environment with their versions."
+project = true
+
+[[command]]
+name = "pixi-add"
+help = "Adds a package to the project. The prompt searches in its channels."
+project = true
+
+[[command]]
+name = "pixi-remove"
+help = "Removes a package from the project."
+project = true
+
+[[command]]
+name = "pixi-update"
+help = "Updates one package or all of them to the newest versions that the manifest allows."
+project = true
+
+[[command]]
+name = "pixi-install"
+help = "Installs an environment, or updates it to the lock file."
+project = true
+
+[[command]]
+name = "pixi-refresh"
+help = "Reads the packages in the list again."
+views = ["pixi-packages"]
+keys = ["g"]

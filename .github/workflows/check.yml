@@ -13,6 +13,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # This crate is for a plugin in WebAssembly.
+      - run: |
+          rustup target add wasm32-wasip2
+          cargo check --package text-editor-pixi --target wasm32-wasip2 --locked
 
   test:
     strategy:
@@ -44,6 +48,40 @@ jobs:
           pactl set-default-sink loop
           pactl set-default-source loop.monitor
           cargo test --locked --package text-editor-host --lib a_playback_is_recorded -- --ignored
+
+  pixi:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            file: pixi-x86_64-unknown-linux-musl.tar.gz
+            sha256: 8b101f60fcd7a3792e5788f92477f9e5d77ab7aa57f30ab25e244fbf7bac6aa7
+          - os: windows-latest
+            file: pixi-x86_64-pc-windows-msvc.zip
+            sha256: 1228849939ff63824c5747942f3b18afa6d8daca3803eab22e34f7e9a0587420
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PIXI: 0.87.0
+      FILE: ${{ matrix.file }}
+      SHA256: ${{ matrix.sha256 }}
+      TEXT_EDITOR_PIXI: ${{ github.workspace }}/pixi/pixi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          curl -fsSL --proto '=https' --output "$FILE" \
+            "https://github.com/prefix-dev/pixi/releases/download/v$PIXI/$FILE"
+          echo "$SHA256  $FILE" | sha256sum --check
+          mkdir pixi
+          if [[ "$FILE" == *.zip ]]; then
+            7z x -opixi "$FILE"
+          else
+            tar --extract --file "$FILE" --directory pixi
+          fi
+      - run: cargo test --locked --package text-editor-pixi --test pixi -- --ignored
 
   plugins:
     runs-on: ubuntu-latest

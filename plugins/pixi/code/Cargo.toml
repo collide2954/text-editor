@@ -1,0 +1,28 @@
+[package]
+name = "text-editor-pixi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The plugin is a component for `wasm32-wasip2`. The tests use the library on this computer.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+text-editor-interface = { workspace = true, features = ["tokio"] }
+tokio.workspace = true
+toml_parser.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

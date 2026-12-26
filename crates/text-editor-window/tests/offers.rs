@@ -179,6 +179,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
     let all = [
         ("adwaita", "theme"),
         ("go", ".go"),
+        ("pixi", "package manager"),
         ("python", ".py .pyi"),
         ("rust", ".rs"),
         ("telegram", "chat client"),

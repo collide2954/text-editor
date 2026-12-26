@@ -10,6 +10,7 @@ pub struct Known {
 pub const ALL: &[Known] = &[
     Known { id: "adwaita", name: "Adwaita", kind: "theme", extensions: &[] },
     Known { id: "go", name: "Go", kind: "language", extensions: &["go"] },
+    Known { id: "pixi", name: "Pixi", kind: "package manager", extensions: &[] },
     Known { id: "python", name: "Python", kind: "language", extensions: &["py", "pyi"] },
     Known { id: "rust", name: "Rust", kind: "language", extensions: &["rs"] },
     Known { id: "telegram", name: "Telegram", kind: "chat client", extensions: &[] },

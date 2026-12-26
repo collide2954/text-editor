@@ -503,7 +503,7 @@ mod tests {
     fn the_list_compares_the_versions_with_those_on_github() {
         let mut editor = Editor::default();
         editor.set_plugins(vec![plugin("python", "1.0.0"), plugin("rust", "1.0.0")]);
-        assert_eq!(states(&editor), vec![<(String, Tone)>::default(); 5]);
+        assert_eq!(states(&editor), vec![<(String, Tone)>::default(); 6]);
         let newest = |id: &str, version: &str| {
             (id.to_owned(), Ok(Newest { release: Some(release(id, version)), misfit: None }))
         };
@@ -511,6 +511,7 @@ mod tests {
         let found = vec![
             newest("adwaita", "1.0.0"),
             ("go".into(), Ok(Newest { release: None, misfit })),
+            ("pixi".into(), Ok(Newest::default())),
             newest("python", "1.0.0"),
             newest("rust", "1.1.0"),
             ("telegram".into(), Ok(Newest::default())),
@@ -520,6 +521,7 @@ mod tests {
         let expected = [
             ("1.0.0 is available", Tone::Quiet),
             ("Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
+            ("no release yet", Tone::Quiet),
             ("", Tone::Quiet),
             ("1.1.0 is available", Tone::New),
             ("no release yet", Tone::Quiet),
@@ -529,10 +531,10 @@ mod tests {
         let plugins = vec![plugin("rust", "1.1.0")];
         let (contents, message) = (Contents::default(), "Updated".into());
         editor.hear_plugins(PluginNews::Active { plugins, contents, message });
-        assert_eq!(states(&editor)[3].0, "");
+        assert_eq!(states(&editor)[4].0, "");
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
-        assert_eq!(states(&editor)[3].0, "GitHub returned HTTP error 500");
-        assert_eq!(editor.message(), "Could not check 1 of 5 plugins");
+        assert_eq!(states(&editor)[4].0, "GitHub returned HTTP error 500");
+        assert_eq!(editor.message(), "Could not check 1 of 6 plugins");
     }
 }

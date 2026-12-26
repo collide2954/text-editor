@@ -5381,6 +5381,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "text-editor-pixi"
+version = "2026.12.2"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-editor-interface",
+ "tokio",
+ "toml_parser",
+ "unicode-width",
+]
+
+[[package]]
 name = "text-editor-plugin"
 version = "2026.12.2"
 dependencies = [

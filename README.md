@@ -32,6 +32,13 @@ cargo test --workspace
 cargo build --release
 ```
 
+The tests with a real `pixi` download small packages. They use the `pixi` in `PATH`, or the one in the
+variable `TEXT_EDITOR_PIXI`:
+
+```sh
+cargo test --package text-editor-pixi --test pixi -- --ignored
+```
+
 On Linux, these commands install the editor, its launcher and its icon in the home folder:
 
 ```sh
@@ -468,6 +475,26 @@ busy, the code waits.
 
 A single line is typed at the prompt. Longer code runs from a temporary file, but its errors have the line
 numbers of the open file. `M-g l` or a click opens a line of a traceback.
+
+## Pixi
+
+`M-x install-plugin` installs the plugin `pixi`, for projects with a `pixi.toml`, or with a `pyproject.toml`
+that has a table `[tool.pixi]`. It needs the program `pixi`. The commands work from each file and folder of
+the project:
+
+| Command | Action |
+|:--|:--|
+| `pixi-run` | Run a task in the terminal. The prompt lists the tasks of all environments, and asks for their arguments |
+| `pixi-packages` | List the packages of an environment with their versions in `*packages*`. `g` reads them again |
+| `pixi-add` | Add a package. The prompt searches the channels of the project, and `NAME from PyPI` adds a Python package |
+| `pixi-remove`, `pixi-update` | Remove a package, or update one or all of them |
+| `pixi-install` | Install an environment, or update it to the lock file |
+
+Each change runs in the terminal, where `C-c` stops it. Before Pixi installs an environment for the first
+time, the editor asks once for each project.
+
+The list of packages starts with those that the manifest names. The environments are the same as in
+`M-x select-environment`, and the one in use is the first in each prompt.
 
 ## Trust
 

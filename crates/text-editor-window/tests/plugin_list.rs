@@ -8,8 +8,8 @@ use text_editor_plugin::Manifest;
 use text_editor_protocol::{Event, FileId, PluginVersion};
 use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews};
 
-const MANIFEST: &str = "id = 'chat'\nname = 'Chat'\nversion = '0.2.0'\ninterface = '1.5'\n\
-    [code]\nwasm = 'chat.wasm'\nrights = ['network', 'sound']\n\
+const MANIFEST: &str = "id = 'chat'\nname = 'Chat'\nversion = '0.2.0'\ninterface = '1.7'\n\
+    [code]\nwasm = 'chat.wasm'\nrights = ['network', 'sound']\nprograms = ['say']\n\
     [[command]]\nname = 'chat'\nhelp = 'Shows the rooms.'\n\
     [[command]]\nname = 'chat-reply'\nhelp = 'Replies.'\nviews = ['room']\nkeys = ['C-c C-r']\n";
 
@@ -110,10 +110,11 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
     assert_eq!(
         list(&mut session),
         [
-            "  Plugin     Version   Kind          State",
+            "  Plugin     Version   Kind              State",
             "  Adwaita              theme",
-            "  Chat       0.2.0                   from chat.wasm",
+            "  Chat       0.2.0                       from chat.wasm",
             "  Go                   language",
+            "  Pixi                 package manager",
             "  Python               language",
             "  Rust       1.0.0     language",
             "  Telegram             chat client",
@@ -164,9 +165,10 @@ fn the_details_name_the_rights_and_the_commands() {
     session.press("RET");
     let shown = list(&mut session);
     assert_eq!(
-        shown[3..7],
+        shown[3..8],
         [
             "    From      /work/chat.wasm",
+            "    Programs  say",
             "    Uses      network, sound",
             "    Commands  chat                 Shows the rooms.",
             "              chat-reply  C-c C-r  Replies.",
@@ -180,10 +182,10 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 7);
+    assert_eq!(list(&mut session).len(), 8);
     go_to(&mut session, "Python");
     session.press("RET");
-    assert_eq!(list(&mut session)[5..7], ["    Files     .py .pyi", "              Not installed"]);
+    assert_eq!(list(&mut session)[6..8], ["    Files     .py .pyi", "              Not installed"]);
 }
 
 #[test]
