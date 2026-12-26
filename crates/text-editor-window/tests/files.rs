@@ -37,7 +37,7 @@ fn an_open_path_is_shown_and_not_opened_again() {
     session.press("C-x C-f");
     session.write("/a.rs");
     session.press("RET");
-    assert_eq!(session.calls, []);
+    assert!(session.calls.iter().all(|request| matches!(request.call, Call::List { .. })));
     assert_eq!(session.editor.name(), "a.rs");
 }
 
@@ -344,7 +344,8 @@ fn the_prompt_for_a_file_starts_in_the_folder_of_the_file() {
         session.press("C-x C-f");
         assert_eq!(session.editor.prompt().unwrap().input, "/src/");
         session.press(keys);
-        session.calls.last().map(|request| request.call.clone())
+        let mut calls = session.calls.iter().map(|request| &request.call);
+        calls.rfind(|call| !matches!(call, Call::List { .. })).cloned()
     };
     let open = |path: &str| Some(Call::Open { path: path.into() });
     assert_eq!(typed(&mut session, "c RET"), open("/src/c"));

@@ -5,6 +5,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::environments::{Found, Offer};
 use super::files::Buffer;
+use super::names::Names;
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
 use super::search::Search;
@@ -145,11 +146,15 @@ pub struct Prompt {
     chosen: usize,
     /// The first visible row of the `*Completions*` pane, if it is open.
     top: Option<usize>,
+    /// The names that complete a path.
+    pub(super) names: Option<Names>,
+    /// The input before a selected name replaced its end.
+    typed: Option<String>,
 }
 
 impl Prompt {
     pub(super) const fn new(label: String, input: String, purpose: Purpose) -> Self {
-        Self { label, input, after: 0, purpose, chosen: 0, top: None }
+        Self { label, input, after: 0, purpose, chosen: 0, top: None, names: None, typed: None }
     }
 
     /// Opens the prompt with its completions in the `*Completions*` pane.
@@ -161,6 +166,47 @@ impl Prompt {
     pub(super) fn before(&self) -> &str {
         let after = self.input.chars().rev().take(self.after).map(char::len_utf8).sum::<usize>();
         &self.input[..self.input.len() - after]
+    }
+
+    /// Whether the input is a path that the names in its folder complete.
+    pub(super) const fn takes_path(&self) -> bool {
+        let is_for_folder = self.takes_folder();
+        is_for_folder
+            || matches!(
+                self.purpose,
+                Purpose::OpenFile
+                    | Purpose::SaveAs { .. }
+                    | Purpose::Target { .. }
+                    | Purpose::Plugin { form: Form::File, .. }
+            )
+    }
+
+    const fn takes_folder(&self) -> bool {
+        matches!(self.purpose, Purpose::ListFolder | Purpose::MakeFolder | Purpose::TrustFolder)
+    }
+
+    /// Whether a relative path starts at the home folder, and not at the folder of the file.
+    pub(super) const fn is_from_home(&self) -> bool {
+        matches!(self.purpose, Purpose::Plugin { .. })
+    }
+
+    /// Returns the input that the completions fit, without a name that `C-n` has written.
+    pub(super) fn typed(&self) -> &str {
+        self.typed.as_deref().unwrap_or(&self.input)
+    }
+
+    /// Returns the start of the input that a completion keeps, and the rest that it replaces. In a
+    /// path, this is the last name.
+    fn parts(&self) -> (&str, &str) {
+        let typed = self.typed();
+        let end = if self.takes_path() { path::name(path::last_full(typed)) } else { typed };
+        typed.split_at(typed.len() - end.len())
+    }
+
+    /// Whether a completion is selected. In a path, `RET` accepts only the input itself, so that a new
+    /// file can have the start of another name.
+    const fn has_selection(&self) -> bool {
+        !self.takes_path() || self.typed.is_some()
     }
 
     /// Whether the input is a secret, which the window shows as asterisks.
@@ -251,6 +297,7 @@ impl Prompt {
     fn start_again(&mut self) {
         self.chosen = 0;
         self.top = self.top.map(|_| 0);
+        self.typed = None;
     }
 }
 
@@ -259,6 +306,8 @@ enum Goal {
     Command(Command),
     PluginCommand(String),
     Buffer(Buffer),
+    /// A name in the folder of a path, which only completes the input.
+    Name,
     Plugin(String),
     /// A folder, or `None` for the first environment of the project.
     Environment(FileId, Option<String>),
@@ -341,7 +390,17 @@ impl Editor {
 
     /// Returns the completions of the prompt. Their order does not depend on the selected one.
     fn offered(&self) -> Vec<Choice> {
-        let Some(Prompt { input, purpose, .. }) = &self.prompt else { return Vec::new() };
+        let Some(prompt @ Prompt { input, purpose, .. }) = &self.prompt else { return Vec::new() };
+        if let Some(names) = prompt.names.as_ref().filter(|_| prompt.takes_path()) {
+            let choice = |name: &str| Choice {
+                name: name.into(),
+                detail: String::new(),
+                help: String::new(),
+                goal: Goal::Name,
+            };
+            let names = names.starting_with(prompt.parts().1, prompt.takes_folder());
+            return names.into_iter().map(choice).collect();
+        }
         match purpose {
             Purpose::RunCommand => self.commands_for(input),
             Purpose::SwitchFile => {
@@ -438,7 +497,16 @@ impl Editor {
             let hint = || Hint { about, has_pane, ..Hint::default() };
             return (prompt.needs_choice() && is_done).then(hint);
         };
-        let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
+        let (_, end) = prompt.parts();
+        // After the folder itself, a name would look like a part of the input.
+        if prompt.takes_path() && end.is_empty() && !has_pane && !prompt.has_selection() {
+            return None;
+        }
+        let rest = if prompt.takes_path() && prompt.has_selection() {
+            Some(String::new())
+        } else {
+            choice.name.strip_prefix(end).map(str::to_owned)
+        };
         let is_path = matches!(choice.goal, Goal::Buffer(_));
         let parts = [choice.detail.as_str(), choice.help.as_str()];
         // The detail of a file repeats the path in `help`.
@@ -528,7 +596,10 @@ impl Editor {
                 .map(|text| cut(text, room))
                 .collect(),
             detail_cell,
-            chosen: prompt.chosen.checked_sub(top).filter(|row| *row < list_height),
+            chosen: prompt
+                .chosen
+                .checked_sub(top)
+                .filter(|row| *row < list_height && prompt.has_selection()),
             diff: self.diff_below(list_height, height),
             diff_row: list_height + 1,
             height,
@@ -540,11 +611,26 @@ impl Editor {
         })
     }
 
-    /// Selects the next or the previous completion, and wraps around at the ends.
+    /// Selects the next or the previous completion, and wraps around at the ends. In a path, the
+    /// selected name replaces the typed one.
     fn choose(&mut self, forward: bool) {
-        let count = self.offered().len().max(1);
-        let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
-        self.choose_at((chosen + if forward { 1 } else { count - 1 }) % count);
+        let choices = self.offered();
+        let count = choices.len().max(1);
+        let Some(prompt) = &self.prompt else { return };
+        let chosen = match (prompt.has_selection(), forward) {
+            (true, true) => (prompt.chosen + 1) % count,
+            (true, false) => (prompt.chosen + count - 1) % count,
+            (false, true) => 0,
+            (false, false) => count - 1,
+        };
+        self.choose_at(chosen);
+        if let Some(Choice { name, goal: Goal::Name, .. }) = choices.get(chosen)
+            && let Some(prompt) = &mut self.prompt
+        {
+            let typed = prompt.typed().to_owned();
+            prompt.input = format!("{}{name}", prompt.parts().0);
+            (prompt.typed, prompt.after) = (Some(typed), 0);
+        }
     }
 
     /// Selects a completion by its index, and scrolls it into view.
@@ -565,7 +651,16 @@ impl Editor {
 
     /// Completes the only match, or the common prefix of several matches. If the input already has
     /// that prefix, this opens the `*Completions*` pane.
-    fn complete_prompt(&mut self) {
+    pub(super) fn complete_prompt(&mut self) {
+        if let Some(prompt) = &mut self.prompt {
+            // The name that `C-n` has written becomes a part of the input.
+            if prompt.typed.is_some() {
+                return prompt.start_again();
+            }
+            if prompt.names.as_mut().is_some_and(Names::delay) {
+                return;
+            }
+        }
         let choices = self.offered();
         if let [only] = choices.as_slice() {
             self.complete_to(only);
@@ -574,16 +669,17 @@ impl Editor {
         let height = self.list_height(self.pane_height());
         let names: Vec<_> = choices.into_iter().map(|choice| choice.name).collect();
         let Some(prompt) = &mut self.prompt else { return };
-        let starts = |name: &&String| name.starts_with(&prompt.input);
+        let (start_of_path, end) = prompt.parts();
+        let starts = |name: &&String| name.starts_with(end);
         let mut fitting: Vec<_> = names.iter().filter(starts).collect();
         if fitting.is_empty() {
             fitting = names.iter().collect();
         }
         let Some(first) = fitting.first() else { return };
         let common = fitting.iter().fold(first.as_str(), |common, name| start(common, name));
-        if common.len() > prompt.input.len() && common.contains(&prompt.input) {
-            let common = common.to_owned();
-            self.write_in_prompt(&common);
+        if common.len() > end.len() && common.to_lowercase().contains(&end.to_lowercase()) {
+            let completed = format!("{start_of_path}{common}");
+            self.write_in_prompt(&completed);
         } else if prompt.top.is_none() {
             prompt.top = Some((prompt.chosen + 1).saturating_sub(height));
             self.file_mut().follows = true;
@@ -595,6 +691,11 @@ impl Editor {
         let path = match only.goal {
             // The input can be a longer name from Emacs.
             Goal::Command(_) | Goal::PluginCommand(_) => return self.write_in_prompt(&only.name),
+            Goal::Name => {
+                let start = self.prompt.as_ref().map_or("", |prompt| prompt.parts().0);
+                let completed = format!("{start}{}", only.name);
+                return self.write_in_prompt(&completed);
+            }
             Goal::Buffer(buffer) => self.about(buffer).to_owned(),
             Goal::Plugin(_)
             | Goal::Environment(..)
@@ -652,7 +753,12 @@ impl Editor {
         if self.is_searching() {
             return self.press_in_search(key);
         }
-        let mut effects = self.with_completions(|editor| editor.press_in_line(key));
+        let mut effects = self.ask_for_names();
+        if let Some(names) = self.prompt.as_mut().and_then(|prompt| prompt.names.as_mut()) {
+            names.cancel_delay();
+        }
+        effects.extend(self.with_completions(|editor| editor.press_in_line(key)));
+        effects.extend(self.ask_for_names());
         effects.extend(self.ask_for_matches());
         effects.extend(self.ask_for_outcome());
         effects
@@ -693,7 +799,7 @@ impl Editor {
         let command = bound(key).or_else(|| bound(Key { shift: false, ..key }));
         // Without completions, the arrow keys move the cursor.
         let is_arrow = matches!(key.name, Name::Left | Name::Right) && !key.control && !key.alt;
-        let chooses = is_arrow && !self.offered().is_empty();
+        let chooses = is_arrow && !prompt.takes_path() && !self.offered().is_empty();
         match command {
             Some(Command::NewLine) => return self.finish_prompt(),
             Some(Command::Indent | Command::Outdent) => self.complete_prompt(),
@@ -794,6 +900,8 @@ impl Editor {
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
         let choice = self.offered().into_iter().nth(chosen);
         let (name, goal) = choice.map(|choice| (choice.name, choice.goal)).unzip();
+        // The input of a path already has the selected name.
+        let goal = goal.filter(|goal| !matches!(goal, Goal::Name));
         let Some(Prompt { input, purpose, .. }) = self.prompt.take() else { return Vec::new() };
         match (purpose, goal) {
             (_, Some(Goal::Command(command))) => {
@@ -841,7 +949,7 @@ impl Editor {
             }
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),
             (Purpose::InstallPlugin, None) => self.install_unknown(&input),
-            (purpose, None) => {
+            (purpose, None | Some(Goal::Name)) => {
                 let kind = match purpose {
                     Purpose::RunCommand => "command",
                     Purpose::SwitchFile => "open file",

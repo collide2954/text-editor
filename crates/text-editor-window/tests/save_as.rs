@@ -30,8 +30,10 @@ fn two_files() -> Session {
     session
 }
 
+/// Returns the calls, without the ones for the completion of the path.
 fn calls(session: &Session) -> Vec<&Call> {
-    session.calls.iter().map(|request| &request.call).collect()
+    let calls = session.calls.iter().map(|request| &request.call);
+    calls.filter(|call| !matches!(call, Call::List { .. })).collect()
 }
 
 /// Types a path into the prompt of `C-x C-w`.
@@ -78,7 +80,7 @@ fn keys_do_not_answer_a_question_that_does_not_show_yet() {
     session.answer(Err(Problem::Exists));
     let label = &session.editor.prompt().unwrap().label;
     assert_eq!(label, "c.rs exists. Overwrite it? (y/n) ");
-    assert_eq!(session.calls.len(), 1);
+    assert_eq!(calls(&session).len(), 1);
     session.press("y");
     let call = save_as(Some(B), "/src/c.rs", "xtwo", true);
     assert_eq!(session.calls.last().unwrap().call, call);
@@ -92,7 +94,7 @@ fn a_no_keeps_the_file_under_its_old_name() {
     ask_for(&mut session, "c.rs");
     session.answer(Err(Problem::Exists));
     session.press("n");
-    assert_eq!((session.calls.len(), session.editor.prompt()), (1, None));
+    assert_eq!((calls(&session).len(), session.editor.prompt()), (1, None));
     assert_eq!((session.editor.name(), session.editor.is_modified()), ("b.rs", true));
 }
 
@@ -127,7 +129,7 @@ fn a_problem_keeps_the_old_file() {
     session.answer(Err(Problem::System("a.rs is already open".into())));
     assert_eq!(session.editor.message(), "a.rs is already open");
     assert_eq!((session.editor.name(), session.editor.prompt()), ("b.rs", None));
-    assert_eq!(session.calls.len(), 1);
+    assert_eq!(calls(&session).len(), 1);
 }
 
 #[test]

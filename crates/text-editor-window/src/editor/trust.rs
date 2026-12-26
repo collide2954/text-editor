@@ -59,7 +59,7 @@ impl Editor {
         let label = "Trust folder: ";
         let Some(folder) = around else { return self.ask_in_folder(label, Purpose::TrustFolder) };
         self.prompt = Some(Prompt::new(label.into(), folder, Purpose::TrustFolder));
-        Vec::new()
+        self.ask_for_names()
     }
 
     pub(super) fn trust_typed(&mut self, typed: &str) -> Vec<Effect> {

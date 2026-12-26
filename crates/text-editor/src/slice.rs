@@ -575,6 +575,21 @@ fn a_folder_is_listed_and_changed() {
         screen.is_listing && screen.mode.branch.is_some() && row_of(screen, "notes.txt").is_some()
     });
     draw_both(&screen, "dired");
+
+    session.press("C-x C-f");
+    session.write("d");
+    session.press("TAB");
+    let bottom = |screen: &Screen, end: &str| screen.bottom.ends_with(end);
+    session.wait("folder name", |screen| bottom(screen, "/docs/"));
+    session.write("c");
+    session.press("TAB");
+    session.wait("common start", |screen| bottom(screen, "/docs/chapter "));
+    session.press("TAB C-n");
+    let screen = session.screen();
+    assert!(bottom(&screen, "/docs/chapter 1.md"));
+    draw(&screen, "slice-path");
+    session.press("C-g");
+
     let docs = row_of(&screen, "docs").unwrap();
     for _ in 1..docs {
         session.press("n");

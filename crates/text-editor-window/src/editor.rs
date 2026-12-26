@@ -9,6 +9,7 @@ mod files;
 mod git;
 mod growth;
 mod links;
+mod names;
 mod outcomes;
 mod output;
 mod places;
@@ -207,6 +208,10 @@ enum Waiting {
     },
     /// The current folder of the host, for a prompt in `*scratch*`.
     CurrentFolder,
+    /// The names in a folder, for the completion of a path.
+    Names {
+        folder: String,
+    },
     /// The content of a file on the disk.
     Reload {
         file: FileId,
@@ -822,7 +827,9 @@ impl Editor {
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if self.paste_in_prompt(&text) {
-            return self.ask_for_matches();
+            let mut effects = self.ask_for_matches();
+            effects.extend(self.ask_for_names());
+            return effects;
         }
         if self.in_documentation() {
             self.refuse();
@@ -898,7 +905,10 @@ impl Editor {
                 return self.receive_save_as(file, path, (revision, step), result);
             }
             (Some(Waiting::CurrentFolder), Ok(Answer::Folder(folder))) => {
-                self.receive_current_folder(&folder);
+                self.receive_current_folder(folder);
+            }
+            (Some(Waiting::Names { folder }), result) => {
+                return self.receive_names(&folder, result);
             }
             (Some(Waiting::Reload { file, revision, reverts }), result) => {
                 return self.receive_reload(file, revision, reverts, result);

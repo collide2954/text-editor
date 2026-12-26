@@ -138,7 +138,7 @@ impl Editor {
         match command {
             Command::DiredMakeFolder => {
                 self.ask("Create folder: ".into(), Purpose::MakeFolder);
-                return Vec::new();
+                return self.ask_for_names();
             }
             Command::DiredFinishNames => return self.finish_names(),
             _ => {}
@@ -163,7 +163,7 @@ impl Editor {
             }
             _ => return self.plan(Kind::Delete, what, Work::Delete { paths }),
         }
-        Vec::new()
+        self.ask_for_names()
     }
 
     /// Requests the plan of a copy or a move to the destination from the prompt.
@@ -173,7 +173,7 @@ impl Editor {
         paths: Vec<String>,
         typed: &str,
     ) -> Vec<Effect> {
-        let (what, to) = (what(&paths), path::meant(self.folder(), typed));
+        let (what, to) = (what(&paths), path::from_prompt(self.folder(), typed));
         let work = match kind {
             Kind::Copy => Work::Copy { paths, to },
             _ => Work::Move { paths, to },
@@ -182,7 +182,7 @@ impl Editor {
     }
 
     pub(super) fn make_folder(&mut self, typed: &str) -> Vec<Effect> {
-        let path = path::meant(self.folder(), typed);
+        let path = path::from_prompt(self.folder(), typed);
         self.plan(Kind::MakeFolder, typed.to_owned(), Work::MakeFolder { path })
     }
 

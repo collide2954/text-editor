@@ -436,7 +436,7 @@ pub fn shown(name: &str) -> String {
 }
 
 /// Compares two names without regard to case. Numbers in the names are compared by their value.
-fn by_name(one: &str, other: &str) -> Ordering {
+pub fn by_name(one: &str, other: &str) -> Ordering {
     let (mut first, mut second) = (one, other);
     loop {
         let (Some(left), Some(right)) = (first.chars().next(), second.chars().next()) else {

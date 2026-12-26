@@ -26,13 +26,13 @@ impl Editor {
         let is_unknown = folder.is_none();
         self.prompt = Some(Prompt::new(label.into(), folder.unwrap_or_default(), purpose));
         if !is_unknown {
-            return Vec::new();
+            return self.ask_for_names();
         }
         vec![self.send(Call::List { path: ".".into() }, Waiting::CurrentFolder)]
     }
 
     /// Writes the current folder into the prompt, unless the user has typed a path in the meantime.
-    pub(super) fn receive_current_folder(&mut self, folder: &Folder) {
+    pub(super) fn receive_current_folder(&mut self, folder: Folder) {
         if let Some(prompt) = &mut self.prompt
             && matches!(
                 prompt.purpose,
@@ -43,7 +43,7 @@ impl Editor {
             )
             && prompt.input.is_empty()
         {
-            prompt.input = path::join(&folder.path, "");
+            prompt.start_in(folder);
         }
     }
 

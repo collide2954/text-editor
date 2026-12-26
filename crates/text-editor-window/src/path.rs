@@ -24,10 +24,14 @@ pub fn folder(path: &str) -> Option<&str> {
     }
 }
 
+/// Returns the separator that the paths in a folder have.
+pub fn separator(folder: &str) -> &'static str {
+    if folder.contains('\\') && !folder.starts_with('/') { "\\" } else { "/" }
+}
+
 /// Returns the path of a name in a folder.
 pub fn join(folder: &str, name: &str) -> String {
-    let separator = if folder.contains('\\') && !folder.starts_with('/') { "\\" } else { "/" };
-    let separator = if folder.ends_with(separates(folder)) { "" } else { separator };
+    let separator = if folder.ends_with(separates(folder)) { "" } else { separator(folder) };
     format!("{folder}{separator}{name}")
 }
 
