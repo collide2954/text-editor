@@ -246,7 +246,8 @@ impl Host {
             | Call::Repository { .. }
             | Call::Arrange { .. }
             | Call::Draft { .. }
-            | Call::CommitDraft { .. } => {
+            | Call::CommitDraft { .. }
+            | Call::Git { .. } => {
                 self.queue(id, call.clone());
                 return Ok(None);
             }
@@ -275,11 +276,7 @@ impl Host {
                 return self.start_git(id, *file, call);
             }
             Call::StartTerminal { file, rows, cells } => {
-                let path = file.map(|file| self.files.path(file)).transpose()?;
-                let size = Size { rows: *rows, cells: *cells };
-                let environment = file.and_then(|file| self.plugins.environment_for_terminal(file));
-                let folder = path.as_deref().and_then(Path::parent);
-                self.terminals.start(folder, environment.as_ref(), size)?
+                self.start_terminal(*file, Size { rows: *rows, cells: *cells })?
             }
             Call::Type { terminal, .. }
             | Call::Resize { terminal, .. }
@@ -309,6 +306,13 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    fn start_terminal(&mut self, file: Option<FileId>, size: Size) -> Result<Answer, Problem> {
+        let path = file.map(|file| self.files.path(file)).transpose()?;
+        let environment = file.and_then(|file| self.plugins.environment_for_terminal(file));
+        let folder = path.as_deref().and_then(Path::parent);
+        self.terminals.start(folder, environment.as_ref(), size)
     }
 
     fn start_git(&mut self, id: u64, file: FileId, call: &Call) -> Result<Option<Answer>, Problem> {

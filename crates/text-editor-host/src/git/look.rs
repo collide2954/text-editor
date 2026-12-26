@@ -155,7 +155,7 @@ impl Look {
     }
 
     /// Creates a command that only looks.
-    fn command(&self) -> Command {
+    pub fn command(&self) -> Command {
         let mut command = command(&self.top);
         only_look(&mut command).envs(self.filters.iter().map(|(name, value)| (name, value)));
         command

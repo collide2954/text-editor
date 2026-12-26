@@ -4,12 +4,13 @@
 //! differ, it changes nothing.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::process::Stdio;
 
 use text_editor_protocol::{Area, ChangeState, ChosenPart, Problem, StageAct};
 
-use super::discarded::Discarded;
+use super::discarded::{Discarded, note_place};
 use super::look::{Compared, Entry, Look, PLAIN_DIFF};
 use super::patch::{Direction, FilePatch};
 use super::{command, first_line, run_with_input};
@@ -51,8 +52,13 @@ enum Removal {
     Lines { patch: Vec<u8>, is_staged: bool },
 }
 
-/// Runs an act on the chosen parts.
-pub fn arrange(look: &Look, act: StageAct, parts: &[ChosenPart], stores: &Stores) -> Done {
+/// Runs an act on the chosen parts. After a discard, this returns the ID of the kept changes.
+pub fn arrange(
+    look: &Look,
+    act: StageAct,
+    parts: &[ChosenPart],
+    stores: &Stores,
+) -> Result<Option<String>, Problem> {
     let entries = look.entries().map_err(Problem::System)?;
     let chosen: Result<Vec<_>, _> = parts.iter().map(|part| choose(look, &entries, part)).collect();
     let chosen = chosen?;
@@ -69,15 +75,16 @@ pub fn arrange(look: &Look, act: StageAct, parts: &[ChosenPart], stores: &Stores
             apply(look, &["--cached"], &patches(&chosen, Direction::Forward)?)?;
             let add =
                 ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"];
-            run_on_paths(look, &add, whole(&chosen))
+            run_on_paths(look, &add, whole(&chosen))?;
         }
         StageAct::Unstage => {
             let back = ["--cached", "--reverse"];
             apply(look, &back, &patches(&chosen, Direction::Backward)?)?;
-            unstage(look, whole(&chosen))
+            unstage(look, whole(&chosen))?;
         }
-        StageAct::Discard => discard(look, &chosen, &entries, stores),
+        StageAct::Discard => return discard(look, &chosen, &entries, stores).map(Some),
     }
+    Ok(None)
 }
 
 /// Finds the change that the window means, and checks that it is still the one that the window shows.
@@ -127,7 +134,7 @@ fn patches(chosen: &[Chosen], direction: Direction) -> Result<Vec<u8>, Problem> 
 }
 
 /// Applies a patch. Either all of its files change, or none.
-fn apply(look: &Look, arguments: &[&str], patch: &[u8]) -> Done {
+pub fn apply(look: &Look, arguments: &[&str], patch: &[u8]) -> Done {
     if patch.is_empty() {
         return Ok(());
     }
@@ -151,9 +158,19 @@ fn unstage<'a>(look: &Look, paths: impl Iterator<Item = &'a str>) -> Done {
     run_on_paths(look, &[&reset[..], &["--pathspec-file-nul"]].concat(), paths)
 }
 
-/// Removes changes from the working tree. All checks come before the first change, and the copy of
-/// the changes too.
-fn discard(look: &Look, chosen: &[Chosen], entries: &[Entry], stores: &Stores) -> Done {
+/// Removes changes from the working tree, and returns the ID of their copy. All checks come before the
+/// first change, and the copy too.
+fn discard(
+    look: &Look,
+    chosen: &[Chosen],
+    entries: &[Entry],
+    stores: &Stores,
+) -> Result<String, Problem> {
+    // The changes come back together, either into the index and the files or only into the files.
+    let is_staged = |chosen: &Chosen| chosen.entry.area == Area::Staged;
+    if chosen.iter().any(is_staged) && !chosen.iter().all(is_staged) {
+        return Err(Problem::BadChange);
+    }
     let mut removals = Vec::new();
     for chosen in chosen {
         let removal = removal(look, chosen, entries)?;
@@ -165,8 +182,16 @@ fn discard(look: &Look, chosen: &[Chosen], entries: &[Entry], stores: &Stores) -
         }
         removals.push((&chosen.entry, removal));
     }
-    keep(look, &removals, &stores.discarded)?;
-    removals.iter().try_for_each(|(entry, removal)| remove(look, entry, removal, &stores.bin))
+    let (id, mut copy) = keep(look, &removals, &stores.discarded, chosen.iter().any(is_staged))?;
+    for (index, (entry, removal)) in removals.iter().enumerate() {
+        if let Err(problem) = remove(look, entry, removal, &stores.bin, &mut copy) {
+            if index == 0 {
+                stores.discarded.delete(&id);
+            }
+            return Err(problem);
+        }
+    }
+    Ok(id)
 }
 
 /// Decides how to discard a change, or returns the reason why the editor does not.
@@ -232,12 +257,15 @@ fn checked(look: &Look, name: &str, patch: Vec<u8>, is_staged: bool) -> Result<R
     Ok(Removal::Lines { patch, is_staged })
 }
 
-/// Writes the changes to a file, from which they can come back.
-fn keep(look: &Look, removals: &[(&Entry, Removal)], discarded: &Discarded) -> Done {
-    use std::io::Write;
-
+/// Writes the changes to a file, from which they can come back, and returns its ID.
+fn keep(
+    look: &Look,
+    removals: &[(&Entry, Removal)],
+    discarded: &Discarded,
+    is_staged: bool,
+) -> Result<(String, File), Problem> {
     discarded.forget_old();
-    let mut file = discarded.create(&look.project.folder).map_err(system)?;
+    let (id, mut file) = discarded.create(&look.project.folder, is_staged).map_err(system)?;
     for (entry, removal) in removals {
         if let Removal::Lines { patch, .. } = removal {
             file.write_all(patch).map_err(system)?;
@@ -263,10 +291,12 @@ fn keep(look: &Look, removals: &[(&Entry, Removal)], discarded: &Discarded) -> D
             return Err(Problem::System(first_line(&output)));
         }
     }
-    file.sync_all().map_err(system)
+    file.sync_all().map_err(system)?;
+    Ok((id, file))
 }
 
-fn remove(look: &Look, entry: &Entry, removal: &Removal, bin: &Bin) -> Done {
+/// Removes one change. `copy` gets the place of a new file or folder in the recycle bin.
+fn remove(look: &Look, entry: &Entry, removal: &Removal, bin: &Bin, copy: &mut File) -> Done {
     let restore = ["--literal-pathspecs", "restore", "--quiet", "--pathspec-from-file=-"];
     let restore = |from: &[&str], path: &str| {
         let arguments = [&restore[..], &["--pathspec-file-nul"], from].concat();
@@ -276,15 +306,17 @@ fn remove(look: &Look, entry: &Entry, removal: &Removal, bin: &Bin) -> Done {
     let throw_away = || {
         let path = look.top.join(&entry.path);
         if fs::symlink_metadata(&path).is_err() {
-            return Ok(());
+            return Ok(None);
         }
-        bin.put(&path).map(drop).map_err(Problem::System)
+        bin.put(&path).map(Some).map_err(Problem::System)
     };
     match removal {
         Removal::FromIndex => restore(&["--worktree"], &entry.path),
         Removal::FromCommit => restore(&from_commit, &entry.path),
         Removal::ToBin { is_staged } => {
-            throw_away()?;
+            if let Some(kept) = throw_away()? {
+                note_place(copy, &kept);
+            }
             if *is_staged { unstage(look, entry.paths()) } else { Ok(()) }
         }
         Removal::ToOldName { from } => {

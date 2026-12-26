@@ -8,6 +8,8 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::work::{Outcome, is_there, rename, said};
 
 /// The recycle bin of the system, or a folder that replaces it in a test.
@@ -17,12 +19,12 @@ pub struct Bin {
 }
 
 /// A file or a folder in the recycle bin.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     /// The original path.
-    path: PathBuf,
+    pub path: PathBuf,
     /// The path in the recycle bin.
-    held: PathBuf,
+    pub held: PathBuf,
     /// The metadata file of the recycle bin, with the original path and the deletion time.
     note: PathBuf,
 }

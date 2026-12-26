@@ -3,6 +3,7 @@ mod commit;
 mod discarded;
 mod look;
 mod patch;
+mod undo;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -12,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Standing};
+use text_editor_protocol::{Answer, Call, Event, FileId, GitStep, Problem, Reply, Standing};
 
 use crate::compare::Comparer;
 use crate::files::decode;
@@ -143,7 +144,11 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 }
                 Ok(Job::View(call, later)) => {
                     later.answer(self.view(&call));
-                    if matches!(call, Call::Arrange { .. } | Call::CommitDraft { .. }) {
+                    let changes = matches!(
+                        call,
+                        Call::Arrange { .. } | Call::CommitDraft { .. } | Call::Git { .. }
+                    );
+                    if changes {
                         self.looks.clone_from(&self.open);
                     }
                 }
@@ -169,8 +174,19 @@ impl<Tell: Fn(Event)> Watch<Tell> {
                 repository.map(Answer::Repository).map_err(Problem::System)
             }
             Call::Arrange { folder, act, parts } => {
-                arrange::arrange(&look(folder)?, *act, parts, &self.stores).map(|()| Answer::Done)
+                let id = arrange::arrange(&look(folder)?, *act, parts, &self.stores)?;
+                Ok(id.map_or(Answer::Done, |id| Answer::Discarded { id }))
             }
+            Call::Git { folder, step } => match step {
+                GitStep::LastDiscard => {
+                    let look = Look::new(Path::new(folder))?;
+                    undo::last(&look, &self.stores).map(Answer::LastDiscard)
+                }
+                GitStep::UndoDiscard { id } => {
+                    let paths = undo::bring_back(&look(folder)?, id, &self.stores)?;
+                    Ok(Answer::Restored { paths })
+                }
+            },
             Call::Draft { folder, content } => {
                 commit::draft(&Look::new(Path::new(folder))?, *content).map(Answer::Draft)
             }

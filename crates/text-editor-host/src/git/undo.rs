@@ -1,0 +1,126 @@
+//! Brings discarded changes back.
+//!
+//! All checks come before the first change. If one of the files is different now, nothing changes. Git
+//! applies a patch only where the lines around it are still the same, and never over an existing file.
+
+use std::fs;
+use std::process::Stdio;
+
+use text_editor_protocol::{Discard, Problem};
+
+use super::arrange::{Stores, apply};
+use super::discarded::Record;
+use super::look::Look;
+use super::patch::quoted;
+use super::run_with_input;
+use crate::bin::{Bin, Kept};
+use crate::files::system;
+use crate::work::is_there;
+
+/// Returns the last discard of the repository that is not back yet.
+pub fn last(look: &Look, stores: &Stores) -> Result<Option<Discard>, Problem> {
+    let Some(id) = stores.discarded.last(&look.project.folder) else { return Ok(None) };
+    let record = read(stores, &id)?;
+    let mut paths = names(look, &record.patches.concat());
+    for own in record.in_bin.iter().filter_map(|kept| relative(look, kept)) {
+        if !paths.contains(&own) {
+            paths.push(own);
+        }
+    }
+    Ok(Some(Discard { id, paths, age: record.age.as_secs() }))
+}
+
+/// Brings the changes of a discard back, and returns the names of their files.
+pub fn bring_back(look: &Look, id: &str, stores: &Stores) -> Result<Vec<String>, Problem> {
+    let record = read(stores, id)?;
+    let refuse = |reason: String| {
+        let path = record.path.display();
+        Err(Problem::System(format!("{reason}, so the old text does not fit. It stays in {path}")))
+    };
+    // The file in the recycle bin is exactly the old one. The patch only replaces a missing one.
+    let (from_bin, gone): (Vec<_>, Vec<_>) =
+        record.in_bin.iter().partition(|kept| is_there(&kept.held));
+    let has_patch = |kept: &Kept| {
+        let name = relative(look, kept);
+        name.is_some_and(|name| record.patches.iter().any(|patch| is_of(patch, &name)))
+    };
+    if let Some(kept) = gone.into_iter().find(|kept| !has_patch(kept)) {
+        let name = relative(look, kept).unwrap_or_default();
+        let name = name.trim_end_matches('/');
+        return Err(Problem::System(format!("{name} is no longer in the recycle bin")));
+    }
+    let names_in_bin: Vec<_> = from_bin.iter().filter_map(|kept| relative(look, kept)).collect();
+    let taken = from_bin.iter().zip(&names_in_bin).find(|(kept, _)| is_there(&kept.path));
+    if let Some((_, name)) = taken {
+        return refuse(format!("{} exists again", name.trim_end_matches('/')));
+    }
+    let is_in_bin = |patch: &[u8]| names_in_bin.iter().any(|name| is_of(patch, name));
+    let on_disk: Vec<_> = record.patches.iter().filter(|patch| !is_in_bin(patch)).collect();
+    let on_disk: Vec<u8> = on_disk.into_iter().flatten().copied().collect();
+    let in_index = if record.is_staged { record.patches.concat() } else { Vec::new() };
+    let fits = |patch: &[u8], is_on_disk: bool| {
+        (!is_on_disk || apply(look, &["--check"], patch).is_ok())
+            && (!record.is_staged || apply(look, &["--cached", "--check"], patch).is_ok())
+    };
+    let is_whole = apply(look, &["--check"], &on_disk).is_ok()
+        && apply(look, &["--cached", "--check"], &in_index).is_ok();
+    if !is_whole {
+        let other = record.patches.iter().find(|patch| !fits(patch, !is_in_bin(patch)));
+        let name = other.map_or_default(|patch| names(look, patch).concat());
+        let is_new = other.is_some_and(|patch| is_new(patch)) && is_there(&look.top.join(&name));
+        let reason = if is_new { "exists again" } else { "is different now" };
+        return refuse(format!("{name} {reason}"));
+    }
+    apply(look, &["--cached"], &in_index)?;
+    if let Err(problem) = apply(look, &[], &on_disk) {
+        apply(look, &["--cached", "--reverse"], &in_index)?;
+        return Err(problem);
+    }
+    from_bin.into_iter().try_for_each(restore)?;
+    stores.discarded.finish(id).map_err(system)?;
+    let mut paths = names(look, &on_disk);
+    paths.extend(names_in_bin);
+    Ok(paths)
+}
+
+/// Moves a file or a folder out of the recycle bin.
+fn restore(kept: &Kept) -> Result<(), Problem> {
+    let folder = kept.path.parent().map_or(Ok(()), fs::create_dir_all);
+    let result = folder.map_err(|error| error.to_string()).and_then(|()| Bin::restore(kept));
+    let part = |error| format!("Only some of the changes are back. {error}");
+    result.map_err(|error| Problem::System(part(error)))
+}
+
+fn read(stores: &Stores, id: &str) -> Result<Record, Problem> {
+    stores.discarded.read(id).ok_or(Problem::BadChange)?.map_err(system)
+}
+
+/// Returns the path of a file or a folder in the recycle bin relative to the top folder. A folder
+/// ends with a slash.
+fn relative(look: &Look, kept: &Kept) -> Option<String> {
+    let path = kept.path.strip_prefix(&look.top).ok()?;
+    let names: Option<Vec<_>> = path.iter().map(|name| name.to_str()).collect();
+    let end = if kept.held.is_dir() { "/" } else { "" };
+    Some(names?.join("/") + end)
+}
+
+/// Whether a patch creates or changes the file with this name.
+fn is_of(patch: &[u8], name: &str) -> bool {
+    let line = format!("diff --git {} {}\n", quoted("a/", name), quoted("b/", name));
+    patch.starts_with(line.as_bytes())
+}
+
+fn is_new(patch: &[u8]) -> bool {
+    let mut lines = patch.split(|byte| *byte == b'\n').take(3);
+    lines.any(|line| line.starts_with(b"new file mode "))
+}
+
+/// Returns the new names of the files in a patch.
+fn names(look: &Look, patch: &[u8]) -> Vec<String> {
+    let mut git = look.command();
+    git.args(["apply", "--numstat", "-z", "-"]).stderr(Stdio::null());
+    let list = run_with_input(&mut git, patch.to_vec()).unwrap_or_default();
+    let list = String::from_utf8_lossy(&list);
+    let names = list.split('\0').filter_map(|entry| entry.splitn(3, '\t').nth(2));
+    names.map(str::to_owned).collect()
+}

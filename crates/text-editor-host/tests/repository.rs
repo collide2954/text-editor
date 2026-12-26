@@ -8,6 +8,8 @@ mod commit;
 #[path = "repository/look.rs"]
 mod look;
 mod shared;
+#[path = "repository/undo.rs"]
+mod undo;
 
 use std::fs;
 use std::path::{Path, PathBuf};

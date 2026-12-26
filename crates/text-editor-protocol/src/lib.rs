@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
 pub use repository::{
-    Area, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Draft, Hunk, HunkLine,
-    HunkLineKind, LastCommit, Repository, StageAct, Upstream,
+    Area, ChangeState, ChangedFile, ChosenPart, CommitContent, Diff, Discard, Draft, GitStep, Hunk,
+    HunkLine, HunkLineKind, LastCommit, Repository, StageAct, Upstream,
 };
 
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -356,6 +356,11 @@ pub enum Call {
         content: CommitContent,
         id: u64,
         message: String,
+    },
+    /// Runs a step in the repository of a folder.
+    Git {
+        folder: String,
+        step: GitStep,
     },
 }
 
@@ -926,6 +931,15 @@ pub enum Answer {
     },
     Repository(Repository),
     Draft(Draft),
+    /// The ID of the changes that `Arrange` has discarded.
+    Discarded {
+        id: String,
+    },
+    LastDiscard(Option<Discard>),
+    /// The files whose discarded changes are back, relative to the top folder.
+    Restored {
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

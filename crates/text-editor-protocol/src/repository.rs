@@ -143,6 +143,25 @@ pub enum StageAct {
     Discard,
 }
 
+/// A step in a repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitStep {
+    /// Finds the last discarded changes that are not back yet.
+    LastDiscard,
+    /// Brings discarded changes back. If one of them does not fit any more, the host changes nothing.
+    UndoDiscard { id: String },
+}
+
+/// Changes that the user has discarded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discard {
+    pub id: String,
+    /// The changed files, relative to the top folder. A folder ends with `/`.
+    pub paths: Vec<String>,
+    /// The time since the discard, in seconds.
+    pub age: u64,
+}
+
 /// The content of a new commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CommitContent {

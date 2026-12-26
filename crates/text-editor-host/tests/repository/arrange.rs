@@ -13,7 +13,9 @@ use StageAct::{Discard, Stage, Unstage};
 impl Session {
     fn arrange(&mut self, act: StageAct, parts: Vec<ChosenPart>) -> Result<(), Problem> {
         let answer = self.ask(Call::Arrange { folder: self.folder(), act, parts })?;
-        assert_eq!(answer, Answer::Done);
+        let is_discard = matches!(answer, Answer::Discarded { .. });
+        assert!(is_discard || answer == Answer::Done, "{answer:?}");
+        assert_eq!(is_discard, act == Discard);
         Ok(())
     }
 
@@ -38,7 +40,7 @@ impl Session {
     }
 
     /// The patches of the discarded changes, one after the other.
-    fn discarded(&self) -> Vec<String> {
+    pub fn discarded(&self) -> Vec<String> {
         let files = fs::read_dir(self.data.path().join("discarded")).into_iter().flatten();
         let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
         files.sort();
