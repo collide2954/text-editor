@@ -215,21 +215,27 @@ impl Editor {
         let kind = version + widest("Version", |entry| length(entry.version()));
         let state = kind + widest("Kind", |entry| length(entry.kind));
         let is_wide = self.size.1 >= state + STATE;
+        // A long name of a plugin leaves too little space for the kinds in a narrow window.
+        let has_kinds = self.size.1 >= state - GAP;
         let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
-        let heads = heads.into_iter().take(if is_wide { 4 } else { 3 });
+        let heads = heads.into_iter().take(if is_wide { 4 } else { 2 + usize::from(has_kinds) });
         let head = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).collect();
         let mut lines = keys::lines(&KEYS, self.size.1);
         lines.push(Line::default());
         lines.push(Line { pieces: head, item: None, strip: None });
         for entry in &entries {
             let tone = if entry.active.is_some() { Tone::Plain } else { Tone::Quiet };
-            let (text, state_tone) = entry.state();
+            let (mut text, state_tone) = entry.state();
             let start = lines.len();
             let mut pieces = vec![
                 Piece::new(INDENT, entry.name, tone),
                 Piece::new(version, entry.version(), tone),
-                Piece::new(kind, entry.kind, Tone::Quiet),
             ];
+            if has_kinds {
+                pieces.push(Piece::new(kind, entry.kind, Tone::Quiet));
+            } else if !entry.kind.is_empty() {
+                text = format!("{}, {text}", entry.kind);
+            }
             let cell = if is_wide {
                 state
             } else {

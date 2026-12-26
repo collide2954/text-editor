@@ -252,6 +252,28 @@ fn a_narrow_window_wraps_the_details() {
 }
 
 #[test]
+fn the_kind_is_below_a_long_name_in_a_narrow_window() {
+    let mut session = listed();
+    let manifest = "id = 'long'\nname = 'A plugin with a long name'\nversion = '1.0.0'\n\
+        interface = '1'\ntheme = 'theme.toml'\n";
+    let manifests = vec![Manifest::read(manifest).unwrap()];
+    let contents = Contents { manifests, ..Contents::default() };
+    let plugins = vec![version("long", "1.0.0")];
+    hear(&mut session, PluginNews::Active { plugins, contents, message: String::new() });
+    set_size(&mut session, 24, 45);
+    let shown = list(&mut session);
+    assert_eq!(
+        shown[..3],
+        [
+            "  Plugin                      Version",
+            "  A plugin with a long name   1.0.0",
+            "    theme, installed",
+        ]
+    );
+    assert!(!shown.concat().contains('\u{2026}'));
+}
+
+#[test]
 fn a_question_names_the_file_of_a_plugin_that_is_not_from_a_release() {
     let mut session = listed();
     session.press("q");
