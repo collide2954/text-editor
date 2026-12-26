@@ -616,6 +616,13 @@ impl Plugins {
         self.paint(id, painter::Job::Test(id, position, found));
     }
 
+    /// Highlights code in the language of a file.
+    pub fn color_code(&self, id: FileId, code: Vec<String>, later: Later) {
+        let later = later.or(Problem::System("The highlighter ended unexpectedly".into()));
+        let tell = Box::new(|colors| later.answer(Ok(Answer::Colors(colors))));
+        self.paint(id, painter::Job::Color(code, tell));
+    }
+
     fn open(&mut self, id: FileId, path: PathBuf, text: &str) {
         self.files.insert(id, File { path, text: Text::from(text), edits: 0, key: None });
         self.join(id);
@@ -925,7 +932,7 @@ mod tests {
     #[cfg(unix)]
     use text_editor_plugin::Feature;
     #[cfg(unix)]
-    use text_editor_protocol::{FromHost, ServerState, Spot};
+    use text_editor_protocol::{FromHost, Passage, ServerState, Spot};
 
     use super::*;
     #[cfg(unix)]
@@ -1530,7 +1537,7 @@ done
         pair.allow(&[0, 1]);
         assert_eq!(pair.faults(2), [fault(0, 0, "types 1"), fault(1, 0, "rules 1")]);
         let title = "types".to_owned();
-        let text = title.clone();
+        let text = vec![Passage { text: title.clone(), ..Passage::default() }];
         let description = Ok(Answer::Description { title, text });
         assert_eq!(pair.ask(Question::Describe(0)), description);
         let change = Change::new(vec![text_editor_text::Edit::new(0..0, "rules")]).unwrap();

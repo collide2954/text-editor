@@ -4,7 +4,9 @@ mod session;
 
 use session::Session;
 use text_editor_plugin::Manifest;
-use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Hue, Problem, Run, TerminalId};
+use text_editor_protocol::{
+    Answer, Call, Event, FileId, Grid, Hue, Passage, Problem, Run, TerminalId,
+};
 use text_editor_window::{Contents, PluginNews};
 
 const TERMINAL: TerminalId = TerminalId(0);
@@ -159,7 +161,8 @@ fn a_text_over_the_terminal_hides_its_links() {
     let mut session = with_results();
     session.press("C-h .");
     let id = session.last(|call| matches!(call, Call::Describe { .. }));
-    session.reply(id, Ok(Answer::Description { title: "a".into(), text: "b".into() }));
+    let text = vec![Passage { text: "b".into(), ..Passage::default() }];
+    session.reply(id, Ok(Answer::Description { title: "a".into(), text }));
     session.calls.clear();
     click(&mut session, 1, 4);
     assert_eq!(last(&session), None);

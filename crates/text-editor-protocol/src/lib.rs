@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -246,6 +246,11 @@ pub enum Call {
     Act {
         file: FileId,
         action: ActionId,
+    },
+    /// Requests the highlights of code from the documentation, in the language of a file.
+    Color {
+        file: FileId,
+        code: Vec<String>,
     },
     /// Requests the command that runs the test at a position. Without a position, the command runs
     /// every test in the folder of the file.
@@ -744,6 +749,27 @@ pub struct Fault {
     pub message: String,
 }
 
+/// A part of a documentation, which is one line. The window wraps it. An empty one divides two
+/// others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Passage {
+    pub text: String,
+    pub form: Form,
+    /// The columns of names and of other code in a text.
+    pub names: Vec<Range<usize>>,
+}
+
+/// The form of a passage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Form {
+    /// A paragraph or an item of a list.
+    #[default]
+    Text,
+    Heading,
+    /// A line of an example.
+    Code,
+}
+
 /// A highlighted part of a line, in the columns `start..end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
@@ -802,8 +828,10 @@ pub enum Answer {
     /// The line with the name and its type as the title, and the full documentation.
     Description {
         title: String,
-        text: String,
+        text: Vec<Passage>,
     },
+    /// The highlights of each line of each piece of code.
+    Colors(Vec<Vec<Vec<Span>>>),
     Change(Change),
     /// The edits that correct the imports of a file.
     Imports(Change),

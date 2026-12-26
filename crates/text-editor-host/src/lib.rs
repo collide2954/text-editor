@@ -247,14 +247,9 @@ impl Host {
                 self.plugins.look();
                 return Ok(None);
             }
-            Call::Stage { file } => {
-                self.git.start(id, self.files.path(*file)?, Action::Stage);
-                return Ok(None);
-            }
+            Call::Stage { file } => return self.start_git(id, *file, Action::Stage),
             Call::Commit { file, message } => {
-                let action = Action::Commit { message: message.clone() };
-                self.git.start(id, self.files.path(*file)?, action);
-                return Ok(None);
+                return self.start_git(id, *file, Action::Commit { message: message.clone() });
             }
             Call::StartTerminal { file, rows, cells } => {
                 let path = file.map(|file| self.files.path(file)).transpose()?;
@@ -284,6 +279,7 @@ impl Host {
             | Call::Symbols { file }
             | Call::ProjectSymbols { file, .. }
             | Call::Test { file, .. }
+            | Call::Color { file, .. }
             | Call::Format { file, .. } => {
                 self.files.check_sync(*file)?;
                 self.ask(id, *file, call.clone());
@@ -291,6 +287,16 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    fn start_git(
+        &mut self,
+        id: u64,
+        file: FileId,
+        action: Action,
+    ) -> Result<Option<Answer>, Problem> {
+        self.git.start(id, self.files.path(file)?, action);
+        Ok(None)
     }
 
     /// Runs a call for the code of a plugin, with the same result as `run`. The background host
@@ -409,6 +415,7 @@ impl Host {
             Call::Symbols { .. } => Question::Symbols,
             Call::ProjectSymbols { query, .. } => Question::ProjectSymbols(query),
             Call::Test { position, .. } => return self.plugins.test(file, position, later),
+            Call::Color { code, .. } => return self.plugins.color_code(file, code, later),
             Call::Format { imports: true, .. } => Question::Organize,
             Call::Format { .. } => Question::Format,
             _ => return,

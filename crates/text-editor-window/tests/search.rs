@@ -5,7 +5,7 @@ mod session;
 
 use session::Session;
 use session::listing::{file, here, items, line, lines, listed, listing};
-use text_editor_protocol::{Answer, Call, Event, FileId, Step, TerminalId};
+use text_editor_protocol::{Answer, Call, Event, FileId, Passage, Step, TerminalId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Command, Effect, Found, Moves, Screen};
 
@@ -399,7 +399,7 @@ fn late_documentation_does_not_take_the_keys_of_a_search() {
     let describe = session.calls.last().unwrap().id;
     session.press("C-s");
     let title = "fn one()".into();
-    session.reply(describe, Ok(Answer::Description { title, text: String::new() }));
+    session.reply(describe, Ok(Answer::Description { title, text: Vec::new() }));
     session.press("t w");
     assert_eq!((head(&session), note(&mut session).as_str()), (6, "1 of 1"));
 }
@@ -408,7 +408,7 @@ fn late_documentation_does_not_take_the_keys_of_a_search() {
 fn the_help_is_searched_and_the_shell_gets_its_keys() {
     let mut session = session("one two");
     session.press("C-h .");
-    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: String::new() }));
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: Vec::new() }));
     session.press("C-s o n e");
     let Screen { note, documentation, .. } = screen(&mut session);
     assert_eq!((note.as_str(), documentation.unwrap().rows[0].found.len()), ("1 of 1", 1));
@@ -500,7 +500,7 @@ fn a_file_that_waited_for_a_search_appears_after_a_click_beside_the_text_or_a_ne
     for way in ["a click on the pane", "a selection in the pane", "the mode line", "the width"] {
         let mut session = session("one two");
         session.press("C-h .");
-        session.answer(Ok(Answer::Description { title: "one".into(), text: String::new() }));
+        session.answer(Ok(Answer::Description { title: "one".into(), text: Vec::new() }));
         session.press("C-x o C-x C-f b RET");
         let open = session.calls.last().unwrap().id;
         // Only a search in the pane ends with the width.
@@ -543,8 +543,8 @@ fn late_documentation_does_not_take_a_line_number() {
     session.press("C-h .");
     let describe = session.calls.last().unwrap().id;
     session.press("M-g g 3");
-    let (title, text) = ("one".into(), "The number 1".into());
-    session.reply(describe, Ok(Answer::Description { title, text }));
+    let text = vec![Passage { text: "The number 1".into(), ..Passage::default() }];
+    session.reply(describe, Ok(Answer::Description { title: "one".into(), text }));
     session.press("RET");
     assert_eq!(head(&session), 8);
 }

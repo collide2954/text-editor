@@ -4,6 +4,7 @@
 mod shared;
 
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
@@ -13,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use text_editor_protocol::{
-    Answer, Call, Entry, Event, FileChange, FileId, Problem, Reference, Reply, Request, ServerId,
-    ServerState, Service, Signature, Spot,
+    Answer, Call, Entry, Event, FileChange, FileId, Form, Kind, Passage, Problem, Reference, Reply,
+    Request, ServerId, ServerState, Service, Signature, Span, Spot,
 };
 use text_editor_text::{Change, Edit, Text};
 use text_editor_window::{Connection, News};
@@ -209,8 +210,23 @@ fn a_description_has_the_type_and_the_documentation() {
         panic!("no description")
     };
     assert_eq!(title, "fn act(way: u8) -> Vec<u8>");
-    assert!(text.contains("a `Vec`.\n\nact(1);"), "{text}");
-    let nothing = Answer::Description { title: String::new(), text: String::new() };
+    let passage = |text: &str, form, name: Option<Range<usize>>| Passage {
+        text: text.into(),
+        form,
+        names: name.into_iter().collect(),
+    };
+    let expected = [
+        passage("Says what to do in a Vec.", Form::Text, Some(21..24)),
+        Passage::default(),
+        passage("act(1);", Form::Code, None),
+    ];
+    assert!(text.ends_with(&expected), "{text:?}");
+    let code = vec![title];
+    let Ok(Answer::Colors(colors)) = session.ask(Call::Color { file: MAIN, code }) else {
+        panic!("no colors")
+    };
+    assert_eq!(colors[0][0][0], Span { start: 0, end: 2, kind: Kind::Keyword });
+    let nothing = Answer::Description { title: String::new(), text: Vec::new() };
     // The server can be busy again, and then it says so.
     session.ask_until(&describe("{\n "), |answer| *answer == nothing);
 }

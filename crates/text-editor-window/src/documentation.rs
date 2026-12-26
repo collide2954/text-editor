@@ -1,7 +1,10 @@
+mod highlights;
+
 use std::ops::Range;
 
+use highlights::Highlights;
 use text_editor_plugin::{PositionFormat, help};
-use text_editor_protocol::Project;
+use text_editor_protocol::{Form, Passage, Project, Span};
 use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
 use crate::colors::Colors;
@@ -33,6 +36,7 @@ pub struct Documentation {
     /// The text without the line breaks of the wrapping.
     text: Text,
     wrap: Wrap,
+    highlights: Option<Box<Highlights>>,
     /// The links to a line of a file. Their `cells` are positions in `text`.
     links: Vec<Link>,
     /// The width of the pane in cells, or 0 before the first layout, which wraps no line.
@@ -89,10 +93,34 @@ impl DocumentationPane {
 }
 
 impl Documentation {
-    /// Creates the `*help*` buffer with the documentation of a name.
-    pub fn help(title: &str, text: &str) -> Self {
-        let text = format!("{title}\n\n{text}");
-        Self::new("*help*", "Help", Wrap::Words, text.trim())
+    /// Creates the `*help*` buffer with the documentation of a name. The title is not repeated if it
+    /// is the first line of the text.
+    pub fn help(title: &str, text: &[Passage]) -> Self {
+        let is_apart = !title.is_empty() && text.first().is_none_or(|first| first.text != title);
+        let code = Passage { text: title.into(), form: Form::Code, names: Vec::new() };
+        let mut lines: Vec<_> = is_apart.then_some(code).into_iter().collect();
+        if is_apart && !text.is_empty() {
+            lines.push(Passage::default());
+        }
+        lines.extend(text.iter().cloned());
+        let text: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        Self {
+            highlights: Some(Box::new(Highlights::new(&lines))),
+            ..Self::new("*help*", "Help", Wrap::Words, &text.join("\n"))
+        }
+    }
+
+    /// Returns the pieces of code that have no highlights yet.
+    pub fn code(&self) -> Vec<String> {
+        self.highlights.as_ref().map_or_default(|highlights| highlights.code(&self.text))
+    }
+
+    /// Stores the highlights of each piece of code.
+    pub fn color(&mut self, colors: Vec<Vec<Vec<Span>>>) {
+        if let Some(highlights) = &mut self.highlights {
+            highlights.color(colors);
+            self.lay_out();
+        }
     }
 
     /// Creates the `*trust*` buffer, which describes the question about a project.
@@ -277,25 +305,19 @@ impl Documentation {
         self.source_document().copy()
     }
 
-    pub fn pane(&self, is_active: bool) -> DocumentationPane {
-        let (height, text) = (self.view.rows, self.document.text());
-        let place = self.text.place(self.source(self.document.selections().cursor()));
-        let mode = ModeLine {
-            part: self.view.part(text),
-            place: Some((place.line + 1, place.column + 1)),
-            is_active,
-            ..self.mode()
-        };
-        let rows = self.rows();
-        let key_help = "q closes it";
-        DocumentationPane { rows, height, mode, key_help, ..DocumentationPane::default() }
-    }
-
-    fn rows(&self) -> Vec<Row> {
+    fn shown_rows(&self) -> Vec<Row> {
         let (view, document) = (&self.view, &self.document);
         let differences = Differences::default();
-        let mut rows = view.rows(view.shown(), document, &Colors::default(), &[], &differences);
+        let plain = Colors::default();
+        let colors = self.highlights.as_ref().map_or(&plain, |highlights| highlights.laid());
+        let mut rows = view.rows(view.shown(), document, colors, &[], &differences);
         self.mark_links(&mut rows);
+        if let Some(highlights) = &self.highlights {
+            for row in &mut rows {
+                let start = self.source(document.text().line_start(row.line - 1));
+                highlights.mark_heading(row, self.text.place(start).line);
+            }
+        }
         if self.wrap != Wrap::Never {
             // Spaces after the last word of a row can go beyond the edge of the pane.
             for row in &mut rows {
@@ -326,7 +348,7 @@ impl Documentation {
     /// Returns the link at a row and a cell of the pane. The cell directly after a link belongs to it,
     /// because a click on the right half of a character has the next cell.
     pub fn link_in_pane(&self, row: usize, cell: usize) -> Option<Link> {
-        let rows = self.rows();
+        let rows = self.shown_rows();
         let mut links = rows.get(row)?.links.iter();
         links.find(|cells| (cells.start..=cells.end).contains(&cell))?;
         self.link_at(self.position(row, cell))
@@ -357,6 +379,7 @@ impl Documentation {
         let selections = self.source_selections();
         let mut breaks = Vec::new();
         let mut laid = String::new();
+        let mut lines = Vec::new();
         let mut start = 0;
         for (index, line) in self.text.to_string().split('\n').enumerate() {
             if index > 0 {
@@ -374,9 +397,13 @@ impl Documentation {
             }
             breaks.extend(starts.iter().map(|column| start + column));
             start += length + 1;
+            lines.push(starts);
         }
         self.breaks = Breaks::new(breaks);
         self.document = locked(Text::from(laid.as_str()));
+        if let Some(highlights) = &mut self.highlights {
+            highlights.lay_out(&lines, self.document.text());
+        }
         self.select_source(&selections);
     }
 

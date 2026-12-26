@@ -150,6 +150,8 @@ enum Lookup {
     /// The type of a name, for the minibuffer.
     Title(Here),
     Documentation(Here),
+    /// The highlights of this code in the documentation.
+    Colors(Vec<String>),
     /// The signature of the call around an argument.
     Signature(Argument),
     Definition {
@@ -1163,7 +1165,8 @@ impl Editor {
     fn receive_lookup(&mut self, lookup: Lookup, result: Result<Answer, Problem>) -> Vec<Effect> {
         match lookup {
             Lookup::Title(here) => self.receive_title(here, result),
-            Lookup::Documentation(here) => self.receive_documentation(here, result),
+            Lookup::Documentation(here) => return self.receive_documentation(here, result),
+            Lookup::Colors(code) => self.receive_colors(&code, result),
             Lookup::Signature(argument) => return self.receive_signature(argument, result),
             Lookup::Definition { here, revisions } => {
                 return self.receive_definition(here, &revisions, result);

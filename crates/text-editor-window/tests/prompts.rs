@@ -39,7 +39,7 @@ fn with_terminal() -> Session {
 fn with_help() -> Session {
     let mut session = session();
     session.press("C-h .");
-    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: String::new() }));
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: Vec::new() }));
     session
 }
 
@@ -271,7 +271,7 @@ fn a_paste_goes_into_the_prompt() {
 fn the_other_panes_are_buffers_with_names() {
     let mut session = with_terminal();
     session.press("C-x o C-h .");
-    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: String::new() }));
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text: Vec::new() }));
     session.open(FileId(1), "/b.rs", "");
     session.press("C-x b");
     assert_eq!(names(&mut session), ["a.rs", "b.rs", "*terminal*"]);
@@ -390,7 +390,7 @@ fn git_is_asked_whenever_the_keys_go_from_the_terminal_to_a_file() {
             "C-h . q" => {
                 session.press("C-x o C-h .");
                 let title = "fn one()".into();
-                session.answer(Ok(Answer::Description { title, text: String::new() }));
+                session.answer(Ok(Answer::Description { title, text: Vec::new() }));
                 session.press("C-x b * t e r RET");
                 session.calls.clear();
                 session.press("C-x b * h RET");

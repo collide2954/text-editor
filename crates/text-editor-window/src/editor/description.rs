@@ -58,15 +58,34 @@ impl Editor {
         vec![self.send(call, Waiting::Lookup(Lookup::Documentation(here)))]
     }
 
-    pub(super) fn receive_documentation(&mut self, here: Here, result: Result<Answer, Problem>) {
+    /// Shows the documentation, and requests the highlights of its code.
+    pub(super) fn receive_documentation(
+        &mut self,
+        here: Here,
+        result: Result<Answer, Problem>,
+    ) -> Vec<Effect> {
         match result {
             _ if self.here() != Some(here) || self.prompt.is_some() => {}
             Ok(Answer::Description { title, text }) if !(title.is_empty() && text.is_empty()) => {
-                self.covers.help = Some(Documentation::help(&title, &text));
+                let help = Documentation::help(&title, &text);
+                let code = help.code();
+                self.covers.help = Some(help);
                 self.read_in(Cover::Help);
+                let call = Call::Color { file: here.file, code: code.clone() };
+                return vec![self.send(call, Waiting::Lookup(Lookup::Colors(code)))];
             }
             Ok(_) => self.message = "No documentation found".into(),
             Err(problem) => self.message = explain(&problem),
+        }
+        Vec::new()
+    }
+
+    /// Stores the highlights, unless the buffer shows other documentation by now.
+    pub(super) fn receive_colors(&mut self, code: &[String], result: Result<Answer, Problem>) {
+        if let (Ok(Answer::Colors(colors)), Some(help)) = (result, &mut self.covers.help)
+            && help.code() == code
+        {
+            help.color(colors);
         }
     }
 }

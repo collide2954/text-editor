@@ -235,7 +235,7 @@ fn the_key_lists_the_folder_everywhere_else() {
     assert!(lists(&session) && !calls(&session).contains(&REQUEST));
     let mut session = with_shell();
     session.press("C-x o C-h .");
-    session.answer(Ok(Answer::Description { title: "one".into(), text: String::new() }));
+    session.answer(Ok(Answer::Description { title: "one".into(), text: Vec::new() }));
     session.press("C-x C-j");
     assert!(lists(&session) && !calls(&session).contains(&REQUEST));
 }

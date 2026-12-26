@@ -97,7 +97,7 @@ fn a_cursor_that_rests_in_a_call_shows_its_signature() {
     assert_eq!(asked(&mut session), [2]);
     assert_eq!(bottom(&mut session), shown(LABEL, "a: u8"));
     // The type of a name under the cursor is more specific.
-    let one = Answer::Description { title: "one: u8".into(), text: String::new() };
+    let one = Answer::Description { title: "one: u8".into(), text: Vec::new() };
     session.reply(title, Ok(one));
     assert_eq!(bottom(&mut session), shown("one: u8", ""));
     session.press("right right right");

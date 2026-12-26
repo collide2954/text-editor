@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use shared::{bring, environment, go, old_python, python as python_plugin, trust};
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, Grid, Problem, Reply, Request, TerminalId,
+    Answer, Call, Event, FileId, Grid, Passage, Problem, Reply, Request, TerminalId,
 };
 #[cfg(unix)]
 use text_editor_text::{Change, Edit};
@@ -341,7 +341,8 @@ fn a_python_file_has_both_servers_after_the_yes_of_the_user() {
     let expected = [(0, "ty with options server .venv"), (1, "ruff server .venv")];
     assert_eq!(told, expected.map(|(index, text)| (index, text.to_owned())));
     let title = "ty with options".to_owned();
-    let description = Answer::Description { text: title.clone(), title };
+    let text = vec![Passage { text: title.clone(), ..Passage::default() }];
+    let description = Answer::Description { title, text };
     assert_eq!(session.ask(Call::Describe { file: FILE, position: 0 }), Ok(description));
     let form = Change::new(vec![Edit::new(0..1, "ruff")]).unwrap();
     assert_eq!(session.ask(Call::Format { file: FILE, imports: true }), Ok(Answer::Change(form)));

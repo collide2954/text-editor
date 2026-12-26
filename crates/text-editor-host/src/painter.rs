@@ -31,6 +31,8 @@ pub enum Job {
     Close(FileId),
     /// Calls the function with the names of the tests at a position.
     Test(FileId, usize, Found),
+    /// Calls the function with the highlights of code that is not in a file.
+    Color(Vec<String>, Box<dyn FnOnce(Vec<Lines>) + Send>),
 }
 
 /// A function that receives the names of nested tests from the outermost to the innermost one, or the
@@ -297,6 +299,12 @@ impl Brush {
         tree
     }
 
+    /// Returns the highlights of code that is not in a file, or none if the grammar fails.
+    fn code(&mut self, text: &str) -> Lines {
+        let tree = self.read(text, None);
+        tree.map_or_else(Lines::new, |tree| self.part(&tree, text, 0..text.len()))
+    }
+
     /// Parses a file again and returns its highlights. The highlight query runs only on the changed
     /// lines.
     fn lines(&mut self, file: &mut Painted) -> Option<Lines> {
@@ -429,6 +437,10 @@ fn paint(grammar: &Grammar, jobs: &Receiver<Job>, tell: &impl Fn(Event)) -> Resu
                 Job::Test(id, position, found) => {
                     wanted = Some((id, position, found));
                     break;
+                }
+                Job::Color(code, told) => {
+                    told(code.iter().map(|code| brush.code(code)).collect());
+                    continue;
                 }
             };
             if !waiting.contains(&id) {
@@ -576,6 +588,25 @@ mod tests {
         let answer = answers.recv().unwrap();
         let notices = told.try_iter().filter(|event| matches!(event, Event::Notice(_)));
         (notices.collect(), answer)
+    }
+
+    #[test]
+    fn code_outside_of_a_file_has_colors() {
+        let colors = |grammar| {
+            let (told, colors) = channel();
+            let painter = Painter::start(grammar, Arc::new(|_| {}));
+            let code = vec!["fn a() -> u8".into(), "\n// b".into()];
+            let tell = Box::new(move |colors| told.send(colors).unwrap());
+            painter.send(Job::Color(code, tell));
+            colors.recv().ok()
+        };
+        let span = |start, end, kind| Span { start, end, kind };
+        let kinds =
+            |lines: &Lines| lines.iter().map(|line| line.first().copied()).collect::<Vec<_>>();
+        let known = colors(rust().grammars.remove(0)).unwrap();
+        assert_eq!(kinds(&known[0]), [Some(span(0, 2, Kind::Keyword))]);
+        assert_eq!(kinds(&known[1]), [None, Some(span(0, 4, Kind::Comment))]);
+        assert_eq!(colors(failing().grammars.remove(0)), Some(vec![Lines::new(), Lines::new()]));
     }
 
     #[test]

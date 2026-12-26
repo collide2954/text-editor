@@ -5,6 +5,7 @@ mod address;
 mod completion;
 mod description;
 mod imports;
+mod markdown;
 mod place;
 mod signature;
 mod snippet;
@@ -359,7 +360,7 @@ impl Open {
     }
 
     fn newest(&self) -> (u64, Text) {
-        self.versions.last().map(|last| (last.edits, last.text.clone())).unwrap_or_default()
+        self.versions.last().map_or_default(|last| (last.edits, last.text.clone()))
     }
 
     /// Returns the last diagnostics with their ranges in the version with this number of edits, or
@@ -1247,7 +1248,7 @@ mod tests {
     use std::env;
 
     use text_editor_plugin::Manifest;
-    use text_editor_protocol::{ActionKind, FromHost, Reply, Signature};
+    use text_editor_protocol::{ActionKind, FromHost, Passage, Reply, Signature};
 
     use super::*;
 
@@ -1521,7 +1522,8 @@ mod tests {
             consult("🦀ab", |ask| vec![ask(Question::Describe(2)), answer(1, hover)]);
         assert_eq!(messages[0]["method"], "textDocument/hover");
         assert_eq!(messages[0]["params"]["position"], json!({ "line": 0, "character": 3 }));
-        let (title, text) = ("let ab: u8".into(), "Text".into());
+        let text = vec![Passage { text: "Text".into(), ..Passage::default() }];
+        let title = "let ab: u8".into();
         assert_eq!(results, [Ok(Answer::Description { title, text })]);
     }
 
@@ -2283,7 +2285,7 @@ mod tests {
                 answer(3, Value::Null),
             ]
         });
-        let nothing = Answer::Description { title: String::new(), text: String::new() };
+        let nothing = Answer::Description { title: String::new(), text: Vec::new() };
         assert_eq!(results, [Err(Problem::NoServer), Err(Problem::NoServer), Ok(nothing)]);
     }
 

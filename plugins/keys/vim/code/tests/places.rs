@@ -7,7 +7,7 @@ mod session;
 use session::{Session, table};
 use text_editor_interface::{FromPlugin, Input, Line, Piece, Tone, View, ViewId, encode};
 use text_editor_plugin::CodeCommand;
-use text_editor_protocol::{Answer, Call, Event, Folder, Item, ItemKind, PluginVersion};
+use text_editor_protocol::{Answer, Call, Event, Folder, Item, ItemKind, Passage, PluginVersion};
 use text_editor_window::{Code, Contents, PluginNews};
 
 const TEXT: &str = "one two\nthree four\n";
@@ -273,8 +273,12 @@ fn the_documentation_has_the_keys_for_reading() {
     let mut session = session();
     session.press("K");
     assert!(matches!(session.calls.last().unwrap().call, Call::Describe { .. }));
-    let text: Vec<_> = (1..=60).map(|line| format!("line {line}\n\n")).collect();
-    session.answer(Answer::Description { title: "one".into(), text: text.concat() });
+    let passage = |line: i32| {
+        let text = if line % 2 == 0 { String::new() } else { format!("line {}", line / 2 + 1) };
+        Passage { text, ..Passage::default() }
+    };
+    let text = (1..120).map(passage).collect();
+    session.answer(Answer::Description { title: "one".into(), text });
     for (keys, line) in
         [("", 1), ("/line 7<RET>", 15), ("<C-d>", 19), ("<C-u>", 15), ("n", 15), ("G", 121)]
     {

@@ -3,13 +3,19 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Problem, TerminalId};
-use text_editor_window::Effect;
+use text_editor_protocol::{
+    Answer, Call, Event, Fault, FileId, Form, Kind, Passage, Problem, Span, TerminalId,
+};
+use text_editor_window::{Effect, Tone};
 
 const FILE: FileId = FileId(0);
 
 fn description(text: &str) -> Answer {
-    Answer::Description { title: "fn one() -> u8".into(), text: text.into() }
+    let passage = |line: &str| Passage { text: line.into(), ..Passage::default() };
+    Answer::Description {
+        title: "fn one() -> u8".into(),
+        text: text.trim_end().lines().map(passage).collect(),
+    }
 }
 
 fn bottom(session: &mut Session) -> String {
@@ -41,6 +47,56 @@ fn lines(session: &mut Session) -> Vec<String> {
 fn cursors(session: &mut Session) -> Vec<(usize, usize)> {
     let rows = session.editor.screen(20, 40).documentation.unwrap().rows.into_iter().enumerate();
     rows.flat_map(|(at, row)| row.cursors.into_iter().map(move |cell| (at, cell))).collect()
+}
+
+#[test]
+fn the_documentation_has_colors_that_wrap_with_it() {
+    let passage = |text: &str, form, names| Passage { text: text.into(), form, names };
+    let text = vec![
+        passage("Examples", Form::Heading, Vec::new()),
+        passage("It returns a number that `one` has.", Form::Text, vec![13..33]),
+        passage("let a = one();", Form::Code, Vec::new()),
+        passage("let b = 2;", Form::Code, Vec::new()),
+    ];
+    let mut session = Session::with("one();");
+    session.editor.set_size(20, 24);
+    session.press("C-h .");
+    session.answer(Ok(Answer::Description { title: "fn one()".into(), text }));
+    let code = vec!["fn one()".to_owned(), "let a = one();\nlet b = 2;".to_owned()];
+    assert_eq!(session.calls.last().unwrap().call, Call::Color { file: FILE, code });
+    let shown = |session: &mut Session| {
+        let rows = session.editor.screen(20, 24).documentation.unwrap().rows;
+        let colors = rows.iter().map(|row| {
+            let parts = row.parts.iter().filter(|part| part.kind.is_some());
+            let heads = row.pieces.iter().filter(|piece| piece.tone == Tone::Head);
+            let heads = heads.map(|piece| (piece.cell, piece.text.clone()));
+            heads.chain(parts.map(|part| (part.cell, part.text.clone()))).collect::<Vec<_>>()
+        });
+        colors.collect::<Vec<_>>()
+    };
+    let cell = |cell, text: &str| vec![(cell, text.to_owned())];
+    let name = [cell(13, "number "), cell(0, "that `one` ha")];
+    let mut expected = vec![Vec::new(), Vec::new(), cell(0, "Examples")];
+    expected.extend(name.clone());
+    expected.extend([Vec::new(), Vec::new()]);
+    assert_eq!(shown(&mut session), expected);
+    let word = |start, end, kind| vec![Span { start, end, kind }];
+    let colors = vec![
+        vec![word(3, 6, Kind::Function)],
+        vec![word(0, 3, Kind::Keyword), word(8, 9, Kind::Constant)],
+    ];
+    session.answer(Ok(Answer::Colors(colors.clone())));
+    (expected[0], expected[5], expected[6]) = (cell(3, "one"), cell(0, "let"), cell(8, "2"));
+    assert_eq!(shown(&mut session), expected);
+
+    // The highlights of older documentation are ignored.
+    session.press("q C-h .");
+    session.answer(Ok(description("")));
+    let old = session.calls.last().unwrap().id;
+    session.press("q C-h .");
+    session.answer(Ok(Answer::Description { title: "one: u8".into(), text: Vec::new() }));
+    session.reply(old, Ok(Answer::Colors(colors)));
+    assert_eq!(shown(&mut session), [Vec::new()]);
 }
 
 #[test]
@@ -287,7 +343,7 @@ fn the_pane_shows_the_terminal_or_the_documentation() {
 fn a_name_without_documentation_gets_a_plain_message() {
     let mut session = Session::with("one();");
     session.press("C-h .");
-    session.answer(Ok(Answer::Description { title: String::new(), text: String::new() }));
+    session.answer(Ok(Answer::Description { title: String::new(), text: Vec::new() }));
     assert_eq!(session.editor.message(), "No documentation found");
     session.press("C-h .");
     session.answer(Err(Problem::NoServer));

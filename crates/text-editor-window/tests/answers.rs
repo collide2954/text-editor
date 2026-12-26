@@ -9,8 +9,8 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
-    Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language,
-    Problem, Reference, Request, Signature, Spot, Symbol,
+    Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Form, Kind,
+    Language, Passage, Problem, Reference, Request, Signature, Span, Spot, Symbol,
 };
 use text_editor_text::{Change, Edit, Text};
 
@@ -194,7 +194,14 @@ impl Host {
                 Answer::SyntaxNodes(vec![nodes; positions.len()])
             }
             Call::Describe { .. } => {
-                Answer::Description { title: "a".into(), text: choice.new.clone() }
+                let passage =
+                    |form| Passage { text: choice.new.clone(), form, names: vec![0..2, 5..9] };
+                let text = [Form::Heading, Form::Text, Form::Code].map(passage).to_vec();
+                Answer::Description { title: "a".into(), text }
+            }
+            Call::Color { code, .. } => {
+                let span = Span { start: 0, end: 2, kind: Kind::Keyword };
+                Answer::Colors(vec![vec![vec![span]; 2]; code.len()])
             }
             Call::Actions { .. } => {
                 let action = |entry, title: &str| {

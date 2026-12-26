@@ -3,7 +3,7 @@
 mod session;
 
 use session::Session;
-use text_editor_protocol::{Answer, Entry, Event, Fault, FileId, Spot, TerminalId};
+use text_editor_protocol::{Answer, Entry, Event, Fault, FileId, Passage, Spot, TerminalId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Moves, Pane, Row, Screen};
 
@@ -36,7 +36,8 @@ fn lines(rows: &[Row]) -> Vec<usize> {
 }
 
 fn description() -> Answer {
-    Answer::Description { title: "fn one() -> u8".into(), text: "Gives one.".into() }
+    let text = vec![Passage { text: "Gives one.".into(), ..Passage::default() }];
+    Answer::Description { title: "fn one() -> u8".into(), text }
 }
 
 #[test]
