@@ -130,6 +130,16 @@ impl File {
             self.set_cursor(self.document.text().len());
             return;
         }
+        self.point_to_cell(line, cell);
+        if has_input {
+            self.view.top = line;
+        }
+    }
+
+    /// Moves the cursor to a cell of a line.
+    pub(super) fn point_to_cell(&mut self, line: usize, cell: usize) {
+        let Some(view) = self.plugin_view.as_deref() else { return };
+        let line = line.min(view.height().saturating_sub(1));
         let text = self.document.text().line(line).unwrap_or_default();
         let mut end = 0;
         let before = text.chars().take_while(|character| {
@@ -138,9 +148,6 @@ impl File {
         });
         let place = Place { line, column: before.count() };
         self.set_cursor(self.document.text().position(place));
-        if has_input {
-            self.view.top = line;
-        }
     }
 
     /// Changes the lines of a view. The cursor stays at its item. In a view with an input, the

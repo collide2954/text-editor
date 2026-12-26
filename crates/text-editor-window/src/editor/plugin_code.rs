@@ -407,6 +407,12 @@ impl Editor {
                     self.files[index].go_to_cell(line, cell.into(), rows);
                 }
             }
+            FromPlugin::Point { view, line, cell } => {
+                if let Some(index) = self.view(plugin, view) {
+                    let line = usize::try_from(line).unwrap_or(usize::MAX);
+                    self.files[index].point_to_cell(line, cell.into());
+                }
+            }
             FromPlugin::Close { view } => {
                 let index = self.view(plugin, view);
                 if let Some(index) = index.filter(|index| !self.files[*index].has_text_of_user()) {

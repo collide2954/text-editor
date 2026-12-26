@@ -430,6 +430,21 @@ fn a_view_does_not_replace_what_the_user_types_into() {
 }
 
 #[test]
+fn a_plugin_points_to_a_line() {
+    let mut plugin = Plugin::with(room(0..40));
+    let top = plugin.rows()[0].clone();
+    assert_eq!(top, "line 29", "the cursor is in the input");
+    // A visible line does not move.
+    plugin.tell(&FromPlugin::Point { view: ROOM, line: 32, cell: 2 });
+    assert_eq!((plugin.cursor(), plugin.rows()[0].clone()), (32, top));
+    plugin.tell(&FromPlugin::Point { view: ROOM, line: 3, cell: 0 });
+    assert_eq!(plugin.cursor(), 3);
+    assert!(plugin.rows().contains(&"line 3".to_owned()), "{:?}", plugin.rows());
+    plugin.tell(&FromPlugin::Point { view: ROOM, line: 99, cell: 99 });
+    assert_eq!(plugin.cursor(), 39, "the last line above the input");
+}
+
+#[test]
 fn a_view_does_not_take_the_keys_for_a_file() {
     let mut plugin = Plugin::started();
     plugin.session.write("typed");

@@ -205,6 +205,12 @@ pub enum FromPlugin {
         choices: Vec<Choice>,
         problem: String,
     },
+    /// Moves the cursor to a cell of a line. If the line is visible, no line moves.
+    Point {
+        view: ViewId,
+        line: u32,
+        cell: u16,
+    },
 }
 
 /// The kind of answer that a question needs.

@@ -1,6 +1,6 @@
 //! The common look of the plugins for chats, with a list of the chats and the messages of a chat.
 
-use crate::text::{cut, length, plain, wrap};
+use crate::text::{cut, length, plain, plain_name, wrap};
 use crate::{Line, Piece, Tone};
 
 /// The number of cells between two columns.
@@ -79,6 +79,15 @@ pub fn list(entries: &[Entry], width: usize) -> Vec<Line> {
     entries.iter().map(line).collect()
 }
 
+/// The reactions to a message with the same emoji.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: usize,
+    /// Whether one of them is from the user.
+    pub is_own: bool,
+}
+
 /// The lines of a chat. They show the time, the sender and the text of each message in columns, and
 /// the sender only once for several messages in a row.
 #[derive(Debug)]
@@ -116,6 +125,49 @@ impl Talk {
         lines.map(|text| line(self.start, text, tone)).collect()
     }
 
+    /// Returns the line above a reply that quotes the start of the original message.
+    pub fn quote(&self, text: &str) -> Line {
+        let words = plain(text).split_whitespace().collect::<Vec<_>>().join(" ");
+        line(self.start, cut(&format!("\u{2502} {words}"), self.cells()), Tone::Quiet)
+    }
+
+    /// Returns the lines with the reactions below a message. Only the ones that include the user are
+    /// not dimmed.
+    pub fn reactions(&self, reactions: &[Reaction]) -> Vec<Line> {
+        let mut lines: Vec<Line> = Vec::new();
+        let mut end = 0;
+        for Reaction { emoji, count, is_own } in reactions {
+            let text = cut(&format!("{} {count}", plain_name(emoji)), self.cells());
+            if lines.is_empty() || end + length(&text) > self.cells() {
+                lines.push(Line::default());
+                end = 0;
+            }
+            let start = cell(self.start + end);
+            end += length(&text) + GAP;
+            let tone = if *is_own { Tone::Plain } else { Tone::Quiet };
+            if let Some(line) = lines.last_mut() {
+                line.pieces.push(Piece { cell: start, text, tone });
+            }
+        }
+        lines
+    }
+
+    /// Adds a short note such as `(edited)` after the last line of a message, or below it if there is
+    /// not enough space.
+    pub fn note(&self, lines: &mut Vec<Line>, note: &str) {
+        let end = |line: &Line| {
+            line.pieces.last().map(|piece| usize::from(piece.cell) + length(&piece.text) + 1)
+        };
+        let last = lines.last_mut().filter(|line| line.strip.is_none());
+        let place = last.and_then(|line| end(line).map(|end| (line, end)));
+        match place.filter(|(_, end)| end + length(note) <= self.start + self.cells()) {
+            Some((line, end)) => {
+                line.pieces.push(Piece { cell: cell(end), text: note.into(), tone: Tone::Quiet });
+            }
+            None => lines.push(line(self.start, cut(note, self.cells()), Tone::Quiet)),
+        }
+    }
+
     /// Writes the date before the first message of a day.
     pub fn day(&mut self, day: &str) {
         if self.day == day {
@@ -136,7 +188,8 @@ impl Talk {
         self.lines.len() - 1
     }
 
-    /// Adds a message with the lines of its content. A message without a sender describes an event.
+    /// Adds a message with the lines of its content. A line with another item keeps it. A message
+    /// without a sender describes an event.
     pub fn add(
         &mut self,
         item: u64,
@@ -145,7 +198,7 @@ impl Talk {
         mut content: Vec<Line>,
     ) {
         for line in &mut content {
-            line.item = Some(item);
+            line.item.get_or_insert(item);
         }
         let from = sender.filter(|(name, _)| self.last.as_deref() != Some(name));
         self.last = sender.map(|(name, _)| name.to_owned());
@@ -207,6 +260,48 @@ mod tests {
             list(&entries, width);
         }
         assert_eq!(text(&notice("One two\nthree", 4)), ["One two", "three"]);
+    }
+
+    #[test]
+    fn a_reply_has_a_quote_and_reactions() {
+        let mut talk = Talk::new(["Ben"], 26);
+        let quote = Line { item: Some(7), ..talk.quote("Anna: Are you\n coming tonight?") };
+        let mut content = vec![quote];
+        content.extend(talk.text("Yes", Tone::Plain));
+        talk.note(&mut content, "(edited)");
+        let reaction = |emoji: &str, count, is_own| Reaction { emoji: emoji.into(), count, is_own };
+        let all = [reaction("a", 1, false), reaction("b", 12, true), reaction("c", 100, false)];
+        content.extend(talk.reactions(&all));
+        talk.add(1, "18:02", Some(("Ben", Tone::Quiet)), content);
+        let lines = talk.into_lines();
+        let wanted = [
+            "18:02  Ben  \u{2502} Anna: Are y\u{2026}",
+            "            Yes (edited)",
+            "            a 1  b 12",
+            "            c 100",
+        ];
+        assert_eq!(text(&lines), wanted);
+        assert_eq!(lines.iter().map(|line| line.item).collect::<Vec<_>>(), [7, 1, 1, 1].map(Some));
+        assert_eq!(items_before(&lines, 4).collect::<Vec<_>>(), [1, 7]);
+        let tones = lines[2].pieces.iter().map(|piece| piece.tone).collect::<Vec<_>>();
+        assert_eq!(tones, [Tone::Quiet, Tone::Plain]);
+    }
+
+    #[test]
+    fn a_note_does_not_leave_the_window() {
+        let talk = Talk::new(["Ben"], 26);
+        let mut lines = talk.text("a line of 14 c", Tone::Plain);
+        talk.note(&mut lines, "(edited)");
+        assert_eq!(text(&lines), ["            a line of 14 c", "            (edited)"]);
+        let mut empty = Vec::new();
+        talk.note(&mut empty, "(edited)");
+        assert_eq!(empty.len(), 1);
+        for width in 0..20 {
+            let talk = Talk::new(["Ben"], width);
+            talk.quote("a long text");
+            talk.reactions(&[Reaction { emoji: "a long name".into(), count: 1, is_own: true }]);
+            talk.note(&mut Vec::new(), "(edited)");
+        }
     }
 
     #[test]
