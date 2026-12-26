@@ -472,12 +472,19 @@ impl Editor {
         }
     }
 
-    /// Shows the view that a plugin has shown during a prompt, after the prompt has closed.
+    /// Shows the view that a plugin has shown during a prompt, after the prompt has closed. A view
+    /// does not appear while the user works elsewhere, because it would get the keys for a file.
     pub(super) fn show_late_view(&mut self) {
         if self.prompt.is_none()
             && let Some((plugin, view)) = self.code.late.take()
             && let Some(index) = self.view(&plugin, view)
         {
+            if !self.is_expected(&plugin) {
+                if index != self.current {
+                    self.message = format!("{} is open. C-x b shows it", self.files[index].name());
+                }
+                return;
+            }
             self.in_pane = false;
             self.show(index);
             self.file_mut().follows = true;
@@ -593,10 +600,14 @@ impl Editor {
     /// Whether a prompt can open now. A question of a plugin waits while the user works elsewhere, so
     /// that it never gets the keys for a file.
     pub(super) fn is_due(&self, prompt: &Prompt) -> bool {
-        let Some((plugin, _)) = prompt.purpose.of_plugin() else { return true };
+        prompt.purpose.of_plugin().is_none_or(|(plugin, _)| self.is_expected(plugin))
+    }
+
+    /// Whether the user is working with a plugin, so that it can take the keyboard focus.
+    fn is_expected(&self, plugin: &str) -> bool {
         let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane);
-        view.is_some_and(|view| view.plugin == *plugin)
-            || self.code.expected.as_ref() == Some(plugin)
+        view.is_some_and(|view| view.plugin == plugin)
+            || self.code.expected.as_deref() == Some(plugin)
     }
 
     /// Removes a question of a plugin, or all of them.

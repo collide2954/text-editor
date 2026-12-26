@@ -405,6 +405,8 @@ fn the_plugin_knows_which_lines_are_visible() {
     plugin.session.press("C-x b RET");
     assert_eq!(plugin.name(), "a.rs");
     assert_eq!(plugin.shown(), Some((ROOM, 0..0, false, 1)));
+    plugin.command("chat");
+    plugin.told();
     plugin.tell(&FromPlugin::Open(room(0..3)));
     plugin.tell(&FromPlugin::Show { view: ROOM });
     assert_eq!(plugin.shown(), Some((ROOM, 0..3, true, 0)), "the changes count from the start");
@@ -412,19 +414,40 @@ fn the_plugin_knows_which_lines_are_visible() {
 
 #[test]
 fn a_view_does_not_replace_what_the_user_types_into() {
-    let mut plugin = Plugin::started();
+    let mut plugin = Plugin::with(room(0..3));
     plugin.session.press("C-x C-f");
     plugin.tell(&FromPlugin::Open(list(0..3)));
     plugin.tell(&FromPlugin::Show { view: LIST });
     plugin.tell(&FromPlugin::Go { view: LIST, line: 1, cell: 2 });
-    assert_eq!(plugin.name(), "a.rs");
+    assert_eq!(plugin.name(), "Anna");
     plugin.session.press("C-g");
     assert_eq!((plugin.name(), plugin.cursor()), ("*list*", 1));
     plugin.session.press("C-x");
-    plugin.tell(&FromPlugin::Open(room(0..3)));
     plugin.tell(&FromPlugin::Show { view: ROOM });
     assert_eq!(plugin.name(), "*list*");
     plugin.session.press("h");
+    assert_eq!(plugin.name(), "Anna");
+}
+
+#[test]
+fn a_view_does_not_take_the_keys_for_a_file() {
+    let mut plugin = Plugin::started();
+    plugin.session.write("typed");
+    plugin.tell(&FromPlugin::Open(room(0..3)));
+    plugin.tell(&FromPlugin::Show { view: ROOM });
+    assert_eq!(plugin.message(), "Anna is open. C-x b shows it");
+    plugin.session.write(" on");
+    plugin.session.press("RET");
+    assert_eq!(plugin.runs(), []);
+    assert_eq!(plugin.name(), "a.rs");
+    assert!(plugin.session.text().starts_with("typed on\n"));
+    // The view does not appear after a prompt for something else either.
+    plugin.session.press("C-x C-f");
+    plugin.tell(&FromPlugin::Show { view: ROOM });
+    plugin.session.press("C-g");
+    assert_eq!(plugin.name(), "a.rs");
+    plugin.command("chat");
+    plugin.tell(&FromPlugin::Show { view: ROOM });
     assert_eq!(plugin.name(), "Anna");
 }
 
