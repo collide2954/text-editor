@@ -54,6 +54,14 @@ impl Session {
         names
     }
 
+    /// Checks the names in the recycle bin. On Windows, the files go to the bin of the user, and the
+    /// test does not read it.
+    fn has_in_bin(&self, names: &[&str]) {
+        if !cfg!(windows) {
+            assert_eq!(self.bin(), names);
+        }
+    }
+
     /// Applies the last discarded change again.
     fn bring_back(&self) {
         let patch = self.data.path().join("last.patch");
@@ -200,7 +208,8 @@ fn a_repository_without_a_commit_has_all_steps() {
     assert_eq!(session.status(), "?? a");
     session.whole(Stage, Untracked, "a").unwrap();
     session.whole(Discard, Staged, "a").unwrap();
-    assert_eq!((session.status().as_str(), session.bin()), ("", vec!["a".to_owned()]));
+    assert_eq!(session.status(), "");
+    session.has_in_bin(&["a"]);
 }
 
 #[test]
@@ -218,7 +227,8 @@ fn a_renamed_file_moves_with_both_names() {
     assert_eq!(session.status(), " D \"old name\"\n?? \"new name\"");
     session.git(&["add", "--all"]);
     session.whole(Discard, Staged, "new name").unwrap();
-    assert_eq!((session.status(), session.bin()), (String::new(), vec!["new name".to_owned()]));
+    assert_eq!(session.status(), "");
+    session.has_in_bin(&["new name"]);
     assert_eq!(session.read("old name"), "1\n2\n3\n4\n5\n6\n");
 }
 
@@ -363,10 +373,8 @@ fn discarded_changes_can_come_back() {
     assert_eq!(session.read("new"), "1\n");
     session.whole(Discard, Untracked, "new").unwrap();
     session.whole(Discard, Untracked, "folder").unwrap();
-    assert_eq!(
-        (session.status().as_str(), session.bin()),
-        (" M a", vec!["folder".into(), "new".into()])
-    );
+    assert_eq!(session.status(), " M a");
+    session.has_in_bin(&["folder", "new"]);
     let texts = session.discarded();
     assert_eq!(texts.len(), 6);
     let folder = dunce::canonicalize(session.folder.path()).unwrap();

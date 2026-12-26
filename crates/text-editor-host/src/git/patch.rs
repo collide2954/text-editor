@@ -429,10 +429,11 @@ mod tests {
 
     use super::*;
 
-    /// Runs Git in a folder without a repository.
+    /// Runs Git in a folder without a repository. Git for Windows changes line ends by default.
     fn git(folder: &Path, arguments: &[&str], input: &[u8]) -> Vec<u8> {
         let mut git = Command::new("git");
-        git.arg("-C").arg(folder).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped());
+        git.arg("-C").arg(folder).args(["-c", "core.autocrlf=false"]).args(arguments);
+        git.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut git = git.spawn().unwrap();
         git.stdin.take().unwrap().write_all(input).unwrap();
         git.wait_with_output().unwrap().stdout
