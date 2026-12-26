@@ -29,6 +29,7 @@ fn code() -> Code {
         name: "Chat".into(),
         rights: vec![Right::Network, Right::Sound],
         files: Vec::new(),
+        edits: false,
         commands: vec![
             command("chat-open", &["list", "room"], &["RET"]),
             command("chat-reply", &["room"], &["C-c C-r", "C-x C-r"]),

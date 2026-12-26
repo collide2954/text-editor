@@ -157,6 +157,7 @@ impl Session {
             name: "Chat".into(),
             rights: Vec::new(),
             files: vec!["md".into()],
+            edits: false,
             commands: vec![command, count],
             buttons: Vec::new(),
         };

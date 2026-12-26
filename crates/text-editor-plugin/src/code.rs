@@ -14,6 +14,9 @@ const LONGEST_EXTENSION: usize = 16;
 /// follow an incomplete key sequence. A plugin with such a command gets these keys.
 pub const GUIDE: &str = "guide";
 
+/// The name for [`CodeFile::edits`] in the question to the user, and in the file with the answers.
+pub const EDITS: &str = "edits";
+
 /// The code of a plugin, which is a WebAssembly component. It can use nothing of the system except
 /// what the user has allowed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -34,6 +37,9 @@ pub struct CodeFile {
     /// one like a right.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Whether the code can also change these files, after a command or an answer of the user.
+    #[serde(default)]
+    pub edits: bool,
 }
 
 impl CodeFile {
@@ -41,12 +47,16 @@ impl CodeFile {
     /// another extension needs a new answer for it.
     pub fn rights(&self) -> Vec<String> {
         let files = self.files.iter().map(|extension| format!(".{extension} files"));
-        self.rights.iter().map(|right| right.name().to_owned()).chain(files).collect()
+        let edits = self.edits.then(|| EDITS.to_owned());
+        self.rights.iter().map(|right| right.name().to_owned()).chain(files).chain(edits).collect()
     }
 }
 
 /// Returns the explanation of a name from [`CodeFile::rights`] for the question to the user.
 pub fn help(right: &str) -> &'static str {
+    if right == EDITS {
+        return "Changes in these files after a command, which undo takes back";
+    }
     let known = Right::ALL.iter().find(|own| own.name() == right);
     known.map_or("The text of these files while they are open", |right| right.help())
 }
@@ -153,6 +163,9 @@ pub fn check(id: &str, code: Option<&CodeFile>, commands: &[CodeCommand]) -> Res
     let files = code.map_or(&[][..], |code| &code.files);
     if files.len() > MOST_FILES || !files.iter().all(|extension| is_extension(extension)) {
         return Err("its code has too many files or an invalid extension".into());
+    }
+    if files.is_empty() && code.is_some_and(|code| code.edits) {
+        return Err("its code can only edit files that it names".into());
     }
     if commands.len() > MOST_COMMANDS {
         return Err(format!("it has more than {MOST_COMMANDS} commands"));
@@ -263,6 +276,11 @@ mod tests {
         assert_eq!(code.rights(), ["local", ".md files", ".py files"]);
         assert_eq!(super::help("local"), Right::Local.help());
         assert_eq!(super::help(".md files"), "The text of these files while they are open");
+        let code = read(&format!("{files}edits = true")).unwrap().code.unwrap();
+        assert_eq!(code.rights(), ["local", ".md files", ".py files", "edits"]);
+        assert!(super::help("edits").starts_with("Changes in these files"));
+        let error = read(&format!("{CODE}edits = true")).unwrap_err();
+        assert_eq!(error, "its code can only edit files that it names");
         let error = read(&format!("{CODE}files = ['m/d']")).unwrap_err();
         assert_eq!(error, "its code has too many files or an invalid extension");
 

@@ -761,9 +761,12 @@ keys = ["C-c C-c"]
 ```
 
 The pane `*trust*` lists each extension like a right, such as `.md files`. After your answer, the plugin
-gets the text of these files while they are open, with each change. It cannot change the text. The keys of
-such a command start with `C-c`, so they do not hide the keys of the editor. With `project = true`, the
-command also gets the project of the file. In a view of the plugin, it runs without the project.
+gets the text of these files while they are open, with each change. The keys of such a command start with
+`C-c`, so they do not hide the keys of the editor. With `project = true`, the command also gets the project
+of the file. In a view of the plugin, it runs without the project.
+
+With `edits = true`, the plugin can also change the text of these files, and `*trust*` shows `edits`. It can
+do this only after one of its commands or an answer, and until your next key. `C-z` takes the change back.
 
 A plugin can add blocks of lines and pictures below the lines of a file. A block moves with its line, and
 does not become a part of the text. A block that is out of date has pale colors, and a folded one shows

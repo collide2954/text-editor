@@ -218,6 +218,7 @@ fn room(has_input: bool) -> Session {
         name: "Chat".into(),
         rights: Vec::new(),
         files: Vec::new(),
+        edits: false,
         commands,
         buttons: Vec::new(),
     };

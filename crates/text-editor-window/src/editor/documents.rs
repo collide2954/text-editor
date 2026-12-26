@@ -1,13 +1,14 @@
 //! The open files that the plugins follow, with the blocks and the texts that the plugins add to them.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
     Block, BlockId, Button, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit, ToPlugin,
 };
 use text_editor_protocol::FileId;
-use text_editor_text::{Change, Selection, Side};
+use text_editor_text::{Change, Edit, Selection, Side};
 
 use super::plugin_code::number;
 use super::{Editor, Effect};
@@ -54,7 +55,7 @@ fn id(file: FileId) -> DocumentId {
 }
 
 fn edits(change: &Change) -> Vec<TextEdit> {
-    let edit = |edit: &text_editor_text::Edit| TextEdit {
+    let edit = |edit: &Edit| TextEdit {
         start: number(edit.range.start),
         end: number(edit.range.end),
         text: edit.text.clone(),
@@ -307,6 +308,52 @@ impl Editor {
         let position = present(file, revision, position);
         self.note_jump(self.file().cursor());
         self.go_to(index, position);
+    }
+
+    /// Replaces a range of a file for a plugin, if its text is still the one that the plugin has.
+    pub(super) fn replace_for_plugin(
+        &mut self,
+        plugin: &str,
+        document: DocumentId,
+        changes: u32,
+        range: Range<u32>,
+        text: &str,
+    ) -> Vec<Effect> {
+        let code = self.code.active.iter().find(|code| code.id == plugin && code.edits);
+        let Some(name) = code.map(|code| code.name.clone()) else { return Vec::new() };
+        if self.code.expected.as_deref() != Some(plugin) {
+            return Vec::new();
+        }
+        let Some((index, revision)) = self.place_of(plugin, document, changes) else {
+            return Vec::new();
+        };
+        let file = &self.files[index];
+        let place = |position: u32| usize::try_from(position).unwrap_or(usize::MAX);
+        let range = place(range.start)..place(range.end);
+        if range.start > range.end || range.end > file.document.text().len() {
+            return Vec::new();
+        }
+        if file.revision != revision {
+            self.message = format!("The text has changed, so {name} did not edit it");
+            return Vec::new();
+        }
+        if index != self.current {
+            self.message = format!("{name} has changed {}", file.name());
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let (start, end) = (range.start, range.start + text.chars().count());
+        let is_insertion = range.is_empty();
+        let Ok(change) = Change::new(vec![Edit { range, text }]) else { return Vec::new() };
+        let effects = self.change(index, &change, None);
+        if is_insertion {
+            // The cursor continues after the new text, as after typing.
+            let document = &mut self.files[index].document;
+            let after =
+                |own| if own == Selection::cursor(start) { Selection::cursor(end) } else { own };
+            let selections = document.selections().map(after);
+            document.select(&selections);
+        }
+        effects
     }
 
     /// Removes everything that a plugin has added to the files.

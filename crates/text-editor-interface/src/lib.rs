@@ -304,6 +304,16 @@ pub enum FromPlugin {
         changes: u32,
         buttons: Vec<Button>,
     },
+    /// Replaces the text from `start` to `end`, without `end`, in one undo step. `changes` is the same
+    /// number as for the blocks. If the text has changed since then, nothing happens. This needs
+    /// `edits = true` in the manifest, and works only after a command or an answer.
+    Replace {
+        document: DocumentId,
+        changes: u32,
+        start: u32,
+        end: u32,
+        text: String,
+    },
 }
 
 /// The maximum size of a page for the browser in bytes.

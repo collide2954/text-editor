@@ -84,6 +84,8 @@ pub struct Code {
     pub rights: Vec<Right>,
     /// The extensions of the open files that the code can read.
     pub files: Vec<String>,
+    /// Whether the code can also change these files.
+    pub edits: bool,
     pub commands: Vec<CodeCommand>,
     pub buttons: Vec<LineButton>,
 }
@@ -91,12 +93,13 @@ pub struct Code {
 impl Code {
     /// Returns the code of a manifest, or `None` if the plugin does not have any.
     pub fn new(manifest: &Manifest) -> Option<Self> {
-        let CodeFile { rights, files, .. } = manifest.code.clone()?;
+        let CodeFile { rights, files, edits, .. } = manifest.code.clone()?;
         Some(Self {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             rights,
             files,
+            edits,
             commands: manifest.commands.clone(),
             buttons: manifest.buttons.clone(),
         })

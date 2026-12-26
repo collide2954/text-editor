@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::{env, io};
 
 pub use button::{LineButton, LinePattern};
-pub use code::{CodeCommand, CodeFile, GUIDE, Right, help};
+pub use code::{CodeCommand, CodeFile, EDITS, GUIDE, Right, help};
 pub use interpreter::{Interpreter, PositionFormat};
 pub use keys::KeysFile;
 pub use manifest::{

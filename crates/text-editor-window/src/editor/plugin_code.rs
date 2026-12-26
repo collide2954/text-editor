@@ -592,6 +592,9 @@ impl Editor {
             FromPlugin::GoIn { document, changes, position } => {
                 self.go_in(plugin, document, changes, position);
             }
+            FromPlugin::Replace { document, changes, start, end, text } => {
+                return self.replace_for_plugin(plugin, document, changes, start..end, &text);
+            }
             FromPlugin::Unfinished(reason) => {
                 running.unfinished = reason.map(|reason| plain_name(&reason));
             }

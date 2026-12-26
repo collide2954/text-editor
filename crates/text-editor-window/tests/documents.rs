@@ -26,6 +26,7 @@ fn code() -> Code {
         name: "Notes".into(),
         rights: Vec::new(),
         files: vec!["rs".into(), "md".into()],
+        edits: true,
         commands: vec![
             CodeCommand {
                 name: "notes-check".into(),
@@ -481,6 +482,69 @@ fn a_plugin_goes_to_a_place_in_a_file() {
     assert_eq!((notes.session.editor.name(), notes.head()), ("a.rs", 8));
     notes.press("M-,");
     assert_eq!((notes.session.editor.name(), notes.head()), ("b.txt", 1));
+}
+
+#[test]
+fn a_plugin_edits_a_file_only_after_a_command() {
+    let mut notes = Notes::with("one two");
+    let replace = |changes, start, end, text: &str| FromPlugin::Replace {
+        document: DOCUMENT,
+        changes,
+        start,
+        end,
+        text: text.into(),
+    };
+    // Another key ends the time in which the plugin can edit.
+    notes.press("C-e");
+    notes.tell(&replace(0, 0, 3, "1"));
+    assert_eq!(notes.session.text(), "one two", "the plugin did not get a command");
+
+    notes.press("C-c C-c");
+    notes.tell(&replace(0, 4, 7, "a\r\nb"));
+    assert_eq!((notes.session.text(), notes.head()), ("one a\nb".into(), 7));
+    notes.draw();
+    notes.tell(&replace(1, 7, 7, "!"));
+    assert_eq!((notes.session.text(), notes.head()), ("one a\nb!".into(), 8));
+    notes.press("C-z");
+    assert_eq!(notes.session.text(), "one a\nb");
+    notes.press("C-z");
+    assert_eq!(notes.session.text(), "one two");
+
+    // The plugin counts the changes that it has received, and does not have the last one yet.
+    notes.press("C-c C-c");
+    for (start, end) in [(5, 4), (0, 100), (u32::MAX, u32::MAX)] {
+        notes.tell(&replace(4, start, end, "wrong"));
+    }
+    assert_eq!(notes.session.text(), "one two");
+    notes.tell(&replace(3, 0, 3, "old"));
+    assert_eq!(notes.session.text(), "one two");
+    let message = notes.session.editor.message().to_owned();
+    assert_eq!(message, "The text has changed, so Notes did not edit it");
+}
+
+#[test]
+fn a_plugin_edits_another_open_file() {
+    let mut notes = Notes::with("one");
+    notes.session.open(FileId(1), "/b.txt", "x");
+    notes.session.command("notes");
+    let text = "two".to_owned();
+    notes.tell(&FromPlugin::Replace { document: DOCUMENT, changes: 0, start: 3, end: 3, text });
+    assert_eq!(notes.session.editor.name(), "b.txt");
+    assert_eq!(notes.session.editor.message(), "Notes has changed a.rs");
+    notes.session.command("notes");
+    notes.press("C-x C-s");
+    assert_eq!(notes.session.text(), "x");
+}
+
+#[test]
+fn a_plugin_without_the_permission_edits_nothing() {
+    let mut notes = Notes::with("one");
+    let code = Code { edits: false, ..code() };
+    notes.session.install(code);
+    notes.press("C-c C-c");
+    let text = "two".to_owned();
+    notes.tell(&FromPlugin::Replace { document: DOCUMENT, changes: 0, start: 0, end: 3, text });
+    assert_eq!(notes.session.text(), "one");
 }
 
 #[test]

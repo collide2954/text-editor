@@ -44,6 +44,7 @@ fn code(id: &str, commands: Vec<CodeCommand>) -> Code {
         name: id.to_uppercase(),
         rights: Vec::new(),
         files: Vec::new(),
+        edits: false,
         commands,
         buttons: Vec::new(),
     }
