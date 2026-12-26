@@ -63,6 +63,10 @@ pub enum Tone {
     New,
     /// A problem.
     Wrong,
+    /// A title, such as the name of a column.
+    Head,
+    /// A value that differs from the one that it is compared with.
+    Differs,
 }
 
 /// A row of a picture. The picture covers the same cells in several lines. It also covers the pieces

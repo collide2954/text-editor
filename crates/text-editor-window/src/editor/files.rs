@@ -13,6 +13,8 @@ pub enum Buffer {
     Help,
     Completions,
     Trust,
+    /// The view of a plugin in the pane below the file.
+    View(u64),
 }
 
 impl Editor {
@@ -64,7 +66,7 @@ impl Editor {
             self.close_search();
         }
         let old = self.current;
-        let view = self.file().view;
+        let (rows, cells) = (self.file().view.rows, self.file().view.cells);
         if index != old && self.file().is_scratch() && !self.file().is_modified() {
             self.files.remove(old);
             index -= usize::from(index > old);
@@ -78,7 +80,7 @@ impl Editor {
         let file = self.file_mut();
         file.shown = turn;
         file.follows = false;
-        (file.view.rows, file.view.cells) = (view.rows, view.cells);
+        (file.view.rows, file.view.cells) = (rows, cells);
     }
 
     /// Returns the indexes of the other files that match the input, with the best match first.
@@ -120,6 +122,7 @@ impl Editor {
             Some(Cover::Help) => Buffer::Help,
             Some(Cover::Completions) => Buffer::Completions,
             Some(Cover::Trust) => Buffer::Trust,
+            Some(Cover::View(number)) => Buffer::View(number),
         };
         let others = [
             (Buffer::File(self.current), !self.file().is_scratch() || self.is_modified()),
@@ -128,7 +131,9 @@ impl Editor {
             (Buffer::Completions, self.covers.completions.is_some()),
             (Buffer::Trust, self.covers.trust.is_some()),
         ];
-        let others = others.into_iter().filter(|(buffer, is_there)| *is_there && *buffer != own);
+        let views = self.covers.views.keys().map(|number| (Buffer::View(*number), true));
+        let others = others.into_iter().chain(views);
+        let others = others.filter(|(buffer, is_there)| *is_there && *buffer != own);
         found.extend(
             others
                 .map(|(buffer, _)| buffer)
@@ -148,6 +153,7 @@ impl Editor {
             Buffer::Help => "*help*",
             Buffer::Completions => "*Completions*",
             Buffer::Trust => "*trust*",
+            Buffer::View(number) => self.covers.views.get(&number).map_or("", |own| &own.view.name),
         }
     }
 
@@ -159,6 +165,9 @@ impl Editor {
             Buffer::Help => "The last documentation shown",
             Buffer::Completions => "The last list of completions",
             Buffer::Trust => "The question that needs an answer",
+            Buffer::View(number) => {
+                self.covers.views.get(&number).map_or("", |own| &own.view.plugin_name)
+            }
         }
     }
 
@@ -173,6 +182,7 @@ impl Editor {
             Buffer::Help => self.read_in(Cover::Help),
             Buffer::Completions => self.read_in(Cover::Completions),
             Buffer::Trust => self.read_in(Cover::Trust),
+            Buffer::View(number) => self.read_in(Cover::View(number)),
         }
         Vec::new()
     }

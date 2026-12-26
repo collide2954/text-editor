@@ -96,10 +96,9 @@ impl Telegram {
     /// An editor with the plugin, which has not started yet.
     fn installed() -> Self {
         let manifest = include_str!("../../plugin.toml");
-        let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
-        let version =
-            PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32], file: None };
-        let code = Code { id, name, rights: code.unwrap().rights, commands };
+        let code = Code::new(&Manifest::read(manifest).unwrap()).unwrap();
+        let id = code.id.clone();
+        let version = PluginVersion { id, version: "1.0.0".into(), sha256: [0; 32], file: None };
         let contents = Contents { code: vec![code], ..Contents::default() };
         let (plugins, message) = (vec![version], String::new());
         let mut session = Session::with("text");
@@ -889,7 +888,7 @@ fn a_picture_is_requested_when_it_is_visible() {
     assert_eq!(telegram.calls(), []);
     assert_eq!(telegram.lines(), ["Friday, 25 December 2026", "18:02  Anna", "", "", "> "]);
     let rows = telegram.draw();
-    let picture = |row: &Row| row.picture.as_ref().map(|part| (part.cell, part.area, part.row));
+    let picture = |row: &Row| row.pictures.first().map(|part| (part.cell, part.area, part.row));
     let parts: Vec<_> = rows.iter().map(picture).collect();
     let part = |row| Some((13, [20, 3], row));
     assert_eq!(parts, [None, part(0), part(1), part(2), None]);

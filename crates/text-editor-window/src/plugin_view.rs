@@ -1,6 +1,6 @@
 //! The views of plugins. A view has the lines of its plugin, and in some views an input at the end.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::slice;
 
@@ -11,12 +11,14 @@ use text_editor_text::{Document, Text};
 use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::listing::{Piece, Tone};
-use crate::picture::{Picture, PictureRow};
-use crate::screen::{Row, View, cut, length};
+use crate::picture::{PictureRow, Shades};
+use crate::screen::{Row, View, cut, joined, length, visible};
 use crate::wrapping::UNLIMITED;
 
-/// The pictures of a plugin, by the IDs in the lines of its views.
-pub type Pictures = HashMap<PictureId, Picture>;
+/// The pictures of a plugin, by the IDs in its lines.
+pub type Pictures = HashMap<PictureId, Shades>;
+/// The pictures of each plugin, by its ID.
+pub type AllPictures = BTreeMap<String, Pictures>;
 
 /// A view of a plugin.
 #[derive(Clone, Debug)]
@@ -36,6 +38,8 @@ pub struct PluginView {
     /// The number of changes since the plugin opened the view.
     pub changes: u32,
     lines: Vec<Line>,
+    /// The pictures beside those in the lines, by the number of the line.
+    beside: HashMap<usize, Vec<Strip>>,
     /// The text before the input, or `None` if the view does not have one.
     prompt: Option<String>,
 }
@@ -56,6 +60,7 @@ impl PluginView {
             has_ended: false,
             changes: 0,
             lines: lines.into_iter().map(clean).collect(),
+            beside: HashMap::new(),
             prompt: prompt.map(|prompt| plain_name(&prompt)),
         };
         (view, input.unwrap_or_default())
@@ -82,7 +87,21 @@ impl PluginView {
         if is_valid {
             self.lines.splice(range, lines.into_iter().map(clean));
         }
+        self.beside.clear();
         is_valid
+    }
+
+    /// Replaces the pictures beside those in the lines.
+    pub fn set_beside(&mut self, strips: Vec<(u32, Strip)>) {
+        self.beside.clear();
+        for (line, strip) in strips.into_iter().filter(|(_, strip)| is_valid(strip)) {
+            let line = usize::try_from(line).unwrap_or(usize::MAX);
+            self.beside.entry(line).or_default().push(strip);
+        }
+    }
+
+    fn beside(&self, line: usize) -> &[Strip] {
+        self.beside.get(&line).map_or(&[], Vec::as_slice)
     }
 
     /// Returns the lines of the plugin as text. Each one ends with a line break if an input follows.
@@ -118,7 +137,7 @@ impl PluginView {
     pub fn view_of(&self, view: &View, line: usize, width: usize) -> (View, usize) {
         let cells = if self.has_input() { UNLIMITED } else { width };
         let start = if line < self.lines.len() { 0 } else { self.prompt_width() };
-        (View { left: 0, cells, ..*view }, start)
+        (view.sized(0, cells), start)
     }
 
     /// Returns the rows for a range of lines. `document` has the line breaks of the wrapped input.
@@ -127,7 +146,7 @@ impl PluginView {
         view: &View,
         lines: Range<usize>,
         document: &Document,
-        pictures: &Pictures,
+        pictures: Option<&Pictures>,
         width: usize,
     ) -> Vec<Row> {
         let (colors, differences) = (Colors::default(), Differences::default());
@@ -141,9 +160,11 @@ impl PluginView {
             // Spaces after the last word of a row can go beyond the edge of the window.
             row.selected =
                 row.selected.iter().map(moved).filter(|cells| !cells.is_empty()).collect();
-            if let Some(line) = self.lines.get(line) {
+            if let Some(own) = self.lines.get(line) {
                 row.parts.clear();
-                (row.pieces, row.picture) = drawn(line, pictures, width);
+                draw(&mut row, own, self.beside(line), pictures, false, |cell, text| {
+                    (cell < width).then(|| (cell, cut(text, width - cell)))
+                });
             } else {
                 for part in &mut row.parts {
                     part.cell += start;
@@ -156,6 +177,17 @@ impl PluginView {
         };
         let lines = lines.start..lines.end.min(document.text().line_count());
         lines.filter_map(row).collect()
+    }
+
+    /// Writes the visible cells of the lines into the rows with their text.
+    pub fn fill_rows(&self, rows: &mut [Row], cells: &Range<usize>, pictures: Option<&Pictures>) {
+        for row in rows {
+            let line = row.line - 1;
+            if let Some(own) = self.lines.get(line) {
+                row.parts.clear();
+                fill(row, own, self.beside(line), pictures, cells, false);
+            }
+        }
     }
 
     /// Adds the matches of a search to the rows of a window of this width. `current` is the index of
@@ -215,7 +247,7 @@ pub struct LineMark {
 
 /// Returns a line that has the same cells on the screen as in the text. A piece never starts before
 /// the end of the last one.
-fn clean(mut line: Line) -> Line {
+pub fn clean(mut line: Line) -> Line {
     let mut end = 0;
     for piece in &mut line.pieces {
         piece.text = plain_name(&piece.text);
@@ -223,52 +255,91 @@ fn clean(mut line: Line) -> Line {
         let cells = u16::try_from(length(&piece.text)).unwrap_or(u16::MAX);
         end = piece.cell.saturating_add(cells);
     }
-    line.strip = line.strip.filter(|strip| strip.width > 0 && strip.row < strip.height);
+    line.strip = line.strip.filter(is_valid);
     line
 }
 
 /// Returns a row of the list above the minibuffer.
 pub fn guide_row(line: Line, width: usize) -> Row {
-    let (pieces, _) = drawn(&clean(line), &Pictures::new(), width);
-    Row { pieces, ..Row::default() }
+    let mut row = Row::default();
+    fill(&mut row, &clean(line), &[], None, &(0..width), false);
+    row
+}
+
+const fn is_valid(strip: &Strip) -> bool {
+    strip.width > 0 && strip.row < strip.height
+}
+
+const fn tone(tone: PluginTone) -> Tone {
+    match tone {
+        PluginTone::Plain => Tone::Plain,
+        PluginTone::Quiet => Tone::Quiet,
+        PluginTone::New => Tone::New,
+        PluginTone::Wrong => Tone::Danger,
+        PluginTone::Head => Tone::Head,
+        PluginTone::Differs => Tone::Differs,
+    }
+}
+
+fn pieces(line: &Line) -> impl Iterator<Item = Piece> {
+    line.pieces.iter().map(|piece| Piece {
+        cell: piece.cell.into(),
+        text: piece.text.clone(),
+        tone: tone(piece.tone),
+    })
 }
 
 fn text(line: &Line) -> String {
-    let mut text = String::new();
-    let mut end = 0;
-    for piece in &line.pieces {
-        let cell = usize::from(piece.cell);
-        text.extend(std::iter::repeat_n(' ', cell.saturating_sub(end)));
-        text.push_str(&piece.text);
-        end = cell.max(end) + length(&piece.text);
-    }
-    text
+    joined(&pieces(line).collect::<Vec<_>>())
 }
 
-/// Returns the pieces of a line and its row of a picture. The pieces under the picture are left out.
-fn drawn(line: &Line, pictures: &Pictures, width: usize) -> (Vec<Piece>, Option<PictureRow>) {
-    let picture = line.strip.and_then(|strip| {
-        let Strip { picture, cell, width, height, row } = strip;
+/// Writes the pieces and the pictures of a line into a row. A picture hides the pieces that start in
+/// its cells. `shown` returns the visible part of a piece and its cell in the row.
+fn draw(
+    row: &mut Row,
+    line: &Line,
+    beside: &[Strip],
+    pictures: Option<&Pictures>,
+    is_old: bool,
+    shown: impl Fn(usize, &str) -> Option<(usize, String)>,
+) {
+    let picture = |strip: &Strip| {
         Some(PictureRow {
-            picture: pictures.get(&picture)?.clone(),
-            cell: cell.into(),
-            area: [width.into(), height.into()],
-            row: row.into(),
+            picture: pictures?.get(&strip.picture)?.get(is_old).clone(),
+            cell: strip.cell.into(),
+            area: [strip.width.into(), strip.height.into()],
+            row: strip.row.into(),
         })
+    };
+    row.pictures = line.strip.iter().chain(beside).filter_map(picture).collect();
+    let is_hidden = |cell: usize| {
+        let covers = |own: &PictureRow| (own.cell..own.cell + own.area[0]).contains(&cell);
+        row.pictures.iter().any(covers)
+    };
+    let pieces = pieces(line).filter(|piece| !is_hidden(piece.cell)).filter_map(|piece| {
+        let (cell, text) = shown(piece.cell, &piece.text)?;
+        Some(Piece { cell, text, tone: if is_old { Tone::Quiet } else { piece.tone } })
     });
-    let first = picture.as_ref().map_or(width, |picture| picture.cell.min(width));
-    let pieces = line.pieces.iter().filter(|piece| usize::from(piece.cell) < first);
-    let pieces = pieces.map(|piece| {
-        let cell = usize::from(piece.cell);
-        let tone = match piece.tone {
-            PluginTone::Plain => Tone::Plain,
-            PluginTone::Quiet => Tone::Quiet,
-            PluginTone::New => Tone::New,
-            PluginTone::Wrong => Tone::Danger,
-        };
-        Piece { cell, text: cut(&piece.text, width - cell), tone }
+    row.pieces = pieces.collect();
+}
+
+/// Writes the visible cells of a line into a row, and marks a line that is cut off. A picture does not
+/// move sideways, because the text beside it is part of the picture.
+pub fn fill(
+    row: &mut Row,
+    line: &Line,
+    beside: &[Strip],
+    pictures: Option<&Pictures>,
+    cells: &Range<usize>,
+    is_old: bool,
+) {
+    draw(row, line, beside, pictures, is_old, |cell, text| {
+        let own = cells.start.saturating_sub(cell)..cells.end.saturating_sub(cell);
+        let (first, text) = visible(text, &own)?;
+        Some((cell.max(cells.start) - cells.start + first, text))
     });
-    (pieces.collect(), picture)
+    let end = line.pieces.last().map_or(0, |last| usize::from(last.cell) + length(&last.text));
+    row.fringe.is_cut = [cells.start > 0 && end > 0, end > cells.end];
 }
 
 #[cfg(test)]
@@ -276,6 +347,7 @@ mod tests {
     use text_editor_interface::{Input, Piece};
 
     use super::*;
+    use crate::picture::Picture;
 
     fn line(item: Option<u64>, pieces: &[(u16, &str)]) -> Line {
         let piece = |(cell, text): &(u16, &str)| Piece {
@@ -347,17 +419,20 @@ mod tests {
         let strip = Strip { picture: PictureId(7), cell: 8, width: 4, height: 2, row: 1 };
         let line = Line { strip: Some(strip), ..line(None, &[(0, "Anna"), (8, "[Picture]")]) };
         let mut pictures = Pictures::new();
-        let texts = |(pieces, _): &(Vec<crate::listing::Piece>, _)| {
-            pieces.iter().map(|piece| piece.text.clone()).collect::<Vec<_>>()
+        let filled = |pictures: &Pictures, is_old| {
+            let mut row = Row::default();
+            fill(&mut row, &line, &[], Some(pictures), &(0..12), is_old);
+            let texts: Vec<_> = row.pieces.iter().map(|piece| piece.text.clone()).collect();
+            (texts, row.pictures)
         };
-        let before = drawn(&line, &pictures, 12);
-        assert_eq!(texts(&before), ["Anna", "[Pi\u{2026}"]);
-        assert!(before.1.is_none());
-        pictures.insert(PictureId(7), Picture::new(1, 1, vec![0; 4]).unwrap());
-        let after = drawn(&line, &pictures, 12);
-        assert_eq!(texts(&after), ["Anna"]);
-        let row = after.1.unwrap();
-        assert_eq!((row.cell, row.area, row.row), (8, [4, 2], 1));
+        assert_eq!(filled(&pictures, false), (vec!["Anna".into(), "[Pic".into()], Vec::new()));
+        let picture = Picture::new(1, 1, vec![9; 4]).unwrap();
+        pictures.insert(PictureId(7), Shades::new(picture.clone()));
+        let (texts, rows) = filled(&pictures, false);
+        assert_eq!(texts, ["Anna"]);
+        assert_eq!(rows, [PictureRow { picture, cell: 8, area: [4, 2], row: 1 }]);
+        let (_, old) = filled(&pictures, true);
+        assert_eq!(old[0].picture.pixels()[..], [9, 9, 9, 3]);
         let outside = Strip { row: 2, ..strip };
         assert_eq!(clean(Line { strip: Some(outside), ..line }).strip, None);
     }

@@ -97,7 +97,7 @@ impl Question {
 }
 
 /// Joins names for a sentence, with a word before the last one.
-fn list(names: &[String], word: &str) -> String {
+pub fn list(names: &[String], word: &str) -> String {
     match names {
         [before @ .., last] if !before.is_empty() => {
             format!("{} {word} {last}", before.join(", "))

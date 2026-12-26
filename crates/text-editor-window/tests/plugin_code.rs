@@ -7,8 +7,7 @@ mod session;
 use proptest::prelude::*;
 use text_editor_interface::{
     Answer, Call as PluginCall, Choice, Form, FromPlugin, Input, Line, Outcome, PictureId, Piece,
-    Place, Program, Project, QuestionId, RequestId, Strip, ToPlugin, Tone, View, ViewId, decode,
-    encode,
+    Place, Program, Project, QuestionId, RequestId, Strip, ToPlugin, Tone, View, ViewId, encode,
 };
 use text_editor_plugin::{CodeCommand, Right};
 use text_editor_protocol::{
@@ -17,27 +16,17 @@ use text_editor_protocol::{
 use text_editor_window::{Code, Contents, Effect, PluginNews, Row};
 
 use session::Session;
+use session::plugin::{command, version};
 
 const LIST: ViewId = ViewId(1);
 const ROOM: ViewId = ViewId(2);
-
-fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
-    let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
-    CodeCommand {
-        name: name.into(),
-        help: "Helps.".into(),
-        views: own(views),
-        files: false,
-        keys: own(keys),
-        project: false,
-    }
-}
 
 fn code() -> Code {
     Code {
         id: "chat".into(),
         name: "Chat".into(),
         rights: vec![Right::Network, Right::Sound],
+        files: Vec::new(),
         commands: vec![
             command("chat-open", &["list", "room"], &["RET"]),
             command("chat-reply", &["room"], &["C-c C-r", "C-x C-r"]),
@@ -45,10 +34,6 @@ fn code() -> Code {
             CodeCommand { project: true, ..command("chat-files", &[], &[]) },
         ],
     }
-}
-
-fn version(id: &str) -> PluginVersion {
-    PluginVersion { id: id.into(), version: "1.0.0".into(), sha256: [0; 32], file: None }
 }
 
 fn line(item: Option<u64>, text: &str) -> Line {
@@ -95,12 +80,7 @@ impl Plugin {
     /// An editor with the plugin, which has not started yet.
     fn installed() -> Self {
         let mut session = Session::with("text of a file");
-        let contents = Contents { code: vec![code()], ..Contents::default() };
-        let news =
-            PluginNews::Active { plugins: vec![version("chat")], contents, message: String::new() };
-        let effects = session.editor.hear_plugins(news);
-        session.take(effects);
-        session.take(Vec::new());
+        session.install(code());
         let effects = session.editor.set_size(12, 40);
         session.take(effects);
         let mut plugin = Self { session };
@@ -129,19 +109,15 @@ impl Plugin {
     }
 
     fn command(&mut self, name: &str) {
-        self.session.press("M-x");
-        self.session.write(name);
-        self.session.press("RET");
+        self.session.command(name);
     }
 
     fn hear(&mut self, event: Event) {
-        let effects = self.session.editor.hear(event);
-        self.session.take(effects);
+        self.session.hear(event);
     }
 
     fn tell(&mut self, message: &FromPlugin) {
-        let message = encode(message).unwrap();
-        self.hear(Event::FromPlugin { plugin: "chat".into(), message });
+        self.session.tell("chat", message);
     }
 
     fn draw(&mut self) -> Vec<Row> {
@@ -153,15 +129,7 @@ impl Plugin {
 
     /// The messages to the plugin since the last call.
     fn told(&mut self) -> Vec<ToPlugin> {
-        let calls = std::mem::take(&mut self.session.calls);
-        let told = calls.into_iter().filter_map(|request| match request.call {
-            Call::ToPlugin { plugin, message } => {
-                assert_eq!(plugin, "chat");
-                Some(decode(&message).unwrap())
-            }
-            _ => None,
-        });
-        told.collect()
+        self.session.told("chat")
     }
 
     fn runs(&mut self) -> Vec<(String, Option<Place>)> {
@@ -653,13 +621,13 @@ fn a_picture_is_drawn_when_it_has_arrived() {
     ];
     let mut plugin = Plugin::with(view);
     let rows = plugin.draw();
-    assert!(rows.iter().all(|row| row.picture.is_none()));
+    assert!(rows.iter().all(|row| row.pictures.is_empty()));
     plugin.tell(&FromPlugin::Picture { picture, width: 1, height: 1, pixels: vec![9; 4] });
-    let drawn: Vec<_> = plugin.draw().iter().filter_map(|row| row.picture.clone()).collect();
+    let drawn: Vec<_> = plugin.draw().iter().flat_map(|row| row.pictures.clone()).collect();
     assert_eq!(drawn.iter().map(|row| row.row).collect::<Vec<_>>(), [0, 1]);
     assert_eq!((drawn[0].cell, drawn[0].area), (2, [6, 2]));
     plugin.tell(&FromPlugin::Forget { picture });
-    assert!(plugin.draw().iter().all(|row| row.picture.is_none()));
+    assert!(plugin.draw().iter().all(|row| row.pictures.is_empty()));
 }
 
 #[test]

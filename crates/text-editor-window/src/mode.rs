@@ -16,6 +16,8 @@ pub struct ModeLine {
     pub place: Option<(usize, usize)>,
     pub branch: Option<String>,
     pub language: String,
+    /// The texts of the plugins about the file, such as `2 outdated`.
+    pub notes: Vec<String>,
     pub errors: usize,
     pub servers: Vec<ServerMark>,
     /// The numbers of the plugins, such as that of the chats with new messages, after their names.
@@ -60,6 +62,7 @@ impl ModeLine {
         words.extend(self.place.map(|(line, column)| format!("({line},{column})")));
         words.extend(self.branch.as_ref().map(|branch| format!("Git:{branch}")));
         words.push(format!("({})", self.language));
+        words.extend(self.notes.iter().cloned());
         words.extend(self.counts.iter().map(|(name, count)| format!("{name}:{count}")));
         words.join("  ")
     }

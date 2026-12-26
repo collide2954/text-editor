@@ -13,6 +13,7 @@ mod calls;
 pub mod chat;
 #[cfg(feature = "clock")]
 pub mod clock;
+mod document;
 #[cfg(feature = "tokio")]
 mod exchange;
 #[cfg(feature = "tokio")]
@@ -35,6 +36,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "tokio")]
 pub use calls::{Calls, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, SelectedFile};
+pub use document::{
+    Block, BlockId, BlockMirror, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit,
+    edited,
+};
 #[cfg(feature = "tokio")]
 pub use exchange::exchange;
 #[cfg(feature = "tokio")]
@@ -132,6 +137,15 @@ pub enum ToPlugin {
     /// command for the view `guide` gets this. It never contains text of the user, a key in a prompt
     /// or a key in the terminal.
     Pending(Option<Pending>),
+    /// Only a plugin with file extensions in the `[code]` of its manifest gets this.
+    Document(DocumentEvent),
+    /// The user runs a command from the manifest of the plugin in a document.
+    RunAt {
+        command: String,
+        place: DocumentPlace,
+        /// The project of the document, if the manifest has `project = true` for the command.
+        project: Option<Project>,
+    },
 }
 
 /// A message from a plugin to the editor.
@@ -228,6 +242,49 @@ pub enum FromPlugin {
     },
     /// Shows the keys that can follow, or replaces the list that is visible.
     Guide(Guide),
+    /// Replaces the blocks of a document. `changes` is the number of [`DocumentEvent::Changed`]
+    /// messages since the last [`DocumentEvent::Opened`] of the document. The editor moves the blocks
+    /// with the later changes.
+    Blocks {
+        document: DocumentId,
+        changes: u32,
+        blocks: Vec<Block>,
+    },
+    /// Scrolls to the end of a block, now and after each change of the block, until the next key of
+    /// the user. The line with the cursor stays visible. This works only after a command or an answer.
+    Reveal {
+        document: DocumentId,
+        block: BlockId,
+    },
+    /// Replaces the texts in the mode line of a document. `state` follows the language, such as `run`
+    /// in `(Python:run)`, and `note` stands alone, such as `2 outdated`.
+    DocumentStatus {
+        document: DocumentId,
+        state: String,
+        note: String,
+    },
+    /// Shows a document with the cursor at a position. `changes` is the same number as for the blocks.
+    /// The user can return to the last position with `go-back`. This works only after a command or an
+    /// answer.
+    GoIn {
+        document: DocumentId,
+        changes: u32,
+        position: u32,
+    },
+    /// Adds a view for the pane below the file, or replaces the one with the same ID. Such a view does
+    /// not have an input. [`FromPlugin::Show`] opens the pane and moves the cursor into it.
+    OpenBelow(View),
+    /// Opens the pane with a view from [`FromPlugin::OpenBelow`], but the cursor stays in the file.
+    /// Nothing happens while the user works in another pane, such as the terminal.
+    Peek {
+        view: ViewId,
+    },
+    /// Replaces the pictures of a view that are beside those in its lines, each with the number of its
+    /// line. The next [`FromPlugin::Change`] of the view removes them.
+    Strips {
+        view: ViewId,
+        strips: Vec<(u32, Strip)>,
+    },
 }
 
 /// The kind of answer that a question needs.

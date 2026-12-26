@@ -1,8 +1,8 @@
 //! The changes of a view of a plugin, with the text and the cursor of the user in it.
 
-use text_editor_interface::text::width;
 use text_editor_text::{Change, Edit, Lock, Place, Selection, Selections, Text};
 
+use super::pane_view::column;
 use crate::file::File;
 use crate::plugin_view::PluginView;
 
@@ -143,12 +143,7 @@ impl File {
         let Some(view) = self.plugin_view.as_deref() else { return };
         let line = line.min(view.height().saturating_sub(1));
         let text = self.document.text().line(line).unwrap_or_default();
-        let mut end = 0;
-        let before = text.chars().take_while(|character| {
-            end += width(*character);
-            end <= cell
-        });
-        let place = Place { line, column: before.count() };
+        let place = Place { line, column: column(&text, cell) };
         self.set_cursor(self.document.text().position(place));
     }
 
@@ -156,7 +151,7 @@ impl File {
     /// visible lines keep their rows, also if lines are added before them.
     pub(super) fn change_view(&mut self, change: impl FnOnce(&mut PluginView)) {
         let cursor = self.document.text().place(self.cursor());
-        let is_shown = self.view.lines().contains(&self.row_of_cursor());
+        let is_shown = self.view.shown().contains(&self.row_of_cursor());
         let (start, old_top) = (self.input_start(), self.view.top);
         let has_input = self.input_view().is_some();
         let writes = has_input && self.cursor() >= start;

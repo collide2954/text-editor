@@ -2,11 +2,11 @@
 
 use text_editor_interface::chat::{Reaction, Talk};
 use text_editor_interface::{
-    Choice, Form, FromPlugin, Input, Line, PictureId, Piece, QuestionId, Strip, Tone, View, ViewId,
-    encode,
+    Block, BlockId, Choice, DocumentId, Form, FromPlugin, Input, Line, PictureId, Piece,
+    QuestionId, Strip, Tone, View, ViewId, encode,
 };
 use text_editor_plugin::Manifest;
-use text_editor_protocol::{Answer, Call, Event, PluginVersion, Reply};
+use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, Reply};
 use text_editor_window::{Code, CodeCommand, Contents, Editor, Effect, PluginNews};
 
 use crate::page::tests::assert_picture;
@@ -148,11 +148,13 @@ impl Session {
             keys: Vec::new(),
             project: false,
         };
+        let count = CodeCommand { name: "count".into(), files: true, ..command.clone() };
         let code = Code {
             id: "chat".into(),
             name: "Chat".into(),
             rights: Vec::new(),
-            commands: vec![command],
+            files: vec!["md".into()],
+            commands: vec![command, count],
         };
         let plugin = PluginVersion {
             id: "chat".into(),
@@ -169,16 +171,26 @@ impl Session {
         session.take(effects);
         let effects = session.editor.set_size(rows, WIDTH);
         session.take(effects);
-        session.press("M-x c h a t RET");
-        let effects = session.editor.receive(Reply { id: session.last, result: Ok(Answer::Done) });
-        session.take(effects);
         session
+    }
+
+    /// Starts the plugin with a command.
+    fn start(&mut self, command: &str) {
+        self.press("M-x");
+        self.editor.paste(command);
+        self.press("RET");
+        self.answer(Answer::Done);
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        let effects = self.editor.receive(Reply { id: self.last, result: Ok(answer) });
+        self.take(effects);
     }
 
     fn take(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             if let Effect::Send(request) = effect
-                && matches!(request.call, Call::StartPlugin { .. })
+                && matches!(request.call, Call::Open { .. } | Call::StartPlugin { .. })
             {
                 self.last = request.id;
             }
@@ -213,6 +225,7 @@ fn screenshot(name: &str) -> ([u32; 2], Vec<u8>) {
 #[test]
 fn the_views_of_a_plugin_look_as_they_did() {
     let mut session = Session::new(22);
+    session.start("chat");
     session.tell(&FromPlugin::Open(list()));
     session.tell(&FromPlugin::Show { view: LIST });
     session.tell(&FromPlugin::Go { view: LIST, line: 1, cell: 7 });
@@ -234,6 +247,7 @@ fn the_views_of_a_plugin_look_as_they_did() {
 #[test]
 fn a_chat_with_replies_and_reactions_looks_as_it_did() {
     let mut session = Session::new(22);
+    session.start("chat");
     session.tell(&FromPlugin::Open(dinner()));
     session.tell(&FromPlugin::Show { view: ROOM });
     let size = (720.0, 488.0);
@@ -283,4 +297,84 @@ fn the_list_of_plugins_looks_as_it_did() {
     session.press("M-x l i s t - p l u g i n s RET n n RET M-> p p RET");
     let size = (720.0, 488.0);
     assert_picture("plugins", &session.editor.screen(22, WIDTH), size, None);
+}
+
+const VISITS: &str = "The visits of each site, with their length in minutes:
+
+    count(visits)
+
+The hours of the south site are missing, so this list is not complete:
+
+    hours(visits)
+
+    plot(visits)
+
+The last week is the longest one.
+";
+
+/// Returns lines with text in the cells 0, 10 and 20.
+fn columns(tone: Tone, rows: &[[&str; 3]]) -> Vec<Line> {
+    let row = |row: &[&str; 3]| {
+        let pieces = [0, 10, 20].into_iter().zip(row).map(|(cell, text)| Piece {
+            cell,
+            text: (*text).into(),
+            tone,
+        });
+        Line { pieces: pieces.collect(), ..Line::default() }
+    };
+    rows.iter().map(row).collect()
+}
+
+fn blocks() -> Vec<Block> {
+    use Tone::{Head, Plain, Quiet, Wrong};
+    let below = |line: &str| u32::try_from(VISITS.find(line).unwrap()).unwrap();
+    let block = |id, line, lines| Block {
+        id: BlockId(id),
+        position: below(line),
+        lines: Some(lines),
+        is_old: false,
+        is_folded: false,
+    };
+    let mut table = columns(Head, &[["site", "count", "mean"]]);
+    table.extend(columns(Plain, &[["north", "612", "41.5"], ["south", "592", "38.2"]]));
+    let mut failed = columns(Quiet, &[["18 more lines", "", ""]]);
+    failed.extend(columns(Wrong, &[["The column hours does not exist", "", ""]]));
+    let strip = |row| Strip { picture: PICTURE, cell: 0, width: 24, height: 5, row };
+    let plot = (0..5).map(|row| Line { strip: Some(strip(row)), ..Line::default() }).collect();
+    vec![
+        block(1, "    count", table),
+        block(2, "    hours", failed),
+        Block { is_old: true, ..block(3, "    plot", plot) },
+        Block { is_folded: true, ..block(4, "The last", columns(Plain, &[["", "", ""]; 5])) },
+    ]
+}
+
+#[test]
+fn the_additions_of_a_plugin_to_a_file_look_as_they_did() {
+    let mut session = Session::new(40);
+    let effects = session.editor.open("/visits.md");
+    session.take(effects);
+    let (path, text) = ("/visits.md".into(), VISITS.into());
+    session.answer(Answer::Opened { file: FileId(0), path, text });
+    session.press("down down down down");
+    session.start("count");
+    let ([width, height], pixels) = screenshot("dired-light");
+    let document = DocumentId(0);
+    let mut lines = columns(Tone::Head, &[["site", "minutes", "date"]]);
+    lines.extend(columns(Tone::Plain, &[["north", "43", "2026-12-01"]]));
+    lines.extend(columns(Tone::Differs, &[["south", "39", "2026-12-02"]]));
+    lines.extend(columns(Tone::Plain, &[["south", "36", "2026-12-02"]]));
+    let table = View { name: "*visits*".into(), status: "1204 rows".into(), lines, ..list() };
+    let (state, note) = ("run".into(), "1 outdated".into());
+    for message in [
+        FromPlugin::Picture { picture: PICTURE, width, height, pixels },
+        FromPlugin::Blocks { document, changes: 0, blocks: blocks() },
+        FromPlugin::DocumentStatus { document, state, note },
+        FromPlugin::OpenBelow(table),
+        FromPlugin::Peek { view: LIST },
+    ] {
+        session.tell(&message);
+    }
+    let screen = session.editor.screen(40, WIDTH);
+    assert_picture("blocks", &screen, (720.0, 848.0), None);
 }

@@ -1,13 +1,16 @@
 //! The read-only documents in the pane below the file.
 
+use std::collections::BTreeMap;
+
 use text_editor_text::{Document, Selection};
 
 use super::output::Output;
+use super::pane_view::PaneView;
 use super::preview::Preview;
 use super::prompts::Prompt;
 use super::{Editor, Effect};
 use crate::command::Command;
-use crate::documentation::Documentation;
+use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::screen::{Pane, View};
 
@@ -21,6 +24,8 @@ pub enum Cover {
     Preview,
     /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.
     Output,
+    /// The view of a plugin with this number.
+    View(u64),
 }
 
 /// The read-only documents that the pane below the file can show.
@@ -33,6 +38,8 @@ pub struct Covers {
     pub trust: Option<Documentation>,
     pub preview: Option<Preview>,
     pub output: Output,
+    /// The views of the plugins for this pane, by a number that no other open view has.
+    pub views: BTreeMap<u64, PaneView>,
 }
 
 impl Covers {
@@ -43,6 +50,7 @@ impl Covers {
             Cover::Trust => self.trust.as_ref(),
             Cover::Preview => self.preview.as_ref().map(|preview| &preview.text),
             Cover::Output => self.output.text.as_ref(),
+            Cover::View(number) => self.views.get(&number).map(|own| &own.text),
         }
     }
 
@@ -53,6 +61,7 @@ impl Covers {
             Cover::Trust => self.trust.as_mut(),
             Cover::Preview => self.preview.as_mut().map(|preview| &mut preview.text),
             Cover::Output => self.output.text.as_mut(),
+            Cover::View(number) => self.views.get_mut(&number).map(|own| &mut own.text),
         }
     }
 }
@@ -108,22 +117,26 @@ impl Editor {
     pub(super) fn read_in(&mut self, cover: Cover) {
         self.close_list();
         self.cover = Some(cover);
-        let (height, width) = (self.pane_height(), self.size.1);
-        if let Some(covering) = self.covering_mut() {
-            covering.fit(width, height);
-        }
+        self.fit_cover();
         self.in_pane = true;
         self.file_mut().follows = true;
     }
 
-    /// Closes the pane with the document. `*help*` and `*Completions*` are kept as buffers. The
-    /// output of the terminal returns to the shell, which keeps the keyboard focus.
+    pub(super) fn fit_cover(&mut self) {
+        let (height, width) = (self.pane_height(), self.size.1);
+        if let Some(covering) = self.covering_mut() {
+            covering.fit(width, height);
+        }
+    }
+
+    /// Closes the pane with the document. `*help*`, `*Completions*` and the views of plugins are kept
+    /// as buffers. The output of the terminal returns to the shell, which keeps the keyboard focus.
     pub(super) fn close_documentation(&mut self) {
         if self.in_documentation() {
             self.end_search();
         }
         let is_output = self.cover == Some(Cover::Output);
-        let pane = self.covering().map(|covering| covering.pane(true));
+        let pane = self.cover_pane(true);
         self.leaving = pane
             .filter(|_| self.terminal.is_none())
             .map(|pane| Pane::Documentation(Box::new(pane)));
@@ -136,13 +149,23 @@ impl Editor {
     }
 
     /// Closes the pane with the document, and deletes its buffer.
-    pub(super) fn drop_documentation(&mut self) {
+    pub(super) fn drop_documentation(&mut self) -> Vec<Effect> {
         let cover = self.cover;
         self.close_documentation();
         match cover {
             Some(Cover::Help) => self.covers.help = None,
             Some(Cover::Completions) => self.covers.completions = None,
+            Some(Cover::View(number)) => return self.close_pane_view(number).into_iter().collect(),
             Some(Cover::Trust | Cover::Preview | Cover::Output) | None => {}
+        }
+        Vec::new()
+    }
+
+    /// Returns the visible part of the document that covers the terminal pane.
+    pub(super) fn cover_pane(&self, is_active: bool) -> Option<DocumentationPane> {
+        match self.covering_view() {
+            Some(own) => Some(own.pane(is_active, &self.code.pictures)),
+            None => Some(self.covering()?.pane(is_active)),
         }
     }
 

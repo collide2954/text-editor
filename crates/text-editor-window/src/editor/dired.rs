@@ -29,6 +29,9 @@ impl Editor {
 
     /// Returns the key bindings of the listing, which take precedence over the usual ones.
     pub(super) fn own_keys(&self) -> Option<&HashMap<Vec<Key>, Command>> {
+        if self.in_pane && self.covering_view().is_some() {
+            return Some(&self.view_keys);
+        }
         if self.in_pane {
             return self.in_terminal().then_some(&self.terminal_keys);
         }

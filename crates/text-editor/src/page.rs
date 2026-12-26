@@ -16,8 +16,8 @@ use iced::{
 };
 use text_editor_window::{
     DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine,
-    Novelty, Pane, Picture, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane,
-    Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut, cut_start, rest,
+    Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark,
+    TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -231,10 +231,10 @@ impl Grays {
 
     const fn tone(&self, tone: Tone) -> Color {
         match tone {
-            Tone::Plain | Tone::Folder => self.text,
+            Tone::Plain | Tone::Folder | Tone::Head => self.text,
             Tone::Quiet => self.quiet,
             Tone::New => self.string,
-            Tone::Changed => self.kind,
+            Tone::Changed | Tone::Differs => self.kind,
             Tone::Danger => self.error,
         }
     }
@@ -1039,7 +1039,7 @@ impl Page<'_> {
             self.draw_row(brush, row, float(index) * line);
         }
         let start = self.row_start(brush.advance);
-        self.draw_pictures(brush, rows, start, 0.0, float(count) * line);
+        self.draw_pictures(brush, &rows.iter(), start, 0.0, float(count) * line);
     }
 
     /// Draws the rows during an animation, with an offset from their final position. The rows are
@@ -1060,7 +1060,7 @@ impl Page<'_> {
         }
         brush.renderer.end_layer();
         let rows = above.iter().chain(rows).chain(below);
-        self.draw_pictures(brush, rows, self.row_start(brush.advance), first, end);
+        self.draw_pictures(brush, &rows, self.row_start(brush.advance), first, end);
     }
 
     /// Draws the pictures of some rows, whose first one is at `top`. The rows can start or end in
@@ -1068,20 +1068,36 @@ impl Page<'_> {
     fn draw_pictures<'r, Renderer: Draw>(
         &self,
         brush: &mut Brush<'_, Renderer>,
-        rows: impl IntoIterator<Item = &'r Row>,
+        rows: &(impl Iterator<Item = &'r Row> + Clone),
+        start: f32,
+        top: f32,
+        end: f32,
+    ) {
+        let most = rows.clone().map(|row| row.pictures.len()).max().unwrap_or_default();
+        for place in 0..most {
+            let pictures = rows.clone().map(|row| row.pictures.get(place));
+            self.draw_column(brush, pictures, start, top, end);
+        }
+    }
+
+    /// Draws the pictures at the same place in some rows.
+    fn draw_column<'r, Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        rows: impl Iterator<Item = Option<&'r PictureRow>>,
         start: f32,
         top: f32,
         end: f32,
     ) {
         let line = self.look.space.line;
-        let mut rows = rows.into_iter().enumerate().peekable();
+        let mut rows = rows.enumerate().peekable();
         while let Some((index, row)) = rows.next() {
-            let Some(first) = &row.picture else { continue };
+            let Some(first) = row else { continue };
             let mut last = first;
-            while let Some((_, next)) = rows
-                .next_if(|(_, next)| next.picture.as_ref().is_some_and(|next| last.is_before(next)))
+            while let Some((_, next)) =
+                rows.next_if(|(_, next)| next.is_some_and(|next| last.is_before(next)))
             {
-                last = next.picture.as_ref().unwrap_or(last);
+                last = next.unwrap_or(last);
             }
             let y = top + float(index) * line;
             let shown = y.max(0.0)..(y + float(last.row + 1 - first.row) * line).min(end);
@@ -1099,8 +1115,17 @@ impl Page<'_> {
         Renderer: Draw,
     {
         let (_, pane_is_active) = self.pane();
-        self.draw_text(brush, row, self.row_start(brush.advance), y, !pane_is_active);
-        if !self.screen.is_listing {
+        let start = self.row_start(brush.advance);
+        if row.is_block {
+            // A block has a gray background and no line number, because it is not part of the text.
+            let x = start - EDGE;
+            let width = brush.area.width - x;
+            brush.fill(x, y, width, self.look.space.line, self.look.grays.line);
+        }
+        self.draw_text(brush, row, start, y, !pane_is_active);
+        if row.is_block {
+            self.draw_fringe(brush, row.fringe, y);
+        } else if !self.screen.is_listing {
             let number = format!("{:>NUMBER$}", row.line);
             brush.write(&number, FRINGE, y, self.look.grays.quiet);
             self.draw_fringe(brush, row.fringe, y);
@@ -1144,7 +1169,8 @@ impl Page<'_> {
             brush.write_in(ICONS, glyph(icon), x, y, color);
         }
         for piece in &row.pieces {
-            let font = if piece.tone == Tone::Folder { BOLD } else { FONT };
+            let is_bold = matches!(piece.tone, Tone::Folder | Tone::Head | Tone::Differs);
+            let font = if is_bold { BOLD } else { FONT };
             let x = start + float(piece.cell) * advance;
             brush.write_in(font, &piece.text, x, y, grays.tone(piece.tone));
         }
@@ -1327,7 +1353,7 @@ impl Page<'_> {
             for (index, row) in rows.iter().enumerate() {
                 self.draw_text(brush, row, EDGE, float(index) * line, mode.is_active);
             }
-            self.draw_pictures(brush, rows, EDGE, 0.0, float(pane.height) * line);
+            self.draw_pictures(brush, &rows.iter(), EDGE, 0.0, float(pane.height) * line);
             let details = EDGE + float(pane.detail_cell) * advance;
             for (row, detail) in pane.details.iter().enumerate() {
                 let color = if pane.chosen == Some(row) { grays.text } else { grays.quiet };
@@ -1509,9 +1535,7 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
-    use text_editor_window::{
-        Found, Grid, Link, Mark, Moves, Part, PictureRow, Piece, Run, ThemeFile,
-    };
+    use text_editor_window::{Found, Grid, Link, Mark, Moves, Part, Piece, Run, ThemeFile};
 
     use super::*;
     use crate::motion::tests::between;
@@ -1713,6 +1737,7 @@ pub mod tests {
             place: Some((10, 9)),
             branch: Some("main".into()),
             language: "Rust".into(),
+            notes: Vec::new(),
             errors: 1,
             servers: Vec::new(),
             counts: Vec::new(),
@@ -2045,7 +2070,7 @@ pub mod tests {
         let rows = |width, height, cell| {
             let picture = checks(width, height).unwrap();
             let area = text_editor_interface::picture::area(picture.size(), [30, 8]);
-            let row = |picture| Row { picture: Some(picture), ..Row::default() };
+            let row = |picture| Row { pictures: vec![picture], ..Row::default() };
             PictureRow::all(&picture, cell, area).map(row).collect::<Vec<_>>()
         };
         let mut all = rows(160, 80, 0).split_off(2);
@@ -2125,7 +2150,8 @@ pub mod tests {
             ..screen()
         };
         let moves = Moves { text: Some(1), ..Moves::default() };
-        let new = Screen { rows: rows(8), above: rows(1), below: rows(15), moves, ..old.clone() };
+        let (above, below) = (rows(1), rows(15));
+        let new = Screen { rows: rows(8), top: 7, above, below, moves, ..old.clone() };
         [old, new]
     }
 
@@ -2135,7 +2161,7 @@ pub mod tests {
         let moves = Moves { pane: Some(1), text: Some(1), ..Moves::default() };
         let rows = |lines: Range<usize>| old.rows[lines].to_vec();
         let (above, below) = (rows(0..4), Vec::new());
-        let new = Screen { rows: rows(4..7), above, below, moves, ..with_terminal() };
+        let new = Screen { rows: rows(4..7), top: 4, above, below, moves, ..with_terminal() };
         [old, new]
     }
 
@@ -2143,7 +2169,7 @@ pub mod tests {
     fn after_a_closing() -> [Screen; 2] {
         let [closed, open] = after_an_opening();
         let rows = closed.rows[..3].to_vec();
-        let old = Screen { rows, above: Vec::new(), moves: Moves::default(), ..open };
+        let old = Screen { rows, top: 0, above: Vec::new(), moves: Moves::default(), ..open };
         let leaving = old.terminal.clone().map(Pane::Terminal);
         let moves = Moves { pane: Some(2), text: Some(2), ..Moves::default() };
         [old, Screen { leaving, moves, ..closed }]

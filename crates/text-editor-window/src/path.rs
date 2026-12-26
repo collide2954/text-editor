@@ -12,6 +12,12 @@ pub fn name(path: &str) -> &str {
     path.rsplit(separates(path)).next().unwrap_or_default()
 }
 
+/// Returns the extension of a file name. A name that starts with its only period does not have one.
+pub fn extension(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    (!stem.is_empty()).then_some(extension)
+}
+
 /// Returns the parent folder of a path, or `None` for the root folder.
 pub fn folder(path: &str) -> Option<&str> {
     let at = path.rfind(separates(path))?;

@@ -24,6 +24,10 @@ pub enum Tone {
     New,
     Changed,
     Danger,
+    /// A title, such as the name of a column in a table of a plugin.
+    Head,
+    /// A value that differs from the one beside it.
+    Differs,
 }
 
 /// A piece of a line in a listing, with one style.

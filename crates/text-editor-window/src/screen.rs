@@ -5,14 +5,16 @@ use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
 
+use crate::blocks::{Blocks, Heights};
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::differences::{Differences, Novelty};
 use crate::documentation::DocumentationPane;
 use crate::listing::{Piece, RowIcon};
-use crate::mode::ModeLine;
+use crate::mode::{self, ModeLine};
 use crate::moves::Moves;
 use crate::picture::{Picture, PictureRow};
+use crate::plugin_view::AllPictures;
 use crate::terminal::TerminalPane;
 
 const TAB: usize = 4;
@@ -53,11 +55,14 @@ pub struct Fringe {
     pub is_cut: [bool; 2],
 }
 
-/// A visible line of the document, measured in cells.
+/// A visible line of the document or of a block below it, measured in cells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// The line number, counted from 1.
     pub line: usize,
+    /// Whether the row belongs to a block of a plugin, which is below the line and not part of the
+    /// document.
+    pub is_block: bool,
     pub parts: Vec<Part>,
     pub cursors: Vec<usize>,
     pub selected: Vec<Range<usize>>,
@@ -68,12 +73,12 @@ pub struct Row {
     pub found: Vec<Found>,
     pub is_current: bool,
     pub fringe: Fringe,
-    /// The pieces of a line in a listing, which replace `parts`.
+    /// The pieces of a line in a listing or in a block, which replace `parts`.
     pub pieces: Vec<Piece>,
     /// The icon before the name in a listing, if the theme has icons.
     pub icon: Option<RowIcon>,
-    /// The part of a picture in this row.
-    pub picture: Option<PictureRow>,
+    /// The parts of pictures in this row, beside each other.
+    pub pictures: Vec<PictureRow>,
 }
 
 impl Row {
@@ -83,6 +88,9 @@ impl Row {
     }
 
     pub fn text(&self) -> String {
+        if self.parts.is_empty() {
+            return joined(&self.pieces);
+        }
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
 }
@@ -115,6 +123,8 @@ pub struct Hint {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
     pub rows: Vec<Row>,
+    /// The number of rows above the visible ones.
+    pub top: usize,
     /// The rows above and below the visible ones, for a smooth scroll of the text.
     pub above: Vec<Row>,
     pub below: Vec<Row>,
@@ -158,21 +168,27 @@ impl Screen {
         });
         let rows = self.above.iter().chain(&self.rows).chain(&self.below);
         let rows = rows.chain(covering).chain(leaving);
-        rows.filter_map(|row| row.picture.as_ref().map(|row| &row.picture))
+        rows.flat_map(|row| &row.pictures).map(|row| &row.picture)
     }
 }
 
 /// The visible part of the document.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
+    /// The line of the first visible row.
     pub top: usize,
+    /// The number of rows between `top` and the first visible row, which belongs to the blocks below
+    /// `top` if this is not 0.
+    skip: usize,
     pub left: usize,
     pub rows: usize,
     pub cells: usize,
+    /// The heights of the blocks below the lines.
+    heights: Heights,
 }
 
 /// A view before and after the list above the minibuffer has covered its last rows.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Covered {
     whole: View,
     rest: View,
@@ -184,22 +200,87 @@ impl View {
     pub fn cover(&mut self, count: usize, line: usize, covered: &mut Option<Covered>) {
         let rows = self.rows.saturating_sub(count).max(1);
         let is_known = |old: &Covered| old.whole == *self && old.rest.rows == rows;
-        let last_top =
-            if self.lines().contains(&line) { (line + 1).saturating_sub(rows) } else { 0 };
-        let rest = Self { top: self.top.max(last_top), rows, ..*self };
-        let rest = covered.filter(is_known).map_or(rest, |old| old.rest);
-        *covered = (count > 0).then_some(Covered { whole: *self, rest });
-        *self = rest;
+        let known = covered.take().filter(is_known);
+        let rest = known.map_or_else(
+            || {
+                let row = self.heights.row(line);
+                let last = if self.is_shown(line) { (row + 1).saturating_sub(rows) } else { 0 };
+                let mut rest = Self { rows, ..self.clone() };
+                rest.show(self.first().max(last));
+                rest
+            },
+            |old| old.rest,
+        );
+        let whole = std::mem::replace(self, rest);
+        *covered = (count > 0).then(|| Covered { whole, rest: self.clone() });
     }
 
     /// Returns to the view before [`View::cover`]. If the user has scrolled in the meantime, the text
     /// stays where it is.
     pub fn uncover(&mut self, covered: &mut Option<Covered>) {
         let Some(Covered { whole, rest }) = covered else { return };
-        if *self != *rest {
-            (*whole, *rest) = (Self { rows: whole.rows, ..*self }, *self);
+        if self != rest {
+            *whole = Self { rows: whole.rows, ..self.clone() };
+            *rest = self.clone();
         }
-        *self = *whole;
+        *self = whole.clone();
+    }
+
+    /// Returns the number of rows above the visible ones.
+    pub fn first(&self) -> usize {
+        self.heights.row(self.top) + self.skip
+    }
+
+    fn show(&mut self, row: usize) {
+        (self.top, self.skip) = self.heights.line(row);
+    }
+
+    /// Changes the heights of the blocks. The line of the cursor keeps its row, or the first visible
+    /// line if the cursor is not visible.
+    pub fn set_heights(&mut self, heights: Heights, document: &Document) {
+        if heights == self.heights {
+            return;
+        }
+        if self.fits(&heights, document.text()) {
+            self.heights = heights;
+            return;
+        }
+        let line = document.text().place(document.selections().primary().head).line;
+        let line = if self.is_shown(line) { line } else { self.top };
+        self.keep(line, line, heights);
+    }
+
+    /// Whether the first row is visible, and all rows would be with other heights.
+    fn fits(&self, heights: &Heights, text: &Text) -> bool {
+        self.first() == 0 && heights.row(text.line_count()) <= self.rows
+    }
+
+    /// Changes the heights of the blocks, and scrolls so that the line `new` has the row that the line
+    /// `old` had before.
+    fn keep(&mut self, old: usize, new: usize, heights: Heights) {
+        let (first, row) = (self.first(), self.heights.row(old));
+        // The rows of a block can be visible without the line above them.
+        let (above, skip) = (row.saturating_sub(first), first.saturating_sub(row));
+        self.heights = heights;
+        let row = self.heights.row(new) + skip.min(self.heights.below(new));
+        self.show(row.saturating_sub(above));
+    }
+
+    /// Returns a view of the same lines with another horizontal position and width.
+    pub fn sized(&self, left: usize, cells: usize) -> Self {
+        Self { left, cells, ..self.clone() }
+    }
+
+    /// Returns to the scroll position of an earlier view of the same document.
+    pub fn restore(&mut self, earlier: &Self, text: &Text) {
+        self.top = earlier.top.min(text.line_count() - 1);
+        self.skip = earlier.skip.min(self.heights.below(self.top));
+        self.left = earlier.left;
+    }
+
+    /// Whether the row of a line is visible, without the blocks below it.
+    fn is_shown(&self, line: usize) -> bool {
+        self.shown().contains(&self.heights.row(line))
     }
 
     /// Scrolls by the smallest distance that makes the cursor visible.
@@ -210,8 +291,9 @@ impl View {
     /// Scrolls by the smallest distance that makes a position visible.
     pub fn reveal(&mut self, text: &Text, position: usize) {
         let Place { line, column } = text.place(position);
-        let last_top = line.saturating_sub(self.rows.saturating_sub(1));
-        self.top = self.top.clamp(last_top.min(line), line);
+        let row = self.heights.row(line);
+        let last_first = row.saturating_sub(self.rows.saturating_sub(1));
+        self.show(self.first().clamp(last_first, row));
         let cell = cell(&text.line(line).unwrap_or_default(), column);
         let last_left = (cell + 1).saturating_sub(self.cells);
         self.left = self.left.clamp(last_left.min(cell), cell);
@@ -220,30 +302,47 @@ impl View {
         }
     }
 
-    /// The number of lines in a scroll by a page, which keeps two lines visible.
+    /// Scrolls down so that the end of a line and of the blocks below it is visible, but the line of
+    /// the cursor stays visible. Returns whether the view has scrolled.
+    pub fn reveal_end(&mut self, line: usize, document: &Document) -> bool {
+        let cursor = document.text().place(document.selections().primary().head).line;
+        let (old, end) = (self.first(), self.heights.row(line + 1));
+        let new = old.max(end.saturating_sub(self.rows).min(self.heights.row(cursor)));
+        self.show(new);
+        new != old
+    }
+
+    /// The number of rows in a scroll by a page, which keeps two rows visible.
     fn page(&self) -> usize {
         self.rows.saturating_sub(2).max(1)
     }
 
     /// Scrolls down by a page, up to the last page, and returns the motion that keeps the cursor in
     /// its row. On the last page, the motion ends at the last line.
-    pub fn page_down(&mut self, text: &Text) -> Motion {
-        let last = text.line_count().saturating_sub(self.rows);
-        self.top = (self.top + self.page()).min(last.max(self.top));
-        Motion::LinesDown(self.page())
+    pub fn page_down(&mut self, document: &Document) -> Motion {
+        let last = self.heights.row(document.text().line_count()).saturating_sub(self.rows);
+        let first = self.first();
+        self.show((first + self.page()).min(last.max(first)));
+        let line = document.text().place(document.selections().primary().head).line;
+        let (other, below) = self.heights.line(self.heights.row(line) + self.page());
+        // The cursor cannot be in a block, so it moves to the line after the block.
+        Motion::LinesDown((other + usize::from(below > 0) - line).max(1))
     }
 
     /// Scrolls up by a page, as `page_down` scrolls down.
-    pub fn page_up(&mut self) -> Motion {
-        self.top = self.top.saturating_sub(self.page());
-        Motion::LinesUp(self.page())
+    pub fn page_up(&mut self, document: &Document) -> Motion {
+        self.show(self.first().saturating_sub(self.page()));
+        let line = document.text().place(document.selections().primary().head).line;
+        let row = self.heights.row(line).checked_sub(self.page());
+        let other = row.map(|row| self.heights.line(row).0);
+        Motion::LinesUp(other.map_or(self.page(), |other| line - other).max(1))
     }
 
     /// Scrolls to a cursor that is not visible, with a third of the rows above it.
     pub fn approach(&mut self, document: &Document) {
         let line = document.text().place(document.selections().primary().head).line;
-        if !(self.top..self.top + self.rows).contains(&line) {
-            self.top = line.saturating_sub(self.rows / 3);
+        if !self.is_shown(line) {
+            self.show(self.heights.row(line).saturating_sub(self.rows / 3));
         }
     }
 
@@ -251,23 +350,30 @@ impl View {
     /// the first visible line if the cursor is not visible. `cursor` is its position in `old`.
     /// A document that fits into the view stays whole.
     pub fn keep_row(&mut self, cursor: usize, change: &Change, old: &Text, new: &Text) {
-        if self.top == 0 && new.line_count() <= self.rows {
+        let moved = |line| new.place(change.map(old.line_start(line), Side::After)).line;
+        let heights = self.heights.map(moved);
+        if self.fits(&heights, new) {
+            self.heights = heights;
             return;
         }
         let line = old.place(cursor).line;
-        let is_shown = (self.top..self.top + self.rows).contains(&line);
-        let line = if is_shown { line } else { self.top };
-        let new_line = new.place(change.map(old.line_start(line), Side::After)).line;
-        self.top = (self.top + new_line).saturating_sub(line);
+        let line = if self.is_shown(line) { line } else { self.top };
+        self.keep(line, moved(line), heights);
     }
 
-    pub fn scroll(&mut self, lines: isize, text: &Text) {
-        self.top = self.top.saturating_add_signed(lines).min(text.line_count() - 1);
+    pub fn scroll(&mut self, rows: isize, text: &Text) {
+        let last = self.heights.row(text.line_count()) - 1;
+        self.show(self.first().saturating_add_signed(rows).min(last));
     }
 
+    /// Returns the position at a row and a cell. In the row of a block, it is the end of the line
+    /// above the block.
     pub fn position(&self, text: &Text, row: usize, cell: usize) -> usize {
-        let line = self.top + row;
+        let (line, below) = self.heights.line(self.first() + row);
         let Some(content) = text.line(line) else { return text.len() };
+        if below > 0 {
+            return text.line_end(line);
+        }
         let wanted = self.left + cell;
         let mut at = 0;
         let column = content.chars().take_while(|&character| {
@@ -282,14 +388,49 @@ impl View {
     /// Returns the row and the cell of a position, or `None` if its line is not visible.
     pub fn cell(&self, text: &Text, position: usize) -> Option<(usize, usize)> {
         let Place { line, column } = text.place(position);
-        let row = line.checked_sub(self.top).filter(|row| *row < self.rows)?;
+        let row = self.heights.row(line).checked_sub(self.first())?;
+        let row = Some(row).filter(|row| *row < self.rows)?;
         let cell = cell(&text.line(line)?, column).saturating_sub(self.left);
         Some((row, cell.min(self.cells - 1)))
     }
 
-    /// Returns the range of the visible lines, which can end after the last line.
-    pub const fn lines(&self) -> Range<usize> {
-        self.top..self.top + self.rows
+    /// Returns the range of the visible rows, which can end after the last row.
+    pub fn shown(&self) -> Range<usize> {
+        let first = self.first();
+        first..first + self.rows
+    }
+
+    /// Returns the position of the visible part among all rows, for the mode line.
+    pub fn part(&self, text: &Text) -> String {
+        mode::part(self.first(), self.rows, self.heights.row(text.line_count()))
+    }
+
+    /// Returns the lines that a range of rows contains. Rows of blocks between them belong to the
+    /// line above.
+    pub fn lines_in(&self, rows: &Range<usize>) -> Range<usize> {
+        if rows.is_empty() {
+            return 0..0;
+        }
+        let (first, below) = self.heights.line(rows.start);
+        let last = self.heights.line(rows.end - 1).0;
+        first + usize::from(below > 0)..last + 1
+    }
+
+    /// Adds the rows of the blocks to the rows of the lines. `shown` is the range of both together.
+    pub fn with_blocks(
+        &self,
+        shown: Range<usize>,
+        lines: Vec<Row>,
+        text: &Text,
+        blocks: &Blocks,
+        pictures: &AllPictures,
+    ) -> Vec<Row> {
+        let mut lines = lines.into_iter();
+        let row = |row| match self.heights.line(row) {
+            (_, 0) => lines.next(),
+            (line, below) => blocks.row(text, line, below - 1, self.cells, pictures),
+        };
+        shown.map_while(row).collect()
     }
 
     pub fn rows(
@@ -337,7 +478,7 @@ impl View {
         matches: &[Range<usize>],
         current: Option<usize>,
     ) {
-        for row in rows {
+        for row in rows.iter_mut().filter(|row| !row.is_block) {
             row.found = self.found(text, row.line - 1, matches, current);
         }
     }
@@ -416,6 +557,26 @@ impl View {
         (from < to).then_some(from..to)
     }
 }
+
+/// Returns the text of some pieces, with spaces between them.
+pub fn joined(pieces: &[Piece]) -> String {
+    let mut text = String::new();
+    let mut at = 0;
+    for piece in pieces {
+        text.extend((at..piece.cell).map(|_| ' '));
+        text.push_str(&piece.text);
+        at = piece.cell.max(at) + length(&piece.text);
+    }
+    text
+}
+
+/// Returns the part of a string that is visible in a range of cells, with the cell where it starts
+/// in the range. Tabs are spaces.
+pub fn visible(text: &str, shown: &Range<usize>) -> Option<(usize, String)> {
+    let (parts, _) = parts(text, shown, &[]);
+    parts.into_iter().next().map(|part| (part.cell, part.text))
+}
+
 /// Returns the width of a character that starts at the cell `at` of its line.
 pub fn width(character: char, at: usize) -> usize {
     if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }

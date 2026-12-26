@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
+use std::iter;
 use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
@@ -7,13 +8,14 @@ use text_editor_text::{
     Arguments, Change, Document, Edit, Motion, Selection, Selections, Side, Text, arguments,
 };
 
+use crate::blocks::Blocks;
 use crate::colors::Colors;
 use crate::diff::smallest;
 use crate::differences::Differences;
 use crate::listing::Listing;
 use crate::mode::{self, ModeLine};
 use crate::path;
-use crate::plugin_view::{Pictures, PluginView};
+use crate::plugin_view::{AllPictures, PluginView};
 use crate::screen::{Covered, Row, View};
 use crate::wrapping::{Breaks, row_starts};
 
@@ -124,6 +126,10 @@ pub struct File {
     pub language: Option<Language>,
     /// The program of each language server, and the server or the reason why it is off.
     pub services: BTreeMap<usize, (String, Service)>,
+    /// The blocks of the plugins below the lines.
+    pub blocks: Blocks,
+    /// The texts of each plugin for the mode line. The first one follows the language.
+    pub standings: BTreeMap<String, [String; 2]>,
     changes: VecDeque<Change>,
 }
 
@@ -150,6 +156,9 @@ impl File {
         // The host sends the language only if a plugin supports the new name.
         self.language = None;
         self.services.clear();
+        self.blocks = Blocks::default();
+        self.standings.clear();
+        self.show_blocks();
         self.changes.clear();
         (self.revision, self.saving) = (0, None);
         let change = difference(self.colors.text(), now, self.cursor());
@@ -252,15 +261,24 @@ impl File {
         self.document.selections().primary().head
     }
 
-    /// Returns the rows for a range of lines. `pictures` are those of the plugin that has the view.
-    pub fn rows(&self, lines: Range<usize>, pictures: &Pictures) -> Vec<Row> {
+    /// Returns the rows in a range, which counts the lines and the rows of the blocks together.
+    pub fn rows(&self, shown: Range<usize>, pictures: &AllPictures) -> Vec<Row> {
+        let Self { view, document, colors, faults, differences, blocks, .. } = self;
+        let lines = view.lines_in(&shown);
         if let Some(listing) = &self.listing {
-            return listing.rows(&self.view, lines, &self.document, self.width);
+            return listing.rows(view, lines, document, self.width);
         }
-        if let Some(view) = &self.plugin_view {
-            return view.rows(&self.view, lines, &self.laid().document, pictures, self.width);
+        if let Some(own) = &self.plugin_view {
+            let pictures = pictures.get(&own.plugin);
+            return own.rows(view, lines, &self.laid().document, pictures, self.width);
         }
-        self.view.rows(lines, &self.document, &self.colors, &self.faults, &self.differences)
+        let lines = view.rows(lines, document, colors, faults, differences);
+        view.with_blocks(shown, lines, document.text(), blocks, pictures)
+    }
+
+    /// Updates the view after a change of the blocks. The line of the cursor keeps its row.
+    pub fn show_blocks(&mut self) {
+        self.view.set_heights(self.blocks.heights(self.document.text()), &self.document);
     }
 
     /// Adds the matches of a search to the rows. `current` is the index of the match at the cursor.
@@ -292,7 +310,7 @@ impl File {
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
         if std::mem::take(&mut self.follows) {
-            let mut view = self.view;
+            let mut view = self.view.clone();
             view.follow(&self.laid().document);
             self.view = view;
             let line = self.document.text().place(self.cursor()).line;
@@ -346,16 +364,17 @@ impl File {
     }
 
     pub fn scroll(&mut self, lines: isize) {
-        let mut view = self.view;
+        let mut view = self.view.clone();
         view.scroll(lines, self.laid().document.text());
         self.view = view;
     }
 
     /// Scrolls a view with an input by a page, and returns the motion that keeps the cursor in its row.
     pub fn page(&mut self, is_down: bool) -> Motion {
-        let mut view = self.view;
+        let mut view = self.view.clone();
+        let laid = self.laid();
         let motion =
-            if is_down { view.page_down(self.laid().document.text()) } else { view.page_up() };
+            if is_down { view.page_down(&laid.document) } else { view.page_up(&laid.document) };
         self.view = view;
         motion
     }
@@ -394,7 +413,7 @@ impl File {
         let (view, start) = match (&self.listing, &self.plugin_view) {
             (Some(listing), _) => listing.view_of(&self.view, line, self.width),
             (None, Some(own)) => own.view_of(&self.view, line, self.width),
-            (None, None) => (self.view, 0),
+            (None, None) => (self.view.clone(), 0),
         };
         let Laid { breaks, document } = self.laid();
         let position = view.position(document.text(), row, cell.saturating_sub(start));
@@ -431,18 +450,26 @@ impl File {
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
+        let language = self.language.as_ref().map_or("Text", |language| &language.name);
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, self.is_modified()),
             name: self.label().to_owned(),
-            part: mode::part(self.view.top, self.view.rows, text.line_count()),
+            part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),
             branch: self.branch.clone(),
-            language: self.language.as_ref().map_or("Text", |language| &language.name).into(),
+            language: iter::once(language).chain(self.standing(0)).collect::<Vec<_>>().join(":"),
+            notes: self.standing(1).map(str::to_owned).collect(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             servers: Vec::new(),
             counts: Vec::new(),
             is_active,
         }
+    }
+
+    /// Returns the texts of the plugins at a place of the mode line.
+    fn standing(&self, place: usize) -> impl Iterator<Item = &str> {
+        let texts = self.standings.values().map(move |texts| texts[place].as_str());
+        texts.filter(|text| !text.is_empty())
     }
 
     /// Returns the range of the name at a position, or directly before it.
@@ -490,6 +517,8 @@ impl File {
         self.colors.change(change);
         move_faults(&mut self.faults, change);
         self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
+        self.blocks.follow(change);
+        self.show_blocks();
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {
             self.changes.pop_front();
@@ -497,7 +526,7 @@ impl File {
     }
 
     /// Returns the changes after a revision, or `None` if some of them are no longer kept.
-    fn since(&self, revision: u64) -> Option<impl Iterator<Item = &Change>> {
+    pub fn since(&self, revision: u64) -> Option<impl Iterator<Item = &Change>> {
         let newer = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
         Some(self.changes.range(self.changes.len().checked_sub(newer)?..))
     }

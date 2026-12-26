@@ -1,59 +1,70 @@
 //! The commands, the views and the questions of plugins with code. The code runs on the host.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 use jiff::tz::TimeZone;
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
-    Answer, Call as PluginCall, Form, FromPlugin, Outcome, Place, Program, Project, QuestionId,
-    RequestId, ToPlugin, View, ViewId, decode, encode,
+    Answer, Call as PluginCall, Form, FromPlugin, Line, Outcome, Place, Program, Project,
+    QuestionId, RequestId, ToPlugin, View, ViewId, decode, encode,
 };
 use text_editor_plugin::{CodeCommand, GUIDE, Right};
 use text_editor_protocol::{Answer as HostAnswer, Call, PluginVersion, Problem, Request};
 
 use super::choices::Choices;
+use super::documents::{Cursor, Followed, Revealed};
 use super::prompts::{Prompt, Purpose};
 use super::questions::Blocked;
+use super::reading::Cover;
 use super::{CANCEL, Editor, Effect, UNANSWERED, Waiting, explain};
 use crate::catalog;
 use crate::file::File;
 use crate::key::{Key, Name};
 use crate::path;
-use crate::picture::Picture;
-use crate::plugin_view::{Pictures, PluginView};
+use crate::picture::{Picture, Shades};
+use crate::plugin_view::{AllPictures, PluginView};
 use crate::plugins::Code;
+use crate::question::list;
 use crate::terminal::{Input, rest};
 
 /// The keys of the plugin commands in one kind of view.
 pub(super) type Keys = HashMap<Vec<Key>, String>;
 
+/// The last message about the visible lines of each view that the window shows.
+type Shown = BTreeMap<(String, ViewId), ToPlugin>;
+
 /// The code of a plugin that runs for this window.
 #[derive(Debug, Default)]
-struct Running {
+pub(super) struct Running {
     name: String,
     /// The messages for the plugin until the host has started its code, and `None` after that.
     waiting: Option<Vec<ToPlugin>>,
-    pictures: Pictures,
     /// The number for the mode line.
     count: u32,
     /// The reason to ask before the window closes.
     unfinished: Option<String>,
+    pub followed: Followed,
 }
 
 /// The plugins with code.
 #[derive(Debug)]
 pub(super) struct PluginCode {
     /// The commands and the rights of the active plugins.
-    active: Vec<Code>,
+    pub active: Vec<Code>,
     /// The keys by the ID of the plugin and the kind of the view.
     keys: HashMap<(String, String), Keys>,
-    running: BTreeMap<String, Running>,
+    /// The keys for the files, by the ID of the plugin.
+    file_keys: HashMap<String, Keys>,
+    pub running: BTreeMap<String, Running>,
+    /// The pictures of the running plugins.
+    pub pictures: AllPictures,
     /// Whether the window has the keyboard focus.
     has_focus: bool,
-    /// The last message about the visible lines, and its plugin.
-    shown: Option<(String, ToPlugin)>,
+    shown: Shown,
     /// The plugin of the last command or answer, until the next key. Its questions open at once.
-    expected: Option<String>,
+    pub expected: Option<String>,
+    pub revealed: Option<Revealed>,
     /// The view that a plugin has shown during a prompt. It is shown after the prompt closes.
     late: Option<(String, ViewId)>,
 }
@@ -63,10 +74,13 @@ impl Default for PluginCode {
         Self {
             active: Vec::new(),
             keys: HashMap::new(),
+            file_keys: HashMap::new(),
             running: BTreeMap::new(),
+            pictures: AllPictures::new(),
             has_focus: true,
-            shown: None,
+            shown: Shown::new(),
             expected: None,
+            revealed: None,
             late: None,
         }
     }
@@ -114,8 +128,9 @@ impl PluginCode {
     /// Returns the name of the command that shows a plugin from anywhere.
     fn start_of(&self, plugin: &str) -> Option<&str> {
         let code = self.active.iter().find(|code| code.id == plugin)?;
-        let mut general = code.commands.iter().filter(|command| command.views.is_empty());
-        general.next().map(|command| command.name.as_str())
+        let mut commands = code.commands.iter();
+        let general = commands.find(|command| command.views.is_empty() && !command.files);
+        general.map(|command| command.name.as_str())
     }
 
     /// Returns the names of the running plugins with their numbers for the mode line.
@@ -132,6 +147,7 @@ impl PluginCode {
     /// Records a key of the user, after which a plugin does not take the keyboard focus any more.
     pub fn note_key(&mut self) {
         self.expected = None;
+        self.revealed = None;
     }
 }
 
@@ -147,6 +163,11 @@ fn is_reserved(key: Key) -> bool {
 fn read_keys(keys: &str) -> Option<Vec<Key>> {
     let keys: Vec<Key> = keys.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
     keys.first().is_some_and(|key| !is_reserved(*key)).then_some(keys)
+}
+
+/// Returns a count for a message to a plugin.
+pub(super) fn number(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Returns the effect that sends a call without a reply to the host.
@@ -178,12 +199,17 @@ impl Editor {
         }
         self.guides.renew();
         self.code.keys.clear();
+        self.code.file_keys.clear();
         for code in &active {
-            for CodeCommand { name, views, keys, .. } in &code.commands {
+            for CodeCommand { name, views, files, keys, .. } in &code.commands {
                 let keys: Vec<_> = keys.iter().filter_map(|keys| read_keys(keys)).collect();
+                let bound = || keys.iter().map(|keys| (keys.clone(), name.clone()));
                 for view in views {
                     let own = self.code.keys.entry((code.id.clone(), view.clone())).or_default();
-                    own.extend(keys.iter().map(|keys| (keys.clone(), name.clone())));
+                    own.extend(bound());
+                }
+                if *files {
+                    self.code.file_keys.entry(code.id.clone()).or_default().extend(bound());
                 }
             }
         }
@@ -206,21 +232,39 @@ impl Editor {
         replaced.into_iter().map(stop).collect()
     }
 
+    /// Returns the view of a plugin that has the keyboard focus.
+    fn focused_view(&self) -> Option<&PluginView> {
+        if self.in_pane {
+            return self.covering_view().map(|own| &own.view);
+        }
+        self.file().plugin_view.as_deref()
+    }
+
     /// Returns the keys of the plugin that has the current view.
     pub(super) fn plugin_keys(&self) -> Option<&Keys> {
-        let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane)?;
+        let view = self.focused_view()?;
         self.code.keys_of(&view.plugin, &view.kind)
+    }
+
+    /// Returns the keys of the plugin commands for the visible file.
+    pub(super) fn document_keys(&self) -> impl Iterator<Item = (&Vec<Key>, &String)> {
+        self.plugins_here().filter_map(|code| self.code.file_keys.get(&code.id)).flatten()
+    }
+
+    /// Returns the command of a plugin for the visible file that has the pressed keys.
+    pub(super) fn document_command(&self) -> Option<String> {
+        let mut keys = self.document_keys();
+        keys.find(|(keys, _)| **keys == self.pending).map(|(_, command)| command.clone())
+    }
+
+    /// Whether the pressed keys are the start of those for a command from [`Self::document_command`].
+    pub(super) fn starts_document_command(&self) -> bool {
+        self.document_keys().any(|(keys, _)| keys.starts_with(&self.pending))
     }
 
     /// Whether the cursor is in a view of a plugin without an input.
     pub(super) fn in_plugin_list(&self) -> bool {
-        let view = self.file().plugin_view.as_deref();
-        !self.in_pane && view.is_some_and(|view| !view.has_input())
-    }
-
-    pub(super) fn pictures(&self) -> Option<&Pictures> {
-        let view = self.file().plugin_view.as_deref()?;
-        self.code.running.get(&view.plugin).map(|running| &running.pictures)
+        self.focused_view().is_some_and(|view| !view.has_input())
     }
 
     pub(super) fn name_of_plugin(&self, id: &str) -> String {
@@ -239,12 +283,13 @@ impl Editor {
             return Vec::new();
         };
         let (plugin, plugin_name) = (code.id.clone(), code.name.clone());
-        let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane);
-        let own = view.filter(|view| view.plugin == plugin);
-        if !command.views.is_empty() {
-            let is_here = own.is_some_and(|view| command.views.contains(&view.kind));
+        let own = self.focused_view().filter(|view| view.plugin == plugin);
+        let is_here = own.is_some_and(|view| command.views.contains(&view.kind));
+        let document = self.place_in_document(&plugin).filter(|_| command.files && !is_here);
+        if document.is_none() && (command.files || !command.views.is_empty()) {
             if !is_here {
-                self.message = format!("This command does not work here, only in {plugin_name}");
+                let place = if command.files { files_of(code) } else { plugin_name };
+                self.message = format!("This command does not work here, only in {place}");
                 return Vec::new();
             }
             if own.is_some_and(|view| view.has_ended) {
@@ -260,23 +305,35 @@ impl Editor {
         }
         let place = own.filter(|view| !view.has_ended).map(|view| self.place_in(view));
         if command.project && place.is_none() {
-            return self.ask_for_project(plugin, name);
+            let cursor = document.and_then(|_| self.cursor_in_file());
+            return self.ask_for_project(plugin, name, cursor);
         }
         let command = name.to_owned();
-        self.send_command(&plugin, name, ToPlugin::Run { command, place })
+        let message = match document {
+            Some(place) => ToPlugin::RunAt { command, place, project: None },
+            None => ToPlugin::Run { command, place },
+        };
+        self.send_command(&plugin, name, message)
     }
 
-    /// Requests the project of the current file or folder for a command.
-    fn ask_for_project(&mut self, plugin: String, command: &str) -> Vec<Effect> {
+    /// Requests the project of the current file or folder for a command. With a cursor, the plugin
+    /// has the text of the file, so the user does not have to save it.
+    fn ask_for_project(
+        &mut self,
+        plugin: String,
+        command: &str,
+        cursor: Option<Cursor>,
+    ) -> Vec<Effect> {
         let path = self.file().path().to_owned();
         if path.is_empty() {
             self.message = "This command needs a file or folder".into();
             return Vec::new();
         }
-        if !self.is_saved_for(Blocked::PluginCommand(command.to_owned())) {
+        if cursor.is_none() && !self.is_saved_for(Blocked::PluginCommand(command.to_owned())) {
             return Vec::new();
         }
-        let waiting = Waiting::ProjectFor { plugin: plugin.clone(), command: command.to_owned() };
+        let command = command.to_owned();
+        let waiting = Waiting::ProjectFor { plugin: plugin.clone(), command, cursor };
         vec![self.send(Call::ProjectFor { plugin, path }, waiting)]
     }
 
@@ -285,13 +342,21 @@ impl Editor {
         &mut self,
         plugin: &str,
         command: String,
+        cursor: Option<Cursor>,
         result: Result<HostAnswer, Problem>,
     ) -> Vec<Effect> {
         match result {
             Ok(HostAnswer::Project { folder, path, environment }) => {
                 let project = Project { folder, path, environment };
                 let name = command.clone();
-                self.send_command(plugin, &name, ToPlugin::RunIn { command, project })
+                let message = match cursor {
+                    Some(cursor) => {
+                        let Some(place) = self.place_of_cursor(cursor) else { return Vec::new() };
+                        ToPlugin::RunAt { command, place, project: Some(project) }
+                    }
+                    None => ToPlugin::RunIn { command, project },
+                };
+                self.send_command(plugin, &name, message)
             }
             Ok(_) => Vec::new(),
             Err(problem) => {
@@ -308,14 +373,19 @@ impl Editor {
             effects.push(self.start_plugin(plugin, Some(name)));
         }
         self.code.expected = Some(plugin.to_owned());
+        effects.extend(self.tell_documents());
         effects.extend(self.tell_plugin(plugin, message));
         effects
     }
 
     /// Returns the place of the cursor in the current view.
     fn place_in(&self, view: &PluginView) -> Place {
-        let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
         let file = self.file();
+        if let Some(own) = self.covering_view().filter(|_| self.in_pane) {
+            let line = own.text.line();
+            let (view, item) = (view.id, view.item(line));
+            return Place { view, line: number(line), item, input: None, cursor: None };
+        }
         let line = file.document.text().place(file.cursor()).line;
         Place {
             view: view.id,
@@ -416,24 +486,30 @@ impl Editor {
         let Some(running) = self.code.running.get_mut(plugin) else { return Vec::new() };
         let Ok(message) = decode(message) else { return self.end_wrong_plugin(plugin) };
         match message {
-            FromPlugin::Open(view) => self.open_view(plugin, view),
+            FromPlugin::Open(view) => {
+                if self.pane_view(plugin, view.id).is_some() {
+                    return self.end_wrong_plugin(plugin);
+                }
+                self.open_view(plugin, view);
+            }
+            FromPlugin::OpenBelow(view) => {
+                if self.view(plugin, view.id).is_some() {
+                    return self.end_wrong_plugin(plugin);
+                }
+                self.open_below(plugin, view);
+            }
             FromPlugin::Change { view, first, end, lines } => {
-                let Some(index) = self.view(plugin, view) else { return Vec::new() };
-                let place = |line: u32| usize::try_from(line).unwrap_or(usize::MAX);
-                let mut is_valid = false;
-                self.files[index].change_view(|view| {
-                    is_valid = view.change(place(first)..place(end), lines);
-                });
-                if !is_valid {
+                if !self.change_lines(plugin, view, first..end, lines) {
                     return self.end_wrong_plugin(plugin);
                 }
             }
+            FromPlugin::Strips { view, strips } => {
+                self.change_plugin_view(plugin, view, |view| view.set_beside(strips));
+            }
             FromPlugin::Status { view, status, is_unfinished } => {
-                if let Some(index) = self.view(plugin, view)
-                    && let Some(view) = &mut self.files[index].plugin_view
-                {
+                self.change_plugin_view(plugin, view, |view| {
                     (view.status, view.is_unfinished) = (plain_name(&status), is_unfinished);
-                }
+                });
             }
             FromPlugin::Edit { view, old, new, cursor } => {
                 if let Some(index) = self.view(plugin, view) {
@@ -447,20 +523,13 @@ impl Editor {
                     self.show_late_view();
                 }
             }
-            FromPlugin::Go { view, line, cell } => {
-                let rows = if self.has_pane() { rest(self.size.0) } else { self.size.0 };
-                if let Some(index) = self.view(plugin, view) {
-                    let line = usize::try_from(line).unwrap_or(usize::MAX);
-                    self.files[index].go_to_cell(line, cell.into(), rows);
-                }
-            }
-            FromPlugin::Point { view, line, cell } => {
-                if let Some(index) = self.view(plugin, view) {
-                    let line = usize::try_from(line).unwrap_or(usize::MAX);
-                    self.files[index].point_to_cell(line, cell.into());
-                }
-            }
+            FromPlugin::Go { view, line, cell } => self.go_in_view(plugin, view, line, cell),
+            FromPlugin::Point { view, line, cell } => self.point_in_view(plugin, view, line, cell),
+            FromPlugin::Peek { view } => self.peek(plugin, view),
             FromPlugin::Close { view } => {
+                if let Some(number) = self.pane_view(plugin, view) {
+                    return self.close_pane_view(number).into_iter().collect();
+                }
                 let index = self.view(plugin, view);
                 if let Some(index) = index.filter(|index| !self.files[*index].has_text_of_user()) {
                     return self.close_view(index);
@@ -478,22 +547,89 @@ impl Editor {
             FromPlugin::Browse(page) => return self.browse_for_plugin(plugin, page),
             FromPlugin::Picture { picture, width, height, pixels } => {
                 match Picture::new(width, height, pixels) {
-                    Some(pixels) => drop(running.pictures.insert(picture, pixels)),
+                    Some(pixels) => {
+                        let own = self.code.pictures.entry(plugin.to_owned()).or_default();
+                        own.insert(picture, Shades::new(pixels));
+                    }
                     None => return self.end_wrong_plugin(plugin),
                 }
             }
-            FromPlugin::Forget { picture } => drop(running.pictures.remove(&picture)),
+            FromPlugin::Forget { picture } => {
+                if let Some(own) = self.code.pictures.get_mut(plugin) {
+                    own.remove(&picture);
+                }
+            }
+            FromPlugin::Blocks { document, changes, blocks } => {
+                self.receive_blocks(plugin, document, changes, blocks);
+            }
+            FromPlugin::Reveal { document, block } => self.reveal_block(plugin, document, block),
+            FromPlugin::DocumentStatus { document, state, note } => {
+                self.receive_document_status(plugin, document, &[state, note]);
+            }
+            FromPlugin::GoIn { document, changes, position } => {
+                self.go_in(plugin, document, changes, position);
+            }
             FromPlugin::Unfinished(reason) => {
                 running.unfinished = reason.map(|reason| plain_name(&reason));
             }
             FromPlugin::Call { request, call: PluginCall::RunInTerminal(program) } => {
                 return self.run_for_plugin(plugin, request, program);
             }
+            FromPlugin::Guide(guide) => self.show_guide(plugin, guide),
             // The host answers the other calls.
             FromPlugin::Call { .. } => {}
-            FromPlugin::Guide(guide) => self.show_guide(plugin, guide),
         }
         Vec::new()
+    }
+
+    /// Replaces lines of a view. Returns whether the view has these lines.
+    fn change_lines(
+        &mut self,
+        plugin: &str,
+        id: ViewId,
+        lines: Range<u32>,
+        new: Vec<Line>,
+    ) -> bool {
+        let place = |line: u32| usize::try_from(line).unwrap_or(usize::MAX);
+        let mut is_valid = true;
+        self.change_plugin_view(plugin, id, |view| {
+            is_valid = view.change(place(lines.start)..place(lines.end), new);
+        });
+        is_valid
+    }
+
+    /// Moves the cursor of a view to a cell of a line.
+    fn go_in_view(&mut self, plugin: &str, id: ViewId, line: u32, cell: u16) {
+        let rows = if self.has_pane() { rest(self.size.0) } else { self.size.0 };
+        let line = usize::try_from(line).unwrap_or(usize::MAX);
+        match self.view(plugin, id) {
+            Some(index) => self.files[index].go_to_cell(line, cell.into(), rows),
+            None => self.go_in_pane(plugin, id, line, cell.into()),
+        }
+    }
+
+    fn point_in_view(&mut self, plugin: &str, id: ViewId, line: u32, cell: u16) {
+        let line = usize::try_from(line).unwrap_or(usize::MAX);
+        match self.view(plugin, id) {
+            Some(index) => self.files[index].point_to_cell(line, cell.into()),
+            None => self.go_in_pane(plugin, id, line, cell.into()),
+        }
+    }
+
+    /// Changes a view of a plugin, which is in place of a file or in the pane.
+    fn change_plugin_view(
+        &mut self,
+        plugin: &str,
+        id: ViewId,
+        change: impl FnOnce(&mut PluginView),
+    ) {
+        if let Some(index) = self.view(plugin, id) {
+            self.files[index].change_view(change);
+        } else if let Some(number) = self.pane_view(plugin, id)
+            && let Some(own) = self.covers.views.get_mut(&number)
+        {
+            own.change(change);
+        }
     }
 
     /// Stops a plugin that has sent a message without a meaning.
@@ -515,32 +651,41 @@ impl Editor {
             })
         };
         let old = self.view(plugin, id).or_else(|| self.files.iter().position(is_left));
-        // The plugin counts its changes from here.
-        self.code.shown.take_if(|(own, message)| {
-            own == plugin && matches!(message, ToPlugin::Shown { view, .. } if *view == id)
-        });
+        self.forget_shown(plugin, id);
         match old {
             Some(index) => self.files[index].renew(view, &input),
             None => self.files.push(File::of_view(view, &input, self.size.1)),
         }
     }
 
+    /// Reports the visible lines of a view again, because its plugin counts the changes from here.
+    pub(super) fn forget_shown(&mut self, plugin: &str, id: ViewId) {
+        self.code.shown.remove(&(plugin.to_owned(), id));
+    }
+
     /// Shows the view that a plugin has shown during a prompt, after the prompt has closed. A view
-    /// does not appear while the user works elsewhere, because it would get the keys for a file.
+    /// does not get the keyboard focus while the user works elsewhere, because it would get the keys
+    /// for a file.
     pub(super) fn show_late_view(&mut self) {
         if self.prompt.is_none()
             && let Some((plugin, view)) = self.code.late.take()
-            && let Some(index) = self.view(&plugin, view)
         {
-            if !self.is_expected(&plugin) {
-                if index != self.current {
+            let is_expected = self.is_expected(&plugin);
+            if let Some(number) = self.pane_view(&plugin, view) {
+                if is_expected {
+                    self.read_in(Cover::View(number));
+                } else {
+                    self.peek(&plugin, view);
+                }
+            } else if let Some(index) = self.view(&plugin, view) {
+                if is_expected {
+                    self.in_pane = false;
+                    self.show(index);
+                    self.file_mut().follows = true;
+                } else if index != self.current {
                     self.message = format!("{} is open. C-x b shows it", self.files[index].name());
                 }
-                return;
             }
-            self.in_pane = false;
-            self.show(index);
-            self.file_mut().follows = true;
         }
     }
 
@@ -563,7 +708,9 @@ impl Editor {
 
     /// Returns to the last file.
     pub(super) fn quit_view(&mut self) {
-        if self.file().plugin_view.is_none() || self.in_pane {
+        if self.in_documentation() {
+            self.close_documentation();
+        } else if self.file().plugin_view.is_none() || self.in_pane {
             self.message = "This command works only in a view of a plugin".into();
         } else if let Some(&index) = self.others("").first() {
             self.show(index);
@@ -587,7 +734,10 @@ impl Editor {
         }
         self.withdraw(plugin, None);
         self.guides.close_of(plugin);
-        self.code.shown.take_if(|(own, _)| own == plugin);
+        self.code.shown.retain(|(own, _), _| own != plugin);
+        self.lose_pane_views(plugin);
+        self.clear_documents(plugin);
+        self.code.pictures.remove(plugin);
         for file in &mut self.files {
             if let Some(view) = file.plugin_view.as_deref_mut().filter(|view| view.plugin == plugin)
             {
@@ -666,8 +816,7 @@ impl Editor {
 
     /// Whether the user is working with a plugin, so that it can take the keyboard focus.
     fn is_expected(&self, plugin: &str) -> bool {
-        let view = self.file().plugin_view.as_deref().filter(|_| !self.in_pane);
-        view.is_some_and(|view| view.plugin == plugin)
+        self.focused_view().is_some_and(|view| view.plugin == plugin)
             || self.code.expected.as_deref() == Some(plugin)
     }
 
@@ -725,39 +874,54 @@ impl Editor {
         Vec::new()
     }
 
-    /// Reports the visible lines to the plugin of the current view, if they have changed, and the
-    /// pending keys to the plugins that list what can follow. The window calls this after each frame.
-    pub fn after_screen(&mut self) -> Vec<Effect> {
-        let mut effects = self.tell_pending();
-        let file = self.file();
-        let view = file.plugin_view.as_deref().filter(|view| !view.has_ended);
-        let shown = view.map(|view| {
-            let line = |line: usize| u32::try_from(line.min(view.height())).unwrap_or(u32::MAX);
-            let lines = file.view.lines();
-            let message = ToPlugin::Shown {
+    /// Returns the visible lines of each view that the window shows.
+    fn shown_views(&self) -> Shown {
+        let entry = |view: &PluginView, lines: Range<usize>, is_active: bool| {
+            let line = |line: usize| number(line.min(view.height()));
+            let shown = ToPlugin::Shown {
                 view: view.id,
                 first: line(lines.start),
                 end: line(lines.end),
-                is_read: self.code.has_focus && !self.in_pane,
+                is_read: self.code.has_focus && is_active,
                 changes: view.changes,
             };
-            (view.plugin.clone(), message)
-        });
-        if self.code.shown == shown {
-            return effects;
-        }
+            ((view.plugin.clone(), view.id), shown)
+        };
+        let file = self.file();
+        let view = file.plugin_view.as_deref().filter(|view| !view.has_ended);
+        let view = view.map(|view| entry(view, file.view.shown(), !self.in_pane));
+        let below = self.covering_view();
+        let below = below.map(|own| entry(&own.view, own.text.view.shown(), self.in_pane));
+        view.into_iter().chain(below).collect()
+    }
+
+    /// Reports the changes of the open files, the pending keys, and the visible lines of the views. The
+    /// window calls this after each frame.
+    pub fn after_screen(&mut self) -> Vec<Effect> {
+        let mut effects = self.tell_documents();
+        effects.extend(self.tell_pending());
+        let shown = self.shown_views();
         let old = std::mem::replace(&mut self.code.shown, shown.clone());
-        if let Some((plugin, ToPlugin::Shown { view, .. })) = old
-            && !matches!(&shown, Some((own, ToPlugin::Shown { view: new, .. })) if (own, new) == (&plugin, &view))
-            && let Some(index) = self.view(&plugin, view)
-        {
-            let changes = self.files[index].plugin_view.as_ref().map_or(0, |view| view.changes);
-            let gone = ToPlugin::Shown { view, first: 0, end: 0, is_read: false, changes };
-            effects.extend(self.tell_plugin(&plugin, gone));
+        for ((plugin, view), _) in old.iter().filter(|(own, _)| !shown.contains_key(own)) {
+            let changes = self.view(plugin, *view).map(|index| &self.files[index]);
+            let changes = changes.and_then(|file| Some(file.plugin_view.as_ref()?.changes));
+            let below =
+                || Some(self.covers.views.get(&self.pane_view(plugin, *view)?)?.view.changes);
+            if let Some(changes) = changes.or_else(below) {
+                let view = *view;
+                let gone = ToPlugin::Shown { view, first: 0, end: 0, is_read: false, changes };
+                effects.extend(self.tell_plugin(plugin, gone));
+            }
         }
-        if let Some((plugin, message)) = shown {
-            effects.extend(self.tell_plugin(&plugin, message));
+        for (own, message) in shown.into_iter().filter(|(own, new)| old.get(own) != Some(new)) {
+            effects.extend(self.tell_plugin(&own.0, message));
         }
         effects
     }
+}
+
+/// Returns the files that the code of a plugin can read, for a message.
+fn files_of(code: &Code) -> String {
+    let names: Vec<_> = code.files.iter().map(|extension| format!(".{extension}")).collect();
+    format!("{} files", list(&names, "and"))
 }

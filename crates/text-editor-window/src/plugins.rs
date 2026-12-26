@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{env, fs, thread};
 
 use text_editor_plugin::{
-    CodeCommand, Manifest, Package, Right, ThemeFile, Version, pack_code, sha256,
+    CodeCommand, CodeFile, Manifest, Package, Right, ThemeFile, Version, pack_code, sha256,
 };
 use text_editor_protocol::PluginVersion;
 
@@ -55,15 +55,20 @@ pub struct Code {
     pub id: String,
     pub name: String,
     pub rights: Vec<Right>,
+    /// The extensions of the open files that the code can read.
+    pub files: Vec<String>,
     pub commands: Vec<CodeCommand>,
 }
 
 impl Code {
-    fn read(manifest: &Manifest) -> Option<Self> {
+    /// Returns the code of a manifest, or `None` if the plugin does not have any.
+    pub fn new(manifest: &Manifest) -> Option<Self> {
+        let CodeFile { rights, files, .. } = manifest.code.clone()?;
         Some(Self {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
-            rights: manifest.code.as_ref()?.rights.clone(),
+            rights,
+            files,
             commands: manifest.commands.clone(),
         })
     }
@@ -296,7 +301,7 @@ impl Keeper {
                 continue;
             };
             contents.themes.extend(Theme::read(&package).ok().flatten());
-            contents.code.extend(Code::read(&package.manifest));
+            contents.code.extend(Code::new(&package.manifest));
             contents.manifests.push(package.manifest);
         }
         contents

@@ -5,6 +5,7 @@ mod definition;
 mod description;
 mod dired;
 mod disk;
+mod documents;
 mod environments;
 mod files;
 mod git;
@@ -14,6 +15,7 @@ mod links;
 mod names;
 mod outcomes;
 mod output;
+mod pane_view;
 mod places;
 mod plugin_code;
 mod plugin_list;
@@ -55,7 +57,6 @@ use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
-use crate::plugin_view::Pictures;
 use crate::plugins::{PluginJob, Theme};
 use crate::question::Question;
 use crate::screen::{Pane, Screen, cut, length};
@@ -64,6 +65,7 @@ use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
+use documents::Cursor;
 use growth::{Growing, Growth};
 use guide::Guides;
 use plugin_code::PluginCode;
@@ -274,6 +276,8 @@ enum Waiting {
     ProjectFor {
         plugin: String,
         command: String,
+        /// The cursor for a command in a file that the plugin follows.
+        cursor: Option<Cursor>,
     },
     Trust {
         has_subfolders: bool,
@@ -567,7 +571,7 @@ impl Editor {
         }
         self.refresh_search();
         let documentation = completions.or_else(|| {
-            let mut pane = self.covering()?.pane(is_active);
+            let mut pane = self.cover_pane(is_active)?;
             self.mark_matches_in_pane(&mut pane.rows);
             Some(pane)
         });
@@ -606,15 +610,13 @@ impl Editor {
         };
         let note = self.guides.note().map(str::to_owned);
         let note = note.unwrap_or_else(|| self.search_note());
-        let no_pictures = Pictures::new();
-        let pictures = self.pictures().unwrap_or(&no_pictures);
-        let rows = |lines| {
-            let mut rows = self.file().rows(lines, pictures);
+        let rows = |shown| {
+            let mut rows = self.file().rows(shown, &self.code.pictures);
             self.mark_matches(&mut rows);
             rows
         };
         let file = self.file();
-        let lines = file.view.lines();
+        let shown = file.view.shown();
         let around = moves.text.map_or(0, |_| all);
         let (bottom, bottom_strong) = match (&self.prompt, question) {
             (Some(prompt), _) => {
@@ -628,9 +630,10 @@ impl Editor {
         let (servers, counts) = (self.server_marks(), self.code.counts());
         let mode = ModeLine { servers, counts, ..file.mode(!is_active) };
         Screen {
-            above: rows(lines.start.saturating_sub(around)..lines.start),
-            below: rows(lines.end..lines.end + around),
-            rows: rows(lines),
+            top: shown.start,
+            above: rows(shown.start.saturating_sub(around)..shown.start),
+            below: rows(shown.end..shown.end + around),
+            rows: rows(shown),
             is_listing: file.is_listing(),
             mode,
             bottom_cursor: self.prompt.as_ref().map(|prompt| {
@@ -816,7 +819,13 @@ impl Editor {
             self.pending.clear();
             return self.run(command);
         }
-        if self.keys.keys().any(|keys| keys.starts_with(&self.pending)) {
+        if let Some(command) = self.document_command() {
+            self.pending.clear();
+            return self.run_plugin_command(&command);
+        }
+        if self.keys.keys().any(|keys| keys.starts_with(&self.pending))
+            || self.starts_document_command()
+        {
             return Vec::new();
         }
         if let Some(effects) = self.press_in_guide() {
@@ -962,8 +971,8 @@ impl Editor {
             (Some(Waiting::StartPlugin { plugin, command }), result) => {
                 return self.receive_start(&plugin, command, result);
             }
-            (Some(Waiting::ProjectFor { plugin, command }), result) => {
-                return self.receive_project(&plugin, command, result);
+            (Some(Waiting::ProjectFor { plugin, command, cursor }), result) => {
+                return self.receive_project(&plugin, command, cursor, result);
             }
             (Some(Waiting::GivenUp), _) => {}
             (Some(Waiting::Stage { file, name }), result) => {
@@ -1308,8 +1317,8 @@ impl Editor {
             Command::PageUp | Command::PageDown if in_input_view => {
                 self.file_mut().page(command == Command::PageDown)
             }
-            Command::PageUp => view.page_up(),
-            Command::PageDown => view.page_down(document.text()),
+            Command::PageUp => view.page_up(document),
+            Command::PageDown => view.page_down(document),
             _ => match command.motion() {
                 Some(motion) => motion,
                 None => return self.run_other(command),
@@ -1335,7 +1344,7 @@ impl Editor {
             command if command.needs_listing() => return self.run_in_listing(command),
             Command::QuitView => self.quit_view(),
             Command::SwitchFile => self.ask_for_file(),
-            Command::CloseFile if self.in_documentation() => self.drop_documentation(),
+            Command::CloseFile if self.in_documentation() => return self.drop_documentation(),
             Command::CloseFile if self.in_pane => return self.ask_for_program(),
             Command::CloseFile if self.is_modified() => {
                 let (file, unsaved) = (self.file().id(), self.file().not_saved());

@@ -1,3 +1,5 @@
+use crate::path;
+
 /// A plugin in this repository, with the data that the editor needs to offer its installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Known {
@@ -33,8 +35,8 @@ pub const ALL: &[Known] = &[
 
 /// Returns the plugin for the extension of a file name.
 pub fn for_file(name: &str) -> Option<Known> {
-    let (stem, extension) = name.rsplit_once('.')?;
-    let takes = |known: &&Known| !stem.is_empty() && known.extensions.contains(&extension);
+    let extension = path::extension(name)?;
+    let takes = |known: &&Known| known.extensions.contains(&extension);
     ALL.iter().find(takes).copied()
 }
 

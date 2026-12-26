@@ -1,10 +1,11 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 pub mod listing;
+pub mod plugin;
 
-use text_editor_plugin::Manifest;
-use text_editor_protocol::{Answer, Call, FileId, PluginVersion, Problem, Reply, Request};
-use text_editor_window::{Code, Contents, Editor, Effect, Key, PluginNews, Row};
+use text_editor_plugin::{CodeFile, Manifest};
+use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
+use text_editor_window::{Code, Editor, Effect, Key, Row};
 
 /// An editor with a list of its calls in place of a host.
 pub struct Session {
@@ -34,15 +35,9 @@ impl Session {
     /// An editor with a file and an active plugin that has code.
     pub fn with_plugin(manifest: &str) -> Self {
         let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
-        let version =
-            PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32], file: None };
-        let code = Code { id, name, rights: code.unwrap().rights, commands };
-        let contents = Contents { code: vec![code], ..Contents::default() };
-        let (plugins, message) = (vec![version], String::new());
+        let CodeFile { rights, files, .. } = code.unwrap();
         let mut session = Self::with("text");
-        let effects =
-            session.editor.hear_plugins(PluginNews::Active { plugins, contents, message });
-        session.take(effects);
+        session.install(Code { id, name, rights, files, commands });
         session
     }
 

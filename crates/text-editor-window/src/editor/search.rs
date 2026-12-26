@@ -23,13 +23,12 @@ struct Position {
 
 impl Position {
     fn of(document: &Document, view: &View) -> Self {
-        Self { selections: document.selections().clone(), view: *view }
+        Self { selections: document.selections().clone(), view: view.clone() }
     }
 
     fn restore(&self, document: &mut Document, view: &mut View) {
         document.select(&self.selections);
-        view.top = self.view.top.min(document.text().line_count() - 1);
-        view.left = self.view.left;
+        view.restore(&self.view, document.text());
     }
 }
 
@@ -421,7 +420,7 @@ impl Editor {
     /// selection is extended.
     fn reach(&mut self, from: Option<&Position>, found: Option<Selection>) {
         let Some(Focused { document, view, marking, .. }) = self.searched() else { return };
-        let old = view.top;
+        let old = view.first();
         if let Some(from) = from {
             from.restore(document, view);
         }
@@ -433,7 +432,7 @@ impl Editor {
             view.reveal(document.text(), other_end);
             view.reveal(document.text(), head);
         }
-        if view.top != old {
+        if view.first() != old {
             self.tracker.glide();
         }
     }

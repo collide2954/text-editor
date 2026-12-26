@@ -6,7 +6,8 @@ mod session;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Binding, FromPlugin, Guide, Line, Pending, Piece, ToPlugin, Tone, View, ViewId, decode, encode,
+    Binding, Block, BlockId, DocumentId, FromPlugin, Guide, Line, Pending, Piece, ToPlugin, Tone,
+    View, ViewId, decode, encode,
 };
 use text_editor_plugin::CodeCommand;
 use text_editor_protocol::{
@@ -26,11 +27,18 @@ const SIZE: (usize, usize) = (24, 60);
 fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
     let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
     let help = format!("Helps with {name}.");
-    CodeCommand { name: name.into(), help, views: own(views), keys: own(keys), project: false }
+    CodeCommand {
+        name: name.into(),
+        help,
+        views: own(views),
+        keys: own(keys),
+        project: false,
+        files: false,
+    }
 }
 
 fn code(id: &str, commands: Vec<CodeCommand>) -> Code {
-    Code { id: id.into(), name: id.to_uppercase(), rights: Vec::new(), commands }
+    Code { id: id.into(), name: id.to_uppercase(), rights: Vec::new(), files: Vec::new(), commands }
 }
 
 fn plugins() -> Vec<Code> {
@@ -247,6 +255,60 @@ fn a_view_of_another_plugin_has_its_own_keys_first() {
     // `C-c a` cannot reach the usual command here.
     assert_eq!(names("a"), [("a C-l", "chat-list", "Helps with chat-list.")]);
     assert_eq!(names("r"), [("r", Command::Rename.name(), Command::Rename.help())]);
+}
+
+/// A plugin with commands for a file.
+fn notes() -> Code {
+    let own = |name, key| CodeCommand { files: true, ..command(name, &[], &[key]) };
+    let commands = vec![own("notes-run", "C-c C-r"), own("notes-save", "C-x C-s")];
+    Code { files: vec!["rs".into()], ..code("notes", commands) }
+}
+
+#[test]
+fn a_file_has_the_keys_of_the_plugins_that_follow_it() {
+    let mut window = Window::with([plugins(), vec![notes()]].concat());
+    window.press("C-c");
+    window.start(Ok(Answer::Done));
+    let mut expected = usual("C-c");
+    expected.push(("C-r".into(), "notes-run".into()));
+    expected.sort();
+    window.press("C-g");
+    assert_eq!(window.next("C-c"), expected);
+    window.press("C-g");
+    // The commands of the editor keep their keys.
+    assert_eq!(window.next("C-x"), usual("C-x"));
+    window.press("C-g");
+    let effects = window.session.editor.open("/");
+    window.session.take(effects);
+    window.session.answer(Ok(listed("/", items())));
+    window.press("C-c");
+    assert_eq!(window.sequence().next.iter().filter(|next| next.keys == "C-r").count(), 0);
+}
+
+#[test]
+fn a_list_covers_the_rows_of_a_block() {
+    let mut window = Window::with([plugins(), vec![notes()]].concat());
+    window.press("C-c C-r");
+    let line = |row: u8| {
+        let piece = Piece { cell: 0, text: format!("row {row}"), tone: Tone::Plain };
+        Line { pieces: vec![piece], ..Line::default() }
+    };
+    let lines = Some((0..40).map(line).collect());
+    let block = Block { id: BlockId(1), position: 0, lines, is_old: false, is_folded: false };
+    let blocks = FromPlugin::Blocks { document: DocumentId(0), changes: 0, blocks: vec![block] };
+    window.tell("notes", &blocks);
+    window.session.editor.scroll(10);
+    let first = |window: &mut Window| text(&window.draw().rows[0]);
+    assert_eq!(first(&mut window), "row 9");
+    window.press("C-x");
+    window.start(Ok(Answer::Done));
+    window.press("C-g");
+    let whole = window.draw().rows;
+    window.open("C-x", &["a", "b", "c"]);
+    let rows = window.draw().rows;
+    assert_eq!((rows.len(), &rows[..]), (whole.len() - 3, &whole[..whole.len() - 3]));
+    window.press("C-g");
+    assert_eq!(window.draw().rows, whole);
 }
 
 #[test]

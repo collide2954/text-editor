@@ -1,5 +1,6 @@
 //! The state of the window, without its rendering: key bindings, commands, prompts and open files.
 
+mod blocks;
 mod catalog;
 mod colors;
 mod command;

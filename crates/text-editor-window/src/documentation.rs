@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use text_editor_plugin::Right;
+use text_editor_plugin::help;
 use text_editor_protocol::Project;
-use text_editor_text::{Document, Lock, Motion, Place, Query, Selections, Text};
+use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
 use crate::colors::Colors;
 use crate::diff::DiffLine;
@@ -29,7 +29,7 @@ enum Wrap {
 #[derive(Clone, Debug, Default)]
 pub struct Documentation {
     name: String,
-    language: &'static str,
+    language: String,
     /// The text without the line breaks of the wrapping.
     text: Text,
     wrap: Wrap,
@@ -113,11 +113,7 @@ impl Documentation {
 
     /// Creates the `*trust*` buffer for a question about the code of a plugin.
     pub fn rights(plugin: &str, rights: &[String]) -> Self {
-        let line = |right: &String| {
-            let help =
-                Right::ALL.iter().find(|own| own.name() == right).map_or("", |own| own.help());
-            format!("{right:<12}{help}\n")
-        };
+        let line = |right: &String| format!("{right:<12}{}\n", help(right));
         let lines: String = rights.iter().map(line).collect();
         let text = format!("The {plugin} plugin needs:\n\n{lines}\nAfter a no, it does not start.");
         Self::new("*trust*", "Trust", Wrap::Words, &text)
@@ -141,10 +137,45 @@ impl Documentation {
         Self { links: links_in(text), ..output }
     }
 
-    fn new(name: &str, language: &'static str, wrap: Wrap, text: &str) -> Self {
+    /// Creates a document with the lines of a plugin.
+    pub fn of_lines(name: &str, text: &str) -> Self {
+        Self::new(name, "", Wrap::Never, text)
+    }
+
+    /// Replaces the text of a document that does not wrap its lines. The cursor moves to the line
+    /// `line`, which then has the row that the old line had.
+    pub fn replace(&mut self, text: &str, line: usize) {
+        if self.text.to_string() == text {
+            return;
+        }
+        let old = self.text.place(self.document.selections().primary().head);
+        self.text = Text::from(text);
+        self.document = locked(self.text.clone());
+        let head = self.text.position(Place { line, ..old });
+        self.document.select(&Selections::new(vec![Selection::cursor(head)]));
+        self.view.top = (self.view.top + line).saturating_sub(old.line);
+        self.marking = false;
+        self.scroll(0);
+    }
+
+    /// Returns the line of the cursor.
+    pub fn line(&self) -> usize {
+        self.document.text().place(self.document.selections().primary().head).line
+    }
+
+    /// Moves the cursor in a document that does not wrap its lines, and scrolls to it at once.
+    pub fn go_to(&mut self, place: Place) {
+        let head = self.document.text().position(place);
+        self.document.select(&Selections::new(vec![Selection::cursor(head)]));
+        self.marking = false;
+        self.view.follow(&self.document);
+    }
+
+    fn new(name: &str, language: &str, wrap: Wrap, text: &str) -> Self {
         let text = Text::from(text);
         let document = locked(text.clone());
-        Self { name: name.into(), language, wrap, text, document, ..Self::default() }
+        let (name, language) = (name.into(), language.into());
+        Self { name, language, text, wrap, document, ..Self::default() }
     }
 
     pub fn is_same(&self, other: &Self) -> bool {
@@ -155,7 +186,7 @@ impl Documentation {
         ModeLine {
             signs: mode::signs(false, true, false),
             name: self.name.clone(),
-            language: self.language.into(),
+            language: self.language.clone(),
             ..ModeLine::default()
         }
     }
@@ -250,7 +281,7 @@ impl Documentation {
         let (height, text) = (self.view.rows, self.document.text());
         let place = self.text.place(self.source(self.document.selections().primary().head));
         let mode = ModeLine {
-            part: mode::part(self.view.top, height, text.line_count()),
+            part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),
             is_active,
             ..self.mode()
@@ -263,7 +294,7 @@ impl Documentation {
     fn rows(&self) -> Vec<Row> {
         let (view, document) = (&self.view, &self.document);
         let differences = Differences::default();
-        let mut rows = view.rows(view.lines(), document, &Colors::default(), &[], &differences);
+        let mut rows = view.rows(view.shown(), document, &Colors::default(), &[], &differences);
         self.mark_links(&mut rows);
         if self.wrap != Wrap::Never {
             // Spaces after the last word of a row can go beyond the edge of the pane.

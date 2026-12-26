@@ -104,15 +104,15 @@ impl Listing {
         let Some(file) = self.line(line) else {
             let room = width.saturating_sub(NAME);
             let left = length(&self.first_line()).saturating_sub(room);
-            return (View { left, cells: room + 1, ..*view }, NAME);
+            return (view.sized(left, room + 1), NAME);
         };
         let typed = self.typed.as_ref().and_then(|typed| typed.get(line - 1));
         if let (Some(End::At(path)), Some(name)) = (self.end(file), typed) {
             let end = self.end_cell(file, layout) + length(ARROW) + length(&shown(path));
             let start = end.saturating_sub(length(name));
-            return (View { left: 0, cells: width.saturating_sub(start), ..*view }, start);
+            return (view.sized(0, width.saturating_sub(start)), start);
         }
-        (*view, layout.name + file.indent())
+        (view.clone(), layout.name + file.indent())
     }
 
     /// Returns the rows for a range of lines in a window of this width, in cells.
