@@ -1859,9 +1859,13 @@ pub mod tests {
         versions(include_str!("../../../plugins/themes/bevel/theme.toml"))
     }
 
+    fn modus() -> [Look; 2] {
+        versions(include_str!("../../../plugins/themes/modus/theme.toml"))
+    }
+
     /// Both versions of each theme in this repository.
     fn themes() -> impl Iterator<Item = Look> {
-        adwaita().into_iter().chain(bevel())
+        adwaita().into_iter().chain(bevel()).chain(modus())
     }
 
     /// Both versions of the look without a theme, and of each theme.
@@ -2678,11 +2682,69 @@ pub mod tests {
     #[test]
     fn a_question_can_be_read_on_its_light() {
         for Look { grays, .. } in themes() {
-            let Color { r, g, b, .. } = grays.glow.unwrap();
-            let mix = |page: f32, glow: f32| page + (glow - page) * GLOW;
-            let Color { r: red, g: green, b: blue, .. } = grays.page;
-            let back = Color::from_rgb(mix(red, r), mix(green, g), mix(blue, b));
+            let back = mix(grays.page, grays.glow.unwrap(), GLOW);
             assert!(grays.text.relative_contrast(back) >= 4.5);
+        }
+    }
+
+    /// Returns the color that a transparent color creates on a background.
+    fn mix(back: Color, color: Color, alpha: f32) -> Color {
+        let of = |back: f32, color: f32| back + (color - back) * alpha;
+        Color::from_rgb(of(back.r, color.r), of(back.g, color.g), of(back.b, color.b))
+    }
+
+    /// The contrast of 7:1 is the level AAA of WCAG. The pattern has every color of a theme, so a new
+    /// one must get a place here. The colors of a program in the terminal are not in a theme.
+    #[test]
+    fn each_text_of_modus_has_a_contrast_of_7_on_each_background_behind_it() {
+        for Look { grays, .. } in modus() {
+            let Grays {
+                window,
+                page,
+                text,
+                quiet,
+                line,
+                selection,
+                found,
+                found_now,
+                bar,
+                idle_bar,
+                list,
+                divider,
+                edge: _,
+                glow,
+                error,
+                warning,
+                accent,
+                keyword,
+                kind,
+                function,
+                string,
+                constant,
+                comment,
+            } = grays;
+            let code = [text, keyword, kind, function, string, constant, comment];
+            let signs = [quiet, error, warning, accent];
+            // After a jump, the color of the current line starts as the one of the selection.
+            let after_a_jump =
+                (0..=10_u8).map(|tenth| mix(line, selection, f32::from(tenth) / 10.0));
+            let rows = [window, page, line, selection, found, found_now];
+            let lit = mix(page, glow.unwrap(), GLOW);
+            for (colors, backs) in [
+                ([&code[..], &signs].concat(), rows.into_iter().chain(after_a_jump).collect()),
+                // The bracket at the cursor and its partner. Those in strings do not count, and the
+                // others have the color of the text, or of the attribute around them.
+                (vec![text, comment], vec![divider]),
+                ([&[text], &signs[..]].concat(), vec![bar, idle_bar]),
+                (vec![text, quiet], vec![list, lit]),
+            ] {
+                for color in &colors {
+                    for back in &backs {
+                        let contrast = color.relative_contrast(*back);
+                        assert!(contrast >= 7.0, "{color:?} on {back:?} has {contrast}");
+                    }
+                }
+            }
         }
     }
 

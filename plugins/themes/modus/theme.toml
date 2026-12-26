@@ -1,0 +1,67 @@
+# The colors are those of the Modus themes by Protesilaos Stavrou, which come with GNU Emacs. The dark
+# version has colors of Modus Vivendi, and the light version colors of Modus Operandi. They are from the page
+# https://protesilaos.com/emacs/modus-themes-colors, where the author puts the palettes under CC0. Each line
+# ends with the name of its color on that page. Code and text of the themes are not in this file.
+#
+# Text has a contrast of at least 7:1 to its background. In Emacs, the text of a selection and of a match
+# becomes black or white, but here the code keeps its colors. For this reason, these backgrounds and the
+# mode lines are weaker than in Emacs, and some text has another color of the palette. Comments, for
+# example, are ochre and not gray.
+
+icons = false
+
+[space]
+gap = 0
+pad = 0
+corner = 0
+round = 0
+line = 20
+bar = 24
+
+[dark]
+window = "#000000" # bg-main
+page = "#000000" # bg-main
+text = "#ffffff" # fg-main
+quiet = "#9ac8e0" # cyan-faint
+line = "#1e1e1e" # bg-dim
+selection = "#12154a" # bg-blue-nuanced
+found = "#002910" # bg-added-faint
+found-now = "#2a1f00" # bg-changed-faint
+bar = "#303030" # bg-inactive
+idle-bar = "#1e1e1e" # bg-dim
+list = "#1e1e1e" # bg-dim
+divider = "#2f3849" # bg-hl-line
+glow = "#2fafff" # blue
+error = "#ffa9bf" # modeline-err
+warning = "#fec43f" # yellow-warmer
+accent = "#4ae2f0" # cyan-warmer
+keyword = "#b6a0ff" # magenta-cooler
+type = "#6ae4b9" # cyan-cooler
+function = "#feacd0" # magenta
+string = "#82b0ec" # blue-faint
+constant = "#00bcff" # blue-cooler
+comment = "#e0d09c" # fg-ochre
+
+[light]
+window = "#ffffff" # bg-main
+page = "#ffffff" # bg-main
+text = "#000000" # fg-main
+quiet = "#193668" # fg-alt
+line = "#f2f2f2" # bg-dim
+selection = "#ccdfff" # bg-blue-subtle
+found = "#bfefff" # bg-cyan-subtle
+found-now = "#fff576" # bg-yellow-subtle
+bar = "#e0e0e0" # bg-inactive
+idle-bar = "#f2f2f2" # bg-dim
+list = "#f2f2f2" # bg-dim
+divider = "#dfdfdf" # bg-tab-bar
+glow = "#70d3f0" # bg-graph-cyan-0
+error = "#7f0000" # red-faint
+warning = "#553d00" # fg-changed
+accent = "#002580" # modeline-info
+keyword = "#531ab6" # magenta-cooler
+type = "#124b41" # fg-sage
+function = "#721045" # magenta
+string = "#0031a9" # blue
+constant = "#0000b0" # blue-cooler
+comment = "#573a30" # fg-ochre

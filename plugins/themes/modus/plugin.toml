@@ -1,0 +1,5 @@
+id = "modus"
+name = "Modus"
+version = "1.0.0"
+interface = "^1.18"
+theme = "theme.toml"

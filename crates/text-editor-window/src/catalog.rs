@@ -28,6 +28,7 @@ pub const ALL: &[Known] = &[
         kind: "language",
         extensions: &["js", "mjs", "cjs", "jsx"],
     },
+    Known { id: "modus", name: "Modus", kind: "theme", extensions: &[] },
     Known { id: "pixi", name: "Pixi", kind: "package manager", extensions: &[] },
     Known { id: "python", name: "Python", kind: "language", extensions: &["py", "pyi"] },
     Known { id: "rust", name: "Rust", kind: "language", extensions: &["rs"] },

@@ -414,9 +414,13 @@ load = "exec(open({file}).read())"
 without this field.
 
 A plugin can have a theme instead of a language. The Adwaita plugin has round panes with small gaps, and
-the colors of libadwaita. `M-x select-theme` lists the installed themes, and the window shows the selected
-one while the prompt is open. `RET` keeps it in `~/.config/text-editor/settings.toml`, and `C-g` returns to
-the old one. `plain` is the look without a theme:
+the colors of libadwaita. The `modus` plugin has the shape of the plain look, and the colors of
+`modus-operandi` and `modus-vivendi`, two themes that come with Emacs. Text in the colors of this plugin has
+a contrast of at least 7:1 to the background. A program in the terminal has other colors.
+
+`M-x select-theme` lists the installed themes, and the window shows the selected one while the prompt is
+open. `RET` keeps it in `~/.config/text-editor/settings.toml`, and `C-g` returns to the old one. `plain` is
+the look without a theme:
 
 ```toml
 theme = "adwaita"
@@ -1023,4 +1027,6 @@ Apache License 2.0
 
 The icons are from the [GNOME icon development kit](https://gitlab.gnome.org/Teams/Design/icon-development-kit),
 which has the CC0 1.0 license. `cargo xtask icons` creates the icon font from the SVG files in
-`crates/text-editor/icons`.
+`crates/text-editor/icons`. The colors of the `modus` plugin are from the
+[palettes of its model in Emacs](https://protesilaos.com/emacs/modus-themes-colors), which have the same
+license.

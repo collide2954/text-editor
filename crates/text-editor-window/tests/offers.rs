@@ -185,6 +185,7 @@ fn a_new_plugin_reaches_the_host_at_once() {
         ("html", ".html .htm"),
         ("irc", "chat client"),
         ("javascript", ".js .mjs .cjs .jsx"),
+        ("modus", "theme"),
         ("pixi", "package manager"),
         ("python", ".py .pyi"),
         ("rust", ".rs"),

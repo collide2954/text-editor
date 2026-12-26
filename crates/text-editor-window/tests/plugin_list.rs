@@ -120,6 +120,7 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  HTML                          language          not installed",
             "  IRC                           chat client       not installed",
             "  JavaScript                    language          not installed",
+            "  Modus                         theme             not installed",
             "  Pixi                          package manager   not installed",
             "  Python                        language          not installed",
             "  Rust                1.0.0     language          installed",
@@ -192,14 +193,14 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(session.editor.prompt().unwrap().label, label);
     session.press("n");
     session.press("RET");
-    assert_eq!(list(&mut session).len(), 18);
+    assert_eq!(list(&mut session).len(), 19);
     go_to(&mut session, "Python");
     session.press("RET");
     let rust = "  Rust                1.0.0     language          installed";
-    assert_eq!(list(&mut session)[12..14], ["    Files     .py .pyi", rust]);
+    assert_eq!(list(&mut session)[13..15], ["    Files     .py .pyi", rust]);
     go_to(&mut session, "Telegram");
     session.press("RET");
-    assert_eq!(list(&mut session)[16], "              The details are in its package");
+    assert_eq!(list(&mut session)[17], "              The details are in its package");
 }
 
 #[test]
