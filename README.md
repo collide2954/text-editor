@@ -5,10 +5,11 @@ extension language. Each programming language, theme, mode line and chat client 
 own version and download. The torrent client, the Studio for Python cells, the list of the next keys and the
 keys of Vim are plugins too. All code of plugins is WebAssembly.
 
-Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
-multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
-terminal. Language servers provide diagnostics with their fixes, completion, signatures, definitions,
-references, symbols, documentation, rename and formatting. Split panes, settings and SSH are still missing.
+Development is at an early stage. The editor opens local files, lists folders like `dired`, and has multiple
+cursors, an undo tree, syntax highlighting for Go, Python and Rust, and a terminal. A view like the one of
+Magit stages and commits the changes in Git. Language servers provide diagnostics with their fixes,
+completion, signatures, definitions, references, symbols, documentation, rename and formatting. Split panes,
+settings and SSH are still missing.
 
 | Crate | Contents |
 |:--|:--|
@@ -123,7 +124,8 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
 | `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
-| `C-x v a`, `C-x v c` | Stage the file, or commit |
+| `C-x g` | List the changes of the Git repository in [`*git*`](#git), to stage and commit them |
+| `C-x v a`, `C-x v c` | Stage the file, or commit with a message of one line |
 | `M-.`, `M-,` | Go to the definition, or go back |
 | `M-g i` | List the symbols of the file, such as functions and types, with the current one selected. Type to filter the list |
 | `C-x p s` | Search the symbols of the project while you type. `TAB` lists all matches, and `RET` jumps to the selected one |
@@ -143,9 +145,10 @@ A prompt in the minibuffer has the same keys for movement and editing as a file,
 `M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
 or a path from `~`, replaces the folder.
 
-The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*` or a preview. All of them
-except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse work in them as in
-a file, and `q` closes them. `*help*`, `*trust*` and a list with few entries make the pane lower.
+The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*`, a preview or the changes of
+a commit. All of them except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse
+work in them as in a file, and `q` closes them. `*help*`, `*trust*` and a list with few entries make the pane
+lower.
 
 `C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
 mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
@@ -216,6 +219,55 @@ moves the original to the recycle bin.
 The letters after a file name are the status codes of `git status`. Ignored files are gray. The code of a
 submodule does not show changes in its files. The preview of `C-o` has the colors of the code. It does not
 open the file, so it is read-only and does not start a language server.
+
+## Git
+
+`C-x g` opens `*git*` for the repository of the file or the listing. It shows the branch with its last
+commit, the upstream branch with the number of commits ahead and behind, and the untracked, unstaged and
+staged files:
+
+```text
+Head:     main  Add the list of words
+Upstream: origin/main  2 ahead
+
+Unstaged changes (2)
+modified   src/count.rs
+@@ -14,7 +14,8 @@ impl Count
+ fn total(&self) -> usize {
+-    self.words.len()
++    self.words.iter().sum()
+ }
+deleted    src/old.rs
+```
+
+| Key | Action |
+|:--|:--|
+| `n`, `p` | Go to the next or the previous file or block |
+| `TAB` | Show the changes of the file, or hide them. On a block or a section, fold it |
+| `s`, `u`, `k` | Stage the changes, take them out of the staged ones, or discard them |
+| `RET` | Open the file at the line of the cursor |
+| `c c`, `c a` | Commit the staged changes, or change the last commit |
+| `g`, `q` | Refresh the view, or go back to the last file |
+
+`s`, `u` and `k` work on what the cursor is on, which is a file, a block or a section. With a selection, they
+work on the selected lines, or on each selected file. A binary file, a submodule, a file with a conflict and
+a file with a filter of the repository change only as a whole. If a file has changed since the view was read,
+the key changes nothing and the view shows the new state.
+
+Before `k` discards changes, the minibuffer names them and asks for confirmation. A new file goes to the
+recycle bin. The editor keeps all discarded text for 30 days as patches in
+`~/.local/share/text-editor/discarded`.
+
+`c c` opens `*commit*` for the message, with the staged changes in the pane below it. `C-c C-c` commits, and
+`C-c C-k` cancels. The text of a canceled message comes back with the next `c c`. The part of the first line
+after 72 characters is gray.
+
+If nothing is staged, `c c` offers to commit the changes of all tracked files. `c a` shows the message of the
+last commit, and asks first if the commit is already on a server. If a hook stops the commit, the pane shows
+its output.
+
+`*git*` never runs code from the repository to show the changes. The first change waits until you
+[trust the project](#trust).
 
 ## Window
 
@@ -1020,10 +1072,10 @@ A prompt starts in insert mode. `ESC` leads to normal mode in the prompt, where 
 and a second `ESC` closes it. The input of a chat starts in insert mode too. A question, a search and the
 terminal do not have modes, so `C-x o` leaves the terminal.
 
-In a listing, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`, `G`, `/`,
-`?`, `n`, `N`, `C-d`, `C-u`, `v`, `V`, `y`, `:`, `\` and counts. All other keys of the view stay, so `d` still
-flags a file in `dired`. `gr` stands for its `g`, and `\` for each other key that it shares with Vim. The
-movements that the view does not use, such as `w` and `$`, work too.
+In a listing, in `*git*`, in `*plugins*` and in a view of a plugin, these keys belong to Vim: `j`, `k`, `gg`,
+`G`, `/`, `?`, `n`, `N`, `C-d`, `C-u`, `v`, `V`, `y`, `:`, `\` and counts. All other keys of the view stay,
+so `d` still flags a file in `dired`. `gr` stands for its `g`, and `\` for each other key that it shares with
+Vim, such as `\k` in `*git*`. The movements that the view does not use, such as `w` and `$`, work too.
 
 These differences from Vim are intended or known:
 
