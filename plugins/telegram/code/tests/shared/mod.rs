@@ -354,6 +354,18 @@ impl Telegram for Fake {
         Ok(Some(world.deliver(chat, Content::Text, text, original)))
     }
 
+    async fn edit(&self, chat: ChatId, message: MessageId, text: &str) -> Result<(), Failure> {
+        let mut world = self.work("edit").await?;
+        world.calls.push(format!("edit {} of {}: {text}", message.0, chat.0));
+        Ok(())
+    }
+
+    async fn delete(&self, chat: ChatId, message: MessageId) -> Result<(), Failure> {
+        let mut world = self.work("delete").await?;
+        world.calls.push(format!("delete {} of {}", message.0, chat.0));
+        Ok(())
+    }
+
     async fn react(
         &self,
         chat: ChatId,

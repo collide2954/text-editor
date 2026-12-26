@@ -174,6 +174,11 @@ impl Account {
         }
     }
 
+    /// Returns a stored message.
+    pub fn message(&self, chat: ChatId, message: MessageId) -> Option<&Message> {
+        self.chats.get(&chat)?.stored(message)
+    }
+
     /// Returns the reactions to a stored message with this one as the only reaction of the user.
     pub fn with_own(
         &self,
@@ -181,7 +186,7 @@ impl Account {
         message: MessageId,
         emoji: Option<&str>,
     ) -> Option<Vec<Reaction>> {
-        let mut reactions = self.chats.get(&chat)?.stored(message)?.reactions.clone();
+        let mut reactions = self.message(chat, message)?.reactions.clone();
         for old in reactions.iter_mut().filter(|old| old.is_own == Some(true)) {
             (old.count, old.is_own) = (old.count.saturating_sub(1), Some(false));
         }

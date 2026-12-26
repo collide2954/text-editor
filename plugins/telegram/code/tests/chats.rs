@@ -445,6 +445,77 @@ fn a_reply_quotes_its_original_above_the_input() {
 }
 
 #[test]
+fn the_text_of_a_message_returns_to_the_input_for_an_edit() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let picture = Content::Picture { size: [4, 3] };
+    let messages = vec![
+        message(1, "", "one\ntwo"),
+        Message { content: picture, ..message(2, "", "a boat") },
+        message(3, "Anna", "nice"),
+    ];
+    telegram.answer(Ok(Answer::Messages { messages, is_start: true }));
+    telegram.requests.clear();
+    let end = |telegram: &mut Telegram, count: usize| {
+        let lines = telegram.lines();
+        lines[lines.len() - count..].to_vec()
+    };
+    // From the input, this is the last message of the user.
+    telegram.press("C-c C-e");
+    assert_eq!(end(&mut telegram, 2), ["Edit: [Picture] a boat", "> a boat"]);
+    for keys in ["C-c C-r", "C-c C-a", "C-c C-v", "C-c C-e"] {
+        telegram.press(keys);
+        assert_eq!(
+            telegram.message(),
+            "The edited message is not sent yet. C-c C-k cancels the edit"
+        );
+    }
+    telegram.press("s C-c C-k");
+    assert_eq!(end(&mut telegram, 2), ["18:02  Anna  nice", "> "]);
+
+    telegram.press("M-< down C-c C-e ! RET");
+    let edit = Call::Edit { chat: ANNA, message: MessageId(1), text: "one\ntwo!".into() };
+    assert_eq!(telegram.calls().last(), Some(&edit));
+    assert_eq!(end(&mut telegram, 3), ["...    You   one", "             two! (edit)", "> "]);
+    telegram.answer(Err(Problem::Refused("This message is too old to change".into())));
+    assert_eq!(telegram.message(), "This message is too old to change");
+    assert_eq!(end(&mut telegram, 3), ["Edit: one two", "> one", "  two!"]);
+    telegram.press("RET");
+    telegram.answer(Ok(Answer::Done));
+    let message = Message { is_edited: true, ..message(1, "", "one\ntwo!") };
+    telegram.tell(Event::Message { chat: ANNA, message });
+    assert_eq!(end(&mut telegram, 2), ["18:02  Anna  nice", "> "]);
+    assert_eq!(telegram.lines()[2], "             two! (edited)");
+
+    telegram.press("h i C-c C-e");
+    assert_eq!(telegram.message(), "The input is not empty");
+    telegram.press("DEL DEL up C-c C-e");
+    assert_eq!(telegram.message(), "You can change only your own messages");
+}
+
+#[test]
+fn a_message_is_deleted_after_a_question() {
+    let mut telegram = Telegram::new(0);
+    telegram.press("RET");
+    let messages = vec![message(1, "", "a mistake"), message(2, "Anna", "nice")];
+    telegram.answer(Ok(Answer::Messages { messages, is_start: true }));
+    for keys in ["C-c C-d", "up C-c C-d"] {
+        telegram.press(keys);
+        assert_eq!(telegram.message(), "There is no message of yours on this line");
+    }
+    telegram.press("up C-c C-d");
+    let question = "Delete \"a mistake\" for everyone in this chat?";
+    assert!(telegram.bottom().starts_with(question), "{}", telegram.bottom());
+    telegram.press("n");
+    assert_eq!(telegram.calls(), []);
+    telegram.press("C-c C-d y");
+    assert_eq!(telegram.calls(), [Call::Delete { chat: ANNA, message: MessageId(1) }]);
+    telegram.answer(Ok(Answer::Done));
+    telegram.tell(Event::Deleted { chat: ANNA, messages: vec![MessageId(1)] });
+    assert_eq!(telegram.lines()[1], "18:02  Anna  nice");
+}
+
+#[test]
 fn a_file_can_be_a_reply() {
     let mut telegram = Telegram::with(0, 1..=2);
     telegram.press("C-c C-r");
@@ -1355,6 +1426,9 @@ fn step() -> impl Strategy<Value = Step> {
         "C-c C-k",
         "C-c C-r",
         "C-c ! RET",
+        "C-c C-e",
+        "C-c C-d",
+        "y",
         "C-c C-a a RET",
     ];
     prop_oneof![

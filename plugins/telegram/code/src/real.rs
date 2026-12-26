@@ -165,6 +165,8 @@ fn refusal(error: &RpcError) -> String {
             "You cannot write in this chat".into()
         }
         "REPLY_MESSAGE_ID_INVALID" | "MESSAGE_ID_INVALID" => "The message was deleted".into(),
+        "MESSAGE_EDIT_TIME_EXPIRED" => "This message is too old to change".into(),
+        "MESSAGE_DELETE_FORBIDDEN" => "Telegram does not allow to delete this message".into(),
         "REACTION_INVALID" => "This chat does not allow this reaction".into(),
         "REACTIONS_TOO_MANY" => "This message already has too many different reactions".into(),
         "USER_IS_BLOCKED" | "YOU_BLOCKED_USER" => "One of you has blocked the other".into(),
@@ -715,6 +717,19 @@ impl Telegram for Connection {
     ) -> Result<Option<Message>, Failure> {
         let original = original.map(|original| original.0);
         self.deliver(chat, InputMessage::new().text(text).reply_to(original)).await
+    }
+
+    async fn edit(&self, chat: ChatId, message: MessageId, text: &str) -> Result<(), Failure> {
+        let new = InputMessage::new().text(text);
+        match Box::pin(self.client.edit_message(self.peer(chat)?, message.0, new)).await {
+            Err(error) if !error.is("MESSAGE_NOT_MODIFIED") => Err(self.explain(&error)),
+            _ => Ok(()),
+        }
+    }
+
+    async fn delete(&self, chat: ChatId, message: MessageId) -> Result<(), Failure> {
+        let result = self.client.delete_messages(self.peer(chat)?, &[message.0]).await;
+        result.map(drop).map_err(|error| self.explain(&error))
     }
 
     async fn react(

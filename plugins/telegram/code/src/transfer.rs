@@ -168,6 +168,10 @@ fn refused(reason: &str) -> Problem {
     Problem::Refused(reason.into())
 }
 
+pub fn long_caption() -> Problem {
+    refused("The caption of a file can have at most 1024 characters")
+}
+
 /// The problem of a message that Telegram has possibly received.
 pub fn unsure(failure: &Failure) -> Problem {
     match failure {
@@ -355,7 +359,7 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
     ) -> Result<Answer, Problem> {
         self.check(place.0)?;
         if text.encode_utf16().count() > LONGEST_CAPTION {
-            return Err(refused("The caption of a file can have at most 1024 characters"));
+            return Err(long_caption());
         }
         let _permit = self.jobs.files.acquire().await;
         let media = match form {

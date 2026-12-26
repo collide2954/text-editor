@@ -31,6 +31,10 @@ pub enum Call {
     Find { chat: ChatId, messages: Vec<MessageId> },
     /// Sends a message, or a reply to the message `original`.
     Send { chat: ChatId, text: String, original: Option<MessageId> },
+    /// Replaces the text of a message of the user. The new version follows as an event.
+    Edit { chat: ChatId, message: MessageId, text: String },
+    /// Deletes a message for all people in the chat. This follows as an event.
+    Delete { chat: ChatId, message: MessageId },
     /// Replaces the reaction of the user to a message, or removes it. The new reactions follow as an
     /// event.
     React { chat: ChatId, message: MessageId, emoji: Option<String> },

@@ -77,7 +77,8 @@ enum Asked {
     Record {
         chat: ChatId,
     },
-    React,
+    /// A change to a message, which follows as an event.
+    Change,
     SignIn,
     SignOut,
 }
@@ -140,6 +141,8 @@ pub struct Chats {
     attaching: Option<(ChatId, Option<Form>)>,
     /// The message that gets the next reaction.
     reacting: Option<(ChatId, MessageId)>,
+    /// The message that the user wants to delete.
+    deleting: Option<(ChatId, MessageId)>,
     /// The list in the editor, if it is open.
     list: Option<List>,
     /// The open chats, and those with a message that is being sent without a window.
@@ -174,6 +177,7 @@ impl Chats {
             recording: None,
             attaching: None,
             reacting: None,
+            deleting: None,
             list: None,
             rooms: Vec::new(),
             next_view: LIST.0 + 1,
@@ -291,7 +295,8 @@ impl Chats {
     /// Closes everything that only a window needs. Messages and files on their way continue.
     fn leave_window(&mut self) {
         self.is_attached = false;
-        (self.list, self.shown, self.attaching, self.reacting) = (None, None, None, None);
+        (self.list, self.shown) = (None, None);
+        (self.attaching, self.reacting, self.deleting) = (None, None, None);
         (self.count, self.warning) = (0, None);
         self.needs_sign_in = false;
         self.cancel_sign_in();

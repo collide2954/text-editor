@@ -10,7 +10,7 @@ use text_editor_interface::picture::area;
 use text_editor_interface::text::{cut, plain, plain_name};
 use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId};
 
-use super::label::{Transfer, file_label, label, sender, summary};
+use super::label::{Transfer, file_label, label, sender, summary, words};
 use crate::messages::{ChatId, Content, Form, Message, MessageId, Original, Reaction};
 
 /// The maximum width of a picture in cells, and its maximum height in rows.
@@ -45,13 +45,36 @@ impl Extra {
     }
 }
 
+/// The older message that the next one belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The next message is a reply to this one.
+    Reply(MessageId),
+    /// The input has the new text for this message.
+    Edit(MessageId),
+}
+
+impl Target {
+    pub const fn message(self) -> MessageId {
+        match self {
+            Self::Reply(message) | Self::Edit(message) => message,
+        }
+    }
+
+    pub fn original(self) -> Option<MessageId> {
+        match self {
+            Self::Reply(message) => Some(message),
+            Self::Edit(_) => None,
+        }
+    }
+}
+
 /// A message that Telegram has not confirmed yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outgoing {
     pub text: String,
     pub extra: Option<Extra>,
-    /// The message that this one is a reply to.
-    pub original: Option<MessageId>,
+    pub target: Option<Target>,
     /// The part of a file that is sent.
     pub done: Option<String>,
 }
@@ -66,7 +89,7 @@ pub enum Item {
     Outgoing(u64),
     /// The attachment or the recording of the next message.
     Draft,
-    /// The line above the input that quotes the message for the reply.
+    /// The line above the input that names the original or the edited message.
     Target,
 }
 
@@ -171,8 +194,7 @@ pub struct Room {
     sending: BTreeMap<u64, Outgoing>,
     /// The attachment or the recording of the next message.
     draft: Option<Extra>,
-    /// The message that the next one is a reply to.
-    target: Option<MessageId>,
+    target: Option<Target>,
     pictures: HashMap<MessageId, Shown>,
     /// The pictures that the editor does not need any more.
     pub forgotten: Vec<PictureId>,
@@ -322,14 +344,23 @@ impl Room {
         self.arrange();
     }
 
-    pub const fn target(&self) -> Option<MessageId> {
+    pub const fn target(&self) -> Option<Target> {
         self.target
     }
 
-    /// Makes the next message a reply to this one.
-    pub fn set_target(&mut self, target: Option<MessageId>) {
+    /// Whether the input has the new text for a message.
+    pub const fn is_editing(&self) -> bool {
+        matches!(self.target, Some(Target::Edit(_)))
+    }
+
+    pub fn set_target(&mut self, target: Option<Target>) {
         self.target = target;
         self.arrange();
+    }
+
+    /// Returns the last message of the user that can change.
+    pub fn last_own(&self) -> Option<MessageId> {
+        self.messages.values().rfind(|message| can_edit(message)).map(|message| message.id)
     }
 
     /// Returns the last message from another person before `end`, or the last one of the user if there
@@ -477,8 +508,11 @@ impl Room {
         for item in lines.iter().filter_map(|line| line.item) {
             let original = match Item::new(item) {
                 Item::Quote(reply) => self.original(reply),
-                Item::Outgoing(id) => self.sending.get(&id).and_then(|message| message.original),
-                Item::Target => self.target,
+                Item::Outgoing(id) => {
+                    let target = self.sending.get(&id).and_then(|message| message.target);
+                    target.and_then(Target::original)
+                }
+                Item::Target => self.target.and_then(Target::original),
                 _ => None,
             };
             let Some(original) = original else { continue };
@@ -691,13 +725,17 @@ impl Room {
             let content = self.message_lines(message, &talk);
             talk.add(Item::Message(message.id).number(), &message.time.clock, from, content);
         }
-        for (id, Outgoing { text, extra, original, done }) in &self.sending {
+        for (id, Outgoing { text, extra, target, done }) in &self.sending {
             let label = extra.as_ref().map(|extra| extra.label(done.as_deref()));
-            let words = label.iter().chain(Some(text).filter(|text| !text.is_empty()));
-            let words = words.flat_map(|text| talk.text(text, Tone::Quiet));
+            let parts = label.iter().chain(Some(text).filter(|text| !text.is_empty()));
+            let parts = parts.flat_map(|text| talk.text(text, Tone::Quiet));
+            let original = target.and_then(Target::original);
             let quote =
                 original.map(|original| talk.quote(&self.quote(&Original::whole(original))));
-            let content = quote.into_iter().chain(words).collect();
+            let mut content = quote.into_iter().chain(parts).collect();
+            if matches!(target, Some(Target::Edit(_))) {
+                talk.note(&mut content, "(edit)");
+            }
             talk.add(Item::Outgoing(*id).number(), "...", Some(("You", Tone::Quiet)), content);
         }
         let mut lines = talk.into_lines();
@@ -709,7 +747,15 @@ impl Room {
             lines.push(line(0, text, Tone::Quiet));
         }
         if let Some(target) = self.target {
-            let text = format!("Reply to {}", self.quote(&Original::whole(target)));
+            let text = match target {
+                Target::Reply(message) => {
+                    format!("Reply to {}", self.quote(&Original::whole(message)))
+                }
+                Target::Edit(message) => {
+                    let old = self.messages.get(&message).map(words);
+                    format!("Edit: {}", old.unwrap_or_else(|| "Deleted message".into()))
+                }
+            };
             let text = cut(&plain(&text).replace('\n', " "), self.width.max(1));
             lines.push(Line { item: Some(Item::Target.number()), ..line(0, text, Tone::Plain) });
         }
@@ -724,6 +770,11 @@ impl Room {
         self.lines = lines;
         self.is_changed = true;
     }
+}
+
+/// Whether the user can change the text of a message.
+pub const fn can_edit(message: &Message) -> bool {
+    message.is_own && !matches!(message.content, Content::Notice | Content::Other(_))
 }
 
 /// Returns the message whose picture a line shows.

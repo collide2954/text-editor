@@ -15,13 +15,13 @@ use tokio::time::{sleep, timeout};
 
 use crate::account::{Account, Told, listed, worded};
 use crate::messages::{
-    Answer, Call, Chat, ChatId, Event, FromTelegram, MessageId, Problem, Question, Reply, Request,
-    Secret, State,
+    Answer, Call, Chat, ChatId, Content, Event, FromTelegram, MessageId, Problem, Question, Reply,
+    Request, Secret, State,
 };
 use crate::secrets::{self, Kept};
 use crate::sign_in::{Ask, sign_in, sign_out};
 use crate::telegram::{Connect, Failure, Message, News, Page, Telegram};
-use crate::transfer::{Jobs, is_long, unsure};
+use crate::transfer::{Jobs, LONGEST_CAPTION, is_long, long_caption, unsure};
 
 /// The number of messages in one response.
 pub const PAGE: usize = 50;
@@ -331,6 +331,10 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Call::Send { chat, text, original } => {
                     self.send(id, chat, &text, original).await.err()
                 }
+                Call::Edit { chat, message, text } => {
+                    self.edit(id, chat, message, text).await.err()
+                }
+                Call::Delete { chat, message } => self.delete(id, chat, message).await.err(),
                 Call::React { chat, message, emoji } => {
                     self.react(id, chat, message, emoji.as_deref()).await.err()
                 }
@@ -425,6 +429,44 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Err(failure)
             }
         }
+    }
+
+    async fn edit(
+        &self,
+        id: u64,
+        chat: ChatId,
+        message: MessageId,
+        text: String,
+    ) -> Result<(), Failure> {
+        let known = self.account.borrow().message(chat, message).cloned();
+        let length = text.encode_utf16().count();
+        let refusal = match &known {
+            None => Some(Problem::Refused("The message was deleted".into())),
+            Some(known) if known.content == Content::Text => {
+                (length > LONGEST_TEXT).then_some(Problem::TooLong)
+            }
+            Some(_) => (length > LONGEST_CAPTION).then(long_caption),
+        };
+        let Some(known) = known.filter(|_| refusal.is_none()) else {
+            self.reply(id, Err(refusal.unwrap_or(Problem::UnknownChat)));
+            return Ok(());
+        };
+        let result = within(LIMIT, self.telegram.edit(chat, message, &text)).await;
+        self.reply(id, result.as_ref().map(|()| Answer::Done).map_err(problem));
+        result?;
+        let message = Message { text, is_edited: true, ..known };
+        self.hear(News::Edited { chat, message }).await?;
+        self.show();
+        Ok(())
+    }
+
+    async fn delete(&self, id: u64, chat: ChatId, message: MessageId) -> Result<(), Failure> {
+        let result = within(LIMIT, self.telegram.delete(chat, message)).await;
+        self.reply(id, result.as_ref().map(|()| Answer::Done).map_err(problem));
+        result?;
+        self.hear(News::Deleted { chat: Some(chat), messages: vec![message] }).await?;
+        self.show();
+        Ok(())
     }
 
     async fn react(

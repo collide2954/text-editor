@@ -6,13 +6,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use shared::{Computer, Fake, NOW, NewsSender, anna, clock, dialog, from, offline, with_calls};
+use shared::{
+    Computer, Fake, NOW, NewsSender, anna, clock, dialog, from, offline, own, with_calls,
+};
 use text_editor_interface::{Calls, FileId, Opened, RATE, SelectedFile};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, timeout};
 use wasm_plugin_telegram::messages::{
-    Answer, Call, Chat, ChatId, Event, Form, FromTelegram, MessageId, Original, Problem, Question,
-    Reply, Request, Secret, State,
+    Answer, Call, Chat, ChatId, Content, Event, Form, FromTelegram, MessageId, Original, Problem,
+    Question, Reply, Request, Secret, State,
 };
 use wasm_plugin_telegram::telegram::{Attachment, Dialog, Failure, Message, News, Reaction};
 use wasm_plugin_telegram::voice::{Decoder, Encoder};
@@ -362,6 +364,42 @@ async fn the_reaction_of_the_user_replaces_the_old_one() {
         fake.fail("react", Failure::Refused("not here".into()));
         let call = Call::React { chat: ANNA, message: MessageId(5), emoji: None };
         assert_eq!(window.call(call).await, Err(Problem::Refused("not here".into())));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_of_the_user_is_changed_and_deleted() {
+    let (fake, _news) = Fake::new(vec![anna(4)]);
+    let picture = Message { content: Content::Picture { size: [4, 3] }, ..own(5) };
+    fake.world.borrow_mut().messages.insert(ANNA, vec![from("Anna", 4), picture, own(6)]);
+    with(&fake, &Computer::with_secrets(), async |window| {
+        window.start().await;
+        assert!(window.call(Call::Read { chat: ANNA, before: None }).await.is_ok());
+        let edit = |message, text: &str| Call::Edit {
+            chat: ANNA,
+            message: MessageId(message),
+            text: text.into(),
+        };
+        assert_eq!(window.call(edit(6, "new")).await, Ok(Answer::Done));
+        let Event::Message { message, .. } = window.event().await else { panic!() };
+        assert_eq!((message.text.as_str(), message.is_edited), ("new", true));
+        let long = "a".repeat(LONGEST_CAPTION + 1);
+        assert!(matches!(window.call(edit(5, &long)).await, Err(Problem::Refused(_))));
+        assert_eq!(window.call(edit(6, &long)).await, Ok(Answer::Done));
+        let longer = "a".repeat(LONGEST_TEXT + 1);
+        assert_eq!(window.call(edit(6, &longer)).await, Err(Problem::TooLong));
+        let gone = Err(Problem::Refused("The message was deleted".into()));
+        assert_eq!(window.call(edit(9, "new")).await, gone);
+        window.events.clear();
+
+        let delete = || Call::Delete { chat: ANNA, message: MessageId(6) };
+        fake.fail("delete", Failure::Refused("not this one".into()));
+        assert_eq!(window.call(delete()).await, Err(Problem::Refused("not this one".into())));
+        assert_eq!(window.call(delete()).await, Ok(Answer::Done));
+        let deleted = Event::Deleted { chat: ANNA, messages: vec![MessageId(6)] };
+        assert_eq!(window.event().await, deleted);
+        assert_eq!(fake.calls().last().map(String::as_str), Some("delete 6 of 1"));
     })
     .await;
 }

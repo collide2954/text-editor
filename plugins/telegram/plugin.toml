@@ -49,6 +49,18 @@ views = ["telegram-chat"]
 keys = ["C-c C-r"]
 
 [[command]]
+name = "telegram-edit"
+help = "Changes the text of your message at the cursor. In the input, this is your last message."
+views = ["telegram-chat"]
+keys = ["C-c C-e"]
+
+[[command]]
+name = "telegram-delete"
+help = "Deletes your message at the cursor for all people in the chat, after a question."
+views = ["telegram-chat"]
+keys = ["C-c C-d"]
+
+[[command]]
 name = "telegram-react"
 help = "Reacts to the message at the cursor. The same reaction again removes it."
 views = ["telegram-chat"]
@@ -56,7 +68,7 @@ keys = ["C-c !"]
 
 [[command]]
 name = "telegram-cancel"
-help = "Cancels the transfer at the cursor, or discards the attachment, the recording or the reply."
+help = "Cancels the transfer at the cursor, the reply or the edit, or discards the attachment."
 views = ["telegram-chat"]
 keys = ["C-c C-k"]
 

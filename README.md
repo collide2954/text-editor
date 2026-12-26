@@ -552,8 +552,10 @@ The connection stays when you close the editor, and the next window has the chat
 | `C-c C-a`, `C-c C-f` | Attach a file. `C-c C-f` also sends a picture as an unchanged file |
 | `C-c C-v` | Record a voice message |
 | `C-c C-r` | Reply to the message at the cursor. In the input, each repetition goes to an earlier message |
+| `C-c C-e` | Change your message at the cursor, or in the input your last message |
+| `C-c C-d` | Delete your message at the cursor for everyone in the chat |
 | `C-c !` | React to the message at the cursor, or to the last one. The same reaction again removes it |
-| `C-c C-k` | Remove the attachment, the recording or the reply, or cancel a transfer |
+| `C-c C-k` | Remove the attachment, the recording or the reply, or cancel an edit or a transfer |
 
 A typed letter always goes to the input at the end of the chat. `C-c C-a` sends JPEG, PNG and WebP files up
 to 10 MB as pictures, which Telegram compresses. The text in the input is the caption of a file. A voice

@@ -235,6 +235,12 @@ pub trait Telegram {
         original: Option<MessageId>,
     ) -> Result<Option<Message>, Failure>;
 
+    /// Replaces the text of a message, or the caption of its file.
+    async fn edit(&self, chat: ChatId, message: MessageId, text: &str) -> Result<(), Failure>;
+
+    /// Deletes a message for all people in the chat.
+    async fn delete(&self, chat: ChatId, message: MessageId) -> Result<(), Failure>;
+
     /// Replaces the reaction of the user to a message, or removes it.
     async fn react(
         &self,
