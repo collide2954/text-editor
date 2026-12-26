@@ -27,12 +27,13 @@ impl Editor {
         }
     }
 
-    /// Shows a question before all others, and keeps the action that it blocks. The user has just
-    /// requested the action, so an earlier refusal does not count.
+    /// Shows a question before all others and in place of the message, and keeps the action that it
+    /// blocks. The user has just requested the action, so an earlier refusal does not count.
     fn block(&mut self, question: Question, action: Blocked) {
         self.asking.retain(|other| !other.is_same(&question));
         self.asking.push_front(question.clone());
         self.after_yes = Some((question, action));
+        self.message.clear();
     }
 
     /// Shows the question of a refusal and keeps the action, or shows the error.

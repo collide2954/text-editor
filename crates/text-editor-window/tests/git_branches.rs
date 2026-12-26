@@ -188,6 +188,29 @@ fn unsaved_text_needs_an_answer_before_a_switch() {
 }
 
 #[test]
+fn the_question_about_trust_replaces_the_message_about_the_save() {
+    let mut session = status();
+    session.press("C-x b a RET");
+    session.write("new ");
+    session.press("C-x g");
+    refresh(&mut session);
+    ask(&mut session, "b b", branches());
+    session.press("RET s");
+    session.answer(Err(Problem::NoServer));
+    session.answer(Ok(Answer::Done));
+    assert_eq!(session.editor.message(), "Saved /work/a.txt");
+    let project = Project { folder: "/work".into(), has_subfolders: true };
+    answer(&mut session, Err(Problem::NotTrusted { project, program: "Git".into() }));
+    let screen = session.editor.screen(40, 80);
+    assert!(screen.has_question, "{}", screen.bottom);
+    // The first answer counts, and the switch then runs.
+    let count = session.calls.len();
+    session.press("C-c y");
+    assert!(matches!(session.calls[count].call, Call::Trust { .. }));
+    assert_eq!(last(&session), GitStep::Switch(switch("topic")));
+}
+
+#[test]
 fn changes_that_do_not_fit_go_into_the_stash_after_a_question() {
     let mut session = status();
     ask(&mut session, "b b", branches());
