@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "iced",
  "iced_test",
@@ -3921,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-host"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "alacritty_terminal",
  "dunce",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-plugin"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "flate2",
  "proptest",
@@ -3956,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-protocol"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "postcard",
  "proptest",
@@ -3966,7 +3966,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-text"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "postcard",
  "proptest",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-window"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "jiff",
  "proptest",
@@ -5451,7 +5451,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "kurbo 0.13.2",
  "serde",
