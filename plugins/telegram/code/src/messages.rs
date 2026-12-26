@@ -31,6 +31,9 @@ pub enum Call {
     Find { chat: ChatId, messages: Vec<MessageId> },
     /// Sends a message, or a reply to the message `original`.
     Send { chat: ChatId, text: String, original: Option<MessageId> },
+    /// Replaces the reaction of the user to a message, or removes it. The new reactions follow as an
+    /// event.
+    React { chat: ChatId, message: MessageId, emoji: Option<String> },
     /// The window shows a chat up to this message.
     Seen { chat: ChatId, message: MessageId },
     /// Starts the sign-in, after [`State::SignedOut`]. The client requests each answer with

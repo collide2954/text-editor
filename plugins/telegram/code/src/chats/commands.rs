@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use text_editor_interface::text::{cut, plain};
 use text_editor_interface::{
     self as interface, FromPlugin, Place, QuestionId, SelectedFile, ViewId,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::label::{duration, with_plain_names};
+use super::label::{duration, with_plain_names, words};
 use super::list::chat_of;
 use super::room::{Extra, Item, Loaded, Outgoing, Room};
-use super::{Asked, Chats, LIST, List, SignIn};
-use crate::messages::{Answer, Call, ChatId, Content, Form, Problem, Question, Secret, State};
+use super::{Asked, Chats, LIST, List, SignIn, reactions};
+use crate::messages::{
+    Answer, Call, ChatId, Content, Form, MessageId, Problem, Question, Secret, State,
+};
 
 /// The page where a user creates an `api_id`.
 const APPS: &str = "https://my.telegram.org/apps";
@@ -24,6 +27,10 @@ const LARGEST_PICTURE: u64 = 10_000_000;
 const SIGN_IN: QuestionId = QuestionId(1);
 const SIGN_OUT: QuestionId = QuestionId(2);
 const ATTACH: QuestionId = QuestionId(3);
+const REACT: QuestionId = QuestionId(4);
+
+/// The maximum length of a quoted message in a question, in cells.
+const QUOTED: usize = 30;
 
 impl Chats {
     pub(super) fn run(&mut self, command: &str, place: Option<Place>) {
@@ -66,6 +73,13 @@ impl Chats {
                 }
             }
             (ATTACH, _) => self.attaching = None,
+            (REACT, answer) => {
+                let message = self.reacting.take();
+                if let Some(((chat, message), interface::Answer::Text(name))) = message.zip(answer)
+                {
+                    self.react(chat, message, &name);
+                }
+            }
             _ => {}
         }
     }
@@ -182,6 +196,7 @@ impl Chats {
             "telegram-attach-file" => self.ask_for_attachment(chat, Some(Form::File)),
             "telegram-record" => self.record(chat),
             "telegram-reply" => self.reply(chat, &place),
+            "telegram-react" => self.ask_for_reaction(chat, place.item.map(Item::new)),
             "telegram-cancel" => self.cancel_in_chat(chat, place.item.map(Item::new)),
             _ => {}
         }
@@ -312,6 +327,40 @@ impl Chats {
         let view = room.view;
         self.change_room(chat, |room| room.set_target(target));
         self.go_to_input(view, place);
+    }
+
+    /// Opens the prompt for the reaction to the message at the cursor, or in the input to the last one of
+    /// another person.
+    fn ask_for_reaction(&mut self, chat: ChatId, item: Option<Item>) {
+        let Some(room) = self.room(chat) else { return };
+        let message = match item {
+            None | Some(Item::Draft) => room.last_before(None),
+            Some(Item::Target) => room.target(),
+            Some(item) => item.message(),
+        };
+        let message = message.and_then(|message| room.message(message));
+        let Some(message) = message.filter(|message| message.content != Content::Notice) else {
+            self.say("There is no message to react to");
+            return;
+        };
+        if !self.is_online() {
+            self.say(Problem::Offline.to_string());
+            return;
+        }
+        let label = format!("React to \"{}\": ", cut(&plain(&words(message)), QUOTED));
+        let form = interface::Form::Choice { choices: reactions::choices(&message.reactions) };
+        self.reacting = Some((chat, message.id));
+        self.tell(FromPlugin::Ask { question: REACT, label, form });
+    }
+
+    /// Sends a reaction. If the user already has the same one, this removes it.
+    fn react(&mut self, chat: ChatId, message: MessageId, name: &str) {
+        let Some(emoji) = reactions::emoji(name) else { return };
+        let present = self.room(chat).and_then(|room| room.message(message));
+        let mut present = present.iter().flat_map(|message| &message.reactions);
+        let is_same = present.any(|reaction| reaction.is_own && reaction.emoji == emoji);
+        let emoji = (!is_same).then(|| emoji.to_owned());
+        self.call(Call::React { chat, message, emoji }, Some(Asked::React));
     }
 
     /// Moves the cursor from the messages to the end of the input.

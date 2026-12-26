@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use grammers_client::client::{DownloadIter, LoginToken, PasswordToken, UpdateStream};
 use grammers_client::media::{InputAudio, Media as RawMedia, PhotoSize, Uploaded};
-use grammers_client::message::{InputMessage, Message as RawMessage};
+use grammers_client::message::{InputMessage, InputReactions, Message as RawMessage};
 use grammers_client::peer::{Dialog as RawDialog, Peer};
 use grammers_client::sender::{AutoSleep, ConnectionParams, RpcError, UpdatesConfiguration};
 use grammers_client::session::storages::MemorySession;
@@ -165,6 +165,8 @@ fn refusal(error: &RpcError) -> String {
             "You cannot write in this chat".into()
         }
         "REPLY_MESSAGE_ID_INVALID" | "MESSAGE_ID_INVALID" => "The message was deleted".into(),
+        "REACTION_INVALID" => "This chat does not allow this reaction".into(),
+        "REACTIONS_TOO_MANY" => "This message already has too many different reactions".into(),
         "USER_IS_BLOCKED" | "YOU_BLOCKED_USER" => "One of you has blocked the other".into(),
         "INPUT_USER_DEACTIVATED" => "This account was deleted".into(),
         "CHANNEL_PRIVATE" | "CHAT_FORBIDDEN" => "You are no longer in this group".into(),
@@ -713,6 +715,17 @@ impl Telegram for Connection {
     ) -> Result<Option<Message>, Failure> {
         let original = original.map(|original| original.0);
         self.deliver(chat, InputMessage::new().text(text).reply_to(original)).await
+    }
+
+    async fn react(
+        &self,
+        chat: ChatId,
+        message: MessageId,
+        emoji: Option<&str>,
+    ) -> Result<(), Failure> {
+        let reaction = emoji.map_or_else(InputReactions::remove, InputReactions::emoticon);
+        let result = self.client.send_reactions(self.peer(chat)?, message.0, reaction).await;
+        result.map_err(|error| self.explain(&error))
     }
 
     async fn download(

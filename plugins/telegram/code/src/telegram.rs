@@ -235,6 +235,14 @@ pub trait Telegram {
         original: Option<MessageId>,
     ) -> Result<Option<Message>, Failure>;
 
+    /// Replaces the reaction of the user to a message, or removes it.
+    async fn react(
+        &self,
+        chat: ChatId,
+        message: MessageId,
+        emoji: Option<&str>,
+    ) -> Result<(), Failure>;
+
     /// Starts the download of an attachment.
     async fn download(
         &self,

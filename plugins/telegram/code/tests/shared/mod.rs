@@ -354,6 +354,17 @@ impl Telegram for Fake {
         Ok(Some(world.deliver(chat, Content::Text, text, original)))
     }
 
+    async fn react(
+        &self,
+        chat: ChatId,
+        message: MessageId,
+        emoji: Option<&str>,
+    ) -> Result<(), Failure> {
+        let mut world = self.work("react").await?;
+        world.calls.push(format!("react {emoji:?} to {} of {}", message.0, chat.0));
+        Ok(())
+    }
+
     async fn mark_read(&self, chat: ChatId, up_to: MessageId) -> Result<(), Failure> {
         let mut world = self.work("mark_read").await?;
         world.calls.push(format!("read {} up to {}", chat.0, up_to.0));

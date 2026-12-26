@@ -49,6 +49,12 @@ views = ["telegram-chat"]
 keys = ["C-c C-r"]
 
 [[command]]
+name = "telegram-react"
+help = "Reacts to the message at the cursor. The same reaction again removes it."
+views = ["telegram-chat"]
+keys = ["C-c !"]
+
+[[command]]
 name = "telegram-cancel"
 help = "Cancels the transfer at the cursor, or discards the attachment, the recording or the reply."
 views = ["telegram-chat"]

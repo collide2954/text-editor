@@ -565,6 +565,10 @@ impl Room {
         original.map(|original| original.id)
     }
 
+    pub fn message(&self, message: MessageId) -> Option<&Message> {
+        self.messages.get(&message)
+    }
+
     pub fn is_deleted(&self, message: MessageId) -> bool {
         matches!(self.originals.get(&message), Some(Found::Deleted))
     }

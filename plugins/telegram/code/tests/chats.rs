@@ -471,6 +471,37 @@ fn a_file_can_be_a_reply() {
 }
 
 #[test]
+fn a_reaction_is_found_by_its_name() {
+    let mut telegram = Telegram::with(0, 1..=2);
+    telegram.press("C-c !");
+    assert_eq!(telegram.bottom(), "React to \"number 2\": ");
+    telegram.press("t h u m b s SPC u p RET");
+    let react = |message, emoji: Option<&str>| {
+        let (message, emoji) = (MessageId(message), emoji.map(str::to_owned));
+        [Call::React { chat: ANNA, message, emoji }]
+    };
+    assert_eq!(telegram.calls(), react(2, Some("\u{1f44d}")));
+    telegram.answer(Ok(Answer::Done));
+    let reactions = vec![Reaction { emoji: "\u{1f44d}".into(), count: 1, is_own: true }];
+    telegram.tell(Event::Reactions { chat: ANNA, message: MessageId(2), reactions });
+
+    // The first choice is the present reaction, and it removes this one.
+    telegram.press("up up C-c ! RET");
+    assert_eq!(telegram.calls(), react(2, None));
+    telegram.answer(Err(Problem::Refused("This chat does not allow this reaction".into())));
+    assert_eq!(telegram.message(), "This chat does not allow this reaction");
+    telegram.press("up C-c ! f i r e RET");
+    assert_eq!(telegram.calls(), react(1, Some("\u{1f525}")));
+    telegram.answer(Ok(Answer::Done));
+    telegram.press("C-c ! C-g");
+    assert_eq!(telegram.calls(), []);
+
+    telegram.tell(Event::State(State::Offline("the cable is out".into())));
+    telegram.press("C-c !");
+    assert_eq!(telegram.message(), "There is no connection to Telegram");
+}
+
+#[test]
 fn an_empty_chat_has_no_message_to_reply_to() {
     let mut telegram = Telegram::new(0);
     telegram.press("RET");
@@ -480,6 +511,8 @@ fn an_empty_chat_has_no_message_to_reply_to() {
         telegram.press(keys);
         assert_eq!(telegram.message(), "There is no message to reply to");
     }
+    telegram.press("C-c !");
+    assert_eq!(telegram.message(), "There is no message to react to");
 }
 
 #[test]
@@ -1321,6 +1354,7 @@ fn step() -> impl Strategy<Value = Step> {
         "C-c C-v",
         "C-c C-k",
         "C-c C-r",
+        "C-c ! RET",
         "C-c C-a a RET",
     ];
     prop_oneof![

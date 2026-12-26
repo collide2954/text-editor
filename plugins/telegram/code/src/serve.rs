@@ -331,6 +331,9 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 Call::Send { chat, text, original } => {
                     self.send(id, chat, &text, original).await.err()
                 }
+                Call::React { chat, message, emoji } => {
+                    self.react(id, chat, message, emoji.as_deref()).await.err()
+                }
                 Call::Seen { chat, message } => {
                     let seen = self.see(chat, message).await;
                     self.show();
@@ -421,6 +424,24 @@ impl<T: Telegram, F: Fn(FromTelegram)> Client<'_, T, F> {
                 self.reply(id, Err(unsure(&failure)));
                 Err(failure)
             }
+        }
+    }
+
+    async fn react(
+        &self,
+        id: u64,
+        chat: ChatId,
+        message: MessageId,
+        emoji: Option<&str>,
+    ) -> Result<(), Failure> {
+        let result = within(LIMIT, self.telegram.react(chat, message, emoji)).await;
+        self.reply(id, result.as_ref().map(|()| Answer::Done).map_err(problem));
+        result?;
+        // Telegram also sends an update, but not in all chats.
+        let reactions = self.account.borrow().with_own(chat, message, emoji);
+        match reactions {
+            Some(reactions) => self.hear(News::Reactions { chat, message, reactions }).await,
+            None => Ok(()),
         }
     }
 

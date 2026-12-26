@@ -333,6 +333,40 @@ async fn a_reply_goes_out_with_its_original() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_reaction_of_the_user_replaces_the_old_one() {
+    let (fake, _news) = Fake::new(vec![anna(5)]);
+    let reaction = |emoji: &str, count, is_own| Reaction { emoji: emoji.into(), count, is_own };
+    let reactions = vec![reaction("a", 2, Some(true)), reaction("b", 1, Some(false))];
+    let message = Message { reactions, ..from("Anna", 5) };
+    fake.world.borrow_mut().messages.insert(ANNA, vec![message]);
+    with(&fake, &Computer::with_secrets(), async |window| {
+        window.start().await;
+        assert!(window.call(Call::Read { chat: ANNA, before: None }).await.is_ok());
+        let mut react = async |emoji: Option<&str>| {
+            let (message, emoji) = (MessageId(5), emoji.map(str::to_owned));
+            let result = window.call(Call::React { chat: ANNA, message, emoji }).await;
+            assert_eq!(result, Ok(Answer::Done));
+            let Event::Reactions { reactions, .. } = window.event().await else { panic!() };
+            let line = |one: &wasm_plugin_telegram::messages::Reaction| {
+                format!("{}{}{}", one.emoji, one.count, if one.is_own { " own" } else { "" })
+            };
+            reactions.iter().map(line).collect::<Vec<_>>()
+        };
+        assert_eq!(react(Some("b")).await, ["a1", "b2 own"]);
+        assert_eq!(react(Some("c")).await, ["a1", "b1", "c1 own"]);
+        assert_eq!(react(None).await, ["a1", "b1"]);
+        let calls =
+            ["react Some(\"b\") to 5 of 1", "react Some(\"c\") to 5 of 1", "react None to 5 of 1"];
+        assert_eq!(fake.calls(), calls);
+
+        fake.fail("react", Failure::Refused("not here".into()));
+        let call = Call::React { chat: ANNA, message: MessageId(5), emoji: None };
+        assert_eq!(window.call(call).await, Err(Problem::Refused("not here".into())));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_text_that_telegram_would_refuse_does_not_go_out() {
     let (fake, _news) = Fake::new(vec![anna(5)]);
     with(&fake, &Computer::with_secrets(), async |window| {

@@ -69,6 +69,12 @@ impl Entry {
         known.into_iter().chain(self.dialog.last.as_mut().filter(|last| last.id == id))
     }
 
+    /// Returns a stored message.
+    fn stored(&self, id: MessageId) -> Option<&Message> {
+        let known = self.tail.as_ref().and_then(|tail| tail.get(&id));
+        known.or_else(|| self.dialog.last.as_ref().filter(|last| last.id == id))
+    }
+
     /// Replaces an edited message, and returns the new version.
     fn edit(&mut self, mut message: Message) -> Message {
         if let Some(old) = self.copies(message.id).next() {
@@ -166,6 +172,28 @@ impl Account {
                 tail.entry(message.id).or_insert_with(|| message.clone());
             }
         }
+    }
+
+    /// Returns the reactions to a stored message with this one as the only reaction of the user.
+    pub fn with_own(
+        &self,
+        chat: ChatId,
+        message: MessageId,
+        emoji: Option<&str>,
+    ) -> Option<Vec<Reaction>> {
+        let mut reactions = self.chats.get(&chat)?.stored(message)?.reactions.clone();
+        for old in reactions.iter_mut().filter(|old| old.is_own == Some(true)) {
+            (old.count, old.is_own) = (old.count.saturating_sub(1), Some(false));
+        }
+        if let Some(emoji) = emoji {
+            let is_own = Some(true);
+            match reactions.iter_mut().find(|old| old.emoji == emoji) {
+                Some(old) => (old.count, old.is_own) = (old.count + 1, is_own),
+                None => reactions.push(Reaction { emoji: emoji.into(), count: 1, is_own }),
+            }
+        }
+        reactions.retain(|reaction| reaction.count > 0);
+        Some(reactions)
     }
 
     pub fn hear(&mut self, news: News) -> Vec<Told> {
