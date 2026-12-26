@@ -4,41 +4,48 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use text_editor_protocol::{
-    Area, ChangeState, ChangedFile, ChosenPart, Hunk, HunkLineKind, Repository,
+    Area, ChangeState, ChangedFile, ChosenPart, Commit, Hunk, HunkLineKind, Repository,
 };
 
-use super::lines::{Words, of_file, of_hunk_line, pieces, text};
+use super::lines::{Spot, Words, of_commit, of_diff, of_file, pieces, text};
 use crate::listing::Tone;
 use crate::screen::{Fringe, Row, View};
 
 /// The width of the labels above the sections.
 const LABEL: usize = 10;
-const AREAS: [Area; 3] = [Area::Untracked, Area::Unstaged, Area::Staged];
+
+/// A part of the buffer with a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    Files(Area),
+    /// The commits that the upstream does not have.
+    Unpushed,
+    /// The commits that only the upstream has.
+    Unpulled,
+}
+
+const SECTIONS: [Section; 5] = [
+    Section::Files(Area::Untracked),
+    Section::Files(Area::Unstaged),
+    Section::Files(Area::Staged),
+    Section::Unpushed,
+    Section::Unpulled,
+];
 
 /// The content of a line. The numbers are indexes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     /// A line about the branch, or an empty line.
     Other,
-    Section(Area),
-    File(usize),
-    /// A line above the blocks of a file, such as the one about its mode.
-    Note(usize),
-    Hunk {
-        file: usize,
-        hunk: usize,
-    },
-    Line {
-        file: usize,
-        hunk: usize,
-        line: usize,
-    },
+    Section(Section),
+    Change(Spot),
+    Commit(Section, usize),
 }
 
 /// A folded part. The parts of a file start folded, so `Status` keeps the open files instead.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fold {
-    Section(Area),
+    Section(Section),
     Hunk(Area, String, String),
 }
 
@@ -68,13 +75,19 @@ pub enum Target {
     Gone {
         path: String,
     },
+    Commit {
+        /// The hash.
+        id: String,
+    },
 }
 
 /// A place in the lines, which [`Status::find`] finds again after a change.
 #[derive(Clone, Debug)]
 pub struct Mark {
     line: usize,
-    area: Option<Area>,
+    section: Option<Section>,
+    /// The hash of the commit.
+    commit: Option<String>,
     /// The path of the file, with the block and the line in it.
     file: Option<(String, Option<(usize, usize)>)>,
     /// The files to go to if this one is gone, with the nearest first.
@@ -91,14 +104,6 @@ pub struct Status {
     lines: Vec<(Part, Words)>,
     /// The step with a server that is running, such as `pushing to origin/main`.
     pub running: Option<String>,
-}
-
-const fn title(area: Area) -> &'static str {
-    match area {
-        Area::Untracked => "Untracked files",
-        Area::Unstaged => "Unstaged changes",
-        Area::Staged => "Staged changes",
-    }
 }
 
 impl Status {
@@ -156,28 +161,75 @@ impl Status {
 
     fn arrange(&mut self) {
         let mut lines = self.head();
-        for area in AREAS {
-            let own = self.repository.files.iter().enumerate();
-            let own: Vec<_> = own.filter(|(_, file)| file.area == area).collect();
-            if own.is_empty() {
+        for section in SECTIONS {
+            let (title, count) = self.title(section);
+            let commits = self.commits(section);
+            let is_empty = match section {
+                Section::Files(_) => count == 0,
+                Section::Unpushed | Section::Unpulled => commits.is_empty(),
+            };
+            if is_empty {
                 continue;
             }
-            let is_folded = self.folded.contains(&Fold::Section(area));
+            let is_folded = self.folded.contains(&Fold::Section(section));
             let end = if is_folded { "\u{2026}" } else { "" };
-            let head = format!("{} ({}){end}", title(area), own.len());
             lines.push((Part::Other, Words::new()));
-            lines.push((Part::Section(area), vec![(head, Tone::Head)]));
-            if !is_folded {
-                for (index, file) in own {
+            lines.push((
+                Part::Section(section),
+                vec![(format!("{title} ({count}){end}"), Tone::Head)],
+            ));
+            if is_folded {
+                continue;
+            }
+            if let Section::Files(area) = section {
+                let own = self.repository.files.iter().enumerate();
+                for (index, file) in own.filter(|(_, file)| file.area == area) {
                     self.add_file(&mut lines, index, file);
                 }
             }
+            let own = commits.iter().enumerate();
+            lines.extend(own.map(|(index, own)| (Part::Commit(section, index), of_commit(own))));
+            let left = count.saturating_sub(commits.len() as u64);
+            if left > 0 && !commits.is_empty() {
+                let text = format!("{left} more are not listed here");
+                lines.push((Part::Other, vec![(text, Tone::Quiet)]));
+            }
         }
         if self.repository.files.is_empty() {
-            lines.push((Part::Other, Words::new()));
-            lines.push((Part::Other, vec![("No changes".into(), Tone::Quiet)]));
+            let at = self.head().len();
+            let own = vec![("No changes".into(), Tone::Quiet)];
+            lines.splice(at..at, [(Part::Other, Words::new()), (Part::Other, own)]);
         }
         self.lines = lines;
+    }
+
+    /// Returns the title of a section and the number of its entries.
+    fn title(&self, section: Section) -> (String, u64) {
+        let Repository { files, upstream, .. } = &self.repository;
+        let name = upstream.as_ref().map_or("", |upstream| &upstream.name);
+        let distance = upstream.as_ref().and_then(|upstream| upstream.distance);
+        let (ahead, behind) = distance.unwrap_or_default();
+        match section {
+            Section::Files(area) => {
+                let title = match area {
+                    Area::Untracked => "Untracked files",
+                    Area::Unstaged => "Unstaged changes",
+                    Area::Staged => "Staged changes",
+                };
+                (title.into(), files.iter().filter(|file| file.area == area).count() as u64)
+            }
+            Section::Unpushed => (format!("Not pushed to {name}"), ahead),
+            Section::Unpulled => (format!("Not pulled from {name}"), behind),
+        }
+    }
+
+    /// Returns the commits in a section.
+    fn commits(&self, section: Section) -> &[Commit] {
+        match section {
+            Section::Files(_) => &[],
+            Section::Unpushed => &self.repository.unpushed,
+            Section::Unpulled => &self.repository.unpulled,
+        }
     }
 
     /// Returns the lines about the branch.
@@ -216,24 +268,11 @@ impl Status {
             // The title of the section says already that they are new.
             words.remove(0);
         }
-        lines.push((Part::File(index), words));
+        lines.push((Part::Change(Spot::File(index)), words));
         let Some(diff) = file.diff.as_ref().filter(|_| self.is_open(file)) else { return };
-        for note in &diff.notes {
-            lines.push((Part::Note(index), vec![(note.clone(), Tone::Quiet)]));
-        }
-        for (hunk, own) in diff.hunks.iter().enumerate() {
-            let is_folded = self.folded.contains(&fold_of(file, own));
-            let end = if is_folded { "\u{2026}" } else { "" };
-            let head = vec![(format!("{}{end}", own.head), Tone::Quiet)];
-            lines.push((Part::Hunk { file: index, hunk }, head));
-            if !is_folded {
-                let own = own.lines.iter().enumerate().map(|(line, own)| {
-                    let part = Part::Line { file: index, hunk, line };
-                    (part, of_hunk_line(own.kind, &own.text))
-                });
-                lines.extend(own);
-            }
-        }
+        let is_folded = |_, hunk: &Hunk| self.folded.contains(&fold_of(file, hunk));
+        let own = of_diff(index, diff, is_folded);
+        lines.extend(own.into_iter().map(|(spot, words)| (Part::Change(spot), words)));
     }
 
     fn is_open(&self, file: &ChangedFile) -> bool {
@@ -242,6 +281,14 @@ impl Status {
 
     fn part(&self, line: usize) -> Part {
         self.lines.get(line).map_or(Part::Other, |(part, _)| *part)
+    }
+
+    /// Returns the commit at a line.
+    pub fn commit(&self, line: usize) -> Option<&Commit> {
+        match self.part(line) {
+            Part::Commit(section, index) => self.commits(section).get(index),
+            _ => None,
+        }
     }
 
     pub fn file(&self, index: usize) -> Option<&ChangedFile> {
@@ -262,20 +309,20 @@ impl Status {
     pub fn toggle(&mut self, line: usize) -> (Toggled, usize) {
         let part = self.part(line);
         let fold = match part {
-            Part::Other => return (Toggled::Nothing, line),
-            Part::Section(area) => Some(Fold::Section(area)),
-            Part::Hunk { file, hunk } | Part::Line { file, hunk, .. } => {
+            Part::Other | Part::Commit(..) => return (Toggled::Nothing, line),
+            Part::Section(section) => Some(Fold::Section(section)),
+            Part::Change(Spot::Hunk { file, hunk } | Spot::Line { file, hunk, .. }) => {
                 let file = self.file(file).zip(self.hunk(file, hunk));
                 file.map(|(file, hunk)| fold_of(file, hunk))
             }
-            Part::File(_) | Part::Note(_) => None,
+            Part::Change(Spot::File(_) | Spot::Note(_)) => None,
         };
         let mut toggled = Toggled::Done;
         if let Some(fold) = fold {
             if !self.folded.remove(&fold) {
                 self.folded.insert(fold);
             }
-        } else if let Part::File(file) | Part::Note(file) = part
+        } else if let Part::Change(Spot::File(file) | Spot::Note(file)) = part
             && let Some(file) = self.file(file)
         {
             if file.state == ChangeState::NewFolder {
@@ -289,17 +336,22 @@ impl Status {
         }
         self.arrange();
         let is_head = |own: Part| match part {
-            Part::Line { file, hunk, .. } => own == Part::Hunk { file, hunk },
-            Part::Note(file) => own == Part::File(file),
+            Part::Change(Spot::Line { file, hunk, .. }) => {
+                own == Part::Change(Spot::Hunk { file, hunk })
+            }
+            Part::Change(Spot::Note(file)) => own == Part::Change(Spot::File(file)),
             part => own == part,
         };
         let head = self.lines.iter().position(|(own, _)| is_head(*own));
         (toggled, head.unwrap_or(line))
     }
 
-    /// Returns the next line with a file or a block, or the last one before the line.
+    /// Returns the next line with a file, a block or a commit, or the last one before the line.
     pub fn next(&self, line: usize, is_down: bool) -> Option<usize> {
-        let is_stop = |line: &usize| matches!(self.part(*line), Part::File(_) | Part::Hunk { .. });
+        let is_stop = |line: &usize| {
+            let part = self.part(*line);
+            matches!(part, Part::Change(Spot::File(_) | Spot::Hunk { .. }) | Part::Commit(..))
+        };
         if is_down {
             (line + 1..self.lines.len()).find(is_stop)
         } else {
@@ -311,7 +363,7 @@ impl Status {
     pub fn choose_at(&self, line: usize) -> Result<Vec<ChosenPart>, String> {
         let mut choice = Choice::default();
         match self.part(line) {
-            Part::Line { file, hunk, .. } => drop(choice.hunks.insert((file, hunk))),
+            Part::Change(Spot::Line { file, hunk, .. }) => drop(choice.hunks.insert((file, hunk))),
             part => choice.add(part, false),
         }
         self.finish(choice)
@@ -325,7 +377,7 @@ impl Status {
     ) -> Result<Vec<ChosenPart>, String> {
         let mut choice = Choice::default();
         for part in lines.into_iter().flatten().map(|line| self.part(line)) {
-            let is_change = matches!(part, Part::Line { file, hunk, line }
+            let is_change = matches!(part, Part::Change(Spot::Line { file, hunk, line })
                 if self.hunk(file, hunk).is_some_and(|hunk| hunk.lines[line].kind.is_change()));
             choice.add(part, is_change);
         }
@@ -407,9 +459,12 @@ impl Status {
     pub fn target(&self, line: usize, column: usize) -> Option<Target> {
         let (file, place) = match self.part(line) {
             Part::Other | Part::Section(_) => return None,
-            Part::File(file) | Part::Note(file) => (file, None),
-            Part::Hunk { file, hunk } => (file, Some((hunk, None))),
-            Part::Line { file, hunk, line } => (file, Some((hunk, Some(line)))),
+            Part::Commit(..) => {
+                return Some(Target::Commit { id: self.commit(line)?.id.clone() });
+            }
+            Part::Change(Spot::File(file) | Spot::Note(file)) => (file, None),
+            Part::Change(Spot::Hunk { file, hunk }) => (file, Some((hunk, None))),
+            Part::Change(Spot::Line { file, hunk, line }) => (file, Some((hunk, Some(line)))),
         };
         let file = self.file(file)?;
         let path = file.path.clone();
@@ -437,61 +492,76 @@ impl Status {
     }
 
     pub fn mark(&self, line: usize) -> Mark {
-        let mut mark = Mark { line, area: None, file: None, others: Vec::new() };
+        let mut mark = Mark { line, section: None, commit: None, file: None, others: Vec::new() };
         let (file, place) = match self.part(line) {
             Part::Other => return mark,
-            Part::Section(area) => return Mark { area: Some(area), ..mark },
-            Part::File(file) | Part::Note(file) => (file, None),
-            Part::Hunk { file, hunk } => (file, Some((hunk, 0))),
-            Part::Line { file, hunk, line } => (file, Some((hunk, line + 1))),
+            Part::Section(section) => return Mark { section: Some(section), ..mark },
+            Part::Commit(section, _) => {
+                let commit = self.commit(line).map(|commit| commit.id.clone());
+                return Mark { section: Some(section), commit, ..mark };
+            }
+            Part::Change(Spot::File(file) | Spot::Note(file)) => (file, None),
+            Part::Change(Spot::Hunk { file, hunk }) => (file, Some((hunk, 0))),
+            Part::Change(Spot::Line { file, hunk, line }) => (file, Some((hunk, line + 1))),
         };
         let files = &self.repository.files;
         let own = &files[file];
         let is_near = |other: &&ChangedFile| other.area == own.area;
         let after = files[file + 1..].iter().filter(is_near);
         let before = files[..file].iter().rev().filter(is_near);
-        mark.area = Some(own.area);
+        mark.section = Some(Section::Files(own.area));
         mark.file = Some((own.path.clone(), place));
         mark.others = after.chain(before).map(|file| file.path.clone()).collect();
         mark
     }
 
     /// Returns the line of a mark. If its block is gone, this is the next block or its file, and
-    /// without the file, the file or the section beside it.
+    /// without the file, the file or the section beside it. A commit can also be in another section.
     pub fn find(&self, mark: &Mark) -> usize {
         let last = self.lines.len().saturating_sub(1);
-        let Some(area) = mark.area else { return mark.line.min(last) };
+        let Some(section) = mark.section else { return mark.line.min(last) };
         let line_of = |part: Part| self.lines.iter().position(|(own, _)| *own == part);
         let index_of = |path: &String| {
             let mut files = self.repository.files.iter();
-            files.position(|file| (file.area, &file.path) == (area, path))
+            files.position(|file| (Section::Files(file.area), &file.path) == (section, path))
         };
+        let line_of_commit = |id: &String| {
+            let line = |(part, _): &(Part, Words)| matches!(part, Part::Commit(section, index) if self.commits(*section)[*index].id == *id);
+            self.lines.iter().position(line)
+        };
+        if let Some(line) = mark.commit.as_ref().and_then(line_of_commit) {
+            return line;
+        }
         if let Some((path, place)) = &mark.file {
             if let Some(file) = index_of(path) {
                 let hunks = self.lines.iter().filter(
-                    |(part, _)| matches!(part, Part::Hunk { file: own, .. } if *own == file),
+                    |(part, _)| matches!(part, Part::Change(Spot::Hunk { file: own, .. }) if *own == file),
                 );
                 let count = hunks.count();
                 if let Some((hunk, line)) = place.filter(|_| count > 0) {
                     let hunk = hunk.min(count - 1);
                     let own = self.hunk(file, hunk).map_or(0, |hunk| hunk.lines.len());
                     let line = line.min(own).checked_sub(1);
-                    let line = line.and_then(|line| line_of(Part::Line { file, hunk, line }));
-                    let head = line.or_else(|| line_of(Part::Hunk { file, hunk }));
+                    let line = line
+                        .and_then(|line| line_of(Part::Change(Spot::Line { file, hunk, line })));
+                    let head = line.or_else(|| line_of(Part::Change(Spot::Hunk { file, hunk })));
                     return head.unwrap_or(last);
                 }
-                if let Some(line) = line_of(Part::File(file)) {
+                if let Some(line) = line_of(Part::Change(Spot::File(file))) {
                     return line;
                 }
             }
-            let other = mark.others.iter().find_map(|path| line_of(Part::File(index_of(path)?)));
+            let other = mark
+                .others
+                .iter()
+                .find_map(|path| line_of(Part::Change(Spot::File(index_of(path)?))));
             if let Some(line) = other {
                 return line;
             }
         }
-        let sections = AREAS.iter().filter(|other| **other >= area);
-        let mut sections = sections.chain(AREAS.iter().rev().filter(|other| **other < area));
-        sections.find_map(|area| line_of(Part::Section(*area))).unwrap_or(0)
+        let after = SECTIONS.iter().filter(|other| **other >= section);
+        let before = SECTIONS.iter().rev().filter(|other| **other < section);
+        after.chain(before).find_map(|section| line_of(Part::Section(*section))).unwrap_or(0)
     }
 }
 
@@ -512,13 +582,14 @@ struct Choice {
 impl Choice {
     fn add(&mut self, part: Part, is_change: bool) {
         match part {
-            Part::Section(area) => drop(self.sections.insert(area)),
-            Part::File(file) | Part::Note(file) => drop(self.files.insert(file)),
-            Part::Hunk { file, hunk } => drop(self.hunks.insert((file, hunk))),
-            Part::Line { file, hunk, line } if is_change => {
+            Part::Section(Section::Files(area)) => drop(self.sections.insert(area)),
+            Part::Change(Spot::File(file) | Spot::Note(file)) => drop(self.files.insert(file)),
+            Part::Change(Spot::Hunk { file, hunk }) => drop(self.hunks.insert((file, hunk))),
+            Part::Change(Spot::Line { file, hunk, line }) if is_change => {
                 self.lines.insert((file, (hunk, line)));
             }
-            Part::Other | Part::Line { .. } => {}
+            Part::Other | Part::Section(_) | Part::Commit(..) | Part::Change(Spot::Line { .. }) => {
+            }
         }
     }
 }

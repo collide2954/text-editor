@@ -228,7 +228,7 @@ staged files:
 
 ```text
 Head:     main  Add the list of words
-Upstream: origin/main  2 ahead
+Upstream: origin/main  1 ahead
 
 Unstaged changes (2)
 modified   src/count.rs
@@ -238,21 +238,25 @@ modified   src/count.rs
 +    self.words.iter().sum()
  }
 deleted    src/old.rs
+
+Not pushed to origin/main (1)
+4f1c2ab  main Add the list of words
 ```
 
 | Key | Action |
 |:--|:--|
-| `n`, `p` | Go to the next or the previous file or block |
+| `n`, `p` | Go to the next or the previous file, block or commit |
 | `TAB` | Show the changes of the file, or hide them. On a block or a section, fold it |
 | `s`, `u`, `k` | Stage the changes, take them out of the staged ones, or discard them |
 | `C-/` | Bring the last discarded changes or a deleted branch back |
-| `RET` | Open the file at the line of the cursor |
+| `RET` | Open the file at the line of the cursor, or show the commit |
 | `c c`, `c a` | Commit the staged changes, or change the last commit |
 | `P` | Push the commits of the branch to a server |
 | `f`, `F` | Fetch the new commits, or pull them into the branch |
 | `b b` | Switch to another branch |
 | `b c`, `b n` | Create a branch and switch to it, or only create it |
 | `b m`, `b k` | Rename a branch, or delete one |
+| `l l` | List the commits of the branch |
 | `C-c C-k` | Stop the push, the fetch or the pull |
 | `$` | Show what Git and the server have written |
 | `g`, `q` | Refresh the view, or go back to the last file |
@@ -317,6 +321,23 @@ replaces a file that Git does not track.
 `b c` asks where the new branch starts, and then for its name. `RET` at the first question chooses the current
 branch. `b k` deletes a branch at once if other branches have all of its commits. If not, it tells you how many
 commits only this branch has, and asks first. `C-/` brings the last deleted branch back.
+
+### Commits
+
+`*git*` lists the commits that you have not pushed yet, and the ones that the last fetch has found on the
+server. `l l` opens `*git log*` with all commits of the branch, with their authors and dates. The names of
+branches and tags are before the title of their commit.
+
+| Key | Action |
+|:--|:--|
+| `n`, `p` | Go to the next or the previous commit |
+| `RET` | Show the commit with its message and its changes in the pane below |
+| `+` | List twice as many commits. The first list has 256 |
+| `g`, `q` | Read the commits again, or go back to `*git*` |
+
+In the pane with a commit, `n` and `p` go to the next or the previous file or block, `TAB` folds it, and `q`
+closes the pane. If you go back to the list with `C-x o`, the pane follows `n` and `p` there. A merge shows only
+the changes that none of its parents has, such as the ones that solve a conflict.
 
 ## Window
 

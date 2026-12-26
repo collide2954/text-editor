@@ -1006,7 +1006,7 @@ impl Editor {
             ([_], Some(_))
                 if self.in_listing()
                     || self.in_plugin_list()
-                    || self.in_git_status()
+                    || self.in_git_list()
                     || self.is_command_mode() =>
             {
                 self.message = format!("{key} is undefined here");

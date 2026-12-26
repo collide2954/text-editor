@@ -25,6 +25,8 @@ pub enum Cover {
     Preview,
     /// The changes below the message of a commit.
     Diff,
+    /// A commit from `*git*` or `*git log*`.
+    Commit,
     /// The output of the terminal as text. Until the host has sent it, the pane shows the terminal.
     Output,
     /// The view of a plugin with this number.
@@ -42,6 +44,7 @@ pub struct Covers {
     pub preview: Option<Preview>,
     /// The changes below the message of a commit, while its buffer is open.
     pub diff: Option<Box<DiffPane>>,
+    pub commit: Option<Box<DiffPane>>,
     pub output: Output,
     /// The views of the plugins for this pane, by a number that no other open view has.
     pub views: BTreeMap<u64, PaneView>,
@@ -55,6 +58,7 @@ impl Covers {
             Cover::Trust => self.trust.as_ref(),
             Cover::Preview => self.preview.as_ref().map(|preview| &preview.text),
             Cover::Diff => self.diff.as_ref().map(|diff| &diff.text),
+            Cover::Commit => self.commit.as_ref().map(|commit| &commit.text),
             Cover::Output => self.output.text.as_ref(),
             Cover::View(number) => self.views.get(&number).map(|own| &own.text),
         }
@@ -67,6 +71,7 @@ impl Covers {
             Cover::Trust => self.trust.as_mut(),
             Cover::Preview => self.preview.as_mut().map(|preview| &mut preview.text),
             Cover::Diff => self.diff.as_mut().map(|diff| &mut diff.text),
+            Cover::Commit => self.commit.as_mut().map(|commit| &mut commit.text),
             Cover::Output => self.output.text.as_mut(),
             Cover::View(number) => self.views.get_mut(&number).map(|own| &mut own.text),
         }
@@ -150,6 +155,9 @@ impl Editor {
         self.leaving = pane
             .filter(|_| self.terminal.is_none())
             .map(|pane| Pane::Documentation(Box::new(pane)));
+        if self.cover == Some(Cover::Commit) {
+            self.covers.commit = None;
+        }
         self.cover = None;
         self.in_pane &= is_output && self.terminal.is_some();
         if is_output {
@@ -166,7 +174,8 @@ impl Editor {
             Some(Cover::Help) => self.covers.help = None,
             Some(Cover::Completions) => self.covers.completions = None,
             Some(Cover::View(number)) => return self.close_pane_view(number).into_iter().collect(),
-            Some(Cover::Trust | Cover::Preview | Cover::Diff | Cover::Output) | None => {}
+            Some(Cover::Trust | Cover::Preview | Cover::Diff | Cover::Commit | Cover::Output)
+            | None => {}
         }
         Vec::new()
     }
@@ -177,6 +186,9 @@ impl Editor {
             Some(own) => Some(own.pane(is_active, &self.code.pictures)),
             None if self.cover == Some(Cover::Diff) => {
                 Some(self.covers.diff.as_ref()?.pane(is_active))
+            }
+            None if self.cover == Some(Cover::Commit) => {
+                Some(self.covers.commit.as_ref()?.pane(is_active))
             }
             None => Some(self.covering()?.pane(is_active)),
         }

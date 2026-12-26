@@ -287,7 +287,7 @@ const fn sign_tone(sign: char) -> Tone {
 
 /// Formats a time like `ls -l`, with the time of day if it is in the last half year, or else with
 /// the year.
-fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
+pub fn date(seconds: i64, now: i64, zone: &TimeZone) -> String {
     let Ok(time) = Timestamp::from_second(seconds) else { return String::new() };
     let is_recent = (now - RECENT..=now).contains(&seconds);
     let form = if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" };

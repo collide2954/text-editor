@@ -2,6 +2,7 @@
 
 mod branches;
 mod commit;
+mod log;
 mod server;
 mod undo;
 
@@ -26,7 +27,7 @@ use super::options::Pick;
 use super::prompts::Purpose;
 use super::questions::Blocked;
 use super::{Editor, Effect, Opening, Waiting, bindings, explain};
-use crate::command::{Command, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS};
+use crate::command::{Command, GIT_COMMIT_KEYS, GIT_LOG_KEYS, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS};
 use crate::file::File;
 use crate::git_view::{GitBuffer, Status, Target, Toggled, shown_name};
 use crate::key::Key;
@@ -40,8 +41,16 @@ const ONLY_HERE: &str = "This command works only in the *git* buffer";
 pub struct GitView {
     pub status_keys: HashMap<Vec<Key>, Command>,
     pub message_keys: HashMap<Vec<Key>, Command>,
+    pub log_keys: HashMap<Vec<Key>, Command>,
+    /// The keys in the pane with a commit.
+    pub commit_keys: HashMap<Vec<Key>, Command>,
     /// The ID of the last request for the state of the repository. Older answers do not count.
     newest: u64,
+    /// The same for the log and for the commit in the pane.
+    newest_log: u64,
+    newest_commit: u64,
+    /// The maximum number of commits in the log.
+    count: usize,
     /// Whether the buffer appears with the next answer.
     shows: bool,
     /// Whether the buffer appears as soon as the prompt closes.
@@ -66,7 +75,12 @@ impl Default for GitView {
         Self {
             status_keys: bindings(GIT_STATUS_KEYS),
             message_keys: bindings(GIT_MESSAGE_KEYS),
+            log_keys: bindings(GIT_LOG_KEYS),
+            commit_keys: bindings(GIT_COMMIT_KEYS),
             newest: 0,
+            newest_log: 0,
+            newest_commit: 0,
+            count: 0,
             shows: false,
             is_late: false,
             is_old: false,
@@ -115,6 +129,14 @@ pub enum GitCall {
         folder: String,
     },
     Branch(BranchStep),
+    Log {
+        count: usize,
+        shows: bool,
+    },
+    /// `has_focus` is set if the keyboard focus goes to the pane.
+    Show {
+        has_focus: bool,
+    },
 }
 
 /// An action of the Git view that waits for the trust of the user.
@@ -165,15 +187,20 @@ impl File {
     fn status_mut(&mut self) -> Option<&mut Status> {
         match self.git.as_deref_mut()? {
             GitBuffer::Status(status) => Some(status),
-            GitBuffer::Message(_) => None,
+            GitBuffer::Log(_) | GitBuffer::Message(_) => None,
         }
     }
 
-    /// Writes the lines of the status into the document. The cursor goes to a line, which keeps the
-    /// row that the line `old` had.
+    /// Writes the lines of the status into the document. `write_lines` describes the cursor.
     fn write_status(&mut self, old: Place, line: usize) {
         let Some(status) = self.git.as_deref().and_then(GitBuffer::status) else { return };
         let text = Text::from(status.text().as_str());
+        self.write_lines(text, old, line);
+    }
+
+    /// Replaces the text of a list. The cursor goes to a line, which keeps the row that the line `old`
+    /// had.
+    fn write_lines(&mut self, text: Text, old: Place, line: usize) {
         let column = if line == old.line { old.column } else { 0 };
         let head = text.position(Place { line, column });
         let fits = text.line_count() <= self.view.rows;
@@ -201,6 +228,11 @@ impl Editor {
         !self.in_pane && self.file().git_status().is_some()
     }
 
+    /// Whether the keyboard focus is in a list of the Git view, whose text is read-only.
+    pub(super) fn in_git_list(&self) -> bool {
+        self.in_git_status() || self.in_log()
+    }
+
     fn status_index(&self) -> Option<usize> {
         self.files.iter().position(|file| file.git_status().is_some())
     }
@@ -223,7 +255,11 @@ impl Editor {
                 return Vec::new();
             }
             Command::GitStop => return self.stop_step(),
+            _ if self.in_commit() => self.run_in_commit(command),
+            _ if self.in_log() => return self.run_in_log(command),
             _ if !self.in_git_status() => self.message = ONLY_HERE.into(),
+            Command::GitLog => return self.open_log(),
+            Command::GitLogMore => self.message = log::ONLY_IN_LOG.into(),
             Command::GitPush => return self.ask_for_server(Deal::Push),
             Command::GitFetch => return self.ask_for_server(Deal::Fetch),
             Command::GitPull => return self.ask_for_server(Deal::Pull),
@@ -245,7 +281,7 @@ impl Editor {
             Command::GitRefresh => return self.refresh_status(),
             Command::GitCommit => return self.ask_for_draft(CommitContent::Staged),
             Command::GitAmend => return self.ask_for_draft(CommitContent::Amended),
-            _ => self.go_to_change(command == Command::GitNext),
+            _ => return self.go_to_change(command == Command::GitNext),
         }
         Vec::new()
     }
@@ -269,7 +305,13 @@ impl Editor {
         result: Result<Answer, Problem>,
     ) -> Vec<Effect> {
         match (call, result) {
-            (GitCall::State, result) if id == self.git_view.newest => self.receive_state(result),
+            (GitCall::State, result) if id == self.git_view.newest => {
+                return self.receive_state(result);
+            }
+            (GitCall::Log { count, shows }, result) => self.receive_log(id, (count, shows), result),
+            (GitCall::Show { has_focus }, result) => {
+                self.receive_whole_commit(id, has_focus, result);
+            }
             (GitCall::Arrange(own), result) => return self.receive_arranged(own, result),
             (GitCall::Draft { content, is_again }, Ok(Answer::Draft(draft))) => {
                 if is_again {
@@ -296,17 +338,17 @@ impl Editor {
         Vec::new()
     }
 
-    fn receive_state(&mut self, result: Result<Answer, Problem>) {
+    fn receive_state(&mut self, result: Result<Answer, Problem>) -> Vec<Effect> {
         let shows = std::mem::take(&mut self.git_view.shows);
         let repository = match result {
             Ok(Answer::Repository(repository)) => *repository,
-            Ok(_) => return,
+            Ok(_) => return Vec::new(),
             Err(problem) => {
                 self.message = explain(&problem);
                 if self.message.contains("not a git repository") {
                     self.message = "This folder is not in a Git repository".into();
                 }
-                return;
+                return Vec::new();
             }
         };
         let index = self.status_index();
@@ -314,8 +356,9 @@ impl Editor {
         if index == Some(self.current) && marks_lines {
             // The matches and the labels belong to the lines that are visible now.
             self.git_view.is_old = true;
-            return;
+            return Vec::new();
         }
+        let old = self.status().cloned();
         match index {
             Some(index) => self.files[index].renew_status(repository),
             None if shows => {
@@ -323,13 +366,15 @@ impl Editor {
                 let text = Text::from(status.text().as_str());
                 self.files.push(File::of_git(GitBuffer::Status(Box::new(status)), locked(text)));
             }
-            None => return,
+            None => return Vec::new(),
         }
         if shows && self.prompt.is_some() {
             self.git_view.is_late = true;
         } else if shows {
             self.show_status();
         }
+        let moved = old.zip(self.status()).is_some_and(|(old, new)| log::has_moved(&old, new));
+        if moved { self.renew_log() } else { Vec::new() }
     }
 
     fn show_status(&mut self) {
@@ -498,15 +543,21 @@ impl Editor {
         if toggled == Toggled::NeedsDiff { self.refresh_status() } else { Vec::new() }
     }
 
-    fn go_to_change(&mut self, is_down: bool) {
+    /// Moves to the next file, block or commit. An open pane then shows the commit.
+    fn go_to_change(&mut self, is_down: bool) -> Vec<Effect> {
         let line = self.document().text().place(self.file().cursor()).line;
         let next = self.file().git_status().and_then(|status| status.next(line, is_down));
         let Some(next) = next else {
             self.message = if is_down { "No more changes" } else { "No changes above" }.into();
-            return;
+            return Vec::new();
         };
+        self.glide_to(next);
+        self.follow_commit()
+    }
+
+    fn glide_to(&mut self, line: usize) {
         self.tracker.glide();
-        let start = self.document().text().line_start(next);
+        let start = self.document().text().line_start(line);
         let anchor = self.document().selections().primary().anchor;
         let anchor = if self.marking { anchor } else { start };
         let file = self.file_mut();
@@ -514,7 +565,7 @@ impl Editor {
         file.follows = true;
     }
 
-    /// Opens the file at the line of the cursor, or lists the folder.
+    /// Opens the file at the line of the cursor, lists the folder, or shows the commit.
     fn visit_change(&mut self) -> Vec<Effect> {
         let Place { line, column } = self.document().text().place(self.file().cursor());
         let Some(status) = self.file().git_status() else { return Vec::new() };
@@ -523,6 +574,10 @@ impl Editor {
             None => {
                 self.message = "No file here".into();
                 Vec::new()
+            }
+            Some(Target::Commit { id }) => {
+                let folder = folder.clone();
+                self.ask_for_commit(folder, id, true)
             }
             Some(Target::Gone { path }) => {
                 self.message = format!("{} is deleted", plain_name(&path));

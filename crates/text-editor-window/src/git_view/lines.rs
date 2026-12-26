@@ -3,11 +3,9 @@
 use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{ChangeState, ChangedFile, Diff, HunkLineKind};
+use text_editor_protocol::{ChangeState, ChangedFile, Commit, Diff, Hunk, HunkLine, HunkLineKind};
 
-use crate::documentation::{Documentation, DocumentationPane};
 use crate::listing::{Piece, Tone};
-use crate::mode::ModeLine;
 use crate::screen::{length, visible};
 
 /// The width of the state before the name of a file, with the space after it.
@@ -68,62 +66,52 @@ pub fn of_hunk_line(kind: HunkLineKind, text: &str) -> Words {
     vec![(text.to_owned(), tone)]
 }
 
-/// Returns all lines of a diff.
-fn of_diff(diff: &Diff) -> impl Iterator<Item = Words> {
-    let notes = diff.notes.iter().map(|note| vec![(note.clone(), Tone::Quiet)]);
-    let hunks = diff.hunks.iter().flat_map(|hunk| {
-        let head = vec![(hunk.head.clone(), Tone::Quiet)];
-        let lines = hunk.lines.iter().map(|line| of_hunk_line(line.kind, &line.text));
-        [head].into_iter().chain(lines)
-    });
-    notes.chain(hunks)
+/// The place of a line in some changed files. The numbers are indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    File(usize),
+    /// A line above the blocks of a file, such as the one about its mode.
+    Note(usize),
+    Hunk {
+        file: usize,
+        hunk: usize,
+    },
+    Line {
+        file: usize,
+        hunk: usize,
+        line: usize,
+    },
 }
 
-/// The changes of a commit in the pane below its message.
-#[derive(Clone, Debug)]
-pub struct DiffPane {
-    title: &'static str,
-    files: Vec<ChangedFile>,
-    lines: Vec<Words>,
-    pub text: Documentation,
+/// Returns the lines of a diff below the name of its file. A folded block has only its first line.
+pub fn of_diff(
+    file: usize,
+    diff: &Diff,
+    is_folded: impl Fn(usize, &Hunk) -> bool,
+) -> Vec<(Spot, Words)> {
+    let note = |note: &String| (Spot::Note(file), vec![(note.clone(), Tone::Quiet)]);
+    let mut lines: Vec<_> = diff.notes.iter().map(note).collect();
+    for (hunk, own) in diff.hunks.iter().enumerate() {
+        let is_folded = is_folded(hunk, own);
+        let end = if is_folded { "\u{2026}" } else { "" };
+        lines.push((Spot::Hunk { file, hunk }, vec![(format!("{}{end}", own.head), Tone::Quiet)]));
+        if !is_folded {
+            let line = |(line, own): (usize, &HunkLine)| {
+                (Spot::Line { file, hunk, line }, of_hunk_line(own.kind, &own.text))
+            };
+            lines.extend(own.lines.iter().enumerate().map(line));
+        }
+    }
+    lines
 }
 
-impl DiffPane {
-    pub fn new(title: &'static str, files: Vec<ChangedFile>) -> Self {
-        let mut pane = Self { title, files, lines: Vec::new(), text: Documentation::default() };
-        pane.set_output("");
-        pane
-    }
-
-    /// Shows what Git and its hooks have written above the changes.
-    pub fn set_output(&mut self, output: &str) {
-        let mut lines: Vec<Words> = Vec::new();
-        if !output.is_empty() {
-            lines.extend(output.lines().map(|line| vec![(line.to_owned(), Tone::Plain)]));
-            lines.push(Words::new());
-        }
-        lines.push(vec![(format!("{} ({})", self.title, self.files.len()), Tone::Head)]);
-        for file in &self.files {
-            lines.push(of_file(file));
-            lines.extend(file.diff.iter().flat_map(of_diff));
-        }
-        let all: Vec<_> = lines.iter().map(|words| text(words)).collect();
-        self.text = Documentation::of_lines("*diff*", &all.join("\n"));
-        self.lines = lines;
-    }
-
-    pub fn pane(&self, is_active: bool) -> DocumentationPane {
-        let mut pane = self.text.pane(is_active);
-        let view = &self.text.view;
-        for row in &mut pane.rows {
-            if let Some(words) = self.lines.get(row.line - 1) {
-                row.pieces = pieces(words, &(view.left..view.left + view.cells));
-                row.parts.clear();
-            }
-        }
-        pane.mode = ModeLine { language: "Git".into(), ..pane.mode };
-        pane
-    }
+/// Returns the line of a commit in a list. Its branches and tags are before its title.
+pub fn of_commit(commit: &Commit) -> Words {
+    let mut words = vec![(format!("{}  ", commit.short), Tone::Quiet)];
+    let names = commit.names.iter().map(|name| (format!("{} ", plain_name(name)), Tone::Head));
+    words.extend(names);
+    words.push((plain_name(&commit.title), Tone::Plain));
+    words
 }
 
 #[cfg(test)]

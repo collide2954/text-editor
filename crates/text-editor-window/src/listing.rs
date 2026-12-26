@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use text_editor_protocol::{Folder, Item, ItemKind, Standing, Step};
 
 use crate::path;
+pub use drawing::date;
 pub use icons::{Icon, RowIcon};
 
 /// The style of a piece of a listing.

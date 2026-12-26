@@ -41,6 +41,12 @@ impl Editor {
         if self.in_git_status() {
             return Some(&self.git_view.status_keys);
         }
+        if self.in_log() {
+            return Some(&self.git_view.log_keys);
+        }
+        if self.in_commit() {
+            return Some(&self.git_view.commit_keys);
+        }
         if self.in_pane {
             return self.in_terminal().then_some(&self.terminal_keys);
         }

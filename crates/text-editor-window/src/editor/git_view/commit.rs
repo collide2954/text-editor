@@ -19,7 +19,7 @@ impl File {
     fn commit_message_mut(&mut self) -> Option<&mut Message> {
         match self.git.as_deref_mut()? {
             GitBuffer::Message(message) => Some(message),
-            GitBuffer::Status(_) => None,
+            GitBuffer::Status(_) | GitBuffer::Log(_) => None,
         }
     }
 }
@@ -240,8 +240,9 @@ impl Editor {
             self.in_pane = false;
             self.leaving = None;
             self.file_mut().follows = true;
-        } else if is_wanted && self.cover.is_none() && !self.in_pane {
+        } else if is_wanted && matches!(self.cover, None | Some(Cover::Commit)) && !self.in_pane {
             self.cover = Some(Cover::Diff);
+            self.covers.commit = None;
             self.leaving = None;
             self.fit_cover();
             self.file_mut().follows = true;

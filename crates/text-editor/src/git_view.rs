@@ -1,8 +1,8 @@
-//! Pictures of the `*git*` and the `*commit*` buffer, with a small repository.
+//! Pictures of the buffers of the Git view, with a small repository.
 
 use text_editor_protocol::{
-    Answer, Area, Call, ChangeState, ChangedFile, Diff, Draft, FileId, Hunk, HunkLine,
-    HunkLineKind, LastCommit, Reply, Repository, Upstream,
+    Answer, Area, Call, ChangeState, ChangedFile, Commit, Diff, Draft, FileId, Hunk, HunkLine,
+    HunkLineKind, LastCommit, Log, Reply, Repository, Upstream,
 };
 use text_editor_window::{Editor, Effect};
 
@@ -35,7 +35,10 @@ impl Session {
             if let Effect::Send(request) = effect
                 && matches!(
                     request.call,
-                    Call::Open { .. } | Call::Repository { .. } | Call::Draft { .. }
+                    Call::Open { .. }
+                        | Call::Repository { .. }
+                        | Call::Draft { .. }
+                        | Call::Git { .. }
                 )
             {
                 self.last = request.id;
@@ -95,6 +98,7 @@ fn repository() -> Repository {
         branch: Some("main".into()),
         last: Some(LastCommit { id: "4f1c2ab".into(), title: "Describe the counter".into() }),
         upstream: Some(Upstream { name: "origin/main".into(), distance: Some((1, 0)) }),
+        unpushed: commits()[..1].to_vec(),
         files: vec![
             file(Area::Untracked, "notes.txt", ChangeState::New),
             file(Area::Unstaged, "src/count.rs", ChangeState::Modified),
@@ -104,6 +108,30 @@ fn repository() -> Repository {
         ],
         ..Repository::default()
     }
+}
+
+/// The commits are so old that their dates have the year and not the time.
+fn commits() -> Vec<Commit> {
+    let commit = |(id, title, author, names): &(&str, &str, &str, &[&str])| Commit {
+        id: id.repeat(6),
+        short: (*id).into(),
+        title: (*title).into(),
+        author: (*author).into(),
+        time: 1_704_196_800,
+        names: names.iter().map(|name| (*name).into()).collect(),
+    };
+    let list: [(&str, &str, &str, &[&str]); 4] = [
+        ("4f1c2ab", "Describe the counter", "Zoë Ångström", &["main"]),
+        ("91d0e77", "Merge topic", "Zoë Ångström", &["origin/main", "v1.0.0"]),
+        (
+            "c30b5d2",
+            "Count each word as often as it occurs, and not once",
+            "A Long Name of a Person",
+            &[],
+        ),
+        ("07aa419", "Count the words", "Kim", &[]),
+    ];
+    list.iter().map(commit).collect()
 }
 
 #[test]
@@ -116,7 +144,15 @@ fn the_git_view_looks_as_it_did() {
     session.press("n down down down down C-SPC down C-e");
     session.assert_picture("git");
 
-    session.press("C-g c c");
+    session.press("C-g l l");
+    let (commits, branch) = (commits(), Some("main".into()));
+    let log = Log { folder: "/words".into(), branch, commits, has_more: true };
+    session.answer(Answer::Log(Box::new(log)));
+    session.press("n");
+    session.assert_picture("git-log");
+    session.press("q");
+
+    session.press("c c");
     let file = repository().files.swap_remove(1);
     let files = vec![ChangedFile { area: Area::Staged, ..file }];
     session.answer(Answer::Draft(Draft { message: String::new(), id: 1, pushed_to: None, files }));

@@ -222,7 +222,7 @@ impl File {
 
     /// Whether the rows are drawn without line numbers and fringes.
     pub fn is_listing(&self) -> bool {
-        let is_status = self.git.as_ref().is_some_and(|git| git.status().is_some());
+        let is_status = self.git.as_ref().is_some_and(|git| git.message().is_none());
         self.listing.is_some() || self.plugin_view.is_some() || is_status
     }
 
@@ -295,7 +295,7 @@ impl File {
             return own.rows(view, lines, &self.laid().document, pictures, self.width);
         }
         if let Some(git) = &self.git {
-            return git.rows(view, lines, document);
+            return git.rows(view, lines, document, self.width);
         }
         let mut lines = view.rows(lines, document, colors, faults, differences);
         for bracket in self.brackets().into_iter().flatten() {
@@ -366,7 +366,8 @@ impl File {
             listing.has_icons = has_icons;
         }
         self.set_width(width);
-        let cells = if self.git.is_some() && self.is_listing() { width } else { cells };
+        let git = self.git.as_ref().filter(|_| self.is_listing());
+        let cells = git.map_or(cells, |git| git.room(width));
         let cells = self.listing.as_ref().map_or(cells, |listing| listing.room(width) + 1);
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));

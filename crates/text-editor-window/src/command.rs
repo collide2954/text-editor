@@ -115,10 +115,10 @@ commands! {
     PluginsCheck "plugins-check" "Checks GitHub for the newest version of each plugin."
     PluginsDetails "plugins-details" "Shows or hides what the plugin at the cursor needs, and its commands."
     GitStatus "git-status" "Shows the branch and the changed files of the repository."
-    GitNext "changes-next" "Moves to the next file or block in *git*."
-    GitPrevious "changes-previous" "Moves to the file or block above in *git*."
+    GitNext "changes-next" "Moves to the next file, block or commit in *git*, *git log* and *git show*."
+    GitPrevious "changes-previous" "Moves to the file, block or commit above in *git*, *git log* and *git show*."
     GitUnfold "changes-unfold" "Shows the changes of the file at the cursor, or folds them, a block or a section."
-    GitVisit "changes-open" "Opens the file at the line of the change under the cursor."
+    GitVisit "changes-open" "Opens the file at the line of the change under the cursor, or shows the commit."
     GitStage "changes-stage" "Stages the file or the block at the cursor, or the selected lines."
     GitUnstage "changes-unstage" "Takes the file, the block or the selected lines out of the staged changes."
     GitDiscard "changes-discard" "Discards the file or the block at the cursor, or the selected lines, after a question."
@@ -133,6 +133,8 @@ commands! {
     GitCreateOnly "branch-create-only" "Creates a branch, and stays on the current one."
     GitRename "branch-rename" "Renames a branch."
     GitDelete "branch-delete" "Deletes a branch. It asks first if the branch has commits that no other branch has."
+    GitLog "log" "Lists the commits of the current branch."
+    GitLogMore "log-more" "Lists twice as many commits in *git log*."
     GitStop "changes-stop" "Stops the push, the fetch or the pull that is running."
     GitOutput "changes-output" "Shows what Git and the server have written in the last push, fetch or pull."
     GitFinish "commit-finish" "Commits with the message in *commit*."
@@ -482,10 +484,25 @@ pub const GIT_STATUS_KEYS: &[(&str, Command)] = &[
     ("b n", Command::GitCreateOnly),
     ("b m", Command::GitRename),
     ("b k", Command::GitDelete),
+    ("l l", Command::GitLog),
     ("$", Command::GitOutput),
     ("C-c C-k", Command::GitStop),
     ("q", Command::QuitView),
 ];
+
+/// The keys in the `*git log*` buffer.
+pub const GIT_LOG_KEYS: &[(&str, Command)] = &[
+    ("n", Command::GitNext),
+    ("p", Command::GitPrevious),
+    ("RET", Command::GitVisit),
+    ("+", Command::GitLogMore),
+    ("g", Command::GitRefresh),
+    ("q", Command::QuitView),
+];
+
+/// The keys in the `*git show*` pane, which `q` closes like any other one.
+pub const GIT_COMMIT_KEYS: &[(&str, Command)] =
+    &[("n", Command::GitNext), ("p", Command::GitPrevious), ("TAB", Command::GitUnfold)];
 
 /// The keys in the `*commit*` buffer and in the pane with the changes below it.
 pub const GIT_MESSAGE_KEYS: &[(&str, Command)] =
