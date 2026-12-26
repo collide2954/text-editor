@@ -143,6 +143,13 @@ impl Editor {
         if file.conflicts.is_empty() || file.is_listing() {
             return;
         }
+        let is_touched = |row: &&Row| {
+            !(row.cursors.is_empty()
+                && row.selected.is_empty()
+                && row.found.is_empty()
+                && row.labels.is_empty())
+        };
+        let touched: Vec<usize> = rows.iter().filter(is_touched).map(|row| row.line).collect();
         for row in rows.iter_mut().filter(|row| !row.is_block) {
             let Some((own, spot)) = file.conflicts.around(row.line - 1) else { continue };
             let name = match spot {
@@ -159,14 +166,11 @@ impl Editor {
                     version.map_or_default(|version| self.name_of_version(own, version))
                 }
             };
-            let is_touched = !(row.cursors.is_empty()
-                && row.selected.is_empty()
-                && row.found.is_empty()
-                && row.labels.is_empty());
-            if !is_touched {
+            if !touched.contains(&row.line) {
                 let view = &file.view;
-                // The name keeps its place after the marks.
-                let own = visible(&format!("{:8}{name}", ""), &(view.left..view.left + view.cells));
+                // The name keeps its place after the marks. In a wrapped line, it is in the first row.
+                let name = if row.start == 0 { format!("{:8}{name}", "") } else { String::new() };
+                let own = visible(&name, &(view.left..view.left + view.cells));
                 let own = own.map(|(cell, text)| Part { cell, text, kind: Some(Kind::Comment) });
                 (row.parts, row.swatches) = (own.into_iter().collect(), Vec::new());
             }

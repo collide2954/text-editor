@@ -92,6 +92,24 @@ fn the_versions_have_their_colors_and_the_names_of_the_branches() {
     assert_eq!(rows(&mut session)[3], "=======");
 }
 
+/// The lines of prose are wrapped, and so are the marks with a long name.
+#[test]
+fn a_mark_with_more_than_one_row_has_its_name_once() {
+    let mut session = Session::new();
+    let text = "one\n<<<<<<< HEAD\nmine\n=======\ntheirs are two rows\n>>>>>>> 3f2a1b4 (Title)\n";
+    session.open(FILE, "/work/a.md", text);
+    let mut last_rows = |keys: &str| {
+        session.editor.screen(20, 16);
+        session.press(keys);
+        let rows = session.editor.screen(20, 16).rows;
+        assert!(rows[4..8].iter().all(|row| row.version == Some(Lower)));
+        rows[4..8].iter().map(|row| line(row).trim_end().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(last_rows("C-a"), ["theirs are two", "rows", "        3f2a1b4", ""]);
+    // With the cursor in the second row, both are as in the file.
+    assert_eq!(last_rows("M-> up"), ["theirs are two", "rows", ">>>>>>> 3f2a1b4", "(Title)"]);
+}
+
 #[test]
 fn a_question_goes_through_all_conflicts() {
     let mut session = opened(TEXT);
