@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 alacritty_terminal.workspace = true
+cap-std.workspace = true
 dunce.workspace = true
+fs4.workspace = true
 getrandom.workspace = true
 interprocess.workspace = true
 keyring-core.workspace = true

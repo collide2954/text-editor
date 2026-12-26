@@ -7,6 +7,7 @@
 //! The messages have the version of the plugin interface. A new variant or a new enum goes to the end,
 //! and an editor never sends one to a plugin for an older version.
 
+pub mod address;
 #[cfg(feature = "tokio")]
 mod calls;
 pub mod chat;
@@ -14,6 +15,8 @@ pub mod chat;
 pub mod clock;
 #[cfg(feature = "tokio")]
 mod exchange;
+#[cfg(feature = "tokio")]
+mod folder;
 mod frame;
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
 mod guest;
@@ -35,6 +38,8 @@ pub use calls::{Calls, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, S
 #[cfg(feature = "tokio")]
 pub use exchange::exchange;
 #[cfg(feature = "tokio")]
+pub use folder::Folder;
+#[cfg(feature = "tokio")]
 pub use frame::stream::{LONGEST_FRAME, receive, send};
 pub use frame::{decode, encode};
 #[cfg(all(target_os = "wasi", feature = "tokio"))]
@@ -45,8 +50,9 @@ pub use mirror::Mirror;
 pub use questions::Questions;
 pub use secret::Secret;
 pub use service::{
-    Call, ConnectionId, FileId, LARGEST_FILE, MOST_CONNECTIONS, MOST_WAITING, Opened, Outcome,
-    Problem, Program, Project, RATE, RequestId, Security, ServiceEvent, Stream,
+    Call, ConnectionId, FileId, FolderId, LARGEST_FILE, LARGEST_PART, MOST_CONNECTIONS,
+    MOST_FOLDER_FILES, MOST_WAITING, Opened, OpenedFolder, Outcome, PlannedFile, Problem, Program,
+    Project, RATE, RequestId, Security, ServiceEvent, StoredFile, Stream,
 };
 pub use view::{Input, Line, Piece, Place, Strip, Tone, View, ViewId, difference};
 #[cfg(target_os = "wasi")]

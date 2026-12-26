@@ -435,13 +435,22 @@ and the first command of the plugin waits until you allow it. A new version with
 | `keyring` | Its own secrets in the keyring of the system |
 | `downloads` | New files in the downloads folder |
 | `sound` | The speakers and the microphone |
+| `incoming` | Connections from other computers, and UDP together with `network` or `local` |
 
 The host opens the connections of a plugin and encrypts them with TLS. It accepts the certificates that the
 system trusts, and one other for each connection if you allow it in the plugin.
 
-A plugin can also read a file that you select in one of its prompts. It can store up to 64 files of 4 MB in
-`plugin-data/ID` next to the installed plugins. This needs no right, because the folder has only the data of
-the plugin itself. All other files are closed to it.
+A plugin with `incoming` listens at a port from 1024 on. It gets addresses from strangers, so it can only
+connect to the local network and to this computer if it also has `local`. A computer in the local network can
+always connect to the plugin.
+
+In the downloads folder, a plugin can use only the files and folders that it has created. A file that you
+add to such a folder stays when the plugin deletes the folder. The host changes names that are not safe,
+does not follow links, and keeps the last 500 MB of the disk free. A download never opens by itself.
+
+A plugin can also read a file that you select in one of its prompts. It can store up to 1024 files of 4 MB,
+and 256 MB together, in `plugin-data/ID` next to the installed plugins. This needs no right, because the
+folder has only the data of the plugin itself. All other files are closed to it.
 
 The code runs in a background process of the host, which starts with the first command of a plugin, or with
 the first incomplete key sequence if the plugin has a command for `guide`. With `stays = true`, the plugin

@@ -121,7 +121,7 @@ impl Services {
             Call::LoadSecret { .. } | Call::SaveSecret { .. } | Call::DeleteSecret { .. } => {
                 Some(Right::Keyring)
             }
-            Call::Create { .. } => Some(Right::Downloads),
+            Call::Create { .. } | Call::OpenFolder { .. } => Some(Right::Downloads),
             Call::Play { .. } | Call::StopPlayback | Call::Record | Call::StopRecording => {
                 Some(Right::Sound)
             }
@@ -149,13 +149,19 @@ impl Services {
                 return result.is_ok();
             }
             // The user has selected the file or trusts its project, or it is one of the plugin itself.
+            // Only a plugin with the right can open a folder.
             Call::Read { .. }
             | Call::Append { .. }
             | Call::Finish { .. }
             | Call::Load { .. }
             | Call::Save { .. }
             | Call::ReadFile { .. }
-            | Call::ListFolder { .. } => None,
+            | Call::ListFolder { .. }
+            | Call::Delete { .. }
+            | Call::Write { .. }
+            | Call::Sync { .. }
+            | Call::CloseFolder { .. }
+            | Call::DeleteFolder { .. } => None,
         };
         if right.is_some_and(|right| !self.rights.contains(&right)) {
             self.refuse(request, Problem::NotAllowed);

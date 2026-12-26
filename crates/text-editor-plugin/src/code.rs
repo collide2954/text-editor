@@ -43,11 +43,14 @@ pub enum Right {
     Downloads,
     /// The speakers and the microphone.
     Sound,
+    /// Connections that other computers open, and with [`Right::Network`] also messages without a
+    /// connection.
+    Incoming,
 }
 
 impl Right {
-    pub const ALL: [Self; 5] =
-        [Self::Network, Self::Local, Self::Keyring, Self::Downloads, Self::Sound];
+    pub const ALL: [Self; 6] =
+        [Self::Network, Self::Local, Self::Keyring, Self::Downloads, Self::Sound, Self::Incoming];
 
     /// Returns the name in the manifest and in the file with the answers of the user.
     pub const fn name(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Right {
             Self::Keyring => "keyring",
             Self::Downloads => "downloads",
             Self::Sound => "sound",
+            Self::Incoming => "incoming",
         }
     }
 
@@ -68,6 +72,7 @@ impl Right {
             Self::Keyring => "Its own secrets in the keyring of the system",
             Self::Downloads => "New files in the downloads folder",
             Self::Sound => "The speakers and the microphone",
+            Self::Incoming => "Connections from other computers",
         }
     }
 }

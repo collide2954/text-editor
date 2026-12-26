@@ -2,16 +2,21 @@
 //! with `Say`.
 #![cfg(target_os = "wasi")]
 
-use std::io;
-use std::net::SocketAddr;
+use std::io::{self, ErrorKind};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use text_editor_interface::{
-    Answer, Call, ConnectionId, Form, FromPlugin, Outcome, Problem, Program, QuestionId, RequestId,
-    Security, ServiceEvent, ToPlugin, connect, decode, receive, send,
+    Answer, Call, ConnectionId, FileId, FolderId, Form, FromPlugin, Outcome, PlannedFile, Problem,
+    Program, QuestionId, RequestId, Security, ServiceEvent, ToPlugin, connect, decode, receive,
+    send,
 };
-use tokio::net::TcpStream;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
+
+/// The time in which something has to arrive from the network.
+const ARRIVAL: Duration = Duration::from_secs(5);
 
 text_editor_interface::plugin!(run);
 
@@ -22,6 +27,7 @@ fn run() -> io::Result<()> {
 async fn serve() -> io::Result<()> {
     let (mut input, mut output) = connect().await?.into_split();
     let (mut windows, mut total) = (0, 0);
+    let (mut listener, mut socket) = (None, None);
     while let Some(body) = receive(&mut input).await? {
         let answer = match decode(&body)? {
             ToPlugin::Attached { zone, width } => {
@@ -51,7 +57,26 @@ async fn serve() -> io::Result<()> {
                     form: Form::File,
                 },
                 None if command == "total" => FromPlugin::Say(format!("{total} bytes")),
+                None if command == "accept" => FromPlugin::Say(accept(listener.as_ref()).await),
+                None if command == "hear" => FromPlugin::Say(hear(socket.as_ref()).await),
                 Some(("connect", address)) => FromPlugin::Say(reach(address).await),
+                Some(("listen", address)) => {
+                    FromPlugin::Say(match TcpListener::bind(address).await {
+                        Ok(new) => format!("port {}", listener.insert(new).local_addr()?.port()),
+                        Err(error) => format!("{:?}", error.kind()),
+                    })
+                }
+                Some(("bind", address)) => FromPlugin::Say(match UdpSocket::bind(address).await {
+                    Ok(new) => format!("port {}", socket.insert(new).local_addr()?.port()),
+                    Err(error) => format!("{:?}", error.kind()),
+                }),
+                Some(("tell", address)) => {
+                    let Some(socket) = &socket else { return Err(io::Error::other("no socket")) };
+                    let mut addresses = address.to_socket_addrs()?.filter(SocketAddr::is_ipv4);
+                    let address = addresses.next().ok_or(ErrorKind::NotFound)?;
+                    let sent = socket.send_to(b"hello", address).await;
+                    FromPlugin::Say(format!("{:?}", sent.map_err(|error| error.kind())))
+                }
                 Some(("sleep", seconds)) => {
                     std::thread::sleep(Duration::from_secs(seconds.parse().unwrap_or_default()));
                     continue;
@@ -95,6 +120,11 @@ async fn serve() -> io::Result<()> {
             ToPlugin::Replied { result: Ok(Outcome::Loaded(Some(content))), .. } => {
                 FromPlugin::Say(String::from_utf8_lossy(&content).into_owned())
             }
+            ToPlugin::Replied { result: Ok(Outcome::Folder(folder)), .. } => {
+                let files = folder.files.iter();
+                let files: Vec<_> = files.map(|file| (file.size, file.is_complete)).collect();
+                FromPlugin::Say(format!("{} {files:?}", folder.name))
+            }
             ToPlugin::Service(ServiceEvent::Received { connection, data }) => {
                 total += data.len();
                 if data.len() > 100 {
@@ -135,6 +165,26 @@ fn service(command: &str) -> Option<Call> {
         }
         "write" => Call::Send { connection, data: words.next()?.into() },
         "hang" => Call::Disconnect { connection },
+        // The folder has the files `a/b.txt` and `c.txt` with at most 10 bytes.
+        "create" | "open" => Call::OpenFolder {
+            name: first.into(),
+            files: [&["a", "b.txt"][..], &["c.txt"]]
+                .map(|path| PlannedFile {
+                    path: path.iter().map(|name| (*name).to_owned()).collect(),
+                    size: 10,
+                })
+                .to_vec(),
+            is_known: name == "open",
+        },
+        "put" => Call::Write {
+            file: FileId(first.parse().ok()?),
+            start: words.next()?.parse().ok()?,
+            content: words.next()?.into(),
+        },
+        "finish" => Call::Finish { file: FileId(first.parse().ok()?), is_complete: true },
+        "sync" => Call::Sync { folder: FolderId(first.parse().ok()?) },
+        "close" => Call::CloseFolder { folder: FolderId(first.parse().ok()?) },
+        "remove" => Call::DeleteFolder { folder: FolderId(first.parse().ok()?) },
         "load" => Call::Load { name: first.into() },
         "save" => Call::Save { name: first.into(), content: words.next()?.into() },
         _ => return None,
@@ -168,9 +218,33 @@ fn in_project(command: &str, folder: &str) -> Option<Call> {
 /// Connects to an address, and returns the kind of the error.
 async fn reach(address: &str) -> String {
     let Ok(address) = address.parse::<SocketAddr>() else { return "no address".into() };
-    match timeout(Duration::from_secs(5), TcpStream::connect(address)).await {
+    match timeout(ARRIVAL, TcpStream::connect(address)).await {
         Ok(Ok(_)) => "connected".into(),
         Ok(Err(error)) => format!("{:?}", error.kind()),
         Err(_) => "no response".into(),
+    }
+}
+
+/// Waits for a connection, and returns its data.
+async fn accept(listener: Option<&TcpListener>) -> String {
+    let Some(listener) = listener else { return "no listener".into() };
+    let mut text = String::new();
+    let heard =
+        timeout(ARRIVAL, async { listener.accept().await?.0.read_to_string(&mut text).await });
+    match heard.await {
+        Ok(Ok(_)) => format!("heard {text}"),
+        Ok(Err(error)) => format!("{:?}", error.kind()),
+        Err(_) => "no connection".into(),
+    }
+}
+
+/// Waits for a message without a connection.
+async fn hear(socket: Option<&UdpSocket>) -> String {
+    let Some(socket) = socket else { return "no socket".into() };
+    let mut text = [0; 100];
+    match timeout(ARRIVAL, socket.recv_from(&mut text)).await {
+        Ok(Ok((length, _))) => format!("heard {}", String::from_utf8_lossy(&text[..length])),
+        Ok(Err(error)) => format!("{:?}", error.kind()),
+        Err(_) => "no message".into(),
     }
 }

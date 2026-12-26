@@ -68,7 +68,11 @@ pub struct Program {
 impl Program {
     pub fn reach(&self) -> Reach {
         let has = |right| self.rights.contains(&right);
-        Reach { network: has(Right::Network), local: has(Right::Local) }
+        Reach {
+            network: has(Right::Network),
+            local: has(Right::Local),
+            incoming: has(Right::Incoming),
+        }
     }
 }
 
@@ -268,18 +272,24 @@ struct State {
 impl State {
     fn new(program: &Program, editor: SocketAddr, token: &str, errors: &Errors) -> Self {
         let reach = program.reach();
+        // To accept connections from strangers is another decision for the user than to connect to a
+        // server. With one right for both, each plugin with `network` could listen after an update.
         let is_allowed = move |address: SocketAddr, used| match used {
-            // Each connection has a new local port.
-            SocketAddrUse::TcpBind => address.port() == 0,
+            // Each connection that the plugin opens has a new local port.
+            SocketAddrUse::TcpBind => address.port() == 0 || reach.can_listen(address.port()),
+            SocketAddrUse::TcpListen => reach.can_listen(address.port()),
+            SocketAddrUse::TcpAccept => reach.accepts(address.ip()),
             SocketAddrUse::TcpConnect => address == editor || reach.has(address.ip()),
-            _ => false,
+            SocketAddrUse::UdpBind => reach.has_udp() && reach.can_listen(address.port()),
+            SocketAddrUse::UdpSend => reach.has_udp() && reach.has(address.ip()),
+            SocketAddrUse::UdpReceive => reach.has_udp() && reach.accepts(address.ip()),
         };
         let wasi = WasiCtx::builder()
             .args(&[&program.id, &editor.to_string(), token])
             .stderr(errors.clone())
             // The check below decides about each address.
             .allow_tcp(true)
-            .allow_udp(false)
+            .allow_udp(reach.has_udp())
             .allow_ip_name_lookup(reach.network || reach.local)
             .socket_addr_check(move |address, used| {
                 let is_allowed = is_allowed(address, used);

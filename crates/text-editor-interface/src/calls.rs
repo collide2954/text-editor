@@ -11,12 +11,13 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::{
-    Call, FileId, FromPlugin, Opened, Outcome, Problem, RequestId, ServiceEvent, ToPlugin,
+    Call, FileId, FromPlugin, Opened, OpenedFolder, Outcome, Problem, RequestId, ServiceEvent,
+    ToPlugin,
 };
 use programs::Part;
 pub use programs::{LARGEST_OUTPUT, ProgramOutput, RunningProgram};
 
-const WRONG: &str = "The editor sent a wrong response";
+pub const WRONG: &str = "The editor sent a wrong response";
 
 /// The calls that wait for their outcome. The error of a call is a reason for the user.
 #[derive(Debug)]
@@ -79,9 +80,15 @@ impl Calls {
                 self.programs.borrow_mut().remove(&request);
                 let waiting = self.waiting.borrow_mut().remove(&request);
                 let unused = waiting.map(|sender| sender.send(result));
-                // The caller did not wait for its new file.
-                if let Some(Err(Ok(Outcome::Created { file }))) = unused {
-                    self.send(Call::Finish { file, is_complete: false });
+                // The caller did not wait for its new file or folder.
+                match unused {
+                    Some(Err(Ok(Outcome::Created { file }))) => {
+                        self.send(Call::Finish { file, is_complete: false });
+                    }
+                    Some(Err(Ok(Outcome::Folder(OpenedFolder { folder, .. })))) => {
+                        self.send(Call::CloseFolder { folder });
+                    }
+                    _ => {}
                 }
                 None
             }

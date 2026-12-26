@@ -8,6 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
 
+use text_editor_interface::address::{is_near, is_own};
 use text_editor_interface::{
     Call, ConnectionId, MOST_CONNECTIONS, MOST_WAITING, Outcome, Problem, RequestId, Security,
     ServiceEvent, ToPlugin,
@@ -38,25 +39,46 @@ const PART: usize = 16 * 1024;
 /// in the system until there is room, so a slow plugin stops the server or the program.
 pub const MOST_PARTS: usize = 64;
 
+/// The first port that a plugin can choose. The system keeps the ports before it for its own services.
+const FIRST_PORT: u16 = 1024;
+
 /// The rights of a plugin that concern connections.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Reach {
     /// Whether the plugin can connect to other computers.
     pub network: bool,
     /// Whether it can connect to programs on this computer.
     pub local: bool,
+    /// Whether other computers can connect to it.
+    pub incoming: bool,
 }
 
 impl Reach {
+    /// Whether the plugin can send something to an address. A plugin with incoming connections gets
+    /// addresses from strangers, so it also needs `local` for the local network.
     pub fn has(self, address: IpAddr) -> bool {
-        if is_local(address) { self.local } else { self.network }
+        if is_own(address) {
+            self.local
+        } else {
+            self.network && (self.local || !self.incoming || !is_near(address))
+        }
     }
-}
 
-/// Whether an address is on this computer.
-fn is_local(address: IpAddr) -> bool {
-    let address = address.to_canonical();
-    address.is_loopback() || address.is_unspecified()
+    /// Whether the plugin can wait for connections at a port.
+    pub const fn can_listen(self, port: u16) -> bool {
+        self.incoming && (port == 0 || port >= FIRST_PORT)
+    }
+
+    /// Whether the plugin can use UDP. Every computer that gets a message can answer, so this needs
+    /// the rights for both directions.
+    pub const fn has_udp(self) -> bool {
+        self.incoming && (self.network || self.local)
+    }
+
+    /// Whether the plugin can receive something from an address.
+    pub fn accepts(self, address: IpAddr) -> bool {
+        self.incoming && (self.local || !is_own(address))
+    }
 }
 
 /// The state of a connection for both sides.
@@ -375,12 +397,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_address_of_this_computer_is_local() {
-        for local in ["127.0.0.1", "127.8.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"] {
-            assert!(is_local(local.parse().unwrap()), "{local}");
+    fn a_stranger_cannot_name_an_address_of_the_local_network() {
+        let far = ["149.154.167.50", "2606:4700::1111", "::ffff:8.8.8.8"];
+        let near = ["192.168.1.2", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "239.255.255.250"];
+        let own = ["127.0.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1", "64:ff9b::7f00:1"];
+        let test = |network, local, incoming| {
+            let reach = Reach { network, local, incoming };
+            [&far[..], &near, &own].map(|addresses| {
+                let mut each = addresses.iter().map(|address| reach.has(address.parse().unwrap()));
+                let first = each.next().unwrap();
+                assert!(each.all(|one| one == first), "{addresses:?}");
+                first
+            })
+        };
+        assert_eq!(test(true, false, false), [true, true, false]);
+        assert_eq!(test(false, true, false), [false, false, true]);
+        assert_eq!(test(true, false, true), [true, false, false]);
+        assert_eq!(test(true, true, true), [true, true, true]);
+        assert_eq!(test(false, false, true), [false, false, false]);
+    }
+
+    #[test]
+    fn a_plugin_accepts_the_local_network_but_not_this_computer() {
+        let reach = Reach { incoming: true, ..Reach::default() };
+        let accepts = |reach: Reach, address: &str| reach.accepts(address.parse().unwrap());
+        for address in ["8.8.8.8", "192.168.1.2", "fd00::1"] {
+            assert!(accepts(reach, address), "{address}");
+            assert!(!accepts(Reach { network: true, ..Reach::default() }, address), "{address}");
         }
-        for other in ["192.168.1.2", "149.154.167.50", "::ffff:8.8.8.8", "fe80::1"] {
-            assert!(!is_local(other.parse().unwrap()), "{other}");
-        }
+        assert!(!accepts(reach, "127.0.0.1"));
+        assert!(accepts(Reach { local: true, ..reach }, "127.0.0.1"));
+        assert_eq!(
+            [0, 80, 1023, 1024].map(|port| reach.can_listen(port)),
+            [true, false, false, true]
+        );
     }
 }

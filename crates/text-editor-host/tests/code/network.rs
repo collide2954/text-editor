@@ -1,7 +1,7 @@
 //! Tests of the connections and the files of a plugin, with real servers on this computer.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -18,13 +18,13 @@ use text_editor_protocol::Call;
 
 use super::{PLUGIN, Window, package, wait_for_exit};
 
-const DONE: &str = "Ok(Done)";
+pub const DONE: &str = "Ok(Done)";
 const ENDED: &str = "The connection is not open";
 /// More data than the systems of both sides can store.
 const ALL: usize = 256 * 1024 * 1024;
 
 /// Starts the plugin with rights that the user has allowed.
-fn started(data: &Path, rights: &[&str], variables: &[(&str, &Path)]) -> Window {
+pub fn started(data: &Path, rights: &[&str], variables: &[(&str, &Path)]) -> Window {
     let package = package("1.0.0", &format!("rights = {rights:?}"));
     let window = Window::with(data, crate::shared::bring(&package), variables);
     if !rights.is_empty() {
@@ -119,13 +119,17 @@ fn the_last_data_arrives() {
     window.stop();
 }
 
+/// Returns an address of this computer that stands for another computer.
+pub fn other_address() -> Option<IpAddr> {
+    let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let own = probe.connect("192.0.2.1:9").and_then(|()| probe.local_addr()).ok();
+    own.map(|own| own.ip()).filter(|own| !own.is_loopback() && own.is_ipv4())
+}
+
 #[test]
 fn each_address_needs_its_right() {
     let (port, _heard) = serve(echo);
-    // Another address of this computer stands for another computer.
-    let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
-    let own = probe.connect("192.0.2.1:9").and_then(|()| probe.local_addr()).ok();
-    let own = own.map(|own| own.ip()).filter(|own| !own.is_loopback() && own.is_ipv4());
+    let own = other_address();
     let refused = "Err(NotAllowed)";
     for rights in [&[][..], &["network"], &["local"], &["network", "local"]] {
         let data = tempfile::tempdir().unwrap();

@@ -687,6 +687,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-std"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
+dependencies = [
+ "cap-primitives",
+ "io-extras",
+ "io-lifetimes 3.0.2",
+ "rustix 1.1.7",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1723,6 +1735,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
 dependencies = [
  "io-lifetimes 2.0.4",
+ "rustix 1.1.7",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
  "rustix 1.1.7",
  "windows-sys 0.101.0",
 ]
@@ -5333,9 +5355,11 @@ version = "2026.12.2"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
+ "cap-std",
  "cpal",
  "dunce",
  "filedescriptor",
+ "fs4",
  "getrandom 0.4.4",
  "interprocess",
  "jiff 1.1.1",

@@ -16,6 +16,10 @@ pub struct RequestId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FileId(pub u32);
 
+/// A folder in the downloads folder that belongs to the plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct FolderId(pub u32);
+
 /// The maximum number of connections of a plugin at the same time.
 pub const MOST_CONNECTIONS: usize = 51;
 
@@ -24,6 +28,12 @@ pub const MOST_WAITING: usize = 1024 * 1024;
 
 /// The maximum size in bytes of a file in the folder of a plugin, and of one in a project.
 pub const LARGEST_FILE: usize = 4 * 1024 * 1024;
+
+/// The maximum number of bytes that one call reads or writes.
+pub const LARGEST_PART: usize = 4 * 1024 * 1024;
+
+/// The maximum number of files in a folder in the downloads folder.
+pub const MOST_FOLDER_FILES: usize = 50_000;
 
 /// The ID of a connection, which the plugin chooses. Another connection can use it after the end of
 /// the first one.
@@ -127,6 +137,52 @@ pub enum Call {
     },
     /// Runs a program in the terminal of the window, where the user sees its output and can stop it.
     RunInTerminal(Program),
+    /// Deletes a file in the folder of this plugin. Succeeds if there is no such file.
+    Delete {
+        name: String,
+    },
+    /// Creates a folder in the downloads folder, or opens one again that this plugin has created. The
+    /// outcome is [`Outcome::Folder`]. All names can be from another person, so the editor changes the
+    /// ones that are not safe. A new folder never gets the name of another one.
+    OpenFolder {
+        /// The name for a new folder, or the one that an earlier outcome had.
+        name: String,
+        /// The same list as before if the folder is known. A single file without a path stands for the
+        /// folder itself, so there is only this file in the downloads folder.
+        files: Vec<PlannedFile>,
+        is_known: bool,
+    },
+    /// Writes content at any position in a file of a folder, which is created with the first content.
+    /// [`Call::Read`] reads it. Until [`Call::Finish`], the file has another name. After that, the
+    /// file stays open, and no call deletes it except [`Call::DeleteFolder`].
+    Write {
+        file: FileId,
+        start: u64,
+        content: Vec<u8>,
+    },
+    /// Waits until the disk has everything that the plugin has written to a folder. After a crash,
+    /// later content can be missing.
+    Sync {
+        folder: FolderId,
+    },
+    /// Closes a folder with its files, and changes nothing on the disk.
+    CloseFolder {
+        folder: FolderId,
+    },
+    /// Closes a folder, and deletes the files in it that this plugin has created. A file that the user
+    /// has added stays, and then the folder stays too.
+    DeleteFolder {
+        folder: FolderId,
+    },
+}
+
+/// A file that a folder gets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedFile {
+    /// The names of the folders and the name of the file.
+    pub path: Vec<String>,
+    /// The maximum size in bytes.
+    pub size: u64,
 }
 
 /// The protection of a connection.
@@ -164,6 +220,12 @@ impl fmt::Debug for Call {
             Self::Start { .. } => "Start",
             Self::Stop { .. } => "Stop",
             Self::RunInTerminal(_) => "RunInTerminal",
+            Self::Delete { .. } => "Delete",
+            Self::OpenFolder { .. } => "OpenFolder",
+            Self::Write { .. } => "Write",
+            Self::Sync { .. } => "Sync",
+            Self::CloseFolder { .. } => "CloseFolder",
+            Self::DeleteFolder { .. } => "DeleteFolder",
         })
     }
 }
@@ -191,6 +253,29 @@ pub enum Outcome {
     Exited {
         code: Option<i32>,
     },
+    Folder(OpenedFolder),
+}
+
+/// A folder in the downloads folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedFolder {
+    pub folder: FolderId,
+    /// The name on the disk, which opens the folder again later.
+    pub name: String,
+    /// The files in the order of the call.
+    pub files: Vec<StoredFile>,
+    /// The number of bytes that the plugin can write until the disk is almost full.
+    pub free: u64,
+}
+
+/// A file of a folder in the downloads folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFile {
+    pub file: FileId,
+    /// The size on the disk in bytes, or `None` if the file is not there.
+    pub size: Option<u64>,
+    /// Whether [`Call::Finish`] has completed it.
+    pub is_complete: bool,
 }
 
 impl fmt::Debug for Outcome {
@@ -205,6 +290,7 @@ impl fmt::Debug for Outcome {
             Self::Loaded(content) => write!(f, "Loaded({:?})", content.as_ref().map(Vec::len)),
             Self::Names(names) => write!(f, "Names({})", names.len()),
             Self::Exited { code } => write!(f, "Exited({code:?})"),
+            Self::Folder(folder) => write!(f, "Folder({:?}, {})", folder.name, folder.files.len()),
         }
     }
 }

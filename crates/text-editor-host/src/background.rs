@@ -2,6 +2,7 @@
 //! the window closes, and exits after the last plugin has ended.
 
 mod files;
+mod folders;
 mod network;
 mod programs;
 mod projects;

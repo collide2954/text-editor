@@ -1,6 +1,10 @@
 //! Tests of plugins with code. They use real processes and a small plugin in WebAssembly.
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+#[path = "code/folders.rs"]
+mod folders;
+#[path = "code/incoming.rs"]
+mod incoming;
 #[path = "code/network.rs"]
 mod network;
 #[path = "code/projects.rs"]

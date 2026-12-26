@@ -1,43 +1,54 @@
-//! The files that one plugin can use: those that the user has selected for it, its new files in the
-//! downloads folder, and those in its own folder.
+//! The files that one plugin can use: those that the user has selected for it, its new files and
+//! folders in the downloads folder, and those in its own folder.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use text_editor_interface::{Call, FileId, LARGEST_FILE, Opened, Outcome, Problem};
+use text_editor_interface::{
+    Call, FileId, FolderId, LARGEST_FILE, LARGEST_PART, Opened, OpenedFolder, Outcome, PlannedFile,
+    Problem, StoredFile,
+};
 
+use super::folders::{Folders, Slot};
 use super::services::wrong;
 use crate::files::{from_home, write_whole};
 
 /// The maximum length of a file name in bytes. File systems allow 255.
 const LONGEST_NAME: usize = 200;
 /// The number of names that a new file tries, such as `plan (2).pdf`.
-const MOST_NAMES: u32 = 10_000;
-/// The maximum length of the content that one call reads.
-const LONGEST_PART: u32 = 4 * 1024 * 1024;
-/// The maximum number of files in the folder of a plugin, and the maximum length of their names.
-const MOST_FILES: usize = 64;
+pub const MOST_NAMES: u32 = 10_000;
+/// The maximum number of files in the folder of a plugin, and their maximum size together in bytes.
+const MOST_FILES: usize = 1024;
+const MOST_STORED: u64 = 256 * 1024 * 1024;
+/// The maximum length of the name of such a file.
 const LONGEST_OWN_NAME: usize = 64;
+/// The folder with the records about the downloads. No file of the plugin can have this name.
+const RECORDS: &str = ".downloads";
 
 #[derive(Debug)]
 enum Own {
     Selected(File),
     New(Partial),
+    Stored(Slot),
 }
 
 #[derive(Debug)]
 pub struct PluginFiles {
     /// The folder of the plugin.
     folder: PathBuf,
+    /// The sizes of the files in the folder, after the first change to it.
+    stored: Option<BTreeMap<String, u64>>,
+    folders: Folders,
     open: BTreeMap<FileId, Own>,
     last: u32,
 }
 
 impl PluginFiles {
-    pub const fn new(folder: PathBuf) -> Self {
-        Self { folder, open: BTreeMap::new(), last: 0 }
+    pub fn new(folder: PathBuf) -> Self {
+        let folders = Folders::new(folder.join(RECORDS));
+        Self { folder, stored: None, folders, open: BTreeMap::new(), last: 0 }
     }
 
     fn add(&mut self, file: Own) -> FileId {
@@ -72,24 +83,81 @@ impl PluginFiles {
                 .map(|file| Outcome::Created { file: self.add(Own::New(file)) }),
             Call::Read { file, start, length } => match self.open.get_mut(&file) {
                 Some(Own::Selected(file)) => read(file, start, length).map(Outcome::Content),
+                Some(Own::Stored(slot)) => {
+                    self.folders.read(*slot, start, length).map(Outcome::Content)
+                }
                 _ => return wrong(),
             },
             Call::Append { file, content } => match self.open.get_mut(&file) {
                 Some(Own::New(file)) => file.write(&content).map(|()| Outcome::Done),
                 _ => return wrong(),
             },
-            Call::Finish { file, is_complete } => match self.open.remove(&file) {
-                Some(Own::New(file)) if is_complete => file
-                    .finish()
-                    .map(|path| Outcome::Finished { path: path.to_string_lossy().into_owned() }),
-                Some(_) => Ok(Outcome::Done),
-                None => return wrong(),
-            },
+            Call::Finish { file, is_complete } => self.finish(file, is_complete)?,
             Call::Load { name } => self.load(&name).map(Outcome::Loaded),
             Call::Save { name, content } => self.save(&name, &content).map(|()| Outcome::Done),
+            Call::Delete { name } => self.delete(&name).map(|()| Outcome::Done),
+            Call::OpenFolder { name, files, is_known } => {
+                self.open_folder(&downloads(), &name, &files, is_known).map(Outcome::Folder)
+            }
+            Call::Write { file, start, content } => match self.open.get(&file) {
+                Some(Own::Stored(slot)) => {
+                    self.folders.write(*slot, start, &content).map(|()| Outcome::Done)
+                }
+                _ => return wrong(),
+            },
+            Call::Sync { folder }
+            | Call::CloseFolder { folder }
+            | Call::DeleteFolder { folder }
+                if !self.folders.has(folder) =>
+            {
+                return wrong();
+            }
+            Call::Sync { folder } => self.folders.sync(folder).map(|()| Outcome::Done),
+            Call::CloseFolder { folder } => {
+                self.forget(folder);
+                self.folders.close(folder);
+                Ok(Outcome::Done)
+            }
+            Call::DeleteFolder { folder } => {
+                self.forget(folder);
+                self.folders.delete(folder).map(|()| Outcome::Done)
+            }
             _ => return wrong(),
         };
-        result.map_err(|error| Problem::Failed(error.to_string()))
+        result.map_err(|error| Problem::Failed(explain(&error)))
+    }
+
+    fn finish(&mut self, file: FileId, is_complete: bool) -> Result<io::Result<Outcome>, Problem> {
+        let path = match self.open.get(&file) {
+            Some(Own::Stored(slot)) if is_complete => self.folders.finish(*slot),
+            Some(Own::Stored(_)) | None => return Err(Problem::NotAllowed),
+            Some(_) => match self.open.remove(&file) {
+                Some(Own::New(file)) if is_complete => file.finish(),
+                _ => return Ok(Ok(Outcome::Done)),
+            },
+        };
+        Ok(path.map(|path| Outcome::Finished { path: path.to_string_lossy().into_owned() }))
+    }
+
+    /// Removes the files of a folder.
+    fn forget(&mut self, folder: FolderId) {
+        self.open.retain(|_, file| !matches!(file, Own::Stored(slot) if slot.0 == folder));
+    }
+
+    fn open_folder(
+        &mut self,
+        downloads: &Path,
+        name: &str,
+        files: &[PlannedFile],
+        is_known: bool,
+    ) -> io::Result<OpenedFolder> {
+        let new = self.folders.open(downloads, name, files, is_known)?;
+        let files = new.files.into_iter().enumerate().map(|(index, (size, is_complete))| {
+            let file = self.add(Own::Stored((new.id, index)));
+            StoredFile { file, size, is_complete }
+        });
+        let files = files.collect();
+        Ok(OpenedFolder { folder: new.id, name: new.name, files, free: new.free })
     }
 
     /// Reads a file from the folder of the plugin.
@@ -104,16 +172,52 @@ impl PluginFiles {
     }
 
     /// Replaces a file in the folder of the plugin, or creates it.
-    fn save(&self, name: &str, content: &[u8]) -> io::Result<()> {
+    fn save(&mut self, name: &str, content: &[u8]) -> io::Result<()> {
         let path = self.own(name)?;
         if content.len() > LARGEST_FILE {
             return Err(too_large(name));
         }
         create_private(&self.folder)?;
-        if !path.try_exists()? && fs::read_dir(&self.folder)?.count() >= MOST_FILES {
+        let stored = self.stored()?;
+        if !stored.contains_key(name) && stored.len() >= MOST_FILES {
             return Err(io::Error::other("The plugin has too many files"));
         }
-        write_whole(&path, content).map(drop)
+        let others = stored.iter().filter(|(other, _)| *other != name).map(|(_, size)| size);
+        if others.sum::<u64>() + content.len() as u64 > MOST_STORED {
+            let most = MOST_STORED / (1024 * 1024);
+            return Err(io::Error::other(format!("The plugin can store only {most} MB")));
+        }
+        write_whole(&path, content)?;
+        self.stored()?.insert(name.to_owned(), content.len() as u64);
+        Ok(())
+    }
+
+    /// Deletes a file in the folder of the plugin.
+    fn delete(&mut self, name: &str) -> io::Result<()> {
+        match fs::remove_file(self.own(name)?) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            result => result?,
+        }
+        if let Some(stored) = &mut self.stored {
+            stored.remove(name);
+        }
+        Ok(())
+    }
+
+    /// Returns the sizes of the files in the folder of the plugin. Only the first call reads it.
+    fn stored(&mut self) -> io::Result<&mut BTreeMap<String, u64>> {
+        if self.stored.is_none() {
+            let mut stored = BTreeMap::new();
+            for entry in fs::read_dir(&self.folder)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    stored.insert(name, entry.metadata()?.len());
+                }
+            }
+            self.stored = Some(stored);
+        }
+        self.stored.as_mut().ok_or_else(|| ErrorKind::NotFound.into())
     }
 
     /// Returns the path of a file in the folder of the plugin. Two names never mean the same file, also
@@ -133,12 +237,20 @@ impl PluginFiles {
     }
 }
 
+/// Returns the reason for the user.
+fn explain(error: &io::Error) -> String {
+    match error.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "The disk is full".into(),
+        _ => error.to_string(),
+    }
+}
+
 fn too_large(name: &str) -> io::Error {
     io::Error::other(format!("{name} is too large"))
 }
 
 /// Creates a folder that other users of the computer cannot read.
-fn create_private(folder: &Path) -> io::Result<()> {
+pub fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -146,10 +258,10 @@ fn create_private(folder: &Path) -> io::Result<()> {
 }
 
 /// Reads a part of a file, which is shorter only at its end.
-fn read(file: &mut File, start: u64, length: u32) -> io::Result<Vec<u8>> {
+pub fn read(file: &mut File, start: u64, length: u32) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(start))?;
     let mut content = Vec::new();
-    file.take(length.min(LONGEST_PART).into()).read_to_end(&mut content)?;
+    file.take(u64::from(length).min(LARGEST_PART as u64)).read_to_end(&mut content)?;
     Ok(content)
 }
 
@@ -189,7 +301,7 @@ fn folder_in(settings: &str, home: &Path) -> Option<PathBuf> {
 }
 
 /// Whether a character can change how a name looks, or is not allowed in a name on Windows.
-fn is_unsafe(character: char) -> bool {
+pub fn is_unsafe(character: char) -> bool {
     let changes_direction = matches!(character,
         '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     character.is_control() || changes_direction || r#"<>:"|?*"#.contains(character)
@@ -207,14 +319,14 @@ fn is_reserved(name: &str) -> bool {
 }
 
 /// Splits a name before its extension.
-fn split(name: &str) -> (&str, &str) {
+pub fn split(name: &str) -> (&str, &str) {
     let end = name.rfind('.').filter(|end| *end > 0 && name.len() - end <= 20);
     name.split_at(end.unwrap_or(name.len()))
 }
 
 /// Returns a safe name for a new file. Another person can have chosen it, so it loses its folders and
 /// all characters that are not allowed.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = last.chars().map(|one| if is_unsafe(one) { '_' } else { one }).collect();
     let clean = clean.trim_start().trim_end_matches(|end: char| end == '.' || end.is_whitespace());
@@ -286,7 +398,7 @@ impl Drop for Partial {
 
 /// Records that a file is from the internet, so that Windows warns before it starts a program. A
 /// file system without this record ignores it.
-fn mark(path: &Path) {
+pub fn mark(path: &Path) {
     if cfg!(windows) {
         let mut stream = path.as_os_str().to_owned();
         stream.push(":Zone.Identifier");
@@ -415,6 +527,30 @@ mod tests {
             let mode = files.folder.metadata().unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn all_files_of_a_plugin_have_a_maximum_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut files = PluginFiles::new(folder.path().join("one"));
+        fs::create_dir(&files.folder).unwrap();
+        // The size counts, and not the space on the disk.
+        let old = File::create(files.folder.join("old")).unwrap();
+        old.set_len(MOST_STORED - 10).unwrap();
+        let mut save = |name: &str, size| {
+            files.answer(Call::Save { name: name.into(), content: vec![1; size] })
+        };
+        assert_eq!(save("a", 8), Ok(Outcome::Done));
+        let full = Problem::Failed("The plugin can store only 256 MB".into());
+        assert_eq!(save("b", 3), Err(full));
+        assert_eq!(save("a", 10), Ok(Outcome::Done), "it replaces a file");
+        for _ in 0..2 {
+            assert_eq!(files.answer(Call::Delete { name: "old".into() }), Ok(Outcome::Done));
+        }
+        let content = vec![1; 3];
+        assert_eq!(files.answer(Call::Save { name: "b".into(), content }), Ok(Outcome::Done));
+        assert!(files.answer(Call::Delete { name: "../one/a".into() }).is_err());
+        assert_eq!(fs::read_dir(&files.folder).unwrap().count(), 2);
     }
 
     #[cfg(not(windows))]
