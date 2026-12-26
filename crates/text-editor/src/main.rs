@@ -263,6 +263,7 @@ impl App {
             Message::Input(Input::Click { row, cell, extend }) => {
                 effects = self.editor.click(row, cell, extend);
             }
+            Message::Input(Input::ClickButton(row)) => effects = self.editor.click_button(row),
             Message::Input(Input::Release) => effects = self.editor.release(),
             Message::Input(Input::ClickMiddle(place)) => {
                 return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));

@@ -38,8 +38,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "tokio")]
 pub use calls::{Calls, LARGEST_OUTPUT, NewFile, ProgramOutput, RunningProgram, SelectedFile};
 pub use document::{
-    Block, BlockId, BlockMirror, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit,
-    edited,
+    Block, BlockId, BlockMirror, Button, ButtonIcon, ButtonMirror, Document, DocumentEvent,
+    DocumentId, DocumentPlace, TextEdit, edited,
 };
 #[cfg(feature = "tokio")]
 pub use exchange::exchange;
@@ -292,6 +292,13 @@ pub enum FromPlugin {
     OpenPage {
         format: PageFormat,
         content: Vec<u8>,
+    },
+    /// Replaces the buttons that the plugin has added to a document. `changes` is the same number as for
+    /// the blocks.
+    Buttons {
+        document: DocumentId,
+        changes: u32,
+        buttons: Vec<Button>,
     },
 }
 

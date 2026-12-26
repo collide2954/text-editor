@@ -12,7 +12,7 @@ use std::{env, fs};
 use shared::made_up;
 use shared::programs::Programs;
 use text_editor_interface::{
-    Answer, Block, BlockId, Call, Document, DocumentEvent, DocumentId, DocumentPlace, Form,
+    Answer, Block, BlockId, Button, Call, Document, DocumentEvent, DocumentId, DocumentPlace, Form,
     FromPlugin, Line, Place, Program, Project, QuestionId, TextEdit, ToPlugin, View, ViewId, path,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -66,6 +66,7 @@ fn plays_a_kernel() {
 #[derive(Debug, Default)]
 struct Shown {
     blocks: Vec<Block>,
+    buttons: Vec<Button>,
     status: [String; 2],
     revealed: Option<BlockId>,
     said: Vec<String>,
@@ -89,6 +90,7 @@ impl Shown {
     fn receive(&mut self, message: FromPlugin) {
         match message {
             FromPlugin::Blocks { document: ID, blocks, .. } => self.replace(blocks),
+            FromPlugin::Buttons { document: ID, buttons, .. } => self.buttons = buttons,
             FromPlugin::DocumentStatus { document: ID, state, note } => self.status = [state, note],
             FromPlugin::Reveal { document: ID, block } => self.revealed = Some(block),
             FromPlugin::Say(text) => self.said.push(text),
@@ -332,6 +334,31 @@ fn a_running_cell_can_be_interrupted() {
         window.until(|shown| shown.status[0].is_empty()).await;
         let wanted = ["a|KeyboardInterrupt", "old This cell did not run"];
         assert_eq!(window.shown.texts(), wanted);
+    });
+}
+
+#[test]
+fn a_running_and_a_waiting_cell_have_their_own_buttons() {
+    let text = "Hi\n```{python}\nforever\n```\n\n```{python}\nprint a\n```\n";
+    with(text, async |window| {
+        window.command("studio-run", 45);
+        window.until(|shown| shown.texts() == ["a"] && shown.status[0].is_empty()).await;
+        assert_eq!(window.shown.buttons, []);
+
+        window.command("studio-run", 3);
+        window.command("studio-run", 45);
+        window.until(|shown| shown.buttons.len() == 2).await;
+        let button = |own: &Button| (own.position, own.label.clone(), own.command.clone());
+        let stop = |position| (position, "Stop".into(), Some("studio-interrupt".into()));
+        let waits = |position| (position, "Waiting".into(), None);
+        let buttons: Vec<_> = window.shown.buttons.iter().map(button).collect();
+        assert_eq!(buttons, [stop(3), waits(28)]);
+
+        window.insert(0, "Oh\n");
+        window.until(|shown| shown.buttons[0].position == 6).await;
+        assert_eq!(window.shown.buttons[1].position, 31);
+        window.command("studio-interrupt", 0);
+        window.until(|shown| shown.buttons.is_empty() && shown.status[0].is_empty()).await;
     });
 }
 

@@ -21,7 +21,15 @@ use write_fonts::{FontBuilder, OffsetMarker};
 use crate::grammar::Result;
 
 /// The SVG files, in the order of their characters in the font.
-const ICONS: [&str; 5] = ["folder", "paper-sheet", "file-code", "image", "package"];
+const ICONS: [&str; 7] = [
+    "folder",
+    "paper-sheet",
+    "file-code",
+    "image",
+    "package",
+    "media-playback-start",
+    "media-playback-stop",
+];
 /// The character of the first icon, in the private use area of Unicode.
 const FIRST: u32 = 0xe000;
 const FAMILY: &str = "Text Editor Icons";

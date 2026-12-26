@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
-    Block, BlockId, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit, ToPlugin,
+    Block, BlockId, Button, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit, ToPlugin,
 };
 use text_editor_protocol::FileId;
-use text_editor_text::{Change, Side};
+use text_editor_text::{Change, Selection, Side};
 
 use super::plugin_code::number;
 use super::{Editor, Effect};
 use crate::file::File;
 use crate::path;
 use crate::plugins::Code;
+use crate::screen::Row;
 
 /// The open files that a plugin has received.
 #[derive(Debug, Default)]
@@ -108,6 +109,14 @@ impl Followed {
     }
 }
 
+/// Returns the position of something from a plugin in the present text. The plugin found it in the text of
+/// an earlier revision.
+fn present(file: &File, revision: u64, position: u32) -> usize {
+    let position = usize::try_from(position).unwrap_or(usize::MAX);
+    let moved = file.moved(position, revision, Side::After).unwrap_or(position);
+    moved.min(file.document.text().len())
+}
+
 impl Editor {
     /// Returns the index of a file that a plugin follows.
     fn followed(&self, plugin: &str, document: DocumentId) -> Option<usize> {
@@ -162,6 +171,7 @@ impl Editor {
             for file in self.files.iter_mut().filter(|file| follows(code, file)) {
                 let own = known.update(file);
                 if matches!(own.as_slice(), [DocumentEvent::Opened(_)]) {
+                    file.buttons.remove(plugin);
                     file.blocks.remove(plugin);
                     file.show_blocks();
                 }
@@ -189,20 +199,54 @@ impl Editor {
         blocks: Vec<Block>,
     ) {
         let Some((index, revision)) = self.place_of(plugin, document, changes) else { return };
-        let file = &self.files[index];
-        let end = file.document.text().len();
-        let blocks: Vec<_> = blocks
-            .into_iter()
-            .map(|block| {
-                let position = usize::try_from(block.position).unwrap_or(usize::MAX);
-                let moved = file.moved(position, revision, Side::After).unwrap_or(position);
-                (moved.min(end), block)
-            })
-            .collect();
         let file = &mut self.files[index];
+        let blocks = blocks.into_iter();
+        let blocks = blocks.map(|own| (present(file, revision, own.position), own)).collect();
         file.blocks.receive(plugin, blocks);
         file.show_blocks();
         self.reveal();
+    }
+
+    /// Replaces the buttons that a plugin has added to a file.
+    pub(super) fn receive_buttons(
+        &mut self,
+        plugin: &str,
+        document: DocumentId,
+        changes: u32,
+        buttons: Vec<Button>,
+    ) {
+        let Some((index, revision)) = self.place_of(plugin, document, changes) else { return };
+        let file = &mut self.files[index];
+        let buttons = buttons.into_iter();
+        let buttons = buttons.map(|own| (present(file, revision, own.position), own)).collect();
+        file.buttons.receive(plugin, buttons);
+    }
+
+    /// Adds the buttons of the plugins to the rows of the visible file.
+    pub(super) fn add_buttons(&self, rows: &mut [Row]) {
+        let file = self.file();
+        let (text, cells) = (file.document.text(), file.view.cells);
+        file.buttons.show(rows, text, file.path(), self.plugins_here(), cells);
+    }
+
+    /// Runs the command of the button in a row of the text area. The cursor moves to the end of the line
+    /// first, so the command works there.
+    pub fn click_button(&mut self, row: usize) -> Vec<Effect> {
+        let file = self.file();
+        let shown = file.view.shown();
+        let row = shown.start + row;
+        let mut rows = file.rows(row..row + 1, &self.code.pictures);
+        self.add_buttons(&mut rows);
+        let Some((line, button)) = rows.pop().and_then(|row| Some((row.line, row.button?))) else {
+            return Vec::new();
+        };
+        let end = self.file().document.text().line_end(line - 1);
+        let mut effects = self.click_at(Selection::cursor(end));
+        // The command would move the prompt out of the way, and the user still types there.
+        if let Some(command) = button.command.filter(|_| self.prompt.is_none()) {
+            effects.extend(self.run_plugin_command(&command));
+        }
+        effects
     }
 
     /// Returns the index and the revision of a file for a message of a plugin.
@@ -260,9 +304,7 @@ impl Editor {
         }
         let Some((index, revision)) = self.place_of(plugin, document, changes) else { return };
         let file = &self.files[index];
-        let position = usize::try_from(position).unwrap_or(usize::MAX);
-        let position = file.moved(position, revision, Side::After).unwrap_or(position);
-        let position = position.min(file.document.text().len());
+        let position = present(file, revision, position);
         self.note_jump(self.file().cursor());
         self.go_to(index, position);
     }
@@ -272,6 +314,7 @@ impl Editor {
         self.code.revealed.take_if(|revealed| revealed.plugin == plugin);
         for file in &mut self.files {
             file.standings.remove(plugin);
+            file.buttons.remove(plugin);
             file.blocks.remove(plugin);
             file.show_blocks();
         }

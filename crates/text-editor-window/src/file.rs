@@ -10,6 +10,7 @@ use text_editor_text::{
 };
 
 use crate::blocks::Blocks;
+use crate::buttons::Buttons;
 use crate::colors::Colors;
 use crate::diff::smallest;
 use crate::differences::Differences;
@@ -129,6 +130,8 @@ pub struct File {
     pub services: BTreeMap<usize, (String, Service)>,
     /// The blocks of the plugins below the lines.
     pub blocks: Blocks,
+    /// The buttons of the running plugins after the lines.
+    pub buttons: Buttons,
     /// The texts of each plugin for the mode line. The first one follows the language.
     pub standings: BTreeMap<String, [String; 2]>,
     changes: VecDeque<Change>,
@@ -160,6 +163,7 @@ impl File {
         self.language = None;
         self.services.clear();
         self.blocks = Blocks::default();
+        self.buttons = Buttons::default();
         self.standings.clear();
         self.show_blocks();
         self.changes.clear();
@@ -561,6 +565,7 @@ impl File {
         move_faults(&mut self.faults, change);
         self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));
         self.blocks.follow(change);
+        self.buttons.follow(change);
         self.show_blocks();
         self.changes.push_back(change.clone());
         if self.changes.len() > OLD_CHANGES {

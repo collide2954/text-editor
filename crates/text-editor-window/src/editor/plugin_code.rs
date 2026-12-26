@@ -487,6 +487,23 @@ impl Editor {
         })
     }
 
+    /// Handles a message of a plugin about something that it adds to an open file.
+    fn hear_about_document(&mut self, plugin: &str, message: FromPlugin) {
+        match message {
+            FromPlugin::Blocks { document, changes, blocks } => {
+                self.receive_blocks(plugin, document, changes, blocks);
+            }
+            FromPlugin::Buttons { document, changes, buttons } => {
+                self.receive_buttons(plugin, document, changes, buttons);
+            }
+            FromPlugin::Reveal { document, block } => self.reveal_block(plugin, document, block),
+            FromPlugin::DocumentStatus { document, state, note } => {
+                self.receive_document_status(plugin, document, &[state, note]);
+            }
+            _ => {}
+        }
+    }
+
     /// Handles a message of a plugin.
     pub(super) fn hear_plugin(&mut self, plugin: &str, message: &[u8]) -> Vec<Effect> {
         let Some(running) = self.code.running.get_mut(plugin) else { return Vec::new() };
@@ -568,13 +585,10 @@ impl Editor {
                     own.remove(&picture);
                 }
             }
-            FromPlugin::Blocks { document, changes, blocks } => {
-                self.receive_blocks(plugin, document, changes, blocks);
-            }
-            FromPlugin::Reveal { document, block } => self.reveal_block(plugin, document, block),
-            FromPlugin::DocumentStatus { document, state, note } => {
-                self.receive_document_status(plugin, document, &[state, note]);
-            }
+            message @ (FromPlugin::Blocks { .. }
+            | FromPlugin::Buttons { .. }
+            | FromPlugin::Reveal { .. }
+            | FromPlugin::DocumentStatus { .. }) => self.hear_about_document(plugin, message),
             FromPlugin::GoIn { document, changes, position } => {
                 self.go_in(plugin, document, changes, position);
             }

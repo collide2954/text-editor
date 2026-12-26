@@ -7,13 +7,14 @@ use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::button::{self, LineButton};
 use crate::code::{self, CodeCommand, CodeFile};
 use crate::interpreter::{Interpreter, PositionFormat};
 
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 19, 0);
+pub const INTERFACE: Version = Version::new(1, 20, 0);
 
 /// The parts of version 1.0.0 of the Python plugin that its manifest does not have.
 const PYTHON: &str = include_str!("python.toml");
@@ -97,6 +98,10 @@ pub struct Manifest {
     /// The commands of the code. A manifest has a `[[command]]` for each one.
     #[serde(default, rename = "command")]
     pub commands: Vec<CodeCommand>,
+    /// The buttons at lines of the files that the code can read. A manifest has a `[[button]]` for each
+    /// one.
+    #[serde(default, rename = "button")]
+    pub buttons: Vec<LineButton>,
     /// The names of the mode line files. The first one is the default.
     #[serde(default, rename = "mode-lines")]
     pub mode_lines: Vec<String>,
@@ -268,6 +273,7 @@ impl Manifest {
         }
         manifest.interpreter.as_ref().map_or(Ok(()), Interpreter::check)?;
         code::check(&manifest.id, manifest.code.as_ref(), &manifest.commands)?;
+        button::check(&manifest.buttons, manifest.code.as_ref(), &manifest.commands)?;
         Ok(manifest)
     }
 

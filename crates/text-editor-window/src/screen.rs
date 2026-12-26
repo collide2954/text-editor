@@ -7,6 +7,7 @@ use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
 
 use crate::blocks::{Blocks, Heights};
+use crate::buttons::RowButton;
 use crate::colors::{self, Colors};
 use crate::completion::ListPane;
 use crate::differences::{Differences, Novelty};
@@ -97,6 +98,8 @@ pub struct Row {
     pub icon: Option<RowIcon>,
     /// The parts of pictures in this row, beside each other.
     pub pictures: Vec<PictureRow>,
+    /// The button of a plugin after the end of the line.
+    pub button: Option<RowButton>,
 }
 
 impl Row {

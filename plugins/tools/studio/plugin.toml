@@ -1,7 +1,7 @@
 id = "studio"
 name = "Studio"
 version = "1.0.0"
-interface = "^1.15"
+interface = "^1.20"
 extensions = ["qmd"]
 
 [code]
@@ -90,3 +90,10 @@ name = "studio-open"
 help = "Goes to the cell of a result, or opens the table in a line of *variables*."
 views = ["results", "variables", "table", "console", "compare"]
 keys = ["RET"]
+
+[[button]]
+files = ["qmd"]
+line = '^\s*`{3,}\s*\{python[ ,}]'
+command = "studio-run"
+label = "Run"
+icon = "start"

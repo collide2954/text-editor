@@ -5,11 +5,12 @@ mod session;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Block, BlockId, Document, DocumentEvent, DocumentId, DocumentPlace, FromPlugin, Line,
-    PictureId, Piece, Place, Project, Strip, TextEdit, ToPlugin, Tone, View, ViewId,
+    Block, BlockId, Button, ButtonIcon, Document, DocumentEvent, DocumentId, DocumentPlace,
+    FromPlugin, Line, PictureId, Piece, Place, Project, Strip, TextEdit, ToPlugin, Tone, View,
+    ViewId,
 };
-use text_editor_plugin::CodeCommand;
-use text_editor_protocol::{Answer, Call, FileId, TerminalId};
+use text_editor_plugin::{CodeCommand, Manifest};
+use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
 use text_editor_window::{Code, Row, Screen, Tone as Style};
 
 use session::Session;
@@ -36,8 +37,30 @@ fn code() -> Code {
             command("notes-go", &["table"], &["RET"]),
             command("notes", &[], &[]),
         ],
+        buttons: Manifest::read(BUTTON).unwrap().buttons,
     }
 }
+
+/// A plugin with a button after each line that starts with `cell`, except in Markdown files.
+const BUTTON: &str = "
+id = 'notes'
+name = 'Notes'
+version = '1.0.0'
+interface = '1'
+[code]
+wasm = 'notes.wasm'
+files = ['rs', 'md']
+[[command]]
+name = 'notes-run'
+help = 'Run the cell'
+files = true
+[[button]]
+files = ['rs']
+line = '^cell'
+command = 'notes-run'
+label = 'Run'
+icon = 'start'
+";
 
 fn line(text: &str) -> Line {
     let piece = Piece { cell: 0, text: text.into(), tone: Tone::Plain };
@@ -649,4 +672,109 @@ proptest! {
             }
         }
     }
+}
+
+/// The buttons in the window, each with its row, its cell and its label.
+fn buttons(notes: &mut Notes) -> Vec<(usize, usize, String)> {
+    let rows = notes.draw().rows.into_iter().enumerate();
+    rows.filter_map(|(at, row)| row.button.map(|own| (at, own.cell, own.label))).collect()
+}
+
+/// A button from the running plugin.
+fn button(position: u32, label: &str, command: Option<&str>) -> Button {
+    let command = command.map(str::to_owned);
+    Button { position, command, label: label.into(), icon: Some(ButtonIcon::Stop) }
+}
+
+#[test]
+fn a_button_from_the_manifest_stands_after_its_line() {
+    let mut notes = Notes::installed("cell 1\na\n  cell\ncell\tb");
+    assert_eq!(buttons(&mut notes), [(0, 8, "Run".into()), (3, 11, "Run".into())]);
+    // The code of the plugin has not started.
+    assert_eq!(notes.told(), []);
+    notes.press("right right right");
+    assert_eq!(buttons(&mut notes).len(), 2, "the cursor changes nothing");
+    notes.press("x");
+    assert_eq!(buttons(&mut notes), [(3, 11, "Run".into())]);
+
+    notes.session.open(FileId(1), "/b.md", "cell");
+    assert_eq!(buttons(&mut notes), []);
+}
+
+#[test]
+fn a_long_line_has_its_button_at_the_right_edge() {
+    let mut notes = Notes::installed(&format!("cell {}", "a".repeat(100)));
+    let button = notes.draw().rows[0].button.clone().unwrap();
+    assert_eq!(button.cell + button.cells(), 40);
+    assert_eq!(button.cells(), "[> Run]".len());
+}
+
+#[test]
+fn a_click_on_a_button_runs_its_command_at_the_end_of_the_line() {
+    let run = |position| {
+        let place = DocumentPlace { document: DOCUMENT, position };
+        ToPlugin::RunAt { command: "notes-run".into(), place, project: None }
+    };
+    let mut notes = Notes::with("cell 1\na\ncell 2\nb");
+    notes.show(0, vec![block(7, &["a", "b"])]);
+    notes.draw();
+    let mut click = |row| {
+        let effects = notes.session.editor.click_button(row);
+        notes.session.take(effects);
+        (notes.head(), notes.told())
+    };
+    assert_eq!(click(0), (6, vec![run(6)]));
+    // The block takes two rows.
+    assert_eq!(click(4), (15, vec![run(15)]));
+    // Not one of the other rows has a button.
+    assert_eq!([click(1), click(2), click(5), click(9)], [(); 4].map(|()| (15, Vec::new())));
+
+    // During a prompt, the click only moves the cursor.
+    notes.press("M-x");
+    let effects = notes.session.editor.click_button(0);
+    notes.session.take(effects);
+    assert_eq!((notes.head(), notes.told()), (6, Vec::new()));
+    assert!(notes.session.editor.prompt().is_some());
+}
+
+#[test]
+fn a_click_starts_the_plugin() {
+    let mut notes = Notes::installed("cell");
+    let effects = notes.session.editor.click_button(0);
+    notes.session.take(effects);
+    assert!(matches!(notes.session.calls.last().unwrap().call, Call::StartPlugin { .. }));
+}
+
+#[test]
+fn the_plugin_replaces_a_button_until_it_ends() {
+    let mut notes = Notes::with("cell 1\na\ncell 2");
+    let show = |notes: &mut Notes, changes, buttons| {
+        notes.tell(&FromPlugin::Buttons { document: DOCUMENT, changes, buttons });
+    };
+    show(&mut notes, 0, vec![button(3, "Stop", Some("notes-check")), button(8, "Waiting", None)]);
+    let shown = |labels: [(usize, usize, &str); 3]| {
+        labels.map(|(row, cell, label)| (row, cell, label.to_owned()))
+    };
+    assert_eq!(buttons(&mut notes), shown([(0, 8, "Stop"), (1, 3, "Waiting"), (2, 8, "Run")]));
+
+    // The buttons move with their lines, also if the plugin has not received the change yet.
+    notes.press("RET");
+    assert_eq!(buttons(&mut notes), shown([(1, 8, "Stop"), (2, 3, "Waiting"), (3, 8, "Run")]));
+    show(&mut notes, 0, vec![button(3, "Stop", Some("notes-check")), button(8, "Waiting", None)]);
+    assert_eq!(buttons(&mut notes), shown([(1, 8, "Stop"), (2, 3, "Waiting"), (3, 8, "Run")]));
+
+    // A state has no command.
+    notes.told();
+    let effects = notes.session.editor.click_button(2);
+    notes.session.take(effects);
+    assert_eq!((notes.head(), notes.told()), (9, Vec::new()));
+
+    show(&mut notes, 1, vec![button(1, &"long ".repeat(9), None), button(99, "\u{202e}b", None)]);
+    let found = buttons(&mut notes);
+    assert!(found[0].2.chars().count() <= 16, "{found:?}");
+    assert_eq!(found[1], (3, 8, "b".into()));
+
+    let reason = "Notes has stopped".to_owned();
+    notes.session.hear(Event::PluginEnded { plugin: "notes".into(), reason });
+    assert_eq!(buttons(&mut notes), [(1, 8, "Run".into()), (3, 8, "Run".into())]);
 }

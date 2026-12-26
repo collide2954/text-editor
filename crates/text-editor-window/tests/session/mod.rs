@@ -4,7 +4,7 @@ pub mod listing;
 pub mod plugin;
 pub mod table;
 
-use text_editor_plugin::{CodeFile, Manifest};
+use text_editor_plugin::Manifest;
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
 use text_editor_window::{Code, Editor, Effect, Key, Row};
 
@@ -35,10 +35,8 @@ impl Session {
 
     /// An editor with a file and an active plugin that has code.
     pub fn with_plugin(manifest: &str) -> Self {
-        let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
-        let CodeFile { rights, files, .. } = code.unwrap();
         let mut session = Self::with("text");
-        session.install(Code { id, name, rights, files, commands });
+        session.install(Code::new(&Manifest::read(manifest).unwrap()).unwrap());
         session
     }
 

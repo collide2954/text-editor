@@ -172,6 +172,7 @@ fn room(has_input: bool) -> Session {
         rights: Vec::new(),
         files: Vec::new(),
         commands,
+        buttons: Vec::new(),
     };
     let plugin =
         PluginVersion { id: "chat".into(), version: "1.0.0".into(), ..PluginVersion::default() };

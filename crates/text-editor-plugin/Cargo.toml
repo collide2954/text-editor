@@ -12,10 +12,12 @@ workspace = true
 
 [dependencies]
 flate2.workspace = true
+regex.workspace = true
 semver.workspace = true
 serde.workspace = true
 sha2.workspace = true
 tar.workspace = true
+text-editor-interface.workspace = true
 text-editor-text.workspace = true
 toml.workspace = true
 

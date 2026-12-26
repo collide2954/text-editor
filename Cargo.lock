@@ -5776,11 +5776,13 @@ version = "2026.12.3"
 dependencies = [
  "flate2",
  "proptest",
+ "regex",
  "semver",
  "serde",
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "text-editor-interface",
  "text-editor-text",
  "toml",
 ]

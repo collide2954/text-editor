@@ -158,6 +158,7 @@ impl Session {
             rights: Vec::new(),
             files: vec!["md".into()],
             commands: vec![command, count],
+            buttons: Vec::new(),
         };
         let plugin = PluginVersion {
             id: "chat".into(),

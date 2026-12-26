@@ -9,8 +9,9 @@ use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use text_editor_interface::text::{cut, plain_name};
 use text_editor_interface::{
-    Answer, Block, BlockId, BlockMirror, Calls, Document, DocumentEvent, DocumentId, DocumentPlace,
-    Form, FromPlugin, Place, Program, Project, QuestionId, ToPlugin, edited, path,
+    Answer, Block, BlockId, BlockMirror, Button, ButtonIcon, ButtonMirror, Calls, Document,
+    DocumentEvent, DocumentId, DocumentPlace, Form, FromPlugin, Place, Program, Project,
+    QuestionId, ToPlugin, edited, path,
 };
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -206,6 +207,7 @@ struct Page {
     /// The number of changes since the editor sent the whole text.
     changes: u32,
     blocks: BlockMirror,
+    buttons: ButtonMirror,
     /// The texts in the mode line.
     status: [String; 2],
     /// The cell whose result the editor must scroll to.
@@ -351,6 +353,7 @@ impl Studio {
                 is_saved,
                 changes: 0,
                 blocks: BlockMirror::default(),
+                buttons: ButtonMirror::default(),
                 status: <[String; 2]>::default(),
                 revealed: None,
                 has_changed: true,
@@ -650,6 +653,11 @@ impl Page {
             if let Some(message) = self.blocks.update(document, self.changes, blocks) {
                 let _ = editor.send(message);
             }
+            let busy = self.desk.busy();
+            let buttons = busy.into_iter().map(|(start, runs)| button(start, runs)).collect();
+            if let Some(message) = self.buttons.update(document, self.changes, buttons) {
+                let _ = editor.send(message);
+            }
             if let Some(cell) = revealed {
                 let _ = editor.send(FromPlugin::Reveal { document, block: id(cell) });
             }
@@ -665,6 +673,17 @@ impl Page {
 
 fn id(cell: CellId) -> BlockId {
     BlockId(cell.0.into())
+}
+
+/// Returns the button of a cell that runs or waits, instead of the one that runs it. A waiting cell only says
+/// so, because the command would also stop the running cell.
+fn button(position: u32, runs: bool) -> Button {
+    let (command, label, icon) = if runs {
+        (Some("studio-interrupt".into()), "Stop", Some(ButtonIcon::Stop))
+    } else {
+        (None, "Waiting", None)
+    };
+    Button { position, command, label: label.into(), icon }
 }
 
 /// Lays out a result, and sends its new pictures.

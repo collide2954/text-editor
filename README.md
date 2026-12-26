@@ -654,6 +654,23 @@ does not become a part of the text. A block that is out of date has pale colors,
 only its number of lines. A plugin can also open a buffer in the pane below the file. `C-x o` moves the
 cursor between them, and `q` closes the pane.
 
+A plugin can also add buttons after the lines of a file. The manifest has the ones that are there before the
+code starts:
+
+```toml
+[[button]]
+files = ["md"]
+line = '^# '
+command = "words"
+label = "Count"
+icon = "start"
+```
+
+`line` is a regular expression, and each line that it finds gets the button. A click moves the cursor to the
+end of the line and runs the command, as its key does there. `icon` is `start` or `stop`, and can be left
+out. The code can put another button in the place of this one, such as `Stop`, until its work ends. A long
+line continues below its button at the right edge of the window.
+
 The code runs in a background process of the host, which starts with the first command of a plugin, or with
 the first incomplete key sequence if the plugin has a command for `guide`. With `stays = true`, the plugin
 and its connections continue after the window closes, and the next window connects to it again. Other
@@ -741,9 +758,13 @@ plots of `matplotlib` and `seaborn`. In a document it appears below its cell, an
 | `C-c C-e` | Render the document with Quarto |
 | `RET` in a pane | Go to the cell of a result, or load the next rows of a table |
 
-Cells run only on a key. After a change, a result turns pale if a new run could have a different one. This
-includes the cells that use a changed name. The mode line shows `run` while a cell runs, and the number of
-these results, such as `2 outdated`.
+In a Quarto document, each Python cell has a button after its first line. `Run` does the same as `C-c C-c`.
+On the running cell the button is `Stop`, which does the same as `C-c C-i`, so it also removes the waiting
+cells. A waiting cell shows `Waiting` in this place.
+
+Cells run only on a key or a click. After a change, a result turns pale if a new run could have a different
+one. This includes the cells that use a changed name. The mode line shows `run` while a cell runs, and the
+number of these results, such as `2 outdated`.
 
 The plugin finds the names in the code, so it does not notice a change that only a function makes, such as
 `shuffle(rows)`. It includes the common methods and settings that change a value, such as `append`, `fit`
@@ -1026,7 +1047,7 @@ change it.
 Apache License 2.0
 
 The icons are from the [GNOME icon development kit](https://gitlab.gnome.org/Teams/Design/icon-development-kit),
-which has the CC0 1.0 license. `cargo xtask icons` creates the icon font from the SVG files in
-`crates/text-editor/icons`. The colors of the `modus` plugin are from the
-[palettes of its model in Emacs](https://protesilaos.com/emacs/modus-themes-colors), which have the same
-license.
+which has the CC0 1.0 license. The two for `Run` and `Stop` are drawn for this editor. `cargo xtask icons`
+creates the icon font from the SVG files in `crates/text-editor/icons`. The colors of the `modus` plugin are
+from the [palettes of its model in Emacs](https://protesilaos.com/emacs/modus-themes-colors), which have the
+same license.

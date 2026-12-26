@@ -35,6 +35,7 @@ fn code() -> Code {
             command("chat", &[], &[]),
             CodeCommand { project: true, ..command("chat-files", &[], &[]) },
         ],
+        buttons: Vec::new(),
     }
 }
 

@@ -66,7 +66,7 @@ use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
 use crate::plugins::PluginJob;
 use crate::question::{Question, list};
-use crate::screen::{Pane, Screen, cut, length};
+use crate::screen::{Pane, Row, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
 use completion::Asked;
 pub use definition::Here;
@@ -665,12 +665,7 @@ impl Editor {
         };
         let note = self.guides.note().map(str::to_owned);
         let note = note.unwrap_or_else(|| self.search_note());
-        let rows = |shown| {
-            let mut rows = self.file().rows(shown, &self.code.pictures);
-            self.mark_matches(&mut rows);
-            self.label_rows(&mut rows);
-            rows
-        };
+        let rows = |shown| self.marked_rows(shown);
         let file = self.file();
         let shown = file.view.shown();
         let around = moves.text.map_or(0, |_| all);
@@ -710,6 +705,15 @@ impl Editor {
         }
     }
 
+    /// Returns rows of the visible file with the matches, the labels and the buttons in them.
+    fn marked_rows(&self, shown: Range<usize>) -> Vec<Row> {
+        let mut rows = self.file().rows(shown, &self.code.pictures);
+        self.mark_matches(&mut rows);
+        self.label_rows(&mut rows);
+        self.add_buttons(&mut rows);
+        rows
+    }
+
     /// Returns the text of the minibuffer, with the range of its strong part.
     fn bottom_line(&self, question: Option<String>) -> (String, Range<usize>) {
         match (&self.prompt, question) {
@@ -737,6 +741,11 @@ impl Editor {
         let file = self.file();
         let head = file.position(row, cell);
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
+        self.click_at(Selection { anchor, head })
+    }
+
+    /// Selects a range of the visible file as a click does, and moves the focus to the file.
+    fn click_at(&mut self, selection: Selection) -> Vec<Effect> {
         self.end_search();
         self.stop_motion();
         self.drop_command();
@@ -747,7 +756,7 @@ impl Editor {
         self.marking = false;
         self.in_pane = false;
         self.close_list();
-        self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
+        self.file_mut().document.select(&Selections::new(vec![selection]));
         self.end_once();
         self.leave_places();
         self.look_after_panes()

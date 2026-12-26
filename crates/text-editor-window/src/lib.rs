@@ -1,6 +1,7 @@
 //! The state of the window, without its rendering: key bindings, commands, prompts and open files.
 
 mod blocks;
+mod buttons;
 mod catalog;
 mod colors;
 mod command;
@@ -31,6 +32,7 @@ mod swatch;
 mod terminal;
 mod wrapping;
 
+pub use buttons::RowButton;
 pub use command::{Command, DEFAULT_KEYS};
 pub use completion::ListPane;
 pub use connection::{Connection, News};
@@ -57,7 +59,8 @@ pub use swatch::Swatch;
 pub use terminal::{TerminalPane, rest};
 pub use text_editor_plugin::keys::Cursor;
 pub use text_editor_plugin::{
-    CodeCommand, KeysFile, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace,
-    ModeTone, Rgb, ThemeColors, ThemeEdge, ThemeFile, ThemeSpace, data_folder, settings_folder,
+    CodeCommand, KeysFile, LineButton, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile,
+    ModeSpace, ModeTone, Rgb, ThemeColors, ThemeEdge, ThemeFile, ThemeSpace, data_folder,
+    settings_folder,
 };
 pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

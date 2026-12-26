@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{env, fs, thread};
 
 use text_editor_plugin::{
-    CodeCommand, CodeFile, Manifest, ModeLineFile, Package, Right, ThemeFile, Version, pack_code,
-    sha256,
+    CodeCommand, CodeFile, LineButton, Manifest, ModeLineFile, Package, Right, ThemeFile, Version,
+    pack_code, sha256,
 };
 use text_editor_protocol::PluginVersion;
 
@@ -85,6 +85,7 @@ pub struct Code {
     /// The extensions of the open files that the code can read.
     pub files: Vec<String>,
     pub commands: Vec<CodeCommand>,
+    pub buttons: Vec<LineButton>,
 }
 
 impl Code {
@@ -97,6 +98,7 @@ impl Code {
             rights,
             files,
             commands: manifest.commands.clone(),
+            buttons: manifest.buttons.clone(),
         })
     }
 }

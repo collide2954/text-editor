@@ -987,6 +987,30 @@ impl Desk {
         results.collect()
     }
 
+    /// Returns the start of each cell that runs or waits, in the order of the text, and whether it is the
+    /// one that runs.
+    pub fn busy(&mut self) -> Vec<(u32, bool)> {
+        let cell = |purpose| match purpose {
+            Purpose::Cell(id) => Some(id),
+            Purpose::Console(_) | Purpose::Trial { .. } => None,
+        };
+        let busy: Vec<_> = self.purposes().filter_map(cell).collect();
+        // Without such a cell, a file is not parsed again after each edit.
+        if busy.is_empty() {
+            return Vec::new();
+        }
+        self.read();
+        let current = match self.current {
+            Some(Current::Run(purpose)) => cell(purpose),
+            _ => None,
+        };
+        let starts: Vec<_> = starts(&self.text).collect();
+        let cells = self.book.cells().filter(|(id, _)| busy.contains(id));
+        cells
+            .filter_map(|(id, cell)| Some((*starts.get(cell.lines.start)?, Some(id) == current)))
+            .collect()
+    }
+
     /// Returns the results of the last comparison.
     pub fn comparison(&mut self) -> Option<Comparison<'_>> {
         self.read();

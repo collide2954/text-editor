@@ -1,3 +1,4 @@
+mod button;
 mod mode_line;
 
 use std::ops::Range;
@@ -26,6 +27,7 @@ use text_editor_window::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use self::button::Touch;
 use crate::keyboard::keys;
 use crate::motion::{FRAME, Motion};
 
@@ -416,6 +418,8 @@ pub enum Input {
         cell: usize,
         extend: bool,
     },
+    /// A click on the button of a plugin in a row of the file.
+    ClickButton(usize),
     /// The release of the left button, which ends a click or a selection.
     Release,
     /// A middle click, at a row and a cell of the file, or `None` below the file.
@@ -628,6 +632,41 @@ impl<'a> Page<'a> {
         Some(Rectangle { x, y, width: float(*width) * advance + 2.0 * pad, height })
     }
 
+    /// Returns the input for a press of the left button of the mouse, and remembers where it was.
+    fn press(&self, state: &mut State, cursor: mouse::Cursor, bounds: Rectangle) -> Option<Input> {
+        let at = cursor.position_in(bounds)?;
+        let click = mouse::Click::new(at, mouse::Button::Left, state.click);
+        state.click = Some(click);
+        let input = self.click(state, at, bounds.size())?;
+        if let Input::ClickButton(_) = input {
+            // The second click of a double click would stop the cell that the first one runs.
+            if click.kind() != mouse::click::Kind::Single {
+                return None;
+            }
+            state.is_held = true;
+        }
+        state.pressed = match input {
+            Input::Click { .. } => Some(Area::File),
+            Input::SelectInPane { .. } => Some(Area::Pane),
+            Input::ClickPane(Some(_)) if self.has_document() => Some(Area::Pane),
+            _ => None,
+        };
+        Some(input)
+    }
+
+    /// Returns the row with the button under the mouse, unless something covers it.
+    fn button_under(
+        &self,
+        state: &State,
+        cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> Option<usize> {
+        match self.click(state, cursor.position_in(bounds)?, bounds.size())? {
+            Input::ClickButton(row) => Some(row),
+            _ => None,
+        }
+    }
+
     /// Returns the input for a click with the left button. Without a pane, the mode line and the
     /// minibuffer do not react.
     fn click(&self, state: &State, at: Point, size: Size) -> Option<Input> {
@@ -639,6 +678,10 @@ impl<'a> Page<'a> {
         if let Some(area) = list {
             Some(Input::ClickList(whole((in_file.y - area.y - self.look.space.rim()) / line)))
         } else if at.y <= areas.mode.y {
+            let button = self.button_at(state.advance, in_file).filter(|_| !state.shift);
+            if let Some(row) = button {
+                return Some(Input::ClickButton(row));
+            }
             let (row, cell) = state.cell_at(in_file, self.row_start(state.advance), line);
             Some(Input::Click { row, cell, extend: state.shift })
         } else if pane == 0.0 || at.y >= areas.pane_mode.y + areas.pane_mode.height {
@@ -704,6 +747,12 @@ struct State {
     size: (usize, usize),
     /// `None` while the left button is not pressed.
     pressed: Option<Area>,
+    /// The last click with the left button.
+    click: Option<mouse::Click>,
+    /// The row with the button under the mouse.
+    over: Option<usize>,
+    /// Whether the left button is pressed on this button.
+    is_held: bool,
     shift: bool,
     wheel: f32,
     motion: Motion,
@@ -901,15 +950,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(at) = cursor.position_in(bounds) else { return };
-                let Some(click) = self.click(state, at, bounds.size()) else { return };
-                state.pressed = match click {
-                    Input::Click { .. } => Some(Area::File),
-                    Input::SelectInPane { .. } => Some(Area::Pane),
-                    Input::ClickPane(Some(_)) if self.has_document() => Some(Area::Pane),
-                    _ => None,
-                };
-                shell.publish(click);
+                if let Some(input) = self.press(state, cursor, bounds) {
+                    shell.publish(input);
+                }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
@@ -926,6 +969,11 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let over = self.button_under(state, cursor, bounds);
+                if state.over != over {
+                    state.over = over;
+                    shell.request_redraw();
+                }
                 let Some(at) = cursor.position_in(bounds) else { return };
                 let start = self.row_start(state.advance);
                 let areas = self.areas(bounds.size(), self.pane().0, 0.0);
@@ -934,6 +982,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if std::mem::take(&mut state.is_held) {
+                    shell.request_redraw();
+                }
                 if state.pressed.take().is_some() {
                     shell.publish(Input::Release);
                 }
@@ -949,6 +1000,21 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         }
     }
 
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<State>();
+        match self.button_under(state, cursor, layout.bounds()) {
+            Some(_) => mouse::Interaction::Pointer,
+            None => mouse::Interaction::default(),
+        }
+    }
+
     fn draw(
         &self,
         tree: &Tree,
@@ -956,11 +1022,11 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         _: &Theme,
         _: &Style,
         layout: Layout<'_>,
-        _: mouse::Cursor,
+        cursor: mouse::Cursor,
         _: &Rectangle,
     ) {
-        let State { advance, size: (rows, _), motion, pictures, .. } =
-            tree.state.downcast_ref::<State>();
+        let state = tree.state.downcast_ref::<State>();
+        let State { advance, size: (rows, _), motion, pictures, .. } = state;
         #[cfg(test)]
         let motion = self.moment.as_ref().unwrap_or(motion);
         let bounds = layout.bounds();
@@ -993,7 +1059,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             self.draw_gliding_rows(&mut brush, shift, end);
             self.draw_list(&mut brush, motion.list(), shift, end);
         } else {
-            self.draw_rows(&mut brush);
+            let touch = if state.is_held { Touch::Held } else { Touch::Over };
+            let over = self.button_under(state, cursor, bounds).map(|index| (index, touch));
+            self.draw_rows(&mut brush, over);
         }
         brush.pulse = 0.0;
         self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
@@ -1191,7 +1259,8 @@ const GLOW: f32 = 0.22;
 const PAD: f32 = 6.0;
 
 impl Page<'_> {
-    fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>)
+    /// Draws the rows of the file. `over` is the row with the button under the mouse.
+    fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, over: Option<(usize, Touch)>)
     where
         Renderer: Draw,
     {
@@ -1199,7 +1268,8 @@ impl Page<'_> {
         let count = whole(brush.area.height / line).min(self.screen.rows.len());
         let rows = &self.screen.rows[..count];
         for (index, row) in rows.iter().enumerate() {
-            self.draw_row(brush, row, float(index) * line);
+            let touch = over.filter(|(at, _)| *at == index).map_or(Touch::None, |(_, touch)| touch);
+            self.draw_row(brush, row, float(index) * line, touch);
         }
         let start = self.row_start(brush.advance);
         self.draw_pictures(brush, &rows.iter(), start, 0.0, float(count) * line);
@@ -1218,7 +1288,7 @@ impl Page<'_> {
         for (index, row) in above.iter().chain(rows).chain(below).enumerate() {
             let y = first + float(index) * line;
             if y > -line && y < end {
-                self.draw_row(brush, row, y);
+                self.draw_row(brush, row, y, Touch::None);
             }
         }
         brush.renderer.end_layer();
@@ -1273,7 +1343,7 @@ impl Page<'_> {
         }
     }
 
-    fn draw_row<Renderer>(&self, brush: &mut Brush<'_, Renderer>, row: &Row, y: f32)
+    fn draw_row<Renderer>(&self, brush: &mut Brush<'_, Renderer>, row: &Row, y: f32, touch: Touch)
     where
         Renderer: Draw,
     {
@@ -1286,6 +1356,9 @@ impl Page<'_> {
             brush.fill(x, y, width, self.look.space.line, self.look.grays.line);
         }
         self.draw_text(brush, row, start, y, !pane_is_active);
+        if let Some(button) = &row.button {
+            self.draw_button(brush, button, y, touch, row.is_dimmed);
+        }
         if row.is_block {
             self.draw_fringe(brush, row.fringe, y);
         } else if !self.screen.is_listing {
@@ -1834,8 +1907,10 @@ pub mod tests {
     use iced::theme::Palette;
     use iced_test::Simulator;
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
+    use text_editor_interface::ButtonIcon;
     use text_editor_window::{
-        FileState, Found, Grid, Label, Link, Mark, Moves, Part, Piece, Run, ServerMark, ThemeFile,
+        FileState, Found, Grid, Label, Link, Mark, Moves, Part, Piece, RowButton, Run, ServerMark,
+        ThemeFile,
     };
 
     use super::*;
@@ -2471,6 +2546,33 @@ pub mod tests {
     }
 
     /// Labels of one and of two letters, where the text below them is gray.
+    /// A document with a cell that can run, a running one, a waiting one, and one with a long first line.
+    fn with_buttons() -> Screen {
+        let button = |cell, label: &str, icon| {
+            let command = (label != "Waiting").then(|| "studio-run".to_owned());
+            Some(RowButton { cell, icon, label: label.into(), command })
+        };
+        let row = |line: usize, text: &str, kind| Row {
+            line,
+            parts: vec![Part { cell: 0, text: text.into(), kind }],
+            ..Row::default()
+        };
+        let fence =
+            |line, text: &str, button| Row { button, ..row(line, text, Some(Kind::Keyword)) };
+        let mut rows = vec![
+            fence(1, "```{python}", button(13, "Run", Some(ButtonIcon::Start))),
+            row(2, "total = sum(range(10))", None),
+            fence(3, "```{python}", button(13, "Stop", Some(ButtonIcon::Stop))),
+            row(4, "slow(total)", None),
+            fence(5, "```{python}", button(13, "Waiting", None)),
+            row(6, "total", None),
+            fence(7, "```{python, fig.cap=\"The to", button(29, "Run", Some(ButtonIcon::Start))),
+            row(8, "plot(total)", None),
+        ];
+        rows[6].is_current = true;
+        Screen { rows, bottom: String::new(), bottom_cursor: None, hint: None, ..screen() }
+    }
+
     fn with_labels() -> Screen {
         let mut screen = screen();
         for row in &mut screen.rows {
@@ -2583,13 +2685,18 @@ pub mod tests {
         for (tone, look) in ["dark", "light"].into_iter().zip(looks) {
             let page = Page { moment: moment.copied(), ..Page::new(screen, look, 2.0) };
             let mut window = simulator_of(page, Size::from(size));
-            let picture = window.snapshot(&theme(look)).unwrap();
-            let file = format!("{}/tests/{name}-{tone}.png", env!("CARGO_MANIFEST_DIR"));
-            if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {
-                picture.matches_image(format!("{folder}/{name}-{tone}.png")).unwrap();
-            }
-            assert!(picture.matches_image(file).unwrap(), "{name} {tone}");
+            assert_snapshot(&mut window, look, &format!("{name}-{tone}"));
         }
+    }
+
+    /// Compares a window with the picture of this name.
+    fn assert_snapshot(window: &mut Simulator<'_, Input>, look: &Look, name: &str) {
+        let picture = window.snapshot(&theme(look)).unwrap();
+        if let Ok(folder) = std::env::var("TEXT_EDITOR_PICTURES") {
+            picture.matches_image(format!("{folder}/{name}.png")).unwrap();
+        }
+        let file = format!("{}/tests/{name}.png", env!("CARGO_MANIFEST_DIR"));
+        assert!(picture.matches_image(file).unwrap(), "{name}");
     }
 
     #[test]
@@ -2857,6 +2964,74 @@ pub mod tests {
         let top = end - 3.0 * line;
         assert_eq!(click(start, top + 1.0), [Input::ClickPane(Some((0, 0)))]);
         assert_eq!(click(start, top - pad - gap - 1.0), [Input::ClickMode]);
+    }
+
+    /// The middle of the button of a row in [`with_buttons`].
+    fn on_button(look: &Look, row: usize) -> Point {
+        let Space { gap, pad, line, .. } = look.space;
+        let start = gap + pad;
+        Point::new(start + gutter(8.4) + 8.4 * 16.0, start + (float(row) + 0.5) * line)
+    }
+
+    #[test]
+    fn the_buttons_look_as_they_did() {
+        let screen = with_buttons();
+        let size = Size::new(420.0, 220.0);
+        for (name, looks) in
+            [("buttons", [DARK.clone(), LIGHT.clone()]), ("buttons-bevel", bevel())]
+        {
+            for (tone, look) in ["dark", "light"].into_iter().zip(&looks) {
+                let mut window = simulator(&screen, look, size);
+                window.point_at(on_button(look, 2));
+                assert_snapshot(&mut window, look, &format!("{name}-{tone}"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_button_has_a_contrast_of_4_5() {
+        for look in looks() {
+            let grays = look.grays;
+            for (page, touch) in [grays.page, grays.line]
+                .into_iter()
+                .flat_map(|page| [Touch::None, Touch::Over, Touch::Held].map(|touch| (page, touch)))
+            {
+                let back = mix(page, grays.text, touch.tint());
+                let contrast = grays.text.relative_contrast(back);
+                assert!(contrast >= 4.5, "{touch:?} on {page:?} has {contrast}");
+                // WCAG asks for 3:1 for an icon.
+                for icon in [grays.string, grays.error] {
+                    let contrast = icon.relative_contrast(back);
+                    assert!(contrast >= 3.0, "{icon:?} {touch:?} on {page:?} has {contrast}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_button_is_not_a_click_in_the_text() {
+        let screen = with_buttons();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        for look in [DARK, &adwaita()[0]] {
+            let inputs = |events: &[Event], at| {
+                let mut window = simulator(&screen, look, Size::new(420.0, 260.0));
+                window.point_at(at);
+                window.simulate(events.to_vec());
+                window.into_messages().collect::<Vec<_>>()
+            };
+            for row in [0, 2] {
+                let found = inputs(&[press.clone(), release.clone()], on_button(look, row));
+                assert_eq!(found, [Input::ClickButton(row)]);
+            }
+            let twice = [&press, &release, &press, &release].map(Clone::clone);
+            assert_eq!(inputs(&twice, on_button(look, 0)), [Input::ClickButton(0)]);
+            // A state is not a button, and the space between the text and the button belongs to the text.
+            let click = |row, cell| Input::Click { row, cell, extend: false };
+            assert_eq!(inputs(std::slice::from_ref(&press), on_button(look, 4)), [click(4, 16)]);
+            let before = on_button(look, 0) - Vector::new(8.4 * 4.0, 0.0);
+            assert_eq!(inputs(std::slice::from_ref(&press), before), [click(0, 12)]);
+        }
     }
 
     /// Returns a look with a mode line of this height.

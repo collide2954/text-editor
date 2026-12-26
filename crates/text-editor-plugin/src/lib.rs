@@ -1,5 +1,6 @@
 //! The plugin manifest and the package format.
 
+mod button;
 mod code;
 mod interpreter;
 pub mod keys;
@@ -11,6 +12,7 @@ mod theme;
 use std::path::PathBuf;
 use std::{env, io};
 
+pub use button::{LineButton, LinePattern};
 pub use code::{CodeCommand, CodeFile, GUIDE, Right, help};
 pub use interpreter::{Interpreter, PositionFormat};
 pub use keys::KeysFile;

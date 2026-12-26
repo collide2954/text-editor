@@ -39,7 +39,14 @@ fn command(name: &str, views: &[&str], keys: &[&str]) -> CodeCommand {
 }
 
 fn code(id: &str, commands: Vec<CodeCommand>) -> Code {
-    Code { id: id.into(), name: id.to_uppercase(), rights: Vec::new(), files: Vec::new(), commands }
+    Code {
+        id: id.into(),
+        name: id.to_uppercase(),
+        rights: Vec::new(),
+        files: Vec::new(),
+        commands,
+        buttons: Vec::new(),
+    }
 }
 
 fn plugins() -> Vec<Code> {

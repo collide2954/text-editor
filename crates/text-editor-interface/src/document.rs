@@ -1,4 +1,4 @@
-//! The open files that a plugin follows, and the blocks that it adds below their lines.
+//! The open files that a plugin follows, and the blocks and the buttons that it adds to their lines.
 //!
 //! A document is an open file with an extension that the manifest of the plugin names. All positions
 //! count the characters of its text, as `char` in Rust.
@@ -117,6 +117,56 @@ impl BlockMirror {
     }
 }
 
+/// A button after the end of a line of a document, such as the one that stops a cell. It takes the
+/// place of the button that the manifest has for this line, and it moves with the line. A click moves
+/// the cursor to the end of the line, and then runs the command there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Button {
+    /// A position in the line.
+    pub position: u32,
+    /// The name of a command in the manifest of the plugin with `files = true`. Without one, the label
+    /// is only a state, such as `Waiting`.
+    pub command: Option<String>,
+    /// One or two short words. The editor cuts a longer label.
+    pub label: String,
+    pub icon: Option<ButtonIcon>,
+}
+
+/// The icon before the label of a button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonIcon {
+    Start,
+    Stop,
+}
+
+/// The buttons of a document in the editor. A plugin builds all of its buttons after each change.
+#[derive(Clone, Debug, Default)]
+pub struct ButtonMirror {
+    buttons: Vec<Button>,
+    changes: u32,
+}
+
+impl ButtonMirror {
+    /// Returns the message for a new list of buttons, or `None` if nothing differs. `changes` is the
+    /// number of changes of the text that the plugin has received.
+    pub fn update(
+        &mut self,
+        document: DocumentId,
+        changes: u32,
+        new: Vec<Button>,
+    ) -> Option<FromPlugin> {
+        // The editor has moved the buttons with each change, perhaps to another line.
+        let has_moved = self.changes != changes && !new.is_empty();
+        if self.buttons == new && !has_moved {
+            return None;
+        }
+        self.buttons.clone_from(&new);
+        self.changes = changes;
+        Some(FromPlugin::Buttons { document, changes, buttons: new })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +209,28 @@ mod tests {
         let longer = block(2, 9, 3);
         assert_eq!(update(2, &[old.clone(), longer.clone()]), Some(vec![known(&old), longer]));
         assert_eq!(update(2, &[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn buttons_are_sent_again_after_a_change_of_the_text() {
+        let mut mirror = ButtonMirror::default();
+        let button = |label: &str| Button {
+            position: 4,
+            command: Some("notes-stop".into()),
+            label: label.into(),
+            icon: Some(ButtonIcon::Stop),
+        };
+        let mut is_sent = |changes, buttons: Vec<Button>| {
+            let message = mirror.update(DocumentId(1), changes, buttons.clone());
+            let expected = FromPlugin::Buttons { document: DocumentId(1), changes, buttons };
+            message.is_some_and(|message| message == expected)
+        };
+        assert!(!is_sent(0, Vec::new()));
+        assert!(!is_sent(1, Vec::new()));
+        assert!(is_sent(1, vec![button("Halt")]));
+        assert!(!is_sent(1, vec![button("Halt")]));
+        assert!(is_sent(1, vec![button("Stop")]));
+        assert!(is_sent(2, vec![button("Stop")]));
+        assert!(is_sent(2, Vec::new()));
     }
 }
