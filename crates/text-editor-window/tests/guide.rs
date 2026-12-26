@@ -17,6 +17,7 @@ use text_editor_window::{Code, Command, Contents, DEFAULT_KEYS, PluginNews, Row,
 
 use session::Session;
 use session::listing::{items, listed};
+use session::table::{TABLE, read};
 
 /// The plugin with the list.
 const KEYS: &str = "keys";
@@ -342,6 +343,65 @@ fn a_listing_has_its_own_keys_first() {
     for (keys, command) in [("C-q", Command::DiredEditNames), ("C-f", Command::OpenFile)] {
         assert!(next.contains(&(keys.into(), command.name().into())), "{next:?}");
     }
+}
+
+/// A window whose keys have modes.
+fn with_modes() -> Window {
+    let mut window = Window::new();
+    window.session.editor.set_key_table(Some(read(TABLE).unwrap()));
+    window.draw();
+    window.told();
+    window
+}
+
+#[test]
+fn a_mode_has_its_own_keys_first() {
+    let mut window = with_modes();
+    let own = |keys: &str, words: &str| (keys.to_owned(), words.to_owned());
+    let ends = [own("e", "go text-end"), own("g", "go text-start")];
+    assert_eq!(window.next("g"), ends);
+    window.press("C-g");
+    assert_eq!(window.next("2 f"), [own("CHAR", "go find")]);
+    window.press("C-g");
+    assert_eq!(window.next("C-x"), usual("C-x"));
+    window.press("C-g");
+    // A mode that types has no list for a letter.
+    window.press("i g");
+    assert_eq!(window.told(), [ToPlugin::Pending(None)]);
+}
+
+/// An operator waits for its target like a key for the next one.
+#[test]
+fn the_targets_of_an_operator_follow_it() {
+    let mut window = with_modes();
+    window.press("d");
+    let pending = window.sequence();
+    assert_eq!(pending.keys, "d");
+    let next: Vec<_> =
+        pending.next.iter().map(|next| (next.keys.as_str(), next.command.as_str())).collect();
+    for own in [("w", "go word"), ("g g", "go text-start"), ("i w", "select inside-word")] {
+        assert!(next.contains(&own), "{next:?}");
+    }
+    // The key of the operator stands for lines, and no other command can follow.
+    assert!(next.contains(&("d", "select lines")), "{next:?}");
+    assert!(!next.iter().any(|(keys, _)| keys.starts_with("C-")), "{next:?}");
+    window.press("i");
+    let pending = window.sequence();
+    assert_eq!((pending.keys.as_str(), pending.next.len()), ("d i", 1));
+    window.press("w");
+    assert_eq!(window.told(), [ToPlugin::Pending(None)]);
+}
+
+#[test]
+fn the_keys_of_the_list_keep_the_operator() {
+    let mut window = with_modes();
+    let before = window.session.text();
+    window.open("d", &["one", "two"]);
+    window.press("C-h n");
+    assert_eq!(window.session.editor.pending(), "d");
+    window.press("d");
+    assert_eq!(window.session.text(), before.split_once('\n').unwrap().1);
+    assert_eq!(window.list(), Vec::<String>::new());
 }
 
 #[test]

@@ -11,6 +11,8 @@ use text_editor_text::{Change, Tags};
 
 pub const VERSION: u32 = 18;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
+/// The maximum size of a file in bytes. The file and its path must fit into one message.
+pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileId(pub u32);

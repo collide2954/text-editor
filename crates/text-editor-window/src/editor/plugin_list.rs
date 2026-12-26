@@ -161,6 +161,7 @@ fn kind(manifest: &Manifest) -> &'static str {
     match manifest {
         Manifest { theme: Some(_), .. } => "theme",
         Manifest { mode_lines, .. } if !mode_lines.is_empty() => "mode line",
+        Manifest { keys: Some(_), .. } => "key bindings",
         Manifest { grammars, .. } if !grammars.is_empty() => "language",
         _ => "",
     }
@@ -206,6 +207,13 @@ impl Editor {
         entries
     }
 
+    /// Returns the lines with the keys, where a key table can have other ones.
+    fn key_lines(&self) -> Vec<Line> {
+        let own = KEYS.map(|(key, action)| (self.keys_in_view(key), action));
+        let keys: Vec<_> = own.iter().map(|(keys, action)| (keys.as_str(), *action)).collect();
+        keys::lines(&keys, self.size.1)
+    }
+
     fn plugin_lines(&self) -> Vec<Line> {
         let entries = self.plugin_entries();
         let widest = |head: &str, part: fn(&Entry<'_>) -> usize| {
@@ -220,7 +228,7 @@ impl Editor {
         let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
         let heads = heads.into_iter().take(if is_wide { 4 } else { 2 + usize::from(has_kinds) });
         let head = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).collect();
-        let mut lines = keys::lines(&KEYS, self.size.1);
+        let mut lines = self.key_lines();
         lines.push(Line::default());
         lines.push(Line { pieces: head, item: None, strip: None });
         for entry in &entries {
@@ -322,7 +330,7 @@ impl Editor {
     /// Shows the list, and reads the manifests of the plugins for it.
     pub(super) fn list_plugins(&mut self) -> Vec<Effect> {
         let view = self.plugin_list_view();
-        let first = keys::lines(&KEYS, self.size.1).len() + 2;
+        let first = self.key_lines().len() + 2;
         if let Some(folder) = self.folder().map(str::to_owned) {
             self.plugin_list.folder = Some(folder);
         }

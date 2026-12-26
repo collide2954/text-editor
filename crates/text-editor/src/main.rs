@@ -164,7 +164,7 @@ impl App {
         let (plugins, active) = Plugins::start(data, settings.clone(), file, move |news| {
             let _ = sender.unbounded_send(news);
         });
-        let Active { plugins: active, theme, mode_line } = active;
+        let Active { plugins: active, theme, mode_line, keys } = active;
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
@@ -190,6 +190,7 @@ impl App {
         app.editor.set_formats(!options.no_format);
         app.editor.set_theme(theme);
         app.editor.set_mode_line(mode_line);
+        app.editor.set_key_table(keys);
         app.editor.set_recent(&commands);
         // The host receives the plugins before it opens a file, so that highlighting starts at
         // once.
@@ -275,9 +276,8 @@ impl App {
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
             Message::Rested(here) => effects = self.editor.describe(here),
-            Message::Pasted(text) => {
-                effects = text.map_or_default(|text| self.editor.paste(&text));
-            }
+            Message::Pasted(Some(text)) => effects = self.editor.paste(&text),
+            Message::Pasted(None) => effects = self.editor.paste_nothing(),
             Message::NotBrowsed(reason) => self.editor.report(reason),
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));

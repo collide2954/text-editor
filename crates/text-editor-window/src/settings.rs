@@ -8,21 +8,23 @@ type Result<T> = std::result::Result<T, String>;
 
 const FILE: &str = "settings.toml";
 
-/// A part of the window that a plugin can draw. The user selects one plugin for each.
+/// A part of the window that a plugin can draw, or its keys. The user selects one plugin for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookPart {
     Theme,
     ModeLine,
+    Keys,
 }
 
 impl LookPart {
-    pub const ALL: [Self; 2] = [Self::Theme, Self::ModeLine];
+    pub const ALL: [Self; 3] = [Self::Theme, Self::ModeLine, Self::Keys];
 
     /// Returns the name of the setting.
     const fn setting(self) -> &'static str {
         match self {
             Self::Theme => "theme",
             Self::ModeLine => "mode-line",
+            Self::Keys => "keys",
         }
     }
 
@@ -31,6 +33,7 @@ impl LookPart {
         match self {
             Self::Theme => "theme",
             Self::ModeLine => "mode line",
+            Self::Keys => "key table",
         }
     }
 }

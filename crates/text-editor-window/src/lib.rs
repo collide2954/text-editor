@@ -36,7 +36,7 @@ pub use connection::{Connection, News};
 pub use diff::{DiffKind, DiffLine};
 pub use differences::Novelty;
 pub use documentation::DocumentationPane;
-pub use editor::{Editor, Effect, Here, Prompt};
+pub use editor::{Editor, Effect, Here, KeyTable, Prompt};
 pub use key::{Key, Name, UnknownKey};
 pub use link::Link;
 pub use listing::{Icon, Piece, RowIcon, Tone};
@@ -53,8 +53,9 @@ pub use screen::{Found, Fringe, Hint, Mark, Pane, Part, Row, Screen};
 pub use screen::{cut, cut_start, length as cells};
 pub use settings::Settings;
 pub use terminal::{TerminalPane, rest};
+pub use text_editor_plugin::keys::Cursor;
 pub use text_editor_plugin::{
-    CodeCommand, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace, ModeTone, Rgb,
-    ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
+    CodeCommand, KeysFile, ModeBar, ModeField, ModeFill, ModeItem, ModeLineFile, ModeSpace,
+    ModeTone, Rgb, ThemeColors, ThemeFile, ThemeSpace, data_folder, settings_folder,
 };
 pub use text_editor_protocol::{Grid, Hue, Kind, Run, Scrollback};

@@ -17,6 +17,7 @@ use text_editor_window::{Code, Contents, Effect, PluginNews, Row};
 
 use session::Session;
 use session::plugin::{command, version};
+use session::table::{TABLE, read};
 
 const LIST: ViewId = ViewId(1);
 const ROOM: ViewId = ViewId(2);
@@ -500,6 +501,26 @@ fn a_question_does_not_take_the_keys_for_a_file() {
     assert_eq!(plugin.bottom(), "Switch to: list");
     plugin.session.press("RET");
     assert_eq!(plugin.bottom(), "Password: ", "the view of the plugin is open");
+}
+
+/// A key of a mode that waits for the clipboard or for a target is completed first.
+#[test]
+fn a_question_does_not_interrupt_a_key_of_a_mode() {
+    let mut plugin = Plugin::with(room(0..2));
+    plugin.session.write("one two");
+    plugin.session.editor.set_key_table(Some(read(TABLE).unwrap()));
+    let form = Form::Text { initial: "text".into() };
+    let ask = FromPlugin::Ask { question: QuestionId(1), label: "Name: ".into(), form };
+    plugin.session.press("ESC h h h h h h p");
+    plugin.tell(&ask);
+    assert!(plugin.session.editor.prompt().is_none());
+    let effects = plugin.session.editor.paste("X");
+    plugin.session.take(effects);
+    assert_eq!((plugin.bottom().as_str(), plugin.rows()[2].as_str()), ("Name: text", "> oXne two"));
+    plugin.session.press("C-g d");
+    plugin.tell(&ask);
+    plugin.session.press("w");
+    assert_eq!((plugin.bottom().as_str(), plugin.rows()[2].as_str()), ("Name: text", "> otwo"));
 }
 
 #[test]

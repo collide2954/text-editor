@@ -14,6 +14,8 @@ pub struct ModeLine {
     /// The folder of the file. It is empty for a buffer without a file.
     pub folder: String,
     pub state: FileState,
+    /// The mode of the key table, such as `<N>`, or `None` with the usual keys.
+    pub editing: Option<String>,
     /// The scroll position, such as `Top` or `40%`.
     pub part: String,
     /// The line and the column of the cursor, both counted from 1.
@@ -84,6 +86,7 @@ impl ModeLine {
     pub fn details(&self) -> String {
         let mut words = vec![self.part.clone()];
         words.extend(self.place.map(|(line, column)| format!("({line},{column})")));
+        words.extend(self.editing.clone());
         words.extend(self.branch.as_ref().map(|branch| format!("Git:{branch}")));
         words.push(format!("({})", self.language));
         words.extend(self.notes.iter().cloned());
@@ -120,8 +123,7 @@ impl ModeLine {
             ModeField::Errors => count(self.errors),
             ModeField::Warnings => count(self.warnings),
             ModeField::Keys => some(keys).filter(|_| self.is_active),
-            // The keys have only one mode so far.
-            ModeField::Editing => None,
+            ModeField::Editing => self.editing.clone(),
             ModeField::Place => {
                 let Some((line, column)) = self.place else { return Vec::new() };
                 let text = item.text.as_deref().unwrap_or("{line}:{column}");

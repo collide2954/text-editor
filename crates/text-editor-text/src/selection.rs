@@ -72,11 +72,14 @@ impl Selection {
 pub struct Selections {
     list: Vec<Selection>,
     primary: usize,
+    /// The positions of the visible cursors, if they are not at the heads. A cursor on the last
+    /// character of a selection is before its head.
+    cursors: Option<Vec<usize>>,
 }
 
 impl Default for Selections {
     fn default() -> Self {
-        Self { list: vec![Selection::default()], primary: 0 }
+        Self::from_list(vec![Selection::default()], 0)
     }
 }
 
@@ -84,6 +87,30 @@ impl Selections {
     pub fn new(list: Vec<Selection>) -> Self {
         let primary = list.len().saturating_sub(1);
         Self::with_primary(list, primary)
+    }
+
+    const fn from_list(list: Vec<Selection>, primary: usize) -> Self {
+        Self { list, primary, cursors: None }
+    }
+
+    /// Sets the positions of the visible cursors, with that of the primary selection at the end. A
+    /// movement or a change moves them back to the heads.
+    #[must_use]
+    pub fn with_cursors(self, cursors: Vec<usize>) -> Self {
+        Self { cursors: Some(cursors).filter(|cursors| !cursors.is_empty()), ..self }
+    }
+
+    /// Returns the positions of the visible cursors.
+    pub fn cursors(&self) -> impl Iterator<Item = usize> + '_ {
+        let heads = self.list.iter().filter(|_| self.cursors.is_none());
+        let own = self.cursors.as_deref().unwrap_or_default().iter().copied();
+        own.chain(heads.map(|selection| selection.head))
+    }
+
+    /// Returns the position of the visible cursor of the primary selection.
+    pub fn cursor(&self) -> usize {
+        let last = self.cursors.as_ref().and_then(|cursors| cursors.last());
+        last.copied().unwrap_or(self.primary().head)
     }
 
     fn with_primary(list: Vec<Selection>, primary: usize) -> Self {
@@ -107,7 +134,7 @@ impl Selections {
             return Self::default();
         }
         let primary = merged.iter().position(|(_, is_primary)| *is_primary).unwrap_or(0);
-        Self { list: merged.into_iter().map(|(selection, _)| selection).collect(), primary }
+        Self::from_list(merged.into_iter().map(|(selection, _)| selection).collect(), primary)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Selection> + '_ {
@@ -128,7 +155,7 @@ impl Selections {
 
     #[must_use]
     pub fn only_primary(&self) -> Self {
-        Self { list: vec![self.primary()], primary: 0 }
+        Self::from_list(vec![self.primary()], 0)
     }
 
     /// Returns the selections after `move_one` has moved each of them. Those that then overlap are
@@ -149,10 +176,19 @@ impl Selections {
     }
 
     pub(crate) fn within(&self, length: usize) -> Self {
-        self.map(|selection| Selection {
-            anchor: selection.anchor.min(length),
-            head: selection.head.min(length),
-        })
+        self.convert(|position| position.min(length))
+    }
+
+    /// Returns the selections with all positions converted, also those of the visible cursors.
+    #[must_use]
+    pub fn convert(&self, convert: impl Fn(usize) -> usize) -> Self {
+        let converted = self.map(|Selection { anchor, head }| Selection {
+            anchor: convert(anchor),
+            head: convert(head),
+        });
+        let cursors = self.cursors.as_ref();
+        let cursors = cursors.map(|cursors| cursors.iter().map(|own| convert(*own)).collect());
+        Self { cursors, ..converted }
     }
 }
 

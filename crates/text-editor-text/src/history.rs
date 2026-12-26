@@ -18,13 +18,21 @@ pub struct History {
     steps: Vec<Step>,
     current: usize,
     open: bool,
+    /// Whether the open step stays open for all later changes.
+    is_held: bool,
     /// The step whose text was saved, or `None` if no step has the saved text.
     saved: Option<usize>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self { steps: vec![Step::default()], current: 0, open: false, saved: Some(0) }
+        Self {
+            steps: vec![Step::default()],
+            current: 0,
+            open: false,
+            is_held: false,
+            saved: Some(0),
+        }
     }
 }
 
@@ -51,7 +59,14 @@ impl History {
     }
 
     pub const fn end_step(&mut self) {
-        self.open = false;
+        self.open &= self.is_held;
+    }
+
+    /// Keeps the step of the next change open, until a call with `false`.
+    pub const fn hold_step(&mut self, is_held: bool) {
+        if self.is_held != is_held {
+            (self.open, self.is_held) = (false, is_held);
+        }
     }
 
     /// Reopens a step for the next change, if it is the current step, is not sealed and does not
@@ -63,7 +78,7 @@ impl History {
 
     /// Ends the current step for good and returns its number.
     pub fn seal_step(&mut self) -> usize {
-        self.end_step();
+        self.open = false;
         self.steps[self.current].is_sealed = true;
         self.current
     }

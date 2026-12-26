@@ -9,11 +9,11 @@ use crate::plugins::{ModeLinePlugin, PluginFile, PluginJob, Theme};
 /// The name of the look without a plugin in a prompt.
 pub(super) const PLAIN: &str = "plain";
 
-/// The plugins that can draw one part of the window, and the selected one.
+/// The plugins that can draw one part of the window or replace its keys, and the selected one.
 #[derive(Debug)]
 pub(super) struct Looks<T> {
     /// The selected plugin, or `None` for the look without one.
-    own: Option<PluginFile<T>>,
+    pub(super) own: Option<PluginFile<T>>,
     /// The active plugins with this part, as far as they are known.
     all: Vec<PluginFile<T>>,
 }
@@ -25,13 +25,13 @@ impl<T> Default for Looks<T> {
 }
 
 impl<T: Clone> Looks<T> {
-    fn set(&mut self, own: Option<PluginFile<T>>) {
+    pub(super) fn set(&mut self, own: Option<PluginFile<T>>) {
         self.all = own.iter().cloned().collect();
         self.own = own;
     }
 
     /// Replaces the list. The selected plugin can have a new version, or it can be gone.
-    fn receive(&mut self, all: Vec<PluginFile<T>>) {
+    pub(super) fn receive(&mut self, all: Vec<PluginFile<T>>) {
         if let Some(own) = &self.own {
             self.own = all.iter().find(|new| new.id == own.id).cloned();
         }
@@ -58,7 +58,7 @@ impl<T: Clone> Looks<T> {
         shown.unwrap_or(self.own.as_ref())
     }
 
-    fn keep(&mut self, id: Option<&str>) {
+    pub(super) fn keep(&mut self, id: Option<&str>) {
         self.own = id.and_then(|id| self.all.iter().find(|look| look.id == id).cloned());
     }
 }

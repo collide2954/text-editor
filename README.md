@@ -435,8 +435,49 @@ text, with `lines = true` also two groups, and with `inset = true` the bar has t
 
 The fields are `changed`, `read-only`, `name`, `folder`, `place`, `part`, `branch`, `language`, `errors`,
 `warnings`, `servers`, `counts`, `line-ends`, `keys`, `notes` and `editing`. `part` is the scroll position,
-`counts` has the numbers of the plugins, and `notes` their texts about the file. `editing` is for a plugin
-with several editing modes, and stays empty without one.
+`counts` has the numbers of the plugins, and `notes` their texts about the file. `editing` is the mode of a key
+table, such as `<N>`, and stays empty with the usual keys.
+
+### Key tables
+
+A plugin can also have a key table, with modes that change the meaning of the keys. `M-x select-keys` lists
+the installed ones, and `plain` stands for the usual keys. In the manifest, `keys` is the name of the file.
+This is a part of a table for the keys of Vim:
+
+```toml
+[start]
+file = "normal"
+target = "operator"
+
+[mode.normal]
+tag = "<N>"
+cursor = "block"
+counts = true
+keys = ["motions", "changes"]
+after = ["line-motions"]
+
+[set.motions]
+"w" = "go word"
+"f CHAR" = "go find"
+
+[set.changes]
+"d" = "delete"
+"c" = ["change in change", "mode insert"]
+"u" = "undo"
+```
+
+`[start]` has the first mode of a file, of a prompt and of other places. A mode has a text for the mode
+line, a shape of the cursor and lists of sets. A listing or a view of a plugin has its own keys, which take
+precedence over the sets in `after`. A set assigns each key sequence one step or a list of steps, where
+`CHAR` is any character.
+
+A step moves the cursor, selects a part of the text, changes the mode or runs a command of the editor. An
+operator such as `delete` waits for a target in the mode of `target`. The editor interprets the table itself,
+so a key never waits for a plugin. It refuses a table with a mistake, and names the line. `C-g` returns to
+the first mode with any table.
+
+No key of a table can answer a question, confirm a prompt or type into the terminal. A plugin with only a
+table needs no approval, so this is left to the user, and `C-c y`, `C-c n` and `M-x` keep their meaning.
 
 ### Plugins with code
 

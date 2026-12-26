@@ -11,6 +11,7 @@ use text_editor_plugin::{
 use text_editor_protocol::PluginVersion;
 
 use crate::catalog::{self, name};
+use crate::editor::KeyTable;
 use crate::releases::{Newest, Release, Source, Visit};
 use crate::settings::{LookPart, Settings};
 use crate::shelf::Shelf;
@@ -33,6 +34,8 @@ pub enum PluginJob {
     KeepTheme(Option<String>),
     /// Saves the ID of the selected mode line, or `None` for the one of Emacs.
     KeepModeLine(Option<String>),
+    /// Saves the ID of the selected key table, or `None` for the usual keys.
+    KeepKeys(Option<String>),
 }
 
 /// A file of an active plugin that describes a part of the window.
@@ -102,6 +105,7 @@ impl Code {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contents {
     pub themes: Vec<Theme>,
+    pub keys: Vec<KeyTable>,
     pub code: Vec<Code>,
     pub manifests: Vec<Manifest>,
     pub mode_lines: Vec<ModeLinePlugin>,
@@ -174,6 +178,7 @@ const fn how_to_select(manifest: &Manifest) -> &'static str {
     match manifest {
         Manifest { theme: Some(_), .. } => ". Run select-theme to use it",
         Manifest { mode_lines, .. } if !mode_lines.is_empty() => ". Run select-mode-line to use it",
+        Manifest { keys: Some(_), .. } => ". Run select-keys to use it",
         _ => "",
     }
 }
@@ -227,6 +232,8 @@ pub struct Active {
     pub theme: Option<Theme>,
     /// The selected mode line.
     pub mode_line: Option<ModeLinePlugin>,
+    /// The selected key table.
+    pub keys: Option<KeyTable>,
 }
 
 impl Plugins {
@@ -265,6 +272,8 @@ impl Plugins {
         let theme = theme.map_err(|error| fail(LookPart::Theme, error)).ok().flatten();
         let mode_line = keeper.selected(&plugins, LookPart::ModeLine, ModeLinePlugin::read);
         let mode_line = mode_line.map_err(|error| fail(LookPart::ModeLine, error)).ok().flatten();
+        let keys = keeper.selected(&plugins, LookPart::Keys, KeyTable::read);
+        let keys = keys.map_err(|error| fail(LookPart::Keys, error)).ok().flatten();
         let (tasks, waiting) = channel();
         let (downloads, wanted) = channel();
         let (own, results) = (Arc::clone(&keeper), tasks.clone());
@@ -275,7 +284,8 @@ impl Plugins {
         });
         let first = plugins.clone();
         thread::spawn(move || {
-            // The first frame needs only the theme and the mode line, and a package with code is large.
+            // The first frame needs only the theme, the mode line and the keys, and a package with
+            // code is large.
             let contents = keeper.contents(&first);
             if !contents.code.is_empty() {
                 tell(PluginNews::Contents(contents));
@@ -284,7 +294,7 @@ impl Plugins {
                 tell(keeper.work(task).unwrap_or_else(PluginNews::Failed));
             }
         });
-        (Self { tasks, downloads }, Active { plugins, theme, mode_line })
+        (Self { tasks, downloads }, Active { plugins, theme, mode_line, keys })
     }
 
     pub fn send(&self, job: PluginJob) {
@@ -300,6 +310,7 @@ impl Plugins {
             PluginJob::Contents => Task::Contents,
             PluginJob::KeepTheme(id) => Task::Keep(LookPart::Theme, id),
             PluginJob::KeepModeLine(id) => Task::Keep(LookPart::ModeLine, id),
+            PluginJob::KeepKeys(id) => Task::Keep(LookPart::Keys, id),
         };
         let _ = self.tasks.send(task);
     }
@@ -318,7 +329,8 @@ impl Keeper {
         self.guests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns the theme or the mode line of a plugin from a file, or else the one in the settings.
+    /// Returns the theme, the mode line or the keys of a plugin from a file, or else those in the
+    /// settings.
     /// Without the name of a mode line, it is the default of its plugin.
     fn selected<T>(
         &self,
@@ -343,8 +355,8 @@ impl Keeper {
         })
     }
 
-    /// Returns the manifests, the themes and the mode lines of the active plugins. A package that cannot
-    /// be read is left out, because the host reports it.
+    /// Returns the manifests and the files for the window of the active plugins. A package that
+    /// cannot be read is left out, because the host reports it.
     fn contents(&self, active: &[PluginVersion]) -> Contents {
         let mut contents = Contents::default();
         for plugin in active {
@@ -353,6 +365,7 @@ impl Keeper {
             };
             contents.themes.extend(Theme::read(&package).unwrap_or_default());
             contents.mode_lines.extend(ModeLinePlugin::read(&package).unwrap_or_default());
+            contents.keys.extend(KeyTable::read(&package).unwrap_or_default());
             contents.code.extend(Code::new(&package.manifest));
             contents.manifests.push(package.manifest);
         }
@@ -421,6 +434,7 @@ impl Keeper {
                             name(&package.manifest.id)
                         )
                     };
+                    KeyTable::read(&package).map_err(failed)?;
                     self.shelf.add(&package, &bytes).map_err(failed)?;
                     self.tell_active(message)
                 }
@@ -447,6 +461,7 @@ impl Keeper {
     /// user.
     fn load(&self, file: &str) -> Result<String, String> {
         let (guest, package) = Guest::read(&full(file))?;
+        KeyTable::read(&package)?;
         let Manifest { id, name, version, commands, .. } = &package.manifest;
         let mut guests = self.guests();
         guests.retain(|other| other.plugin.id != *id);
@@ -471,7 +486,7 @@ impl Keeper {
         }
         self.not_guest(id)?;
         self.shelf.remove(id)?;
-        // At the next start, the theme or the mode line would be missing.
+        // At the next start, the theme, the mode line or the keys would be missing.
         for part in LookPart::ALL {
             let selected = self.settings.plugin(part).ok().flatten();
             if selected.is_some_and(|own| plugin_of(&own) == id) {
@@ -603,6 +618,7 @@ mod tests {
         active: Vec<String>,
         theme: Option<Theme>,
         mode_line: Option<ModeLinePlugin>,
+        keys: Option<KeyTable>,
         news: Receiver<PluginNews>,
     }
 
@@ -634,6 +650,7 @@ mod tests {
                 active: shown(&active.plugins),
                 theme: active.theme,
                 mode_line: active.mode_line,
+                keys: active.keys,
                 news,
                 data,
             }
@@ -953,6 +970,21 @@ mod tests {
             .unwrap()
     }
 
+    /// A plugin with a key table of one mode, where `u` runs these steps.
+    fn keyed(id: &str, steps: &str) -> (Package, Vec<u8>) {
+        let start = ["file", "prompt", "view", "input", "selection", "target"];
+        let start = start.map(|place| format!("{place} = 'a'\n")).concat();
+        let table = format!(
+            "[start]\n{start}\n[mode.a]\ntag = 'A'\nkeys = ['a']\n\n[set.a]\nu = '{steps}'\n"
+        );
+        let manifest = format!(
+            "id = '{id}'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\nkeys = 'keys.toml'\n"
+        );
+        let files = [("plugin.toml", manifest), ("keys.toml", table)];
+        text_editor_plugin::pack(&files.map(|(name, file)| (name.into(), file.into())).into())
+            .unwrap()
+    }
+
     fn ids<T>(files: &[PluginFile<T>]) -> Vec<&str> {
         files.iter().map(|file| file.id.as_str()).collect()
     }
@@ -1112,6 +1144,46 @@ mod tests {
         assert_eq!(session.theme.as_ref().map(|theme| theme.id.as_str()), Some("b"));
         let settings = Settings::new(session.data.path());
         assert_eq!(settings.plugin(LookPart::Theme), Ok(Some("other".into())));
+    }
+
+    #[test]
+    fn the_keys_stay_after_a_restart_until_their_plugin_is_removed() {
+        let data = tempfile::tempdir().unwrap();
+        for (package, bytes) in [keyed("b", "undo"), keyed("c", "redo"), keyed("d", "undoo")] {
+            Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        }
+        let session = Session::with_data(Server::start(), data, None);
+        assert_eq!(session.keys, None);
+        let news = session.ask(PluginJob::KeepKeys(Some("c".into())));
+        let PluginNews::Contents(Contents { keys, .. }) = news else { panic!("{news:?}") };
+        // The table with an unknown command is not in the list.
+        assert_eq!(keys.iter().map(|table| table.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+
+        let session = Session::with_data(session.server, session.data, None);
+        assert_eq!(session.keys.as_ref(), Some(&keys[1]));
+        let plugins = Shelf::new(session.data.path()).active().unwrap();
+        session.change(PluginJob::Remove(plugins[1].clone()));
+        let settings = Settings::new(session.data.path());
+        assert_eq!(settings.plugin(LookPart::Keys), Ok(None));
+        assert_eq!(Session::with_data(session.server, session.data, None).keys, None);
+    }
+
+    #[test]
+    fn a_wrong_key_table_is_refused_with_its_line() {
+        let data = tempfile::tempdir().unwrap();
+        let (package, bytes) = keyed("b", "undoo");
+        Shelf::new(data.path()).add(&package, &bytes).unwrap();
+        fs::write(data.path().join("settings.toml"), "keys = 'b'").unwrap();
+        let session = Session::with_data(Server::start(), data, Some(&bytes));
+        assert_eq!(session.keys, None);
+        let message = "line 14 of its keys: \"undoo\" is not a step or a command";
+        let PluginNews::Failed(told) = session.next() else { panic!("no message") };
+        assert_eq!(told, format!("Could not load the key table: {message}"));
+        let file = session.data.path().join("file").display().to_string();
+        let PluginNews::Failed(told) = session.ask(PluginJob::Load(file.clone())) else {
+            panic!("no message")
+        };
+        assert_eq!(told, format!("Could not load {file}: {message}"));
     }
 
     #[test]

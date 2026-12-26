@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use text_editor_text::{Selection, Selections};
+use text_editor_text::Selections;
 
 use crate::screen::width;
 
@@ -56,17 +56,11 @@ impl Breaks {
     }
 
     pub fn source_selections(&self, selections: &Selections) -> Selections {
-        selections.map(|Selection { anchor, head }| Selection {
-            anchor: self.source(anchor),
-            head: self.source(head),
-        })
+        selections.convert(|position| self.source(position))
     }
 
     pub fn laid_selections(&self, selections: &Selections) -> Selections {
-        selections.map(|Selection { anchor, head }| Selection {
-            anchor: self.laid(anchor),
-            head: self.laid(head),
-        })
+        selections.convert(|position| self.laid(position))
     }
 }
 

@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use text_editor_plugin::keys::CHARACTER;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Name {
     Character(char),
@@ -17,9 +19,11 @@ pub enum Name {
     End,
     PageUp,
     PageDown,
+    /// Any typed character, in the key table of a plugin.
+    Any,
 }
 
-const NAMES: [(&str, Name); 14] = [
+const NAMES: [(&str, Name); 15] = [
     ("SPC", Name::Character(' ')),
     ("RET", Name::Enter),
     ("TAB", Name::Tab),
@@ -34,6 +38,7 @@ const NAMES: [(&str, Name); 14] = [
     ("end", Name::End),
     ("prior", Name::PageUp),
     ("next", Name::PageDown),
+    (CHARACTER, Name::Any),
 ];
 
 /// A key with its modifiers, written as in Emacs: `C-` is Ctrl, `M-` is Alt and `S-` is Shift.
@@ -46,6 +51,8 @@ pub struct Key {
 }
 
 impl Key {
+    pub const ANY: Self = Self { control: false, alt: false, shift: false, name: Name::Any };
+
     pub const fn character(character: char) -> Self {
         Self { control: false, alt: false, shift: false, name: Name::Character(character) }
     }
@@ -74,6 +81,7 @@ impl Key {
             Name::PageUp => return number(5),
             Name::PageDown => return number(6),
             Name::Tab if self.shift => return "\u{1b}[Z".into(),
+            Name::Any => return String::new(),
             Name::Enter => '\r',
             Name::Tab => '\t',
             Name::Escape => '\u{1b}',
@@ -88,6 +96,11 @@ impl Key {
             Name::Character(character) => character,
         };
         if self.alt { format!("\u{1b}{code}") } else { code.into() }
+    }
+
+    /// Whether the key of a sequence matches a pressed one.
+    pub fn stands_for(self, pressed: Self) -> bool {
+        self == pressed || self == Self::ANY && pressed.typed().is_some()
     }
 
     /// Returns the character that the key inserts. A key with Ctrl or Alt does not insert one.

@@ -12,6 +12,7 @@ mod git;
 mod growth;
 mod guide;
 mod links;
+mod modal;
 mod names;
 mod outcomes;
 mod output;
@@ -39,6 +40,7 @@ mod trust;
 mod work;
 
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 
 use text_editor_protocol::{
     ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
@@ -68,6 +70,8 @@ use dired::Reading;
 use documents::Cursor;
 use growth::{Growing, Growth};
 use guide::Guides;
+pub use modal::KeyTable;
+use modal::{KeyTables, Modes, Putting, Registers, Repeat, Typing};
 use plugin_code::PluginCode;
 use plugin_list::PluginList;
 pub use prompts::Prompt;
@@ -350,6 +354,7 @@ pub struct Editor {
     plugins: Option<Vec<PluginVersion>>,
     themes: Themes,
     mode_lines: ModeLines,
+    key_tables: KeyTables,
     /// The last known states of the language servers.
     servers: HashMap<ServerId, ServerState>,
     /// The IDs of the plugins that are being downloaded.
@@ -389,6 +394,17 @@ pub struct Editor {
     code: PluginCode,
     guides: Guides,
     plugin_list: PluginList,
+    modes: Modes,
+    registers: Registers,
+    /// The place of the text that the clipboard has to send first.
+    putting: Option<Putting>,
+    /// The number of the texts from the clipboard that nothing waits for any more.
+    late_texts: usize,
+    repeat: Repeat,
+    /// The text that is typed since the last movement, in a mode that inserts text.
+    typing: Option<Typing>,
+    /// The keys that wait for the text of the clipboard.
+    queue: VecDeque<Key>,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -435,6 +451,7 @@ impl Default for Editor {
             plugins: None,
             themes: Themes::default(),
             mode_lines: ModeLines::default(),
+            key_tables: KeyTables::default(),
             servers: HashMap::new(),
             downloading: Vec::new(),
             late: None,
@@ -461,6 +478,13 @@ impl Default for Editor {
             code: PluginCode::default(),
             guides: Guides::default(),
             plugin_list: PluginList::default(),
+            modes: Modes::default(),
+            registers: Registers::default(),
+            putting: None,
+            late_texts: 0,
+            repeat: Repeat::default(),
+            typing: None,
+            queue: VecDeque::new(),
             size: (24, 80),
         }
     }
@@ -503,7 +527,7 @@ impl Editor {
 
     /// Returns the keys of an incomplete key sequence, such as `C-x`.
     pub fn pending(&self) -> String {
-        shown(&self.pending)
+        shown(&[self.operator_keys().unwrap_or_default(), &self.pending].concat())
     }
 
     /// Turns the animations on or off.
@@ -574,6 +598,11 @@ impl Editor {
             self.mark_matches_in_pane(&mut pane.rows);
             Some(pane)
         });
+        let own_mode = self.shown_mode().0.filter(|_| is_active);
+        let documentation = documentation.map(|pane| DocumentationPane {
+            mode: ModeLine { editing: own_mode, ..pane.mode },
+            ..pane
+        });
         let documentation = documentation.map(|pane| match self.cover {
             Some(Cover::Output) if self.terminal.is_some() => {
                 DocumentationPane { key_help: "q returns to the shell", ..pane }
@@ -604,8 +633,8 @@ impl Editor {
             has_choices: hint.is_some(),
         });
         let wants_key = match &self.prompt {
-            Some(prompt) => prompt.is_question(),
-            None => !self.pending.is_empty() || self.in_documentation(),
+            Some(prompt) => prompt.is_question() || !self.types(),
+            None => !self.pending.is_empty() || self.in_documentation() || !self.types(),
         };
         let note = self.guides.note().map(str::to_owned);
         let note = note.unwrap_or_else(|| self.search_note());
@@ -617,17 +646,15 @@ impl Editor {
         let file = self.file();
         let shown = file.view.shown();
         let around = moves.text.map_or(0, |_| all);
-        let (bottom, bottom_strong) = match (&self.prompt, question) {
-            (Some(prompt), _) => {
-                (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
-            }
-            _ if !self.pending.is_empty() => (format!("{}-", self.pending()), 0..0),
-            _ if !self.message.is_empty() => (self.message.clone(), 0..0),
-            (None, Some(question)) => (question, 0..0),
-            (None, None) => self.idle_line(),
-        };
+        let (bottom, bottom_strong) = self.bottom_line(question);
         let (servers, counts) = (self.server_marks(), self.code.counts());
-        let mode = ModeLine { servers, counts, ..file.mode(!is_active) };
+        let (mode, cursor) = self.shown_mode();
+        let mode = ModeLine {
+            servers,
+            counts,
+            editing: mode.filter(|_| !is_active),
+            ..file.mode(!is_active)
+        };
         Screen {
             top: shown.start,
             above: rows(shown.start.saturating_sub(around)..shown.start),
@@ -648,8 +675,22 @@ impl Editor {
             terminal,
             documentation,
             list,
+            cursor,
             wants_key,
             moves,
+        }
+    }
+
+    /// Returns the text of the minibuffer, with the range of its strong part.
+    fn bottom_line(&self, question: Option<String>) -> (String, Range<usize>) {
+        match (&self.prompt, question) {
+            (Some(prompt), _) => {
+                (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
+            }
+            _ if self.is_waiting() => (format!("{}-", self.pending()), 0..0),
+            _ if !self.message.is_empty() => (self.message.clone(), 0..0),
+            (None, Some(question)) => (question, 0..0),
+            (None, None) => self.idle_line(),
         }
     }
 
@@ -666,6 +707,7 @@ impl Editor {
         let anchor = if extend { file.document.selections().primary().anchor } else { head };
         self.end_search();
         self.stop_motion();
+        self.drop_command();
         self.code.note_key();
         self.message.clear();
         self.pressed = None;
@@ -674,6 +716,7 @@ impl Editor {
         self.in_pane = false;
         self.close_list();
         self.file_mut().document.select(&Selections::new(vec![Selection { anchor, head }]));
+        self.end_once();
         self.leave_places();
         self.look_after_panes()
     }
@@ -698,7 +741,7 @@ impl Editor {
                 None => self.enter_pane(),
             }
         }
-        effects.extend(self.paste(text));
+        effects.extend(self.paste_text(&text.replace("\r\n", "\n")));
         effects
     }
 
@@ -714,6 +757,7 @@ impl Editor {
             effects = self.look();
         }
         effects.extend(self.follow_preview());
+        self.settle_mode();
         effects
     }
 
@@ -739,6 +783,7 @@ impl Editor {
             return;
         }
         self.end_search();
+        self.drop_command();
         self.close_list();
         self.in_pane = self.has_pane();
         self.note_terminal();
@@ -748,12 +793,40 @@ impl Editor {
         self.terminal.is_some() || self.cover.is_some()
     }
 
+    /// Handles a key. While a step waits for the clipboard, the later keys wait too, so that they
+    /// keep their order.
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        if key == CANCEL {
+            self.late_texts += usize::from(self.putting.take().is_some());
+            self.queue.clear();
+        }
+        self.queue.push_back(key);
+        self.run_queue()
+    }
+
+    fn run_queue(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        while self.putting.is_none()
+            && let Some(key) = self.queue.pop_front()
+        {
+            effects.extend(self.press_next(key));
+        }
+        effects
+    }
+
+    fn press_next(&mut self, key: Key) -> Vec<Effect> {
         self.kills.has_continued = false;
+        let (was_literal, was_once) = (self.modes.is_literal, self.modes.is_once());
+        self.cancel_modes(key);
         let mut effects = self.press_one(key);
-        if self.pending.is_empty() {
+        if !self.is_waiting() {
             self.guides.close();
         }
+        self.modes.is_literal &= !was_literal || !self.pending.is_empty();
+        if was_once && !self.is_in_command() {
+            self.end_once();
+        }
+        self.note_copies(&effects);
         if !self.kills.has_continued {
             self.kills = Kills::default();
         }
@@ -765,7 +838,7 @@ impl Editor {
     /// Shows the file and the question that waited for a prompt to close. An incomplete key sequence
     /// belongs to the current file and is completed first.
     fn show_waiting(&mut self) {
-        if self.pending.is_empty() {
+        if !self.is_in_command() {
             self.show_late();
             self.show_late_view();
             self.ask_next();
@@ -796,6 +869,9 @@ impl Editor {
             return self.type_in(code);
         }
         self.pending.push(key);
+        if let Some(effects) = self.press_in_mode(true) {
+            return effects;
+        }
         if let Some(own) = self.plugin_keys() {
             if let Some(command) = own.get(&self.pending).cloned() {
                 self.pending.clear();
@@ -814,6 +890,16 @@ impl Editor {
                 return Vec::new();
             }
         }
+        if let Some(effects) = self.press_in_mode(false) {
+            return effects;
+        }
+        // The list of the keys after an operator has keys of its own.
+        if self.operator_keys().is_some()
+            && let Some(effects) = self.press_in_guide()
+        {
+            return effects;
+        }
+        self.drop_command();
         if let Some(&command) = self.keys.get(&self.pending) {
             self.pending.clear();
             return self.run(command);
@@ -836,21 +922,29 @@ impl Editor {
             self.pending.clear();
             return self.run_with(command, true);
         }
+        self.type_key(key)
+    }
+
+    /// Types the character of the pending key, or reports that no command has the keys.
+    fn type_key(&mut self, key: Key) -> Vec<Effect> {
         let chord = std::mem::take(&mut self.pending);
         match (chord.as_slice(), key.typed()) {
             ([_], Some(_)) if self.in_documentation() => {
                 self.refuse();
                 Vec::new()
             }
-            ([_], Some(_)) if self.in_listing() || self.in_plugin_list() => {
+            ([_], Some(_))
+                if self.in_listing() || self.in_plugin_list() || self.is_command_mode() =>
+            {
                 self.message = format!("{key} is undefined here");
                 Vec::new()
             }
             ([_], Some(character)) => {
                 self.marking = false;
                 self.file_mut().go_to_input();
+                let mut effects = self.make_room();
                 let change = self.file_mut().type_character(character);
-                let mut effects = self.changed([change]);
+                effects.extend(self.changed([change]));
                 effects.extend(self.complete_typed(character));
                 effects.extend(self.sign_typed(character));
                 effects
@@ -863,12 +957,45 @@ impl Editor {
         }
     }
 
+    /// Pastes the text of the clipboard, or continues with it if a step waits for it.
     pub fn paste(&mut self, text: &str) -> Vec<Effect> {
+        if self.is_late() {
+            return Vec::new();
+        }
+        let text = text.replace("\r\n", "\n");
+        match self.put_pasted(Some(&text)) {
+            Some(effects) => self.after_paste(effects),
+            None => self.paste_text(&text),
+        }
+    }
+
+    /// Continues without the clipboard, which is empty or cannot be read.
+    pub fn paste_nothing(&mut self) -> Vec<Effect> {
+        if self.is_late() {
+            return Vec::new();
+        }
+        self.put_pasted(None).map_or_default(|effects| self.after_paste(effects))
+    }
+
+    /// Whether the text of the clipboard belongs to a step that `C-g` has ended.
+    const fn is_late(&mut self) -> bool {
+        let is_late = self.late_texts > 0;
+        self.late_texts = self.late_texts.saturating_sub(1);
+        is_late
+    }
+
+    fn after_paste(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        self.note_copies(&effects);
+        effects.extend(self.look_after_panes());
+        effects.extend(self.run_queue());
+        effects
+    }
+
+    fn paste_text(&mut self, text: &str) -> Vec<Effect> {
         self.stop_motion();
         self.kills = Kills::default();
         self.file_mut().follows = true;
-        let text = text.replace("\r\n", "\n");
-        if self.paste_in_prompt(&text) {
+        if self.paste_in_prompt(text) {
             let mut effects = self.ask_for_matches();
             effects.extend(self.ask_for_names());
             return effects;
@@ -880,13 +1007,13 @@ impl Editor {
         if self.in_pane {
             let grid = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
-            return self.type_in(pasted(&text, has_marks));
+            return self.type_in(pasted(text, has_marks));
         }
         self.close_list();
         self.file_mut().go_to_input();
         let document = &mut self.file_mut().document;
         document.end_step();
-        let change = document.insert(&text);
+        let change = document.insert(text);
         document.end_step();
         self.marking = false;
         self.changed([change])
@@ -1378,6 +1505,7 @@ impl Editor {
             Command::SelectModeLine => {
                 return self.ask_for_look("Mode line: ", Purpose::SelectModeLine);
             }
+            Command::SelectKeys => return self.ask_for_look("Keys: ", Purpose::SelectKeys),
             Command::SelectEnvironment => return self.ask_for_environment(),
             Command::RunCode => return self.run_code(),
             Command::TrustFolder => return self.ask_for_trusted_folder(),
@@ -1390,7 +1518,7 @@ impl Editor {
                 self.places = None;
                 let Focused { document, marking, .. } = self.focused();
                 *marking = false;
-                let cursor = Selection::cursor(document.selections().primary().head);
+                let cursor = Selection::cursor(document.selections().cursor());
                 document.select(&Selections::new(vec![cursor]));
             }
             Command::SetMark => {
@@ -1437,6 +1565,7 @@ impl Editor {
 
     fn edit(&mut self, command: Command) -> Vec<Effect> {
         self.marking = false;
+        let replaces = self.replaces();
         let document = &mut self.file_mut().document;
         let change = match command {
             Command::Cut => {
@@ -1452,7 +1581,12 @@ impl Editor {
                 let is_undo = command == Command::Undo;
                 let changes = if is_undo { document.undo() } else { document.redo() };
                 self.places = None;
+                self.note_place(&changes);
+                let is_changed = !changes.is_empty();
                 let mut effects = self.changed(changes);
+                if is_changed {
+                    self.leave_old_selection(is_undo);
+                }
                 // Without unsaved changes, the file follows the disk again.
                 if self.file().changed_on_disk && !self.is_modified() {
                     self.file_mut().changed_on_disk = false;
@@ -1460,12 +1594,13 @@ impl Editor {
                 }
                 return effects;
             }
+            Command::DeleteLeft if replaces => return self.restore_replaced(),
             Command::DeleteLeft => document.delete_backward(),
             Command::DeleteRight => document.delete_forward(),
             Command::DeleteWordLeft => document.delete_word_backward(),
             Command::DeleteWordRight => document.delete_word_forward(),
             Command::Indent => self.file_mut().indent(),
-            Command::Outdent => self.file_mut().outdent(),
+            Command::Outdent => self.file_mut().outdent(1),
             _ => self.file_mut().new_line(),
         };
         let mut effects = self.changed([change]);
@@ -1520,6 +1655,7 @@ impl Editor {
             self.files[index].follow(&change);
             if index == self.current {
                 self.follow(&change);
+                self.follow_typing(&change);
             }
             if let Some(file) = self.files[index].id() {
                 for (_, position) in self.back.iter_mut().filter(|(place, _)| *place == file) {
@@ -1590,7 +1726,8 @@ const KEPT: [Key; 3] = [
     Key { control: true, shift: true, ..Key::character('v') },
 ];
 
-const CANCEL: Key = Key { control: true, alt: false, shift: false, name: Name::Character('g') };
+pub(crate) const CANCEL: Key =
+    Key { control: true, alt: false, shift: false, name: Name::Character('g') };
 
 fn shown(keys: &[Key]) -> String {
     keys.iter().map(Key::to_string).collect::<Vec<_>>().join(" ")

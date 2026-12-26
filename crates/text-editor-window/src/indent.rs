@@ -6,7 +6,7 @@ use crate::file::File;
 const UNIT: &str = "    ";
 
 impl File {
-    fn indent_unit(&self) -> String {
+    pub fn indent_unit(&self) -> String {
         let plugin = || self.language.as_ref()?.indent.clone();
         indent_unit(self.document.text()).or_else(plugin).unwrap_or_else(|| UNIT.into())
     }
@@ -58,9 +58,24 @@ impl File {
         self.document.indent(&unit, blocks, |place| self.colors.syntax(place))
     }
 
-    /// Removes one indentation unit from the lines of the selections.
-    pub fn outdent(&mut self) -> Change {
-        let unit = self.indent_unit();
+    /// Inserts one indentation unit before each selected line.
+    pub fn add_indent(&mut self, times: usize) -> Change {
+        let unit = self.indent_unit().repeat(times);
+        self.document.add_indent(&unit)
+    }
+
+    /// Indents the selected lines by the brackets of the code. In a language without them, only the
+    /// user knows the right indentation.
+    pub fn reindent(&mut self) -> Change {
+        if self.blocks() != Blocks::Brackets {
+            return Change::default();
+        }
+        self.indent()
+    }
+
+    /// Removes indentation units from the lines of the selections.
+    pub fn outdent(&mut self, times: usize) -> Change {
+        let unit = self.indent_unit().repeat(times);
         self.document.remove_indent(&unit)
     }
 }

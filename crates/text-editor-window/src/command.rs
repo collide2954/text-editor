@@ -83,6 +83,7 @@ commands! {
     ListPlugins "list-plugins" "Lists the plugins with their versions. Its keys install, update and remove them."
     SelectTheme "select-theme" "Lists the installed themes and shows the selected one in the window. RET keeps it."
     SelectModeLine "select-mode-line" "Lists the installed mode lines and shows the selected one in the window. RET keeps it."
+    SelectKeys "select-keys" "Lists the installed key tables and selects one for the whole editor. RET keeps it."
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
@@ -202,6 +203,10 @@ impl Command {
             .filter(move |alias| !input.is_empty() && alias.starts_with(input))
     }
 
+    pub fn find(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|command| command.name() == name).copied()
+    }
+
     /// Returns the motion of a command that only moves the cursor. The motion of a page depends on
     /// the view, so it is not included.
     pub const fn motion(self) -> Option<Motion> {
@@ -252,6 +257,24 @@ impl Command {
         matches!(
             self,
             Self::DeleteLeft | Self::DeleteRight | Self::DeleteWordLeft | Self::DeleteWordRight
+        )
+    }
+
+    /// Whether only the user can run the command, and no key table. It approves something, installs or
+    /// renames without a question, or can type into the terminal.
+    pub const fn needs_user(self) -> bool {
+        matches!(
+            self,
+            Self::Accept
+                | Self::Refuse
+                | Self::TrustFolder
+                | Self::PluginsInstall
+                | Self::PluginsRestore
+                | Self::DiredFinishNames
+                | Self::Paste
+                | Self::RunCode
+                | Self::RunTest
+                | Self::RunTests
         )
     }
 

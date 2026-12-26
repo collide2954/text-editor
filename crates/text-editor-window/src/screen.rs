@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 pub use text_editor_interface::text::{cut, moves_text};
+use text_editor_plugin::keys::Cursor;
 use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Change, Document, Motion, Place, Side, Text};
 use unicode_width::UnicodeWidthChar;
@@ -152,6 +153,8 @@ pub struct Screen {
     pub leaving: Option<Pane>,
     pub list: Option<ListPane>,
     pub hint: Option<Hint>,
+    /// The shape of the cursor in the place with the keyboard focus.
+    pub cursor: Cursor,
     /// Whether the next key is part of a command or answers a question. The window then disables
     /// the input method.
     pub wants_key: bool,
@@ -285,7 +288,7 @@ impl View {
 
     /// Scrolls by the smallest distance that makes the cursor visible.
     pub fn follow(&mut self, document: &Document) {
-        self.reveal(document.text(), document.selections().primary().head);
+        self.reveal(document.text(), document.selections().cursor());
     }
 
     /// Scrolls by the smallest distance that makes a position visible.
@@ -340,7 +343,7 @@ impl View {
 
     /// Scrolls to a cursor that is not visible, with a third of the rows above it.
     pub fn approach(&mut self, document: &Document) {
-        let line = document.text().place(document.selections().primary().head).line;
+        let line = document.text().place(document.selections().cursor()).line;
         if !self.is_shown(line) {
             self.show(self.heights.row(line).saturating_sub(self.rows / 3));
         }
@@ -442,7 +445,7 @@ impl View {
         differences: &Differences,
     ) -> Vec<Row> {
         let text = document.text();
-        let current = text.place(document.selections().primary().head).line;
+        let current = text.place(document.selections().cursor()).line;
         let lines = lines.start..lines.end.min(text.line_count());
         if lines.is_empty() {
             return Vec::new();
@@ -531,13 +534,15 @@ impl View {
         let is_cut = [self.left > 0 && !content.is_empty(), goes_on];
         let fringe = Fringe { is_cut, ..Fringe::default() };
         let mut row = Row { line: line + 1, parts, fringe, ..Row::default() };
-        for selection in document.selections().iter() {
-            if (start..=end).contains(&selection.head) {
-                let cell = cell(&content, selection.head - start);
+        for cursor in document.selections().cursors() {
+            if (start..=end).contains(&cursor) {
+                let cell = cell(&content, cursor - start);
                 if shown.contains(&cell) {
                     row.cursors.push(cell - self.left);
                 }
             }
+        }
+        for selection in document.selections().iter() {
             row.selected.extend(self.covered(text, line, &selection.range()));
         }
         row

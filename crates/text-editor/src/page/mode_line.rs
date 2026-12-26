@@ -203,6 +203,7 @@ mod tests {
     const FILE: &str = r#"
         about = "A bar for a test"
         left = [
+            [{ field = "editing" }],
             [{ field = "changed", text = "*" }, { field = "name" }, { field = "folder" }],
             [{ field = "errors", text = "{} errors" }, { field = "servers" }],
         ]
@@ -259,21 +260,14 @@ mod tests {
 
     #[test]
     fn the_editing_mode_stays_in_a_narrow_window() {
-        let file = file();
         for (room, expected) in [
             (60_u16, "<N> * page.rs \u{2026}jects/text-editor/src 2 errors 40:11 Rust"),
             (30, "<N> * page.rs 2 errors"),
             (15, "<N> * page.rs"),
             (10, "<N> * \u{2026}rs"),
         ] {
-            let mut parts = Parts::new(&file, &mode("page.rs"), "");
-            // No plugin has editing modes yet, so the value is one of this test.
-            let (field, text) = (ModeField::Editing, "<N>".into());
-            parts.0[0]
-                .insert(0, Piece { field, text, tone: ModeTone::Text, is_bold: false, group: 0 });
-            parts.fit(&file, f32::from(room) * ADVANCE, ADVANCE);
-            let texts: Vec<_> = parts.0.iter().flatten().map(|piece| &*piece.text).collect();
-            assert_eq!(texts.join(" "), expected);
+            let mode = ModeLine { editing: Some("<N>".into()), ..mode("page.rs") };
+            assert_eq!(shown(&mode, room), expected);
         }
     }
 

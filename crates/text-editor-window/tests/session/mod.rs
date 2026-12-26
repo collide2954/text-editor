@@ -2,6 +2,7 @@
 
 pub mod listing;
 pub mod plugin;
+pub mod table;
 
 use text_editor_plugin::{CodeFile, Manifest};
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tempfile::{NamedTempFile, PersistError};
-use text_editor_protocol::{Answer, Event, FileId, LONGEST_FRAME, Problem};
+use text_editor_protocol::{Answer, Event, FileId, LONGEST_FILE, Problem};
 use text_editor_text::{Change, Text};
 
 use crate::disk::{Content, Disk, Shared, Stamp, Version, lock};
@@ -15,10 +15,6 @@ type Result = std::result::Result<Answer, Problem>;
 
 /// The maximum number of symbolic links that `new_path` follows, which is also the limit of Linux.
 const MOST_LINKS: usize = 40;
-
-/// The maximum size of a file in bytes. The file and its path must fit into one message to the
-/// window.
-const LONGEST: u64 = LONGEST_FRAME as u64 - 64 * 1024;
 
 #[derive(Debug)]
 struct File {
@@ -264,8 +260,8 @@ fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
     }
     let mut bytes = Vec::new();
     let file = fs::File::open(path).map_err(system)?;
-    file.take(LONGEST + 1).read_to_end(&mut bytes).map_err(system)?;
-    if bytes.len() as u64 > LONGEST {
+    file.take(u64::from(LONGEST_FILE) + 1).read_to_end(&mut bytes).map_err(system)?;
+    if bytes.len() > LONGEST_FILE as usize {
         return Err(Problem::System("The file is too large for the editor".into()));
     }
     Ok(bytes)

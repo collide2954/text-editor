@@ -12,7 +12,7 @@ use crate::code::{self, CodeCommand, CodeFile};
 /// The version of the plugin interface. A new manifest field or a new feature increases the minor
 /// version, a correction that a plugin can depend on increases the last number, and a change that
 /// breaks existing plugins increases the major version.
-pub const INTERFACE: Version = Version::new(1, 13, 1);
+pub const INTERFACE: Version = Version::new(1, 14, 0);
 
 const LONGEST_NAME: usize = 64;
 const LONGEST_SIGN: usize = 8;
@@ -85,6 +85,8 @@ pub struct Manifest {
     pub tests: Option<TestCommands>,
     /// The name of the theme file.
     pub theme: Option<String>,
+    /// The name of the file with the key table.
+    pub keys: Option<String>,
     pub code: Option<CodeFile>,
     /// The commands of the code. A manifest has a `[[command]]` for each one.
     #[serde(default, rename = "command")]
@@ -277,7 +279,7 @@ impl Manifest {
             std::iter::once(&own.wasm).chain(&own.highlights).chain(&own.injections)
         });
         let files = grammars.chain(self.tests.iter().map(|tests| &tests.query)).chain(&self.theme);
-        let files = files.chain(&self.mode_lines);
+        let files = files.chain(&self.mode_lines).chain(&self.keys);
         files.map(String::as_str).collect()
     }
 }

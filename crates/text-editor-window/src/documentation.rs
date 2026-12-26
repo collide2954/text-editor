@@ -279,7 +279,7 @@ impl Documentation {
 
     pub fn pane(&self, is_active: bool) -> DocumentationPane {
         let (height, text) = (self.view.rows, self.document.text());
-        let place = self.text.place(self.source(self.document.selections().primary().head));
+        let place = self.text.place(self.source(self.document.selections().cursor()));
         let mode = ModeLine {
             part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),

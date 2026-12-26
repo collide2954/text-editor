@@ -2,7 +2,7 @@
 //! writes the list, and the editor opens and closes it.
 
 use std::collections::{BTreeSet, HashMap};
-use std::mem;
+use std::{mem, slice};
 
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{Binding, Guide, Pending, ToPlugin};
@@ -106,7 +106,7 @@ impl Editor {
     /// This starts the code of these plugins.
     pub(super) fn tell_pending(&mut self) -> Vec<Effect> {
         let Guides { told: old, has_ended, .. } = &self.guides;
-        if self.pending.is_empty() && old.is_none() && !has_ended {
+        if !self.is_waiting() && old.is_none() && !has_ended {
             return Vec::new();
         }
         let plugins: Vec<_> = self.code.guides().map(str::to_owned).collect();
@@ -147,11 +147,12 @@ impl Editor {
         effects
     }
 
-    /// Returns the pending keys with the commands that can follow, or `None` if there are none. The
-    /// keys for the terminal and for a prompt are never pending.
+    /// Returns the pending keys with the commands that can follow, or `None` if there are none. An
+    /// operator that waits for its target belongs to them. The keys for the terminal and for a
+    /// prompt are never pending.
     fn sequence(&self) -> Option<Told> {
         let lines = most_lines(self.size.0);
-        let is_idle = self.pending.is_empty() || self.prompt.is_some() || self.ended.is_some();
+        let is_idle = !self.is_waiting() || self.prompt.is_some() || self.ended.is_some();
         if is_idle || lines == 0 || !self.code.has_focus() {
             return None;
         }
@@ -181,8 +182,19 @@ impl Editor {
                 everywhere.push((keys, name, help));
             }
         }
+        let of_mode = |is_first| self.mode_keys().map_or_default(|mode| mode.bindings(is_first));
+        let mut tables = vec![of_mode(true), of_mode(false)];
+        if let Some([.., key]) = self.operator_keys() {
+            // Another key ends the operator, and its own last key stands for whole lines.
+            tables[0].retain(|(keys, ..)| *keys != slice::from_ref(key));
+            tables[0].push((slice::from_ref(key), "select lines", ""));
+        } else {
+            tables.insert(1, of_plugin.collect());
+            tables.insert(2, of_buffer);
+            tables.push(everywhere);
+        }
         let mut found: Vec<Bound<'_>> = Vec::new();
-        for mut table in [of_plugin.collect(), of_buffer, everywhere] {
+        for mut table in tables {
             table.retain(|(keys, ..)| {
                 keys.len() > self.pending.len() && keys.starts_with(&self.pending)
             });

@@ -18,10 +18,10 @@ use iced::{
     keyboard, window,
 };
 use text_editor_window::{
-    DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine,
-    ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon, Screen,
-    Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut,
-    cut_start, rest,
+    Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
+    ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon,
+    Screen, Scrollback, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells,
+    cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1238,8 +1238,46 @@ impl Page<'_> {
             let x = start + float(cells.start) * advance;
             brush.fill(x, y + line - 2.0, float(cells.len()) * advance, 1.0, grays.quiet);
         }
-        for cursor in &row.cursors {
-            brush.fill(bar_at(start, *cursor, advance), y, 2.0, line, cursor_color);
+        let pieces = row.pieces.iter().map(|piece| (piece.cell, piece.text.as_str()));
+        let parts = row.parts.iter().map(|part| (part.cell, part.text.as_str()));
+        let texts: Vec<_> = pieces.chain(parts).collect();
+        let shape = if has_keys { self.screen.cursor } else { Cursor::Bar };
+        for cell in &row.cursors {
+            self.draw_cursor(brush, &texts, (start, *cell, y), shape, cursor_color);
+        }
+    }
+
+    /// Draws a cursor at a cell of a line that starts at `start`. A block has the character of the
+    /// line in the color of the page.
+    fn draw_cursor<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        texts: &[(usize, &str)],
+        (start, cell, y): (f32, usize, f32),
+        shape: Cursor,
+        color: Color,
+    ) where
+        Renderer: Draw,
+    {
+        let (line, advance) = (self.look.space.line, brush.advance);
+        let mut texts = texts.iter();
+        let text = texts.find(|(first, text)| (*first..first + cells(text)).contains(&cell));
+        let under = text.and_then(|(first, text)| {
+            let mut end = *first;
+            text.graphemes(true).find(|own| {
+                end += cells(own);
+                end > cell
+            })
+        });
+        let under = under.unwrap_or(" ");
+        let (x, width) = (start + float(cell) * advance, float(cells(under).max(1)) * advance);
+        match shape {
+            Cursor::Bar => brush.fill(bar_at(start, cell, advance), y, 2.0, line, color),
+            Cursor::Underline => brush.fill(x, y + line - 2.0, width, 2.0, color),
+            Cursor::Block => {
+                brush.fill(x, y, width, line, color);
+                brush.write(under, x, y, self.look.grays.page);
+            }
         }
     }
 
@@ -1492,7 +1530,7 @@ impl Page<'_> {
         }
         let cell = cells(&line);
         if screen.bottom_cursor.is_some() {
-            brush.fill(bar_at(EDGE, cursor, advance), y, 2.0, line_height, grays.text);
+            self.draw_cursor(brush, &[(0, &line)], (EDGE, cursor, y), screen.cursor, grays.text);
         }
         brush.write_right(&self.note(room), EDGE, y, grays.quiet);
         brush.alpha = hint_alpha;
@@ -1852,6 +1890,15 @@ pub mod tests {
             hint: Some(hint()),
             ..Screen::default()
         }
+    }
+
+    /// A mode with a block as the cursor, also on a letter with two bytes and at the end of a line.
+    fn with_mode() -> Screen {
+        let mut screen = Screen { bottom: String::new(), hint: None, ..screen() };
+        screen.rows[0].cursors = vec![10];
+        screen.rows[1].cursors = vec![17];
+        screen.mode.editing = Some("<N>".into());
+        Screen { cursor: Cursor::Block, bottom_cursor: None, ..screen }
     }
 
     /// A theme with the background of the window, which the real window takes from its style.
@@ -2284,6 +2331,7 @@ pub mod tests {
             ("servers", with_servers(), 760.0, 240.0),
             ("pictures", with_pictures(), 480.0, 250.0),
             ("guide", with_guide(screen()), 600.0, 200.0),
+            ("mode", with_mode(), 480.0, 200.0),
             ("guide-terminal", with_guide(with_terminal()), 600.0, 260.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
@@ -2510,6 +2558,23 @@ pub mod tests {
             let page = Page::new(&screen, DARK, 2.0);
             let mut window = simulator_of(page, Size::new(480.0, 200.0));
             assert!(window.snapshot(&theme(DARK)).is_ok(), "{end:?}");
+        }
+    }
+
+    /// The cells of a letter differ from its bytes and its characters.
+    #[test]
+    fn each_shape_of_a_cursor_is_drawn_at_each_cell() {
+        for shape in [Cursor::Bar, Cursor::Block, Cursor::Underline] {
+            let mut screen = Screen { cursor: shape, ..with_mode() };
+            screen.rows[1].parts[5].text = "\"\u{65e5}e\u{301}\u{1f44d}\u{1f3fd}".into();
+            screen.rows[1].cursors = (0..40).collect();
+            for bottom_cursor in [None, Some(4), Some(6), Some(8)] {
+                screen.bottom = "M-x \u{65e5}a".into();
+                screen.bottom_cursor = bottom_cursor;
+                let page = Page::new(&screen, DARK, 2.0);
+                let mut window = simulator_of(page, Size::new(480.0, 200.0));
+                assert!(window.snapshot(&theme(DARK)).is_ok());
+            }
         }
     }
 

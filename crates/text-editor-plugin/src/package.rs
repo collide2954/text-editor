@@ -10,6 +10,7 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
 
+use crate::keys::KeysFile;
 use crate::manifest::{Manifest, is_id};
 use crate::mode_line::ModeLineFile;
 use crate::theme::ThemeFile;
@@ -82,6 +83,7 @@ impl Package {
             return Err(format!("{} is not WebAssembly", code.wasm));
         }
         package.theme()?;
+        package.keys()?;
         package.mode_lines()?;
         Ok(package)
     }
@@ -90,6 +92,12 @@ impl Package {
     pub fn theme(&self) -> Result<Option<ThemeFile>> {
         let name = self.manifest.theme.as_ref();
         name.map(|name| ThemeFile::read(self.text(name)?)).transpose()
+    }
+
+    /// Returns the key table of the plugin, if it has one.
+    pub fn keys(&self) -> Result<Option<KeysFile>> {
+        let name = self.manifest.keys.as_ref();
+        name.map(|name| KeysFile::read(self.text(name)?)).transpose()
     }
 
     /// Returns the mode lines of the plugin with their names. The first one is the default.

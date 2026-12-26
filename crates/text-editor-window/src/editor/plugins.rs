@@ -89,8 +89,9 @@ impl Editor {
     }
 
     fn receive_contents(&mut self, contents: Contents) {
-        let Contents { themes, code, manifests, mode_lines } = contents;
+        let Contents { themes, keys, code, manifests, mode_lines } = contents;
         self.receive_looks(themes, mode_lines);
+        self.receive_key_tables(keys);
         self.receive_commands(code);
         self.receive_manifests(manifests);
     }

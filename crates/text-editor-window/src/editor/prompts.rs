@@ -92,6 +92,7 @@ pub enum Purpose {
     },
     MakeFolder,
     SelectTheme,
+    SelectKeys,
     TrustFolder,
     /// A line in a file, or in a document without an ID, such as a listing or the one in the pane.
     Line {
@@ -231,7 +232,7 @@ impl Prompt {
     }
 
     /// Whether the input is a secret, which the window shows as asterisks.
-    const fn is_hidden(&self) -> bool {
+    pub(super) const fn is_hidden(&self) -> bool {
         matches!(self.purpose, Purpose::Plugin { form: Form::Hidden, .. })
     }
 
@@ -245,12 +246,29 @@ impl Prompt {
         self.start_again();
     }
 
-    /// Runs a command for movement or editing on the input, with the same result as on a line of a
-    /// file. Returns the text for the clipboard, which is empty for most commands.
-    fn edit(&mut self, command: Command) -> String {
+    /// Returns the input with the cursor as a document.
+    pub(super) fn document(&self) -> Document {
         let mut document = Document::new(Text::from(self.input.as_str()));
         let cursor = Selection::cursor(self.before().chars().count());
         document.select(&Selections::new(vec![cursor]));
+        document
+    }
+
+    /// Sets the input and the cursor from a document.
+    pub(super) fn take_document(&mut self, document: &Document) {
+        let text = document.text();
+        self.after = text.len() - document.selections().cursor();
+        let input = text.to_string();
+        if input != self.input {
+            self.input = input;
+            self.start_again();
+        }
+    }
+
+    /// Runs a command for movement or editing on the input, with the same result as on a line of a
+    /// file. Returns the text for the clipboard, which is empty for most commands.
+    fn edit(&mut self, command: Command) -> String {
+        let mut document = self.document();
         let mut cut = String::new();
         match command {
             Command::DeleteLeft => drop(document.delete_backward()),
@@ -264,13 +282,7 @@ impl Prompt {
                 }
             }
         }
-        let text = document.text();
-        self.after = text.len() - document.selections().primary().head;
-        let input = text.to_string();
-        if input != self.input {
-            self.input = input;
-            self.start_again();
-        }
+        self.take_document(&document);
         cut
     }
 
@@ -321,6 +333,7 @@ impl Prompt {
             | Purpose::RemovePlugin
             | Purpose::SelectTheme
             | Purpose::SelectModeLine
+            | Purpose::SelectKeys
             | Purpose::Visit(_)
             | Purpose::Choose(_)
             | Purpose::Act { .. } => true,
@@ -349,6 +362,8 @@ enum Goal {
     Environment(FileId, Option<String>),
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
+    /// The plugin ID of a key table, or `None` for the usual keys.
+    Keys(Option<String>),
     Action(Here, ActionId),
     /// The index of a place.
     Place(usize),
@@ -484,6 +499,10 @@ impl Editor {
             Purpose::SelectModeLine => {
                 let choice = |look| choice_of(look, "The mode line of Emacs.", Goal::ModeLine);
                 self.mode_lines.fitting(input).into_iter().map(choice).collect()
+            }
+            Purpose::SelectKeys => {
+                let choice = |look| choice_of(look, "The usual keys.", Goal::Keys);
+                self.key_tables.fitting(input).into_iter().map(choice).collect()
             }
             Purpose::Visit(Places { list, query, .. }) => {
                 let choice = |(index, place): (usize, &Place)| Choice {
@@ -768,6 +787,7 @@ impl Editor {
             | Goal::Environment(..)
             | Goal::Theme(_)
             | Goal::ModeLine(_)
+            | Goal::Keys(_)
             | Goal::Action(..)
             | Goal::Place(_)
             | Goal::Choice(_) => String::new(),
@@ -848,17 +868,22 @@ impl Editor {
     }
 
     fn press_in_line(&mut self, key: Key) -> Vec<Effect> {
+        self.pending.push(key);
+        if let Some(effects) = self.press_in_mode(true).or_else(|| self.press_in_mode(false)) {
+            return effects;
+        }
+        self.pending.clear();
+        self.drop_command();
+        let types = self.types();
         let Some(prompt) = &mut self.prompt else { return Vec::new() };
         if key == CANCEL || key.name == Name::Escape {
-            let purpose = self.prompt.take().map(|prompt| prompt.purpose);
-            if let Some((plugin, question)) = purpose.as_ref().and_then(Purpose::of_plugin) {
-                return self.answer_plugin(plugin, question, None);
-            }
-            self.stay(purpose.as_ref());
-            return Vec::new();
+            return self.cancel_prompt();
         }
         if prompt.purpose.is_question() {
             return self.answer(key);
+        }
+        if key.typed().is_some() && !types {
+            return Vec::new();
         }
         if let Some(character) = key.typed() {
             prompt.insert(character.encode_utf8(&mut [0; 4]));
@@ -870,22 +895,41 @@ impl Editor {
         let is_arrow = matches!(key.name, Name::Left | Name::Right) && !key.control && !key.alt;
         let chooses = is_arrow && !prompt.takes_path() && !self.offered().is_empty();
         match command {
-            Some(Command::NewLine) => return self.finish_prompt(),
-            Some(Command::Indent | Command::Outdent) => self.complete_prompt(),
-            Some(Command::Down) => self.choose(true),
-            Some(Command::Up) => self.choose(false),
             Some(Command::Right) if chooses => self.choose(true),
             Some(Command::Left) if chooses => self.choose(false),
-            Some(Command::Paste) => return vec![Effect::Paste],
-            Some(command) => {
+            Some(command) => return self.run_in_line(command),
+            None => {}
+        }
+        Vec::new()
+    }
+
+    /// Runs a command in the prompt, where some of them have another meaning.
+    pub(super) fn run_in_line(&mut self, command: Command) -> Vec<Effect> {
+        match command {
+            Command::Cancel => return self.cancel_prompt(),
+            Command::NewLine => return self.finish_prompt(),
+            Command::Indent | Command::Outdent => self.complete_prompt(),
+            Command::Down => self.choose(true),
+            Command::Up => self.choose(false),
+            Command::Paste => return vec![Effect::Paste],
+            command => {
                 let cut = self.prompt.as_mut().map_or_default(|prompt| prompt.edit(command));
                 let is_hidden = self.prompt.as_ref().is_some_and(Prompt::is_hidden);
                 if !cut.is_empty() && !is_hidden {
                     return vec![Effect::Copy(cut)];
                 }
             }
-            None => {}
         }
+        Vec::new()
+    }
+
+    /// Closes the prompt without an answer.
+    fn cancel_prompt(&mut self) -> Vec<Effect> {
+        let purpose = self.prompt.take().map(|prompt| prompt.purpose);
+        if let Some((plugin, question)) = purpose.as_ref().and_then(Purpose::of_plugin) {
+            return self.answer_plugin(plugin, question, None);
+        }
+        self.stay(purpose.as_ref());
         Vec::new()
     }
 
@@ -989,6 +1033,7 @@ impl Editor {
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (_, Some(Goal::ModeLine(id))) => self.keep_mode_line(id),
+            (_, Some(Goal::Keys(id))) => self.keep_keys(id),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (purpose, Some(Goal::Choice(index))) => self.answer_choice(purpose, index),
             (Purpose::Choose(choices), None) => self.refuse_choice(&choices, &input),
@@ -1029,6 +1074,7 @@ impl Editor {
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
                     Purpose::SelectModeLine => "mode line",
+                    Purpose::SelectKeys => "key table",
                     Purpose::Act { .. } => "action",
                     Purpose::Visit(places) => places.noun,
                     _ => "plugin",

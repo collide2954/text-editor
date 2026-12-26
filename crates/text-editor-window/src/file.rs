@@ -258,7 +258,7 @@ impl File {
     }
 
     pub fn cursor(&self) -> usize {
-        self.document.selections().primary().head
+        self.document.selections().cursor()
     }
 
     /// Returns the rows in a range, which counts the lines and the rows of the blocks together.
@@ -360,7 +360,7 @@ impl File {
     /// Returns the row of the cursor, counted from the first line.
     pub fn row_of_cursor(&self) -> usize {
         let laid = self.laid();
-        laid.document.text().place(laid.document.selections().primary().head).line
+        laid.document.text().place(laid.document.selections().cursor()).line
     }
 
     pub fn scroll(&mut self, lines: isize) {

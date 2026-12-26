@@ -101,6 +101,31 @@ impl Document {
         change
     }
 
+    /// Applies edits as one change. `after` returns the selections in the new text.
+    pub fn edit(
+        &mut self,
+        edits: Vec<Edit>,
+        after: impl FnOnce(&Text, &Change) -> Selections,
+    ) -> Change {
+        self.columns.clear();
+        self.end_step();
+        let Ok(change) = Change::new(edits) else { return Change::default() };
+        if self.refuses(&change) {
+            return Change::default();
+        }
+        let mut new = self.text.clone();
+        if change.apply(&mut new).is_err() {
+            return Change::default();
+        }
+        let after = after(&new, &change).within(new.len());
+        self.apply_alone(change, after)
+    }
+
+    /// Keeps the undo step of the next change open for all later ones, until a call with `false`.
+    pub const fn hold_step(&mut self, is_held: bool) {
+        self.history.hold_step(is_held);
+    }
+
     /// Replaces the text and clears the undo tree. `change` is the difference between the old and
     /// the new text, and moves the selections with their text. A cursor at an insertion point
     /// stays before the inserted text.

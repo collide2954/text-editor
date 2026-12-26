@@ -519,7 +519,7 @@ impl Editor {
             }
             FromPlugin::Show { view } => {
                 self.code.late = Some((plugin.to_owned(), view));
-                if self.pending.is_empty() {
+                if !self.is_in_command() {
                     self.show_late_view();
                 }
             }
@@ -788,7 +788,7 @@ impl Editor {
             self.message = format!("{name} has a question{start}");
         }
         self.questions.push_back(prompt);
-        if self.pending.is_empty() {
+        if !self.is_in_command() {
             self.ask_next();
         }
         Vec::new()

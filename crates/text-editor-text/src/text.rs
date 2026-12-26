@@ -145,7 +145,7 @@ impl Text {
     }
 
     /// Returns the start of the grapheme cluster at a position.
-    pub(crate) fn character_start(&self, position: usize) -> usize {
+    pub fn character_start(&self, position: usize) -> usize {
         let line = self.place(position).line;
         let mut start = self.line_start(line);
         for character in self.slice(start..self.line_end(line)).graphemes(true) {
@@ -182,11 +182,16 @@ impl Text {
         self.rope.chars_at(position).reversed()
     }
 
+    pub(crate) fn characters_after(&self, position: usize) -> impl Iterator<Item = char> + '_ {
+        self.rope.chars_at(position)
+    }
+
     fn whole_line(&self, line: usize) -> String {
         self.slice(self.line_start(line)..self.line_start(line + 1))
     }
 
-    pub(crate) fn first_letter(&self, line: usize) -> usize {
+    /// Returns the first position in a line that is not whitespace.
+    pub fn first_letter(&self, line: usize) -> usize {
         let text = self.line(line).unwrap_or_default();
         self.line_start(line) + text.chars().take_while(|c| c.is_whitespace()).count()
     }
