@@ -448,9 +448,34 @@ In the downloads folder, a plugin can use only the files and folders that it has
 add to such a folder stays when the plugin deletes the folder. The host changes names that are not safe,
 does not follow links, and keeps the last 500 MB of the disk free. A download never opens by itself.
 
-A plugin can also read a file that you select in one of its prompts. It can store up to 1024 files of 4 MB,
-and 256 MB together, in `plugin-data/ID` next to the installed plugins. This needs no right, because the
-folder has only the data of the plugin itself. All other files are closed to it.
+A plugin can also read a file that you select in one of its prompts, and the open files with an extension
+that its manifest names. It can store up to 1024 files of 4 MB, and 256 MB together, in `plugin-data/ID` next
+to the installed plugins. This needs no right, because the folder has only the data of the plugin itself. All
+other files are closed to it.
+
+This part of a manifest adds a command to Markdown files:
+
+```toml
+[code]
+wasm = "words.wasm"
+files = ["md"]
+
+[[command]]
+name = "words"
+help = "Counts the words of a file."
+files = true
+keys = ["C-c C-c"]
+```
+
+The pane `*trust*` lists each extension like a right, such as `.md files`. After your answer, the plugin
+gets the text of these files while they are open, with each change. It cannot change the text. The keys of
+such a command start with `C-c`, so they do not hide the keys of the editor. With `project = true`, the
+command also gets the project of the file.
+
+A plugin can add blocks of lines and pictures below the lines of a file. A block moves with its line, and
+does not become a part of the text. A block that is out of date has pale colors, and a folded one shows
+only its number of lines. A plugin can also open a buffer in the pane below the file. `C-x o` moves the
+cursor between them, and `q` closes the pane.
 
 The code runs in a background process of the host, which starts with the first command of a plugin, or with
 the first incomplete key sequence if the plugin has a command for `guide`. With `stays = true`, the plugin
