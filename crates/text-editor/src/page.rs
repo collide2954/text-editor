@@ -14,9 +14,9 @@ use iced::{
     keyboard, window,
 };
 use text_editor_window::{
-    DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine, Novelty, Pane, Rgb,
-    Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane, Theme as WindowTheme, ThemeColors,
-    ThemeSpace, Tone, cells, cut, cut_start, rest,
+    DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane, ModeLine,
+    Novelty, Pane, Rgb, Row, RowIcon, Screen, Scrollback, ServerMark, TerminalPane,
+    Theme as WindowTheme, ThemeColors, ThemeSpace, Tone, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1217,6 +1217,16 @@ impl Page<'_> {
                 let color = if pane.chosen == Some(row) { grays.text } else { grays.quiet };
                 brush.write(detail, details, float(row) * line, color);
             }
+            for (row, DiffLine { kind, text }) in (pane.diff_row..).zip(&pane.diff) {
+                let (sign, color) = match kind {
+                    DiffKind::Note => ("", grays.quiet),
+                    DiffKind::Old => ("- ", grays.error),
+                    DiffKind::New => ("+ ", grays.string),
+                };
+                let y = float(row) * line;
+                brush.write(sign, EDGE, y, color);
+                brush.write(text, EDGE + float(cells(sign)) * advance, y, color);
+            }
             self.draw_mode(brush, areas.pane_mode, mode);
             let pad = self.look.space.pad;
             let room = text_cells(brush.area.width - 2.0 * pad, advance);
@@ -1504,10 +1514,27 @@ pub mod tests {
             chosen: Some(1),
             height: 3,
             mode: completions,
-            key_help: "",
+            ..DocumentationPane::default()
         };
         let mut screen = Screen { documentation: Some(pane), ..screen() };
         screen.hint = Some(Hint { rest: "ve-all".into(), place: 2, has_pane: true, ..hint() });
+        screen
+    }
+
+    /// The code actions with the changes of the selected one.
+    fn with_preview() -> Screen {
+        let mut screen = with_completions();
+        let pane = screen.documentation.as_mut().unwrap();
+        pane.rows = ["Import `HashMap`", "Qualify `HashMap`"].map(Row::plain).to_vec();
+        pane.details = vec!["fix".into(), "fix".into()];
+        (pane.detail_cell, pane.chosen, pane.height) = (20, Some(0), 6);
+        let line = |kind, text: &str| DiffLine { kind, text: text.into() };
+        pane.diff = vec![
+            line(DiffKind::Note, "main.rs:1"),
+            line(DiffKind::Old, "use std::fmt;"),
+            line(DiffKind::New, "use std::{collections::HashMap, fmt};"),
+        ];
+        pane.diff_row = 3;
         screen
     }
 
@@ -1969,6 +1996,7 @@ pub mod tests {
             ("place", with_place(), 600.0, 200.0),
             ("marks", with_marks(), 560.0, 200.0),
             ("completions", with_completions(), 480.0, 220.0),
+            ("preview", with_preview(), 480.0, 280.0),
             ("long-line", with_long_line(), 480.0, 200.0),
             ("signature", with_signature(), 480.0, 200.0),
             ("no-match", without_match(), 480.0, 200.0),

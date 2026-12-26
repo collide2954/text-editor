@@ -96,7 +96,7 @@ editing, these are the main ones:
 | `C-=`, `C--` | Grow the selection to the next larger part of the syntax, such as an expression or a function, or shrink it back |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
-| `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. `RET` applies the selected one |
+| `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. The pane shows the changes of the selected one, and `RET` applies it |
 | `C-c f` | Apply the fix for the error at the cursor. If there are several, list them |
 | `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error or warning |

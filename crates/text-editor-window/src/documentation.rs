@@ -4,6 +4,7 @@ use text_editor_protocol::Project;
 use text_editor_text::{Document, Lock, Motion, Place, Query, Selection, Selections, Text};
 
 use crate::colors::Colors;
+use crate::diff::DiffLine;
 use crate::differences::Differences;
 use crate::link::{Link, links_in};
 use crate::mode::{self, ModeLine};
@@ -71,6 +72,10 @@ pub struct DocumentationPane {
     /// The cell where `details` starts.
     pub detail_cell: usize,
     pub chosen: Option<usize>,
+    /// The changes of the selected code action, below the list.
+    pub diff: Vec<DiffLine>,
+    /// The row where `diff` starts.
+    pub diff_row: usize,
     /// The height of the pane in rows.
     pub height: usize,
     pub mode: ModeLine,

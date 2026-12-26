@@ -4,6 +4,7 @@ use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::environments::{Found, Offer};
 use super::files::Buffer;
+use super::outcomes::Outcome;
 use super::places::{Place, Places};
 use super::search::Search;
 use super::symbols::Query;
@@ -11,6 +12,7 @@ use super::themes::PLAIN;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
 use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, TERMINAL_KEYS};
+use crate::diff::{DiffKind, DiffLine};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
@@ -34,6 +36,8 @@ pub enum Purpose {
     Act {
         here: Here,
         actions: Vec<Action>,
+        /// The changes of each action that has been selected.
+        outcomes: Vec<(ActionId, Outcome)>,
     },
     /// `found` is empty until the response of the host. The user can type a folder before that.
     SelectEnvironment {
@@ -370,7 +374,7 @@ impl Editor {
                 };
                 list.iter().enumerate().filter(fits).map(choice).collect()
             }
-            Purpose::Act { here, actions } => {
+            Purpose::Act { here, actions, .. } => {
                 let choice = |action: &Action| Choice {
                     name: action.title.clone(),
                     detail: kind(action.kind).into(),
@@ -435,22 +439,76 @@ impl Editor {
         }
     }
 
+    /// Returns the code action that `RET` accepts.
+    pub(super) fn chosen_action(&self) -> Option<(Here, ActionId)> {
+        let Prompt { chosen, purpose: Purpose::Act { .. }, .. } = self.prompt.as_ref()? else {
+            return None;
+        };
+        match self.offered().get(*chosen)?.goal {
+            Goal::Action(here, action) => Some((here, action)),
+            _ => None,
+        }
+    }
+
+    /// Returns the height of the list in a pane. A list of code actions has at most half of the
+    /// rows, and its height does not depend on the input, so that the diff below it does not move.
+    fn list_height(&self, height: usize) -> usize {
+        match self.prompt.as_ref().map(|prompt| &prompt.purpose) {
+            Some(Purpose::Act { actions, .. }) => actions.len().min(height.div_ceil(2)),
+            _ => height,
+        }
+    }
+
+    /// Returns the diff of the selected code action, cut to the rows and cells below the list.
+    fn diff_below(&self, list_height: usize, height: usize) -> Vec<DiffLine> {
+        let Some(Purpose::Act { outcomes, .. }) =
+            self.prompt.as_ref().map(|prompt| &prompt.purpose)
+        else {
+            return Vec::new();
+        };
+        let chosen = self.chosen_action();
+        let own = outcomes.iter().find(|(action, _)| chosen.is_some_and(|(_, own)| own == *action));
+        let Some((_, Outcome { lines, .. })) = own else { return Vec::new() };
+        let room = height.saturating_sub(list_height + 1);
+        if room == 0 {
+            return Vec::new();
+        }
+        let shown = if lines.len() > room { room - 1 } else { lines.len() };
+        let mut diff = lines[..shown].to_vec();
+        if shown < lines.len() {
+            let text = format!("\u{2026} {} more lines", lines.len() - shown);
+            diff.push(DiffLine { kind: DiffKind::Note, text });
+        }
+        for line in &mut diff {
+            line.text = cut(&line.text, self.size.1.saturating_sub(2));
+        }
+        diff
+    }
+
     /// Returns the `*Completions*` pane, if it is open.
     pub(super) fn completions_pane(&self, height: usize) -> Option<DocumentationPane> {
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
-        let top = prompt.top?.min(choices.len().saturating_sub(height));
+        let list_height = self.list_height(height);
+        let top = prompt.top?.min(choices.len().saturating_sub(list_height));
         let (detail_cell, details) = described(&choices);
         let room = self.size.1.saturating_sub(detail_cell);
-        let shown = choices.iter().skip(top).take(height);
+        let shown = choices.iter().skip(top).take(list_height);
         Some(DocumentationPane {
             rows: shown.map(|choice| Row::plain(&choice.name)).collect(),
-            details: details.iter().skip(top).take(height).map(|text| cut(text, room)).collect(),
+            details: details
+                .iter()
+                .skip(top)
+                .take(list_height)
+                .map(|text| cut(text, room))
+                .collect(),
             detail_cell,
-            chosen: prompt.chosen.checked_sub(top).filter(|row| *row < height),
+            chosen: prompt.chosen.checked_sub(top).filter(|row| *row < list_height),
+            diff: self.diff_below(list_height, height),
+            diff_row: list_height + 1,
             height,
             mode: ModeLine {
-                part: mode::part(top, height, choices.len()),
+                part: mode::part(top, list_height, choices.len()),
                 ..Documentation::completions("").mode()
             },
             key_help: "",
@@ -466,7 +524,7 @@ impl Editor {
 
     /// Selects a completion by its index, and scrolls it into view.
     pub(super) fn choose_at(&mut self, chosen: usize) {
-        let height = self.pane_height();
+        let height = self.list_height(self.pane_height());
         let Some(prompt) = &mut self.prompt else { return };
         prompt.chosen = chosen;
         let first = (prompt.chosen + 1).saturating_sub(height);
@@ -474,7 +532,7 @@ impl Editor {
     }
 
     pub(super) fn scroll_completions(&mut self, lines: isize) {
-        let last = self.offered().len().saturating_sub(self.pane_height());
+        let last = self.offered().len().saturating_sub(self.list_height(self.pane_height()));
         if let Some(Prompt { top: Some(top), .. }) = &mut self.prompt {
             *top = top.saturating_add_signed(lines).min(last);
         }
@@ -488,7 +546,7 @@ impl Editor {
             self.complete_to(only);
             return;
         }
-        let height = self.pane_height();
+        let height = self.list_height(self.pane_height());
         let names: Vec<_> = choices.into_iter().map(|choice| choice.name).collect();
         let Some(prompt) = &mut self.prompt else { return };
         let starts = |name: &&String| name.starts_with(&prompt.input);
@@ -571,6 +629,7 @@ impl Editor {
         }
         let mut effects = self.with_completions(|editor| editor.press_in_line(key));
         effects.extend(self.ask_for_matches());
+        effects.extend(self.ask_for_outcome());
         effects
     }
 
@@ -707,8 +766,12 @@ impl Editor {
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
-            (_, Some(Goal::Action(here, action))) => {
-                vec![self.act(here, action, name.unwrap_or_default())]
+            (purpose, Some(Goal::Action(here, action))) => {
+                let outcomes = match purpose {
+                    Purpose::Act { outcomes, .. } => outcomes,
+                    _ => Vec::new(),
+                };
+                self.act(here, action, name.unwrap_or_default(), outcomes)
             }
             (Purpose::ListFolder, None) => self.list_typed(&input),
             (_, None) if input.is_empty() => Vec::new(),

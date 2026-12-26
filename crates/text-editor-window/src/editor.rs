@@ -9,6 +9,7 @@ mod files;
 mod git;
 mod growth;
 mod links;
+mod outcomes;
 mod output;
 mod places;
 mod plugins;
@@ -32,8 +33,8 @@ mod work;
 use std::collections::{HashMap, VecDeque};
 
 use text_editor_protocol::{
-    Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId, ServerState,
-    Service, Signature, Step, TerminalId,
+    ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
+    ServerState, Service, Signature, Step, TerminalId,
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
@@ -139,6 +140,11 @@ enum Lookup {
     Actions {
         here: Here,
         only_fixes: bool,
+    },
+    /// The changes of a code action in the list.
+    Outcome {
+        action: ActionId,
+        revisions: Revisions,
     },
     SyntaxNodes(Here),
 }
@@ -918,6 +924,9 @@ impl Editor {
             }
             Lookup::Actions { here, only_fixes } => {
                 return self.receive_actions(here, only_fixes, result);
+            }
+            Lookup::Outcome { action, revisions } => {
+                self.receive_outcome(action, revisions, result);
             }
             Lookup::SyntaxNodes(here) => self.receive_syntax_nodes(here, result),
         }

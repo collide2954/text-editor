@@ -1,5 +1,5 @@
 use std::hash::{DefaultHasher, Hasher};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use text_editor_text::{Change, Edit, MOST_DIFFERENCES, Text, matches};
 
@@ -39,6 +39,71 @@ pub fn smallest(change: &Change, text: &Text, cursor: usize) -> Option<Change> {
         }
     }
     Change::new(edits).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    /// The name of a file with a line number, or a message.
+    Note,
+    Old,
+    New,
+}
+
+/// A line of a diff for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    /// The line without a sign for its kind.
+    pub text: String,
+}
+
+/// Neighboring lines of a document that a change replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    /// The number of the first line, from 0.
+    pub line: usize,
+    pub old: Vec<String>,
+    pub new: Vec<String>,
+}
+
+/// Returns the lines that a change replaces, or `None` if the change is outside the text.
+pub fn hunks(change: &Change, text: &Text) -> Option<Vec<Hunk>> {
+    let change = smallest(change, text, 0)?;
+    let mut groups: Vec<(RangeInclusive<usize>, Vec<&Edit>)> = Vec::new();
+    for edit in change.edits() {
+        let (start, end) = (text.place(edit.range.start).line, text.place(edit.range.end).line);
+        match groups.last_mut() {
+            Some((lines, edits)) if start <= *lines.end() => {
+                *lines = *lines.start()..=end;
+                edits.push(edit);
+            }
+            _ => groups.push((start..=end, vec![edit])),
+        }
+    }
+    let hunks = groups.into_iter().map(|(lines, edits)| {
+        let range = text.line_start(*lines.start())..text.line_end(*lines.end());
+        let (mut new, mut at) = (String::new(), range.start);
+        for edit in edits {
+            new += &text.slice(at..edit.range.start);
+            new += &edit.text;
+            at = edit.range.end;
+        }
+        new += &text.slice(at..range.end);
+        without_equal_ends(*lines.start(), &text.slice(range), &new)
+    });
+    Some(hunks.collect())
+}
+
+/// Returns two versions of some lines without the lines at the start and at the end that are equal.
+fn without_equal_ends(line: usize, old: &str, new: &str) -> Hunk {
+    let (old, new): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let same = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let (old, new) = (&old[same..], &new[same..]);
+    let pairs = old.iter().rev().zip(new.iter().rev());
+    let end = pairs.take_while(|(old, new)| old == new).count();
+    let owned =
+        |lines: &[&str]| lines[..lines.len() - end].iter().map(ToString::to_string).collect();
+    Hunk { line: line + same, old: owned(old), new: owned(new) }
 }
 
 /// Aligns two lists of lines, and returns the pairs of ranges that correspond. Lines that differ
@@ -124,6 +189,25 @@ mod tests {
         let smallest = smallest(&whole, &old, 0).unwrap();
         let edits = [Edit::new(9..9, "    "), Edit::new(14..14, " "), Edit::new(15..15, " ")];
         assert_eq!(smallest.edits(), edits);
+    }
+
+    #[test]
+    fn a_hunk_has_whole_lines() {
+        let text = Text::from("a\nb c\nd\ne\nf");
+        let hunks = |edits: Vec<Edit>| {
+            let found = hunks(&Change::new(edits).unwrap(), &text).unwrap();
+            let hunk = |hunk: Hunk| (hunk.line, hunk.old.join("|"), hunk.new.join("|"));
+            found.into_iter().map(hunk).collect::<Vec<_>>()
+        };
+        let hunk = |line, old: &str, new: &str| (line, old.to_owned(), new.to_owned());
+        assert_eq!(hunks(vec![Edit::new(0..0, "x\ny\n")]), [hunk(0, "", "x|y")]);
+        assert_eq!(hunks(vec![Edit::new(11..11, "\nx")]), [hunk(5, "", "x")]);
+        assert_eq!(hunks(vec![Edit::new(6..8, "")]), [hunk(2, "d", "")]);
+        // Two edits in one line are one hunk, and an edit in a later line is another.
+        let edits = vec![Edit::new(2..3, "B"), Edit::new(4..5, "C"), Edit::new(8..9, "E")];
+        assert_eq!(hunks(edits), [hunk(1, "b c", "B C"), hunk(3, "e", "E")]);
+        assert_eq!(hunks(vec![Edit::new(0..11, "a\nb c\nD\ne\nf")]), [hunk(2, "d", "D")]);
+        assert_eq!(hunks(vec![Edit::new(0..1, "a")]), []);
     }
 
     #[test]

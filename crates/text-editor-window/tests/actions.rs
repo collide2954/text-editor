@@ -7,7 +7,7 @@ use text_editor_protocol::{
     Action, ActionId, ActionKind, Answer, Call, FileChange, FileId, Problem,
 };
 use text_editor_text::{Change, Edit};
-use text_editor_window::{Pane, Row};
+use text_editor_window::{DiffKind, Pane, Row};
 
 const A: FileId = FileId(0);
 const B: FileId = FileId(1);
@@ -94,16 +94,76 @@ fn an_action_can_change_a_file_that_is_not_open() {
     assert_eq!(session.text(), "yb");
 }
 
+/// Returns the number of requests for the changes of an action.
+fn acts(session: &Session) -> usize {
+    session.calls.iter().filter(|sent| matches!(sent.call, Call::Act { .. })).count()
+}
+
+/// Returns the diff below the list, with a sign for each kind of line.
+fn preview(session: &mut Session, rows: usize) -> Vec<String> {
+    let pane = session.editor.screen(rows, 60).documentation.unwrap();
+    assert!(pane.diff.is_empty() || pane.diff_row + pane.diff.len() <= pane.height);
+    let line = |line: &text_editor_window::DiffLine| match line.kind {
+        DiffKind::Note => line.text.clone(),
+        DiffKind::Old => format!("-{}", line.text),
+        DiffKind::New => format!("+{}", line.text),
+    };
+    pane.diff.iter().map(line).collect()
+}
+
 #[test]
-fn one_action_needs_no_pane() {
-    let mut session = Session::with("one");
-    session.press("C-c a");
-    let actions = vec![action(0, "Import `HashMap`", ActionKind::Fix)];
-    session.answer(Ok(Answer::Actions(actions)));
-    let screen = session.editor.screen(20, 60);
-    assert!(screen.documentation.is_none());
-    let hint = screen.hint.unwrap();
-    assert_eq!((hint.rest.as_str(), hint.about.as_str()), ("Import `HashMap`", "fix"));
+fn the_list_shows_what_the_selected_action_changes() {
+    let mut session = with_actions();
+    assert_eq!(preview(&mut session, 40), Vec::<String>::new());
+    session.answer(Ok(Answer::Changes(vec![change("/a.rs", "use a;\n")])));
+    assert_eq!(preview(&mut session, 40), ["a.rs:1", "+use a;"]);
+    assert_eq!(session.text(), "one two");
+
+    session.press("C-n");
+    assert_eq!(preview(&mut session, 40), Vec::<String>::new());
+    let changes = vec![change("/b.rs", "x"), change("/a.rs", "\t")];
+    session.answer(Ok(Answer::Changes(changes)));
+    let both = ["a.rs:1", "-one two", "+    one two", "/b.rs, 1 change"];
+    assert_eq!(preview(&mut session, 40), both);
+
+    // The changes of an earlier selection need no other request, not even to apply them.
+    session.press("C-p");
+    assert_eq!(preview(&mut session, 40), ["a.rs:1", "+use a;"]);
+    session.press("RET");
+    assert_eq!(acts(&session), 2);
+    assert_eq!(session.text(), "use a;\none two");
+    assert_eq!(session.editor.message(), "Applied: Import `HashMap`");
+}
+
+#[test]
+fn a_failed_preview_shows_the_reason() {
+    let mut session = with_actions();
+    session.answer(Err(Problem::Outdated));
+    assert_eq!(preview(&mut session, 40).len(), 1);
+    session.press("RET");
+    assert_eq!(acts(&session), 2);
+}
+
+#[test]
+fn a_long_preview_ends_with_the_number_of_the_other_lines() {
+    let mut session = with_actions();
+    session.answer(Ok(Answer::Changes(vec![change("/a.rs", &"line\n".repeat(99))])));
+    let lines = preview(&mut session, 40);
+    let hidden = 100 - (lines.len() - 1);
+    assert_eq!(*lines.last().unwrap(), format!("\u{2026} {hidden} more lines"));
+    for rows in 1..40 {
+        preview(&mut session, rows);
+    }
+}
+
+#[test]
+fn a_preview_does_not_outlive_its_list() {
+    let mut session = with_actions();
+    let act = session.last(|call| matches!(call, Call::Act { .. }));
+    session.press("C-g");
+    session.reply(act, Ok(Answer::Changes(vec![change("/a.rs", "x")])));
+    assert_eq!(session.text(), "one two");
+    assert!(session.editor.prompt().is_none());
 }
 
 #[test]
@@ -153,8 +213,9 @@ fn a_late_list_or_a_wrong_input_changes_nothing() {
     assert!(session.editor.prompt().is_none());
 
     let mut session = with_actions();
+    let count = session.calls.len();
     session.write("zzz");
     session.press("RET");
     assert_eq!(session.editor.message(), "No action matches zzz");
-    assert_eq!(session.calls.len(), 1);
+    assert_eq!(session.calls.len(), count);
 }

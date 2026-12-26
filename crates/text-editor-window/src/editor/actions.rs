@@ -1,5 +1,6 @@
 use text_editor_protocol::{ActionId, ActionKind, Answer, Call, Problem};
 
+use super::outcomes::Outcome;
 use super::prompts::{Prompt, Purpose};
 use super::rename::Rewrite;
 use super::{Editor, Effect, Here, Lookup, Waiting, explain};
@@ -17,9 +18,7 @@ impl Editor {
     }
 
     /// Lists the code actions in the `*Completions*` pane, because their titles are not known
-    /// before. A single one is only in the minibuffer.
-    ///
-    /// With `only_fixes`, a single fix is applied at once.
+    /// before. With `only_fixes`, a single fix is applied at once.
     pub(super) fn receive_actions(
         &mut self,
         here: Here,
@@ -45,22 +44,42 @@ impl Editor {
             [] => self.message = "No code actions here".into(),
             [fix] if only_fixes => {
                 let title = std::mem::take(&mut fix.title);
-                return vec![self.act(here, fix.id, title)];
+                return self.act(here, fix.id, title, Vec::new());
             }
             _ => {
-                let has_pane = actions.len() > 1;
-                let purpose = Purpose::Act { here, actions };
+                let purpose = Purpose::Act { here, actions, outcomes: Vec::new() };
                 let prompt = Prompt::new("Action: ".into(), String::new(), purpose);
-                self.prompt = Some(if has_pane { prompt.with_pane() } else { prompt });
+                self.prompt = Some(prompt.with_pane());
                 self.file_mut().follows = true;
+                return self.ask_for_outcome();
             }
         }
         Vec::new()
     }
 
-    pub(super) fn act(&mut self, here: Here, action: ActionId, title: String) -> Effect {
-        let call = Call::Act { file: here.file, action };
+    /// Applies a code action. If the list already has its changes, this needs no request.
+    pub(super) fn act(
+        &mut self,
+        here: Here,
+        action: ActionId,
+        title: String,
+        outcomes: Vec<(ActionId, Outcome)>,
+    ) -> Vec<Effect> {
         let rewrite = Rewrite::Action(title);
-        self.send(call, Waiting::Changes { rewrite, revisions: self.revisions() })
+        let own = outcomes.into_iter().find(|(known, _)| *known == action);
+        if let Some((changes, revisions)) = own.and_then(|(_, outcome)| outcome.changes) {
+            return self.receive_changes(&rewrite, &revisions, Ok(Answer::Changes(changes)));
+        }
+        for waiting in self.waiting.values_mut() {
+            if let Waiting::Lookup(Lookup::Outcome { action: asked, revisions }) = waiting
+                && *asked == action
+            {
+                let revisions = std::mem::take(revisions);
+                *waiting = Waiting::Changes { rewrite, revisions };
+                return Vec::new();
+            }
+        }
+        let waiting = Waiting::Changes { rewrite, revisions: self.revisions() };
+        vec![self.send(Call::Act { file: here.file, action }, waiting)]
     }
 }
