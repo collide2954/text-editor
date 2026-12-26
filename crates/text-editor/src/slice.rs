@@ -14,8 +14,8 @@ use iced::Size;
 use tempfile::TempDir;
 use text_editor_plugin::pack_folder;
 use text_editor_window::{
-    Connection, DocumentationPane, Editor, Effect, Key, Kind, News, PluginNews, Plugins, Row,
-    Screen, Settings,
+    Connection, DiffKind, DocumentationPane, Editor, Effect, Key, Kind, News, PluginNews, Plugins,
+    Row, Screen, Settings,
 };
 
 use crate::options::Options;
@@ -395,7 +395,13 @@ fn a_language_server_helps_with_edits() {
         choices(screen).iter().any(|title| title == "Import `std::collections::HashMap`")
     });
     draw(&screen, "slice-fixes");
-    session.write("collections::hashmap");
+    session.write("import collections::hashmap");
+    let screen = session.wait("preview", |screen| {
+        let mut lines = screen.documentation.iter().flat_map(|pane| &pane.diff);
+        lines
+            .any(|line| line.kind == DiffKind::New && line.text == "use std::collections::HashMap;")
+    });
+    draw(&screen, "slice-preview");
     session.press("RET");
     session.wait("fix", |screen| has_line(screen, "use std::collections::HashMap;"));
 
@@ -437,6 +443,13 @@ fn a_language_server_helps_with_edits() {
     assert_eq!(selected(&session), "count(\"two\", 2)");
     let screen = session.screen();
     draw(&screen, "slice-selection");
+
+    session.press("M-> RET");
+    session.write("fn or_zero(number: Option<u8>) -> u8 { match number {} }");
+    session.press("C-b C-b C-b");
+    let ask = |session: &mut Session| session.press("ESC C-c f");
+    let screen = session.ask("only fix", ask, |screen| has_line(screen, "    None => todo!(),"));
+    draw(&screen, "slice-only-fix");
 }
 
 const SHAPES: &str = "//! Shapes with an area.
