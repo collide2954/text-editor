@@ -235,15 +235,24 @@ shows the name in this editor.
 ## Plugins
 
 The editor does not include plugins. When you open a file whose plugin is not installed, the minibuffer
-offers to install it. The editor contacts GitHub only after you answer yes, or when you run one of the
-first two commands with `M-x`:
+offers to install it. The editor contacts GitHub only after you answer yes, or when you install, update or
+check a plugin yourself.
 
-| Command | Action |
-|:--|:--|
-| `install-plugin` | Downloads a plugin by its name |
-| `update-plugins` | Checks for new versions, and asks before each update |
-| `restore-plugin` | Restores the previous version of a plugin |
-| `select-theme` | Shows the installed themes in the window, and keeps one |
+`M-x list-plugins` opens `*plugins*`, a list of all plugins with their versions, like `list-packages` in
+Emacs. Its keys act on the plugin at the cursor.
+
+| Key | Command | Action |
+|:--|:--|:--|
+| `i` | `install-plugin` | Downloads and installs the plugin |
+| `U` | `update-plugins` | Checks for new versions, and asks before each update |
+| `r` | `restore-plugin` | Restores the previous version |
+| `d` | `remove-plugin` | Removes the plugin and its approvals, after a question |
+| `l` | `load-plugin` | Loads a plugin from a file for one session |
+| `g` | | Shows the newest version of each plugin on GitHub |
+| `RET` | | Shows or hides the file types, programs, rights and commands of the plugin |
+
+The commands also work without the list, and then ask for the name of the plugin. `select-theme` shows the
+installed themes in the window, and keeps one.
 
 The SHA-256 of each download is verified. The window stores plugins and their old versions in
 `~/.local/share/text-editor/plugins` and sends them to the host, which downloads nothing.
@@ -253,7 +262,14 @@ program or other arguments. If you refuse, that lasts until you close the editor
 the program without a path, it is never a program from the opened project, except the Python interpreter
 of a project that you trust.
 
-`--plugin` loads a package for one session instead of the installed plugin:
+`load-plugin` takes a package or a WebAssembly file. The nearest `plugin.toml` in the folder of a WebAssembly
+file or above it is its manifest. After a new build, `load-plugin` replaces the running code. With the
+cursor on the plugin in `*plugins*`, the prompt already has its file.
+
+The plugin replaces the installed one until you close the editor or run `remove-plugin`. The approvals of
+the installed plugin do not count for it, and it asks again after each change.
+
+`--plugin` does the same at the start of the editor:
 
 ```sh
 cargo xtask plugin pack rust out

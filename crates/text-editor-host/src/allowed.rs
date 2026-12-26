@@ -2,10 +2,13 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use text_editor_plugin::Right;
+use text_editor_plugin::{Right, hex};
+use text_editor_protocol::PluginVersion;
+
+use crate::files::write_whole;
 
 /// The programs that the user has allowed each plugin to run, and the rights of its code. The file has
-/// one plugin and one program or right on each line.
+/// one plugin and one program or right on each line. A plugin is given by its [`holder`].
 #[derive(Debug)]
 pub struct Allowed {
     file: PathBuf,
@@ -28,6 +31,21 @@ impl Allowed {
         append(&self.file, &line(plugin, program))
     }
 
+    /// Removes what the user has allowed the holder. The ID of a plugin also stands for each package
+    /// of it from another file.
+    pub fn forget(&self, holder: &str) -> io::Result<()> {
+        let Ok(text) = fs::read_to_string(&self.file) else { return Ok(()) };
+        let is_own = |line: &str| {
+            line.strip_prefix(holder).is_some_and(|rest| rest.starts_with([':', FROM_FILE]))
+        };
+        let kept: Vec<_> = text.lines().filter(|line| !is_own(line)).collect();
+        if kept.len() == text.lines().count() {
+            return Ok(());
+        }
+        let text: String = kept.into_iter().flat_map(|line| [line, "\n"]).collect();
+        write_whole(&self.file, text.as_bytes()).map(drop)
+    }
+
     pub fn has_right(&self, plugin: &str, right: Right) -> bool {
         self.has(plugin, &named(right))
     }
@@ -35,6 +53,16 @@ impl Allowed {
     pub fn add_right(&self, plugin: &str, right: Right) -> io::Result<()> {
         self.add(plugin, &named(right))
     }
+}
+
+/// The character between the ID and the hash of a plugin that is not installed. No ID contains it.
+const FROM_FILE: char = '@';
+
+/// Returns the name that stands for a plugin in the list. An installed plugin has the same one in each
+/// version. For a plugin from another file, the user allows only this exact package.
+pub fn holder(plugin: &PluginVersion) -> String {
+    let PluginVersion { id, sha256, file, .. } = plugin;
+    if file.is_some() { format!("{id}{FROM_FILE}{}", hex(sha256)) } else { id.clone() }
 }
 
 /// Appends a line to a file, which can be missing. The user can edit the file, so the last line can
@@ -67,6 +95,28 @@ mod tests {
         let allowed = Allowed::new(&folder);
         assert!(allowed.has("Rust", "rust-analyzer"));
         assert!(!allowed.has("Rust", "sh") && !allowed.has("Other", "rust-analyzer"));
+    }
+
+    #[test]
+    fn a_removed_plugin_loses_its_approvals_and_those_of_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let allowed = Allowed::new(folder.path());
+        allowed.forget("rust").unwrap();
+        for (holder, program) in [
+            ("rust", "a"),
+            ("rust@01", "b"),
+            ("rust@02", "c"),
+            ("rust-doc", "d"),
+            ("go", "rust: a"),
+        ] {
+            allowed.add(holder, program).unwrap();
+        }
+        allowed.forget("rust@01").unwrap();
+        assert!(!allowed.has("rust@01", "b") && allowed.has("rust@02", "c"));
+        assert!(allowed.has("rust", "a"));
+        allowed.forget("rust").unwrap();
+        assert!(!allowed.has("rust", "a") && !allowed.has("rust@02", "c"));
+        assert!(allowed.has("rust-doc", "d") && allowed.has("go", "rust: a"));
     }
 
     #[test]

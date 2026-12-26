@@ -41,16 +41,26 @@ impl Question {
         }
     }
 
-    /// Returns the text of the question. `yes` and `no` are the keys that answer it.
-    pub fn text(&self, yes: &str, no: &str) -> String {
+    /// Returns the ID of the plugin that needs the approval.
+    pub fn plugin(&self) -> Option<&str> {
+        match self {
+            Self::Run { plugin, .. } | Self::Rights { plugin, .. } => Some(plugin),
+            _ => None,
+        }
+    }
+
+    /// Returns the text of the question. `yes` and `no` are the keys that answer it. A plugin that is
+    /// not from a release has its file.
+    pub fn text(&self, file: Option<&str>, yes: &str, no: &str) -> String {
+        let source = file.map_or_default(|file| format!(" from {}", shown(path::name(file))));
         match self {
             Self::Run { name, programs, .. } => {
-                let programs = list(programs, "and");
-                format!("Allow the {name} plugin to run {programs}? {yes} for yes, {no} for no")
+                let what = list(programs, "and");
+                format!("Allow the {name} plugin{source} to run {what}? {yes} for yes, {no} for no")
             }
             Self::Rights { name, rights, .. } => {
-                let rights = list(rights, "and");
-                format!("Allow the {name} plugin to use {rights}? {yes} for yes, {no} for no")
+                let what = list(rights, "and");
+                format!("Allow the {name} plugin{source} to use {what}? {yes} for yes, {no} for no")
             }
             Self::Trust { project, .. } => {
                 let kind = if project.has_subfolders { "project" } else { "files in" };

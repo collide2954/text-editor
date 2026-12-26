@@ -52,12 +52,16 @@ struct Window {
 impl Window {
     /// Opens a window with a plugin.
     fn open(data: &Path, package: &[u8]) -> Self {
+        Self::with(data, shared::bring(package))
+    }
+
+    fn with(data: &Path, plugin: [Call; 2]) -> Self {
         let (sender, news) = channel();
         let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
         host.env("TEXT_EDITOR_DATA", data);
         let connection = Connection::start(|| Ok(host), move |news| drop(sender.send(news)));
         let window = Self { connection, news };
-        for call in shared::bring(package) {
+        for call in plugin {
             window.call(call);
         }
         window
@@ -257,6 +261,38 @@ fn a_plugin_starts_only_with_its_rights() {
     window.start();
     window.say();
     window.stop();
+}
+
+#[test]
+fn a_plugin_from_a_file_has_no_rights_of_the_installed_one() {
+    let data = tempfile::tempdir().unwrap();
+    let rights = || vec!["local".to_owned()];
+    let allow = || Call::AllowRights { plugin: PLUGIN.into(), rights: rights() };
+    let missing = |name: &str| {
+        let (plugin, name) = (PLUGIN.into(), name.into());
+        Err(Problem::RightsMissing { plugin, name, rights: rights() })
+    };
+    let released = Window::open(data.path(), &package("1.0.0", "rights = ['local']"));
+    released.call(allow());
+    released.start();
+    released.say();
+    released.stop();
+
+    let built = package("1.0.1", "rights = ['local']");
+    let window = Window::with(data.path(), shared::bring_file(&built));
+    window.start();
+    assert_eq!(window.next(), missing("Fixture"));
+    window.call(allow());
+    window.start();
+    window.say();
+    // Another build of the same version asks again, and ends the code of the old one.
+    let changed = package("1.0.1", "rights = ['local']\nstays = true");
+    for call in shared::bring_file(&changed) {
+        window.call(call);
+    }
+    window.start();
+    assert_eq!(window.next(), missing("Fixture"));
+    window.close();
 }
 
 #[test]

@@ -29,10 +29,12 @@ pub enum ToBackground {
     },
     /// Ends the background host and all plugins.
     Quit,
-    /// Connects a plugin to this window. `hash` is the SHA-256 of its stored package.
+    /// Connects a plugin to this window. `hash` is the SHA-256 of its stored package, and `holder` the
+    /// name under which its approvals are stored.
     Attach {
         plugin: String,
         hash: [u8; 32],
+        holder: String,
         zone: String,
         width: u16,
     },

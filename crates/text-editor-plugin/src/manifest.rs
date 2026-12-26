@@ -226,6 +226,13 @@ impl Manifest {
         code::check(&manifest.id, manifest.code.as_ref(), &manifest.commands)?;
         Ok(manifest)
     }
+
+    /// Returns the names of the files that the plugin needs, without the one of its code.
+    pub fn files(&self) -> Vec<&str> {
+        let grammar = self.grammar.iter().flat_map(|own| [&own.wasm, &own.highlights]);
+        let files = grammar.chain(self.tests.iter().map(|tests| &tests.query)).chain(&self.theme);
+        files.map(String::as_str).collect()
+    }
 }
 
 /// Whether a string is a valid plugin ID, which is also a part of file names and Git tags.

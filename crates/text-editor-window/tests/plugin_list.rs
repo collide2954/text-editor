@@ -1,0 +1,242 @@
+//! Tests of the list of the plugins.
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use session::Session;
+use text_editor_plugin::Manifest;
+use text_editor_protocol::{Event, FileId, PluginVersion};
+use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews};
+
+const MANIFEST: &str = "id = 'chat'\nname = 'Chat'\nversion = '0.2.0'\ninterface = '1.5'\n\
+    [code]\nwasm = 'chat.wasm'\nrights = ['network', 'sound']\n\
+    [[command]]\nname = 'chat'\nhelp = 'Shows the rooms.'\n\
+    [[command]]\nname = 'chat-reply'\nhelp = 'Replies.'\nviews = ['room']\nkeys = ['C-c C-r']\n";
+
+fn version(id: &str, version: &str) -> PluginVersion {
+    PluginVersion { id: id.into(), version: version.into(), ..PluginVersion::default() }
+}
+
+/// The version of a plugin from a file.
+fn chat() -> PluginVersion {
+    PluginVersion { file: Some("/work/chat.wasm".into()), ..version("chat", "0.2.0") }
+}
+
+fn hear(session: &mut Session, news: PluginNews) {
+    let effects = session.editor.hear_plugins(news);
+    session.take(effects);
+}
+
+/// What the thread with the plugins has to do since the last time.
+fn jobs(session: &mut Session) -> Vec<PluginJob> {
+    let effects = std::mem::take(&mut session.effects).into_iter();
+    let jobs = effects.filter_map(|effect| match effect {
+        Effect::Plugins(job) => Some(job),
+        _ => None,
+    });
+    jobs.collect()
+}
+
+/// Runs a command by its name.
+fn run(session: &mut Session, name: &str) {
+    session.press("M-x");
+    session.write(name);
+    session.press("RET");
+}
+
+fn set_size(session: &mut Session, rows: usize, cells: usize) {
+    let effects = session.editor.set_size(rows, cells);
+    session.take(effects);
+}
+
+/// The list with an installed plugin and one from a file.
+fn listed() -> Session {
+    let mut session = Session::new();
+    session.open(FileId(0), "/work/a.txt", "text");
+    set_size(&mut session, 24, 90);
+    let contents =
+        || Contents { manifests: vec![Manifest::read(MANIFEST).unwrap()], ..Contents::default() };
+    let plugins = vec![version("rust", "1.0.0"), chat()];
+    let news = PluginNews::Active { plugins, contents: contents(), message: String::new() };
+    hear(&mut session, news);
+    run(&mut session, "list-plugins");
+    assert_eq!(jobs(&mut session), [PluginJob::Contents]);
+    session
+}
+
+fn rows(session: &mut Session) -> Vec<String> {
+    let rows = session.editor.screen(24, 90).rows.into_iter();
+    let text = |row: text_editor_window::Row| {
+        let mut line = String::new();
+        for piece in row.pieces {
+            let end = line.chars().count();
+            line.extend(std::iter::repeat_n(' ', piece.cell.saturating_sub(end)));
+            line.push_str(&piece.text);
+        }
+        line.trim_end().to_owned()
+    };
+    rows.map(text).collect()
+}
+
+/// Moves the cursor to the line of a plugin.
+fn go_to(session: &mut Session, name: &str) {
+    session.press("M-<");
+    let rows = rows(session);
+    let line = rows.iter().position(|row| row.trim_start().starts_with(name)).unwrap();
+    for _ in 0..line {
+        session.press("n");
+    }
+}
+
+#[test]
+fn the_list_has_the_known_plugins_and_the_active_ones() {
+    let mut session = listed();
+    assert_eq!(
+        rows(&mut session),
+        [
+            "  Plugin     Version   Kind          State",
+            "  Adwaita              theme",
+            "  Chat       0.2.0                   from chat.wasm",
+            "  Go                   language",
+            "  Python               language",
+            "  Rust       1.0.0     language",
+            "  Telegram             chat client",
+        ]
+    );
+    let screen = session.editor.screen(24, 90);
+    assert_eq!((screen.mode.name.as_str(), screen.mode.is_active), ("*plugins*", true));
+    assert!(screen.mode.details().contains("2 active"), "{}", screen.mode.details());
+    assert!(screen.bottom.starts_with("i install"), "{}", screen.bottom);
+    session.press("q");
+    assert_eq!(session.editor.screen(24, 90).mode.name, "a.txt");
+    // The second list is the same buffer, so the file is the other one.
+    run(&mut session, "list-plugins");
+    session.press("C-x k");
+    assert_eq!(session.editor.screen(24, 90).mode.name, "a.txt");
+}
+
+#[test]
+fn a_key_installs_updates_restores_and_removes_the_plugin_at_the_cursor() {
+    let mut session = listed();
+    go_to(&mut session, "Go");
+    session.press("i");
+    let install = PluginJob::Download(Download::Install { id: "go".into() });
+    assert_eq!(jobs(&mut session), [install]);
+    assert!(rows(&mut session)[3].ends_with("downloading"));
+    session.press("d");
+    assert_eq!(session.editor.message(), "The Go plugin is not installed");
+    go_to(&mut session, "Rust");
+    session.press("r");
+    assert_eq!(jobs(&mut session), [PluginJob::Restore(version("rust", "1.0.0"))]);
+    session.press("d");
+    assert_eq!(session.editor.prompt().unwrap().label, "Remove the Rust plugin? (y/n) ");
+    session.press("n");
+    assert_eq!(jobs(&mut session), []);
+    session.press("d");
+    session.press("y");
+    assert_eq!(jobs(&mut session), [PluginJob::Remove(version("rust", "1.0.0"))]);
+    session.press("U");
+    assert_eq!(jobs(&mut session), [PluginJob::Download(Download::Look { all: false })]);
+    session.press("g");
+    assert_eq!(jobs(&mut session), [PluginJob::Download(Download::Look { all: true })]);
+}
+
+#[test]
+fn the_details_name_the_rights_and_the_commands() {
+    let mut session = listed();
+    go_to(&mut session, "Chat");
+    session.press("RET");
+    let shown = rows(&mut session);
+    assert_eq!(
+        shown[3..7],
+        [
+            "    From      /work/chat.wasm",
+            "    Uses      network, sound",
+            "    Commands  chat                 Shows the rooms.",
+            "              chat-reply  C-c C-r  Replies.",
+        ]
+    );
+    // A line of the details belongs to the plugin above it.
+    session.press("n");
+    session.press("n");
+    session.press("d");
+    let label = "Remove the Chat plugin from /work/chat.wasm? (y/n) ";
+    assert_eq!(session.editor.prompt().unwrap().label, label);
+    session.press("n");
+    session.press("RET");
+    assert_eq!(rows(&mut session).len(), 7);
+    go_to(&mut session, "Python");
+    session.press("RET");
+    assert_eq!(rows(&mut session)[5..7], ["    Files     .py .pyi", "              Not installed"]);
+}
+
+#[test]
+fn a_file_of_a_plugin_is_loaded_by_its_path() {
+    let mut session = listed();
+    go_to(&mut session, "Rust");
+    run(&mut session, "load-plugin");
+    // The prompt starts with the folder of the file that was shown before the list.
+    assert_eq!(session.editor.prompt().unwrap().input, "/work/");
+    session.write("own/new.wasm");
+    session.press("RET");
+    assert_eq!(jobs(&mut session), [PluginJob::Load("/work/own/new.wasm".into())]);
+    // The same key loads a plugin again after a build.
+    go_to(&mut session, "Chat");
+    session.press("l");
+    assert_eq!(session.editor.prompt().unwrap().input, "/work/chat.wasm");
+    session.press("RET");
+    assert_eq!(jobs(&mut session), [PluginJob::Load("/work/chat.wasm".into())]);
+    assert_eq!(session.editor.message(), "Loading /work/chat.wasm");
+}
+
+#[test]
+fn the_commands_of_the_list_work_only_in_it() {
+    let mut session = listed();
+    session.press("q");
+    for name in ["plugins-install", "plugins-remove", "plugins-details", "plugins-check"] {
+        run(&mut session, name);
+        assert_eq!(session.editor.message(), "This command works only in *plugins*");
+    }
+    run(&mut session, "remove-plugin");
+    session.write("rust");
+    session.press("RET");
+    assert_eq!(session.editor.prompt().unwrap().label, "Remove the Rust plugin? (y/n) ");
+    assert_eq!(jobs(&mut session), []);
+}
+
+#[test]
+fn a_narrow_window_wraps_the_details() {
+    let mut session = listed();
+    go_to(&mut session, "Chat");
+    session.press("RET");
+    set_size(&mut session, 24, 40);
+    let rows = session.editor.screen(24, 40).rows;
+    let pieces = rows.iter().skip(3).flat_map(|row| &row.pieces);
+    let mut texts = pieces.map(|piece| (piece.cell + piece.text.chars().count(), &piece.text));
+    assert!(texts.all(|(end, text)| end <= 40 && !text.contains('\u{2026}')));
+    assert!(rows.len() > 10);
+}
+
+#[test]
+fn a_question_names_the_file_of_a_plugin_that_is_not_from_a_release() {
+    let mut session = listed();
+    session.press("q");
+    let asks = |plugin: &str, name: &str| Event::Asks {
+        plugin: plugin.into(),
+        name: name.into(),
+        programs: vec!["a".into()],
+    };
+    for (event, question) in [
+        (asks("rust", "Rust"), "Allow the Rust plugin to run a? C-c y for yes, C-c n for no"),
+        (
+            asks("chat", "Chat"),
+            "Allow the Chat plugin from chat.wasm to run a? C-c y for yes, C-c n for no",
+        ),
+    ] {
+        session.editor.hear(event);
+        session.press("C-g");
+        session.press("C-n");
+        assert_eq!(session.editor.screen(24, 90).bottom, question);
+        session.press("C-c y");
+    }
+}

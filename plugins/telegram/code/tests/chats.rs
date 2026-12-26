@@ -81,9 +81,10 @@ impl Telegram {
     fn installed() -> Self {
         let manifest = include_str!("../../plugin.toml");
         let Manifest { id, name, code, commands, .. } = Manifest::read(manifest).unwrap();
-        let version = PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32] };
+        let version =
+            PluginVersion { id: id.clone(), version: "1.0.0".into(), sha256: [0; 32], file: None };
         let code = Code { id, name, rights: code.unwrap().rights, commands };
-        let contents = Contents { themes: Vec::new(), code: vec![code] };
+        let contents = Contents { code: vec![code], ..Contents::default() };
         let (plugins, message) = (vec![version], String::new());
         let mut session = Session::with("text");
         let effects =

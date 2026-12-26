@@ -76,7 +76,8 @@ impl Editor {
         let in_terminal = self.in_pane && !self.in_documentation();
         let (yes, no) =
             if in_terminal { ("M-x answer-yes", "M-x answer-no") } else { ("C-c y", "C-c n") };
-        Some(question.text(yes, no))
+        let file = question.plugin().and_then(|id| self.active_plugin(id)?.file.as_deref());
+        Some(question.text(file, yes, no))
     }
 
     /// Removes and returns the first question, if the minibuffer has shown it. A question that was

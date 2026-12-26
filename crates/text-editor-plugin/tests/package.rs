@@ -8,7 +8,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use proptest::prelude::*;
 use tar::{Builder, EntryType, Header};
-use text_editor_plugin::{Manifest, Package, files_in, hex, pack, sha256, unhex};
+use text_editor_plugin::{Manifest, Package, files_in, hex, pack, pack_code, sha256, unhex};
 
 const MANIFEST: &str = "id = 'a'\nname = 'A'\nversion = '1.2.3'\ninterface = '1'\nextensions = ['a']\n\
     [grammar]\nname = 'a'\nwasm = 'g/a.wasm'\nhighlights = 'g/a.scm'\n";
@@ -116,6 +116,40 @@ fn the_code_of_a_package_is_webassembly() {
     };
     assert!(with("\0asm\x0d\0\x01\0").is_ok());
     assert_eq!(with("print(1)").unwrap_err(), "a.wasm is not WebAssembly");
+}
+
+#[test]
+fn a_built_file_is_packed_with_the_nearest_manifest() {
+    let folder = tempfile::tempdir().unwrap();
+    let write = |name: &str, content: &str| {
+        let path = folder.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+    let built = write("own/target/release/own.wasm", "\0asm new");
+    let pack = || pack_code(&built);
+    let missing = "no plugin.toml is in its folder or in a folder above it";
+    assert_eq!(pack().unwrap_err(), missing);
+    let code = "id = 'a'\nname = 'A'\nversion = '1.0.0'\ninterface = '1'\n\
+                [code]\nwasm = 'a.wasm'\n[[command]]\nname = 'a'\nhelp = 'Helps.'\n";
+    write("plugin.toml", "id = 'other'");
+    write("own/plugin.toml", MANIFEST);
+    assert_eq!(pack().unwrap_err(), "its plugin.toml does not have a [code] table");
+    write("own/plugin.toml", code);
+    write("own/a.wasm", "\0asm old");
+    write("own/notes.txt", "not a part of the plugin");
+    let (package, bytes) = pack().unwrap();
+    assert_eq!(Package::read(&bytes).unwrap(), package);
+    assert_eq!(package.file("a.wasm").unwrap(), b"\0asm new");
+    assert!(package.file("notes.txt").is_err());
+
+    let grammar = MANIFEST.split_once("[grammar]").unwrap().1;
+    write("own/plugin.toml", &format!("extensions = ['a']\n{code}[grammar]{grammar}"));
+    assert!(pack().unwrap_err().contains("a.wasm: "));
+    write("own/g/a.wasm", "\0asm");
+    write("own/g/a.scm", "(a) @type");
+    assert_eq!(pack().unwrap().0.text("g/a.scm").unwrap(), "(a) @type");
 }
 
 #[test]

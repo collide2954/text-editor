@@ -115,6 +115,31 @@ pub fn pack(files: &BTreeMap<String, Vec<u8>>) -> Result<(Package, Vec<u8>)> {
     Ok((Package::read(&packed)?, packed))
 }
 
+/// Packs a WebAssembly file as the code of a plugin. The nearest `plugin.toml` in its folder or above
+/// it is the manifest, and has the other files of the plugin beside it.
+pub fn pack_code(wasm: &Path) -> Result<(Package, Vec<u8>)> {
+    let read = |path: &Path| {
+        let is_long = fs::metadata(path).is_ok_and(|data| data.len() > LONGEST_CONTENT as u64);
+        if is_long {
+            return Err(format!("{} is too large", path.display()));
+        }
+        fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let folder = wasm.ancestors().skip(1).find(|folder| folder.join(MANIFEST).is_file());
+    let folder = folder.ok_or("no plugin.toml is in its folder or in a folder above it")?;
+    let text = read(&folder.join(MANIFEST))?;
+    let manifest = String::from_utf8(text).map_err(|_| "its plugin.toml is not UTF-8 text")?;
+    let own = Manifest::read(&manifest)?;
+    let code = own.code.as_ref().ok_or("its plugin.toml does not have a [code] table")?;
+    let mut files = BTreeMap::from([(code.wasm.clone(), read(wasm)?)]);
+    for name in own.files() {
+        check_name(name)?;
+        files.insert(name.to_owned(), read(&folder.join(name))?);
+    }
+    files.insert(MANIFEST.to_owned(), manifest.into_bytes());
+    pack(&files)
+}
+
 /// Packs the files in a folder and its subfolders, without the source of the code.
 pub fn pack_folder(folder: &Path) -> Result<(Package, Vec<u8>)> {
     pack(&files_in(folder)?)

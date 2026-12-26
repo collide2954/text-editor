@@ -9,7 +9,7 @@ use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews};
 const OFFER: &str = "Download and install the Rust plugin from GitHub? C-c y for yes, C-c n for no";
 
 fn rust(version: &str) -> PluginVersion {
-    PluginVersion { id: "rust".into(), version: version.into(), sha256: [7; 32] }
+    PluginVersion { id: "rust".into(), version: version.into(), sha256: [7; 32], file: None }
 }
 
 /// A session with these plugins and a Rust file.

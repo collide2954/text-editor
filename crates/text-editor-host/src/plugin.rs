@@ -2,6 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use text_editor_plugin::{CodeFile, Interpreter, Package, ServerProgram, TestCommands, sha256};
+use text_editor_protocol::PluginVersion;
+
+use crate::allowed::holder;
 
 /// A tree-sitter parser in WebAssembly, with its queries.
 #[derive(Debug)]
@@ -19,6 +22,8 @@ pub struct Plugin {
     pub name: String,
     /// The SHA-256 of the package.
     pub hash: [u8; 32],
+    /// The name under which the approvals of the user are stored.
+    pub holder: String,
     extensions: Vec<String>,
     pub comment: Option<String>,
     pub indent: Option<String>,
@@ -31,8 +36,11 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+    pub fn read(bytes: &[u8], version: &PluginVersion) -> Result<Self, String> {
         let package = Package::read(bytes)?;
+        if package.manifest.id != version.id {
+            return Err(format!("its package contains the plugin {}", package.manifest.id));
+        }
         let tests = package.manifest.tests.as_ref();
         let tests = tests.map(|tests| package.text(&tests.query)).transpose()?;
         let grammar = package.manifest.grammar.as_ref().map(|files| {
@@ -49,6 +57,7 @@ impl Plugin {
             id: manifest.id,
             name: manifest.name,
             hash: sha256(bytes),
+            holder: holder(version),
             extensions: manifest.extensions,
             comment: manifest.comment,
             indent: manifest.indent,
@@ -84,7 +93,9 @@ pub mod tests {
 
     /// The Rust plugin of this repository.
     pub fn rust() -> Plugin {
-        Plugin::read(&pack_folder(Path::new("../../plugins/rust")).unwrap().1).unwrap()
+        let (package, packed) = pack_folder(Path::new("../../plugins/rust")).unwrap();
+        let id = package.manifest.id;
+        Plugin::read(&packed, &PluginVersion { id, ..PluginVersion::default() }).unwrap()
     }
 
     /// The same plugin with a scanner that never returns.

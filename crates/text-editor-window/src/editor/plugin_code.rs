@@ -8,7 +8,7 @@ use text_editor_interface::{
     Answer, Form, FromPlugin, Place, QuestionId, ToPlugin, View, ViewId, decode, encode,
 };
 use text_editor_plugin::{CodeCommand, Right};
-use text_editor_protocol::{Answer as HostAnswer, Call, Problem, Request};
+use text_editor_protocol::{Answer as HostAnswer, Call, PluginVersion, Problem, Request};
 
 use super::prompts::{Prompt, Purpose};
 use super::questions::Blocked;
@@ -149,11 +149,20 @@ impl Editor {
         self.code.active = active;
     }
 
-    /// Stops the code of the plugins that are no longer active.
-    pub(super) fn stop_inactive(&mut self) -> Vec<Effect> {
-        let is_active = |id: &String| self.plugins.iter().flatten().any(|plugin| plugin.id == *id);
-        let running = self.code.running.keys().filter(|id| !is_active(id));
-        running.map(|id| to_host(Call::StopPlugin { plugin: id.clone() })).collect()
+    /// Stops the code of the plugins that were removed or replaced since `before`. The next command
+    /// starts the new code.
+    pub(super) fn stop_replaced(&mut self, before: &[PluginVersion]) -> Vec<Effect> {
+        let package = |list: &[PluginVersion], id: &str| {
+            list.iter().find(|plugin| plugin.id == id).map(|plugin| plugin.sha256)
+        };
+        let active = self.plugins.as_deref().unwrap_or_default();
+        let is_replaced = |id: &&String| package(before, id) != package(active, id);
+        let replaced: Vec<_> = self.code.running.keys().filter(is_replaced).cloned().collect();
+        let stop = |plugin: String| {
+            self.lose_plugin(&plugin, "");
+            to_host(Call::StopPlugin { plugin })
+        };
+        replaced.into_iter().map(stop).collect()
     }
 
     /// Returns the keys of the plugin that has the current view.
@@ -173,9 +182,11 @@ impl Editor {
         self.code.running.get(&view.plugin).map(|running| &running.pictures)
     }
 
-    fn name_of_plugin(&self, id: &str) -> String {
+    pub(super) fn name_of_plugin(&self, id: &str) -> String {
         let code = self.code.active.iter().find(|code| code.id == id);
-        code.map_or_else(|| catalog::name(id), |code| &code.name).to_owned()
+        let manifest = self.plugin_list.manifest(id);
+        let name = code.map(|code| &code.name).or_else(|| Some(&manifest?.name));
+        name.map_or_else(|| catalog::name(id), String::as_str).to_owned()
     }
 
     /// Runs a command of a plugin, which starts the code of the plugin if it is not running.
@@ -270,10 +281,14 @@ impl Editor {
         }
     }
 
-    /// Connects to a plugin that has continued without a window.
+    /// Connects to a plugin that has continued without a window, or stops it if it was removed in
+    /// the meantime.
     pub(super) fn find_plugin(&mut self, plugin: &str) -> Vec<Effect> {
         if self.code.running.contains_key(plugin) {
             return Vec::new();
+        }
+        if self.plugins.as_ref().is_some_and(|active| active.iter().all(|own| own.id != plugin)) {
+            return vec![to_host(Call::StopPlugin { plugin: plugin.to_owned() })];
         }
         vec![self.start_plugin(plugin, None)]
     }
@@ -297,7 +312,7 @@ impl Editor {
         plugins.into_iter().filter_map(tell).collect()
     }
 
-    fn view(&self, plugin: &str, id: ViewId) -> Option<usize> {
+    pub(super) fn view(&self, plugin: &str, id: ViewId) -> Option<usize> {
         self.files.iter().position(|file| {
             let view = file.plugin_view.as_deref();
             view.is_some_and(|view| view.plugin == plugin && view.id == id && !view.has_ended)

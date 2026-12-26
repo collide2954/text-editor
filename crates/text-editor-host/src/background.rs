@@ -198,8 +198,8 @@ impl Background {
                 let hello = FromBackground::Hello { version: version(), waiting };
                 self.tell(Some(window), hello);
             }
-            ToBackground::Attach { plugin, hash, zone, width } => {
-                match self.attach(window, &plugin, hash) {
+            ToBackground::Attach { plugin, hash, holder, zone, width } => {
+                match self.attach(window, &plugin, hash, &holder) {
                     Ok(running) => {
                         let _ = running.input.send(Order::Tell(ToPlugin::Attached { zone, width }));
                     }
@@ -235,13 +235,19 @@ impl Background {
 
     /// Connects a window to a plugin in place of an earlier window. A plugin of another version
     /// restarts.
-    fn attach(&mut self, window: Window, plugin: &str, hash: [u8; 32]) -> Result<&Running, String> {
+    fn attach(
+        &mut self,
+        window: Window,
+        plugin: &str,
+        hash: [u8; 32],
+        holder: &str,
+    ) -> Result<&Running, String> {
         if let Some(old) = self.running.get(plugin).filter(|running| running.hash != hash) {
             let reason = format!("Another window has started another version of {}", old.name);
             self.end(plugin, reason);
         }
         if !self.running.contains_key(plugin) {
-            let running = self.start(plugin, hash)?;
+            let running = self.start(plugin, hash, holder)?;
             self.running.insert(plugin.to_owned(), running);
         }
         let Some(running) = self.running.get_mut(plugin) else { return Err(String::new()) };
@@ -252,13 +258,13 @@ impl Background {
     }
 
     /// Starts the code of a plugin on its own thread. The messages to it wait until it runs.
-    fn start(&mut self, plugin: &str, hash: [u8; 32]) -> Result<Running, String> {
+    fn start(&mut self, plugin: &str, hash: [u8; 32], holder: &str) -> Result<Running, String> {
         let package = self.packages.get(&hash).ok_or("The package of the plugin is missing")?;
         let package = Package::read(&package)?;
         let (id, code) = (&package.manifest.id, package.manifest.code.as_ref());
         let code = code.filter(|_| id == plugin).ok_or("The plugin does not have code")?;
         let name = package.manifest.name.clone();
-        if !code.rights.iter().all(|right| self.allowed.has_right(plugin, *right)) {
+        if !code.rights.iter().all(|right| self.allowed.has_right(holder, *right)) {
             return Err(format!("{name} does not have all of its rights"));
         }
         self.runs += 1;

@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use text_editor_text::Change;
 
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -350,11 +350,14 @@ pub enum Step {
 }
 
 /// One version of a plugin, with the SHA-256 of its package.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginVersion {
     pub id: String,
     pub version: String,
     pub sha256: [u8; 32],
+    /// The path of the file on the computer of the window, if the plugin is not installed. It does
+    /// not share the approvals of an installed plugin with the same ID.
+    pub file: Option<String>,
 }
 
 /// A message from the host. `Reply` stays the first variant, so that any two versions of the

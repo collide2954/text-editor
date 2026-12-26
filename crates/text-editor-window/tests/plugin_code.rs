@@ -37,7 +37,7 @@ fn code() -> Code {
 }
 
 fn version(id: &str) -> PluginVersion {
-    PluginVersion { id: id.into(), version: "1.0.0".into(), sha256: [0; 32] }
+    PluginVersion { id: id.into(), version: "1.0.0".into(), sha256: [0; 32], file: None }
 }
 
 fn line(item: Option<u64>, text: &str) -> Line {
@@ -84,7 +84,7 @@ impl Plugin {
     /// An editor with the plugin, which has not started yet.
     fn installed() -> Self {
         let mut session = Session::with("text of a file");
-        let contents = Contents { themes: Vec::new(), code: vec![code()] };
+        let contents = Contents { code: vec![code()], ..Contents::default() };
         let news =
             PluginNews::Active { plugins: vec![version("chat")], contents, message: String::new() };
         let effects = session.editor.hear_plugins(news);
@@ -624,7 +624,7 @@ fn a_page_opens_only_with_the_right_to_use_the_network() {
         assert_eq!(plugin.message(), "Chat is not allowed to open this page");
     }
     let code = Code { rights: vec![Right::Sound], ..code() };
-    let contents = Contents { themes: Vec::new(), code: vec![code] };
+    let contents = Contents { code: vec![code], ..Contents::default() };
     plugin.session.editor.hear_plugins(PluginNews::Contents(contents));
     plugin.tell(&FromPlugin::Browse(page));
     assert!(!plugin.session.effects.iter().any(|effect| matches!(effect, Effect::Browse(_))));
@@ -637,6 +637,31 @@ fn a_plugin_that_is_no_longer_active_stops() {
     plugin.session.take(effects);
     let stop = Call::StopPlugin { plugin: "chat".into() };
     assert_eq!(plugin.session.calls[0].call, stop);
+    plugin.session.calls.clear();
+    plugin.hear(Event::PluginWaits { plugin: "chat".into() });
+    assert_eq!(plugin.session.calls[0].call, stop);
+}
+
+#[test]
+fn the_next_command_starts_the_new_code() {
+    let mut plugin = Plugin::with(list(0..2));
+    let new = PluginVersion { sha256: [1; 32], file: Some("/a.wasm".into()), ..version("chat") };
+    let contents = Contents { code: vec![code()], ..Contents::default() };
+    let message = "The Chat plugin is loaded".into();
+    let news = PluginNews::Active { plugins: vec![new], contents, message };
+    let effects = plugin.session.editor.hear_plugins(news);
+    plugin.session.take(effects);
+    let calls = |plugin: &mut Plugin| {
+        std::mem::take(&mut plugin.session.calls).into_iter().map(|request| request.call).collect()
+    };
+    let stop = Call::StopPlugin { plugin: "chat".into() };
+    let made: Vec<_> = calls(&mut plugin);
+    assert_eq!((&made[0], plugin.name()), (&stop, "a.rs"));
+    plugin.hear(Event::PluginEnded { plugin: "chat".into(), reason: "Chat has stopped".into() });
+    assert_eq!(plugin.message(), "The Chat plugin is loaded");
+    plugin.command("chat");
+    let made: Vec<_> = calls(&mut plugin);
+    assert!(matches!(made.last(), Some(Call::StartPlugin { .. })), "{made:?}");
 }
 
 #[test]

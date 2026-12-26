@@ -22,9 +22,13 @@ pub fn for_file(name: &str) -> Option<Known> {
     ALL.iter().find(takes).copied()
 }
 
+pub fn find(id: &str) -> Option<&'static Known> {
+    ALL.iter().find(|known| known.id == id)
+}
+
 /// Returns the display name of a plugin, or its ID if the plugin is not in the list.
 pub fn name(id: &str) -> &str {
-    ALL.iter().find(|known| known.id == id).map_or(id, |known| known.name)
+    find(id).map_or(id, |known| known.name)
 }
 
 #[cfg(test)]

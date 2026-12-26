@@ -13,7 +13,7 @@ use super::symbols::Query;
 use super::themes::PLAIN;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
-use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, TERMINAL_KEYS};
+use crate::command::{Command, DEFAULT_KEYS, LISTING_KEYS, PLUGIN_LIST_KEYS, TERMINAL_KEYS};
 use crate::diff::{DiffKind, DiffLine};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
@@ -49,6 +49,11 @@ pub enum Purpose {
     Visit(Places),
     InstallPlugin,
     RestorePlugin,
+    RemovePlugin,
+    ConfirmRemoval {
+        id: String,
+    },
+    LoadPlugin,
     Overwrite {
         file: FileId,
     },
@@ -119,6 +124,7 @@ impl Purpose {
                 | Self::QuitWithProgram { .. }
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
+                | Self::ConfirmRemoval { .. }
                 | Self::Plugin { form: Form::Confirmation, .. }
         )
     }
@@ -177,6 +183,7 @@ impl Prompt {
                 Purpose::OpenFile
                     | Purpose::SaveAs { .. }
                     | Purpose::Target { .. }
+                    | Purpose::LoadPlugin
                     | Purpose::Plugin { form: Form::File, .. }
             )
     }
@@ -285,6 +292,7 @@ impl Prompt {
             Purpose::RunCommand
             | Purpose::SwitchFile
             | Purpose::RestorePlugin
+            | Purpose::RemovePlugin
             | Purpose::SelectTheme
             | Purpose::Visit(_)
             | Purpose::Act { .. } => true,
@@ -347,7 +355,8 @@ impl Editor {
     /// that the list stays short.
     fn commands_for(&self, input: &str) -> Vec<Choice> {
         let own = |command: Command| {
-            let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(LISTING_KEYS);
+            let lists = LISTING_KEYS.iter().chain(PLUGIN_LIST_KEYS);
+            let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(lists);
             let keys = keys.find(|(_, bound)| *bound == command);
             Choice {
                 name: command.name().into(),
@@ -427,7 +436,7 @@ impl Editor {
                 };
                 found.offers(input).into_iter().map(choice).collect()
             }
-            Purpose::InstallPlugin | Purpose::RestorePlugin => {
+            Purpose::InstallPlugin | Purpose::RestorePlugin | Purpose::RemovePlugin => {
                 let choice = |(name, detail): (String, String)| Choice {
                     goal: Goal::Plugin(name.clone()),
                     help: String::new(),
@@ -855,6 +864,7 @@ impl Editor {
             (Some('d'), Purpose::CloseChanged { file }) => return self.close(*file),
             (Some('y'), Purpose::Work { task: Some(task) }) => return self.start(task.clone()),
             (Some('y'), Purpose::TakeBack { work }) => return self.take_back(*work),
+            (Some('y'), Purpose::ConfirmRemoval { id }) => return self.remove_plugin(id),
             (
                 Some('n'),
                 Purpose::EndTerminal { program: None }
@@ -949,6 +959,7 @@ impl Editor {
             }
             (Purpose::Rename { here, old }, None) => self.rename(here, old, input),
             (Purpose::InstallPlugin, None) => self.install_unknown(&input),
+            (Purpose::LoadPlugin, None) => self.load_plugin(&input),
             (purpose, None | Some(Goal::Name)) => {
                 let kind = match purpose {
                     Purpose::RunCommand => "command",

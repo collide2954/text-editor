@@ -294,9 +294,9 @@ impl Host {
     fn run_for_plugin(&self, call: &Call) -> Result<Option<Answer>, Problem> {
         let message = match call {
             Call::StartPlugin { plugin, zone, width } => {
-                let hash = self.plugins.code_of(plugin)?;
-                let (plugin, zone) = (plugin.clone(), zone.clone());
-                self.linked.send(ToBackground::Attach { plugin, hash, zone, width: *width });
+                let (hash, holder) = self.plugins.code_of(plugin)?;
+                let (plugin, zone, width) = (plugin.clone(), zone.clone(), *width);
+                self.linked.send(ToBackground::Attach { plugin, hash, holder, zone, width });
                 return Ok(Some(Answer::Done));
             }
             Call::AllowRights { plugin, rights } => {

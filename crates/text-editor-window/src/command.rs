@@ -78,6 +78,9 @@ commands! {
     InstallPlugin "install-plugin" "Downloads a plugin from GitHub by its name."
     UpdatePlugins "update-plugins" "Checks GitHub for new plugin versions, and asks before each update."
     RestorePlugin "restore-plugin" "Restores the previous version of a plugin."
+    RemovePlugin "remove-plugin" "Removes a plugin with its older versions, and forgets what it was allowed to do."
+    LoadPlugin "load-plugin" "Loads a plugin from a package or a .wasm file until the editor closes. Repeat it after each build."
+    ListPlugins "list-plugins" "Lists the plugins with their versions. Its keys install, update and remove them."
     SelectTheme "select-theme" "Lists the installed themes and shows the selected one in the window. RET keeps it."
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
@@ -101,6 +104,11 @@ commands! {
     Undo "undo" "Undoes the last change."
     Redo "redo" "Redoes the last undone change."
     QuitView "quit-view" "Leaves the view of a plugin and shows the last file."
+    PluginsInstall "plugins-install" "Installs the newest version of the plugin at the cursor from GitHub."
+    PluginsRestore "plugins-restore" "Restores the previous version of the plugin at the cursor."
+    PluginsRemove "plugins-remove" "Removes the plugin at the cursor. It asks first."
+    PluginsCheck "plugins-check" "Checks GitHub for the newest version of each plugin."
+    PluginsDetails "plugins-details" "Shows or hides what the plugin at the cursor needs, and its commands."
     DiredOpen "dired-open" "Opens the file or the folder at the cursor."
     DiredUp "dired-up" "Lists the parent folder, with the cursor on this one."
     DiredUnfold "dired-unfold" "Expands the folder at the cursor in place, or collapses it."
@@ -156,10 +164,15 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("kill-line", Command::CutToEndOfLine),
     ("kill-region", Command::Cut),
     ("kill-ring-save", Command::Copy),
+    ("list-packages", Command::ListPlugins),
+    ("load-library", Command::LoadPlugin),
     ("load-theme", Command::SelectTheme),
     ("mark-whole-buffer", Command::SelectAll),
     ("next-line", Command::Down),
     ("other-window", Command::OtherPane),
+    ("package-delete", Command::RemovePlugin),
+    ("package-install", Command::InstallPlugin),
+    ("package-list-packages", Command::ListPlugins),
     ("previous-line", Command::Up),
     ("revert-buffer", Command::Revert),
     ("save-buffer", Command::Save),
@@ -214,6 +227,24 @@ impl Command {
     /// Whether the command works only in a `dired` listing. These commands come last in the enum.
     pub const fn needs_listing(self) -> bool {
         self as usize >= Self::DiredOpen as usize
+    }
+
+    /// Whether the command installs, loads, removes or lists plugins.
+    pub const fn is_for_plugins(self) -> bool {
+        matches!(
+            self,
+            Self::InstallPlugin
+                | Self::UpdatePlugins
+                | Self::RestorePlugin
+                | Self::RemovePlugin
+                | Self::LoadPlugin
+                | Self::ListPlugins
+                | Self::PluginsInstall
+                | Self::PluginsRestore
+                | Self::PluginsRemove
+                | Self::PluginsCheck
+                | Self::PluginsDetails
+        )
     }
 
     pub const fn is_deletion(self) -> bool {
@@ -281,6 +312,14 @@ impl Command {
                 | Self::InstallPlugin
                 | Self::UpdatePlugins
                 | Self::RestorePlugin
+                | Self::RemovePlugin
+                | Self::LoadPlugin
+                | Self::ListPlugins
+                | Self::PluginsInstall
+                | Self::PluginsRestore
+                | Self::PluginsRemove
+                | Self::PluginsCheck
+                | Self::PluginsDetails
                 | Self::SelectTheme
                 | Self::TrustFolder
                 | Self::QuitView
@@ -341,6 +380,18 @@ pub const TERMINAL_KEYS: &[(&str, Command)] = &[("C-x C-j", Command::ReadTermina
 /// The keys in a view of a plugin without an input. The keys of the plugin take precedence.
 pub const VIEW_KEYS: &[(&str, Command)] =
     &[("n", Command::Down), ("SPC", Command::Down), ("p", Command::Up), ("q", Command::QuitView)];
+
+/// The keys in the list of the plugins, which also has the ones in `VIEW_KEYS`.
+pub const PLUGIN_LIST_KEYS: &[(&str, Command)] = &[
+    ("RET", Command::PluginsDetails),
+    ("TAB", Command::PluginsDetails),
+    ("i", Command::PluginsInstall),
+    ("U", Command::UpdatePlugins),
+    ("r", Command::PluginsRestore),
+    ("d", Command::PluginsRemove),
+    ("g", Command::PluginsCheck),
+    ("l", Command::LoadPlugin),
+];
 
 /// The keys in a view of a plugin with an input. All letters belong to the input, and the plugin
 /// can take RET.

@@ -14,6 +14,7 @@ mod outcomes;
 mod output;
 mod places;
 mod plugin_code;
+mod plugin_list;
 mod plugin_view;
 mod plugins;
 mod preview;
@@ -42,7 +43,8 @@ use text_editor_protocol::{
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
 use crate::command::{
-    Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, TERMINAL_KEYS, VIEW_KEYS,
+    Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, PLUGIN_LIST_KEYS, TERMINAL_KEYS,
+    VIEW_KEYS,
 };
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
@@ -62,6 +64,7 @@ use definition::Revisions;
 use dired::Reading;
 use growth::{Growing, Growth};
 use plugin_code::PluginCode;
+use plugin_list::PluginList;
 pub use prompts::Prompt;
 use prompts::Purpose;
 use questions::Blocked;
@@ -303,6 +306,8 @@ pub struct Editor {
     terminal_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in a view of a plugin without an input, which take precedence over `keys`.
     view_keys: HashMap<Vec<Key>, Command>,
+    /// The key bindings in the list of the plugins, which take precedence over `keys`.
+    plugin_list_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in a view of a plugin with an input, which take precedence over `keys`.
     input_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
@@ -369,6 +374,7 @@ pub struct Editor {
     leaving: Option<Pane>,
     tracker: Tracker,
     code: PluginCode,
+    plugin_list: PluginList,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -394,6 +400,7 @@ impl Default for Editor {
             name_keys: read(NAME_KEYS),
             terminal_keys: read(TERMINAL_KEYS),
             view_keys: read(VIEW_KEYS),
+            plugin_list_keys: read(&[VIEW_KEYS, PLUGIN_LIST_KEYS].concat()),
             input_keys: read(INPUT_KEYS),
             pending: Vec::new(),
             waiting: HashMap::new(),
@@ -437,6 +444,7 @@ impl Default for Editor {
             leaving: None,
             tracker: Tracker::default(),
             code: PluginCode::default(),
+            plugin_list: PluginList::default(),
             size: (24, 80),
         }
     }
@@ -505,6 +513,7 @@ impl Editor {
         let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
         if has_new_width {
             effects.extend(self.tell_width());
+            self.renew_plugin_list();
         }
         effects
     }
@@ -1328,9 +1337,7 @@ impl Editor {
             Command::RunTest | Command::RunTests => return self.test(command),
             Command::Accept => return self.say_yes(),
             Command::Refuse => return self.say_no(),
-            Command::InstallPlugin => self.ask("Install plugin: ".into(), Purpose::InstallPlugin),
-            Command::UpdatePlugins => return self.look_for_updates(),
-            Command::RestorePlugin => self.ask_for_active_plugin(),
+            command if command.is_for_plugins() => return self.run_for_plugins(command),
             Command::SelectTheme => return self.ask_for_theme(),
             Command::SelectEnvironment => return self.ask_for_environment(),
             Command::RunCode => return self.run_code(),

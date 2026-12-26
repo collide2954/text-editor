@@ -5,7 +5,9 @@ mod shared;
 use std::fs;
 use std::path::Path;
 
-use shared::{bare, bring, environment, go, python, rust, talk, trust, variant, version};
+use shared::{
+    bare, bring, bring_file, environment, go, python, rust, talk, trust, variant, version,
+};
 use text_editor_protocol::{
     Answer, Call, Event, FileId, FromHost, Kind, Language, Problem, Project, Reply, Span,
 };
@@ -167,6 +169,41 @@ fn a_new_version_with_another_program_asks_again() {
     let said = talk(data.path(), calls);
     assert_eq!(questions(&said), ["sh"]);
     assert_eq!(answers(&said).last(), Some(&&Err(Problem::UnknownPlugin)));
+}
+
+#[test]
+fn a_plugin_from_a_file_asks_again_after_each_change() {
+    let data = tempfile::tempdir().unwrap();
+    let allow = || Call::Allow { plugin: "rust".into(), programs: vec![PROGRAM.into()] };
+    let [released, built, changed] =
+        [COMMENTS, NUMBERS, ""].map(|rules| variant("1.0.0", PROGRAM, rules));
+    let mut calls = bring(&released).to_vec();
+    calls.extend([open(data.path(), "1;"), allow()]);
+    // The approval of the released plugin does not cover the file.
+    calls.extend(bring_file(&built));
+    calls.push(allow());
+    calls.extend(bring_file(&built));
+    let said = talk(data.path(), calls.clone());
+    assert_eq!(questions(&said), [PROGRAM; 2]);
+    calls.extend(bring_file(&changed));
+    // The released plugin keeps its approval.
+    calls.extend(bring(&released));
+    assert_eq!(questions(&talk(data.path(), calls)), [PROGRAM]);
+}
+
+#[test]
+fn a_removed_plugin_asks_again_when_it_returns() {
+    let data = tempfile::tempdir().unwrap();
+    let package = variant("1.0.0", PROGRAM, COMMENTS);
+    let mut calls = bring(&package).to_vec();
+    calls.extend([
+        open(data.path(), "1;"),
+        Call::Allow { plugin: "rust".into(), programs: vec![PROGRAM.into()] },
+    ]);
+    calls.push(Call::Plugins { active: Vec::new() });
+    let [active, _] = bring(&package);
+    calls.push(active);
+    assert_eq!(questions(&talk(data.path(), calls)), [PROGRAM; 2]);
 }
 
 #[test]

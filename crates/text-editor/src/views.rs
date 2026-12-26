@@ -1,8 +1,9 @@
-//! Pictures of the views of a plugin, with fictional people.
+//! Pictures of the views of a plugin, with fictional people, and of the list of plugins.
 
 use text_editor_interface::{
     FromPlugin, Input, Line, PictureId, Piece, Strip, Tone, View, ViewId, encode,
 };
+use text_editor_plugin::Manifest;
 use text_editor_protocol::{Answer, Call, Event, PluginVersion, Reply};
 use text_editor_window::{Code, CodeCommand, Contents, Editor, Effect, PluginNews};
 
@@ -116,10 +117,15 @@ impl Session {
             rights: Vec::new(),
             commands: vec![command],
         };
-        let plugin = PluginVersion { id: "chat".into(), version: "1.0.0".into(), sha256: [0; 32] };
+        let plugin = PluginVersion {
+            id: "chat".into(),
+            version: "1.0.0".into(),
+            sha256: [0; 32],
+            file: None,
+        };
         let news = PluginNews::Active {
             plugins: vec![plugin],
-            contents: Contents { themes: Vec::new(), code: vec![code] },
+            contents: Contents { code: vec![code], ..Contents::default() },
             message: String::new(),
         };
         let effects = session.editor.hear_plugins(news);
@@ -186,4 +192,29 @@ fn the_views_of_a_plugin_look_as_they_did() {
                           so the names have more space.",
     );
     assert_picture("view-input", &session.editor.screen(22, WIDTH), size, None);
+}
+
+/// The manifest of a plugin of this repository.
+fn manifest(id: &str) -> Manifest {
+    let file = format!("{}/../../plugins/{id}/plugin.toml", env!("CARGO_MANIFEST_DIR"));
+    Manifest::read(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+#[test]
+fn the_list_of_plugins_looks_as_it_did() {
+    let manifests = ["adwaita", "python", "telegram"].map(manifest);
+    let plugins = manifests.each_ref().map(|manifest| PluginVersion {
+        id: manifest.id.clone(),
+        version: manifest.version.to_string(),
+        sha256: [0; 32],
+        file: manifest.code.as_ref().map(|code| format!("/home/a/telegram/target/{}", code.wasm)),
+    });
+    let mut session = Session { editor: Editor::default(), last: 0 };
+    let contents = Contents { manifests: manifests.into(), ..Contents::default() };
+    let news = PluginNews::Active { plugins: plugins.into(), contents, message: String::new() };
+    session.editor.hear_plugins(news);
+    session.editor.set_size(22, WIDTH);
+    session.press("M-x l i s t - p l u g i n s RET n n RET M-> RET");
+    let size = (720.0, 488.0);
+    assert_picture("plugins", &session.editor.screen(22, WIDTH), size, None);
 }

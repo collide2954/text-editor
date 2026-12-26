@@ -91,7 +91,7 @@ pub struct Release {
 }
 
 /// The newest compatible release, and the reason why a newer one cannot be used.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Newest {
     pub release: Option<Release>,
     pub misfit: Option<String>,

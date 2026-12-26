@@ -51,12 +51,18 @@ pub fn bare(version: &str, comment: Option<&str>) -> Vec<u8> {
 pub fn version(package: &[u8]) -> PluginVersion {
     let manifest = Package::read(package).unwrap().manifest;
     let version = manifest.version.to_string();
-    PluginVersion { id: manifest.id, version, sha256: sha256(package) }
+    PluginVersion { id: manifest.id, version, sha256: sha256(package), file: None }
 }
 
 /// The calls that bring one plugin to a host.
 pub fn bring(package: &[u8]) -> [Call; 2] {
     let active = vec![version(package)];
+    [Call::Plugins { active }, Call::Package { bytes: package.to_vec() }]
+}
+
+/// The calls that bring a plugin from another file than its release.
+pub fn bring_file(package: &[u8]) -> [Call; 2] {
+    let active = vec![PluginVersion { file: Some("/a/code.wasm".into()), ..version(package) }];
     [Call::Plugins { active }, Call::Package { bytes: package.to_vec() }]
 }
 

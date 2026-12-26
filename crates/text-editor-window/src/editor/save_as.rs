@@ -40,6 +40,7 @@ impl Editor {
                     | Purpose::OpenFile
                     | Purpose::ListFolder
                     | Purpose::TrustFolder
+                    | Purpose::LoadPlugin
             )
             && prompt.input.is_empty()
         {

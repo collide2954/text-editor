@@ -27,7 +27,7 @@ impl Editor {
             Question::Trust { .. } => true,
         });
         self.plugins = Some(plugins.clone());
-        let mut effects = self.stop_inactive();
+        let mut effects = self.stop_replaced(&before);
         effects.push(self.send(Call::Plugins { active: plugins }, Waiting::Plugins));
         effects
     }
@@ -52,28 +52,25 @@ impl Editor {
     /// Handles a message from the plugin threads.
     pub fn hear_plugins(&mut self, news: PluginNews) -> Vec<Effect> {
         match news {
-            PluginNews::Contents(Contents { themes, code }) => {
-                self.receive_themes(themes);
-                self.receive_commands(code);
-            }
-            PluginNews::Active { plugins, contents: Contents { themes, code }, message } => {
-                self.receive_themes(themes);
-                self.receive_commands(code);
+            PluginNews::Contents(contents) => self.receive_contents(contents),
+            PluginNews::Active { plugins, contents, message } => {
                 self.downloading.clear();
+                let effects = self.set_plugins(plugins);
+                self.receive_contents(contents);
                 self.message = message;
-                return self.set_plugins(plugins);
+                return effects;
             }
             PluginNews::Package(bytes) => {
                 return vec![self.send(Call::Package { bytes }, Waiting::Nothing)];
             }
             PluginNews::Newer { plugins, releases, message } => {
-                self.message = message;
                 let is_other = self.plugins.as_ref() != Some(&plugins);
                 let mut effects = Vec::new();
                 if is_other {
                     effects = self.set_plugins(plugins);
                     effects.push(Effect::Plugins(PluginJob::Contents));
                 }
+                self.message = message;
                 self.asking.retain(|question| !matches!(question, Question::Update { .. }));
                 for (release, old) in releases {
                     let name = catalog::name(&release.id).to_owned();
@@ -81,12 +78,21 @@ impl Editor {
                 }
                 return effects;
             }
+            PluginNews::Newest(found) => self.receive_newest(found),
             PluginNews::Failed(message) => {
                 self.downloading.clear();
+                self.renew_plugin_list();
                 self.message = message;
             }
         }
         Vec::new()
+    }
+
+    fn receive_contents(&mut self, contents: Contents) {
+        let Contents { themes, code, manifests } = contents;
+        self.receive_themes(themes);
+        self.receive_commands(code);
+        self.receive_manifests(manifests);
     }
 
     /// Offers to install the plugin for a file name, unless it is active or being downloaded.
@@ -108,14 +114,14 @@ impl Editor {
 
     pub(super) fn look_for_updates(&mut self) -> Vec<Effect> {
         self.message = "Checking for new plugin versions".into();
-        vec![Effect::Plugins(PluginJob::Download(Download::Look))]
+        vec![Effect::Plugins(PluginJob::Download(Download::Look { all: false }))]
     }
 
-    pub(super) fn ask_for_active_plugin(&mut self) {
+    pub(super) fn ask_for_active_plugin(&mut self, label: &str, purpose: Purpose) {
         if self.plugins.as_ref().is_none_or(Vec::is_empty) {
             self.message = "No plugin is installed".into();
         } else {
-            self.ask("Restore the previous version of plugin: ".into(), Purpose::RestorePlugin);
+            self.ask(label.into(), purpose);
         }
     }
 
@@ -133,7 +139,7 @@ impl Editor {
                 };
                 catalog::ALL.iter().map(|known| (known.id.to_owned(), detail(known))).collect()
             }
-            Purpose::RestorePlugin => {
+            Purpose::RestorePlugin | Purpose::RemovePlugin => {
                 active.iter().map(|plugin| (plugin.id.clone(), plugin.version.clone())).collect()
             }
             _ => Vec::new(),
@@ -146,10 +152,16 @@ impl Editor {
         found
     }
 
-    /// Installs the plugin that was selected in a prompt, or restores its previous version.
+    /// Installs the plugin that was selected in a prompt, removes it, or restores its previous
+    /// version.
     pub(super) fn choose_plugin(&mut self, purpose: &Purpose, id: &str) -> Vec<Effect> {
-        if *purpose == Purpose::InstallPlugin {
-            return self.install(id.into());
+        match purpose {
+            Purpose::InstallPlugin => return self.install(id.into()),
+            Purpose::RemovePlugin => {
+                self.ask_to_remove(id);
+                return Vec::new();
+            }
+            _ => {}
         }
         let plugin = self.plugins.iter().flatten().find(|plugin| plugin.id == id);
         let job = |plugin: &PluginVersion| PluginJob::Restore(plugin.clone());
@@ -174,7 +186,7 @@ mod tests {
     use crate::releases::tests::release;
 
     fn active(version: &str) -> Vec<PluginVersion> {
-        vec![PluginVersion { id: "a".into(), version: version.into(), sha256: [0; 32] }]
+        vec![PluginVersion { id: "a".into(), version: version.into(), sha256: [0; 32], file: None }]
     }
 
     fn with_questions() -> Editor {

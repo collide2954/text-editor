@@ -10,7 +10,7 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Text};
 
-use crate::allowed::Allowed;
+use crate::allowed::{Allowed, holder};
 use crate::code::{Excerpt, excerpt};
 use crate::environment::{self, Environment, Environments};
 use crate::files::{from_home, system};
@@ -143,7 +143,9 @@ impl Plugins {
         self.active.clone_from(&active);
         let mut lacking = Vec::new();
         for version in active {
-            if self.all.get(&version.id).is_some_and(|plugin| plugin.hash == version.sha256) {
+            let is_same =
+                |own: &Plugin| own.hash == version.sha256 && own.holder == holder(&version);
+            if self.all.get(&version.id).is_some_and(is_same) {
                 continue;
             }
             match self.packages.get(&version.sha256) {
@@ -166,15 +168,7 @@ impl Plugins {
     }
 
     fn load(&mut self, version: &PluginVersion, bytes: &[u8]) {
-        let plugin = Plugin::read(bytes).and_then(|plugin| {
-            let is_right = plugin.id == version.id;
-            if is_right {
-                Ok(plugin)
-            } else {
-                Err(format!("its package contains the plugin {}", plugin.id))
-            }
-        });
-        match plugin {
+        match Plugin::read(bytes, version) {
             Ok(plugin) => self.replace(&version.id, Some(plugin)),
             Err(error) => {
                 let PluginVersion { id, version, .. } = version;
@@ -186,15 +180,26 @@ impl Plugins {
     }
 
     /// Replaces a plugin with a new version, or removes it, and updates the open files. The
-    /// language servers keep running if their configuration is the same.
+    /// language servers keep running if their configuration is the same. A plugin that is installed
+    /// again needs each approval again.
     fn replace(&mut self, id: &str, new: Option<Plugin>) {
-        let configuration = |plugin: &Plugin| (plugin.servers.clone(), plugin.interpreter);
+        let configuration =
+            |own: &Plugin| (own.servers.clone(), own.interpreter, own.holder.clone());
         let next = new.as_ref().map(configuration);
         let old = match new {
             Some(plugin) => self.all.insert(id.to_owned(), plugin),
             None => self.all.remove(id),
         };
         let keeps_servers = old.as_ref().map(configuration) == next;
+        let lost = old.as_ref().and_then(|old| match &next {
+            None => Some(id),
+            Some((.., holder)) if *holder == old.holder || old.holder == id => None,
+            Some(_) => Some(old.holder.as_str()),
+        });
+        if let Some(Err(error)) = lost.map(|holder| self.allowed.forget(holder)) {
+            let notice = format!("The approvals for the {id} plugin were not removed: {error}");
+            (self.tell)(Event::Notice(notice));
+        }
         let count = old.map_or(0, |old| old.servers.len());
         if let Some(painter) = self.painters.remove(id) {
             for (file, removed) in painter.end() {
@@ -233,7 +238,7 @@ impl Plugins {
             return Err(Problem::UnknownPlugin);
         }
         for program in programs {
-            self.allowed.add(id, program).map_err(system)?;
+            self.allowed.add(&plugin.holder, program).map_err(system)?;
         }
         if has_server {
             for file in self.files_of(|(plugin, _)| plugin == id) {
@@ -243,14 +248,16 @@ impl Plugins {
         Ok(Answer::Done)
     }
 
-    /// Returns the package with the code of a plugin, if the user has allowed all its rights.
-    pub fn code_of(&self, id: &str) -> Result<[u8; 32], Problem> {
+    /// Returns the package with the code of a plugin and the name for its approvals, if the user has
+    /// allowed all its rights.
+    pub fn code_of(&self, id: &str) -> Result<([u8; 32], String), Problem> {
         let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
         let code = plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?;
-        let missing = code.rights.iter().filter(|right| !self.allowed.has_right(id, **right));
+        let has = |right: Right| self.allowed.has_right(&plugin.holder, right);
+        let missing = code.rights.iter().filter(|right| !has(**right));
         let rights: Vec<_> = missing.map(|right| right.name().to_owned()).collect();
         if rights.is_empty() {
-            return Ok(plugin.hash);
+            return Ok((plugin.hash, plugin.holder.clone()));
         }
         Err(Problem::RightsMissing { plugin: id.to_owned(), name: plugin.name.clone(), rights })
     }
@@ -258,12 +265,12 @@ impl Plugins {
     /// Allows the code of a plugin to use parts of the system. A new version of the plugin can need
     /// others than those that the user has approved.
     pub fn allow_rights(&self, id: &str, rights: &[String]) -> Result<Answer, Problem> {
-        let code = self.all.get(id).and_then(|plugin| plugin.code.as_ref());
-        let known = &code.ok_or(Problem::UnknownPlugin)?.rights;
+        let plugin = self.all.get(id).ok_or(Problem::UnknownPlugin)?;
+        let known = &plugin.code.as_ref().ok_or(Problem::UnknownPlugin)?.rights;
         let find = |name: &String| known.iter().copied().find(|right| right.name() == *name);
         let rights: Option<Vec<Right>> = rights.iter().map(find).collect();
         for right in rights.ok_or(Problem::UnknownPlugin)? {
-            self.allowed.add_right(id, right).map_err(system)?;
+            self.allowed.add_right(&plugin.holder, right).map_err(system)?;
         }
         Ok(Answer::Done)
     }
@@ -291,7 +298,8 @@ impl Plugins {
     }
 
     fn is_allowed(&self, ((plugin, _), index): &ServerKey) -> bool {
-        self.allowed.has(plugin, &self.all[plugin].servers[*index].line())
+        let plugin = &self.all[plugin];
+        self.allowed.has(&plugin.holder, &plugin.servers[*index].line())
     }
 
     /// Returns the event for the window if the user must trust a folder before the language servers
@@ -497,7 +505,7 @@ impl Plugins {
     /// the project of the file.
     fn check(&self, file: &File, program: &str) -> Result<(), Problem> {
         let (plugin, key) = self.plugin(file).ok_or(Problem::UnknownPlugin)?;
-        if !self.allowed.has(&plugin.id, program) {
+        if !self.allowed.has(&plugin.holder, program) {
             let (plugin, name) = (plugin.id.clone(), plugin.name.clone());
             return Err(Problem::NotAllowed { plugin, name, program: program.to_owned() });
         }
@@ -617,9 +625,9 @@ impl Plugins {
     /// asks again.
     fn ask_first(&self, id: FileId) {
         let own = self.files.get(&id).and_then(|file| self.plugin(file));
-        let Some((Plugin { id: plugin, name, servers, .. }, _)) = own else { return };
+        let Some((Plugin { id: plugin, name, holder, servers, .. }, _)) = own else { return };
         let mut programs: Vec<_> = servers.iter().map(ServerProgram::line).collect();
-        programs.retain(|program| !self.allowed.has(plugin, program));
+        programs.retain(|program| !self.allowed.has(holder, program));
         if !programs.is_empty() {
             let (plugin, name) = (plugin.clone(), name.clone());
             (self.tell)(Event::Asks { plugin, name, programs });

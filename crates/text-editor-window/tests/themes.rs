@@ -23,7 +23,7 @@ fn with_prompt(own: Option<Theme>) -> Session {
     let effects = session.editor.run(Command::SelectTheme);
     assert!(matches!(effects[..], [Effect::Plugins(PluginJob::Contents)]));
     let themes = vec![theme("adwaita", 6), theme("other", 2)];
-    session.editor.hear_plugins(PluginNews::Contents(Contents { themes, code: Vec::new() }));
+    session.editor.hear_plugins(PluginNews::Contents(Contents { themes, ..Contents::default() }));
     session
 }
 
@@ -80,7 +80,7 @@ fn a_new_version_of_a_plugin_changes_its_theme_at_once() {
     let mut session = Session::new();
     session.editor.set_theme(Some(theme("adwaita", 6)));
     let mut hear = |themes| {
-        let contents = Contents { themes, code: Vec::new() };
+        let contents = Contents { themes, ..Contents::default() };
         let news = PluginNews::Active { plugins: Vec::new(), contents, message: String::new() };
         session.editor.hear_plugins(news);
         session.editor.theme().map(|theme| theme.file.space.gap)
