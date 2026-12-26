@@ -598,14 +598,26 @@ impl Editor {
             FromPlugin::Unfinished(reason) => {
                 running.unfinished = reason.map(|reason| plain_name(&reason));
             }
-            FromPlugin::Call { request, call: PluginCall::RunInTerminal(program) } => {
-                return self.run_for_plugin(plugin, request, program);
+            FromPlugin::Call { request, call } => {
+                return self.call_for_plugin(plugin, request, call);
             }
             FromPlugin::Guide(guide) => self.show_guide(plugin, guide),
-            // The host answers the other calls.
-            FromPlugin::Call { .. } => {}
         }
         Vec::new()
+    }
+
+    /// Handles a call of a plugin that needs the window. The host answers the other calls.
+    fn call_for_plugin(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        call: PluginCall,
+    ) -> Vec<Effect> {
+        match call {
+            PluginCall::RunInTerminal(program) => self.run_for_plugin(plugin, request, program),
+            PluginCall::OpenDocument { path } => self.open_document(plugin, request, path),
+            _ => Vec::new(),
+        }
     }
 
     /// Replaces lines of a view. Returns whether the view has these lines.
@@ -841,8 +853,7 @@ impl Editor {
     ) -> Vec<Effect> {
         let words = std::iter::once(name).chain(arguments).collect();
         let mut effects = self.run_in_terminal(Input::Command { folder, words });
-        let done = ToPlugin::Replied { request, result: Ok(Outcome::Done) };
-        effects.extend(self.tell_plugin(plugin, done));
+        effects.extend(self.answer_call(plugin, request, Ok(Outcome::Done)));
         effects
     }
 

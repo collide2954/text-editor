@@ -5,13 +5,14 @@ use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{
-    Block, BlockId, Button, Document, DocumentEvent, DocumentId, DocumentPlace, TextEdit, ToPlugin,
+    Block, BlockId, Button, Document, DocumentEvent, DocumentId, DocumentPlace, Outcome, Problem,
+    RequestId, TextEdit, ToPlugin,
 };
-use text_editor_protocol::FileId;
+use text_editor_protocol::{Call, FileId};
 use text_editor_text::{Change, Edit, Selection, Side};
 
 use super::plugin_code::number;
-use super::{Editor, Effect};
+use super::{Editor, Effect, Opening, Waiting};
 use crate::file::File;
 use crate::path;
 use crate::plugins::Code;
@@ -65,8 +66,13 @@ fn edits(change: &Change) -> Vec<TextEdit> {
 
 /// Whether the code of a plugin can read a file.
 fn follows(code: &Code, file: &File) -> bool {
-    let extension = path::extension(path::name(file.path()));
-    file.id().is_some() && extension.is_some_and(|own| code.files.iter().any(|name| name == own))
+    file.id().is_some() && is_named(code, file.path())
+}
+
+/// Whether the manifest of a plugin names the extension of a file.
+fn is_named(code: &Code, path: &str) -> bool {
+    let extension = path::extension(path::name(path));
+    extension.is_some_and(|own| code.files.iter().any(|name| name == own))
 }
 
 impl Followed {
@@ -189,6 +195,69 @@ impl Editor {
         let tell =
             |(plugin, event): (String, _)| self.tell_plugin(&plugin, ToPlugin::Document(event));
         news.into_iter().filter_map(tell).collect()
+    }
+
+    /// Opens a file behind the visible one for a plugin. The host has checked that it is in a project of
+    /// the plugin.
+    pub(super) fn open_document(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        path: String,
+    ) -> Vec<Effect> {
+        let code = self.code.active.iter().find(|code| code.id == plugin);
+        if !code.is_some_and(|code| is_named(code, &path)) {
+            return self.answer_call(plugin, request, Err(Problem::NotAllowed));
+        }
+        if self.code.expected.as_deref() != Some(plugin) {
+            let name = path::name(&path);
+            let reason = format!("{name} did not open, because you pressed a key");
+            return self.miss_document(plugin, request, reason);
+        }
+        if let Some(index) = self.with_path(&path) {
+            return self.report_document(plugin, request, index);
+        }
+        let opening = Opening::Followed { plugin: plugin.to_owned(), request };
+        vec![self.send(Call::Open { path }, Waiting::Open(opening))]
+    }
+
+    /// Answers the call of a plugin with a file that is open now.
+    pub(super) fn report_document(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        index: usize,
+    ) -> Vec<Effect> {
+        // The view gets its size only when the file is visible. A change before that would scroll it.
+        let rows = self.file().view.rows;
+        let view = &mut self.files[index].view;
+        view.rows = view.rows.max(rows);
+        // The plugin gets the text first.
+        let mut effects = self.tell_documents();
+        let document = self.files[index].id().map(id);
+        let document = document.filter(|document| self.followed(plugin, *document).is_some());
+        let result = document.map(Outcome::Document).ok_or(Problem::NotAllowed);
+        effects.extend(self.answer_call(plugin, request, result));
+        effects
+    }
+
+    /// Answers the call of a plugin with the reason why a file is not open.
+    pub(super) fn miss_document(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        reason: String,
+    ) -> Vec<Effect> {
+        self.answer_call(plugin, request, Err(Problem::Failed(reason)))
+    }
+
+    pub(super) fn answer_call(
+        &mut self,
+        plugin: &str,
+        request: RequestId,
+        result: Result<Outcome, Problem>,
+    ) -> Vec<Effect> {
+        self.tell_plugin(plugin, ToPlugin::Replied { request, result }).into_iter().collect()
     }
 
     /// Replaces the blocks of a plugin in a file.

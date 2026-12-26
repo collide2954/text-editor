@@ -100,6 +100,19 @@ impl Projects {
         Ok((folder, environment.and_then(Environment::read)))
     }
 
+    /// Checks whether the window can open a file for the plugin. The file is in a project, or its folder
+    /// is there and the file is missing. A link without a target is not a missing file.
+    pub fn check_document(&self, path: &str) -> Result<(), String> {
+        let is_missing =
+            matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound);
+        let folder = Path::new(path).parent().and_then(Path::to_str).filter(|_| is_missing);
+        let (found, _) = self.find(folder.unwrap_or(path))?;
+        if folder.is_none() && !found.is_file() {
+            return Err(format!("{path} is not a file"));
+        }
+        Ok(())
+    }
+
     /// Returns the full path of a file or folder, and its project. No link leads out of a project.
     fn find(&self, path: &str) -> Result<(PathBuf, Project), String> {
         let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -273,6 +286,36 @@ mod tests {
         assert!(read(&projects, &inner.join("b")).unwrap_err().ends_with("is not trusted"));
         fs::remove_file(folder.parent().unwrap().join("data/trusted")).unwrap();
         assert!(read(&projects, &file).unwrap_err().ends_with("is not trusted"));
+    }
+
+    #[test]
+    fn only_a_file_of_a_trusted_project_opens_in_the_window() {
+        let (projects, _place, folder) = place();
+        let check =
+            |name: &str| projects.check_document(folder.join(name).to_str().unwrap()).is_ok();
+        projects.add_folder(folder.to_str().unwrap()).unwrap();
+        assert!(!check("a.toml"), "the plugin can only read a selected folder");
+        projects.add(project(&folder));
+        assert!(!check("a.toml") && !check("new.toml"));
+        trust(&projects, &folder, true);
+        assert!(check("a.toml") && check("new.toml") && check("src/new.toml"));
+        for name in ["../other.toml", "../new.toml", "missing/new.toml", "src", "", ".."] {
+            assert!(!check(name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_open_a_file_outside() {
+        let (projects, _place, folder) = place();
+        projects.add(project(&folder));
+        trust(&projects, folder.parent().unwrap(), true);
+        for (target, name) in [("../other.toml", "link"), ("../new.toml", "broken"), ("..", "up")] {
+            std::os::unix::fs::symlink(target, folder.join(name)).unwrap();
+        }
+        for name in ["link", "broken", "up/other.toml", "up/new.toml"] {
+            projects.check_document(folder.join(name).to_str().unwrap()).unwrap_err();
+        }
     }
 
     #[test]

@@ -234,6 +234,7 @@ fn in_project(command: &str, folder: &str) -> Option<Call> {
         }
         "stop" => Call::Stop { request: PROGRAM },
         "terminal" => Call::RunInTerminal(program()),
+        "document" => Call::OpenDocument { path: rest.into() },
         _ => return None,
     })
 }

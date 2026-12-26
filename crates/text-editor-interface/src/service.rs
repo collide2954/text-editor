@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::DocumentId;
+
 /// The number of samples in a second. All sound has one channel.
 pub const RATE: u32 = 48_000;
 
@@ -181,6 +183,12 @@ pub enum Call {
         start: u64,
         length: u32,
     },
+    /// Opens a file of a [`Project`] behind the visible one, so that the plugin follows it. The outcome
+    /// is [`Outcome::Document`]. The manifest names the extension of the file in `files`. The file can
+    /// be missing, and a save of the user then creates it. This works only after a command or an answer.
+    OpenDocument {
+        path: String,
+    },
 }
 
 /// A file that a folder gets.
@@ -234,6 +242,7 @@ impl fmt::Debug for Call {
             Self::CloseFolder { .. } => "CloseFolder",
             Self::DeleteFolder { .. } => "DeleteFolder",
             Self::ReadPart { .. } => "ReadPart",
+            Self::OpenDocument { .. } => "OpenDocument",
         })
     }
 }
@@ -262,6 +271,9 @@ pub enum Outcome {
         code: Option<i32>,
     },
     Folder(OpenedFolder),
+    /// A document that the plugin follows. Its [`DocumentEvent::Opened`](crate::DocumentEvent::Opened)
+    /// has arrived before.
+    Document(DocumentId),
 }
 
 /// A folder in the downloads folder.
@@ -299,6 +311,7 @@ impl fmt::Debug for Outcome {
             Self::Names(names) => write!(f, "Names({})", names.len()),
             Self::Exited { code } => write!(f, "Exited({code:?})"),
             Self::Folder(folder) => write!(f, "Folder({:?}, {})", folder.name, folder.files.len()),
+            Self::Document(document) => write!(f, "Document({})", document.0),
         }
     }
 }

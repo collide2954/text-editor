@@ -48,7 +48,7 @@ mod work;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
-use text_editor_interface::PageFormat;
+use text_editor_interface::{PageFormat, RequestId};
 use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{
     ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
@@ -147,10 +147,22 @@ enum Opening {
         change: Change,
         rewrite: Rewrite,
     },
+    /// The file opens for the call of a plugin.
+    Followed {
+        plugin: String,
+        request: RequestId,
+    },
     /// The opened path is the new path of `file`, which was moved or renamed.
     Moved {
         file: FileId,
     },
+}
+
+impl Opening {
+    /// Whether the file opens as a part of other work, which must also hear about a failure.
+    const fn is_part(&self) -> bool {
+        matches!(self, Self::Rewrite { .. } | Self::Followed { .. })
+    }
 }
 
 /// A pending request about the text at the cursor. Its response is dropped if the cursor has moved.
@@ -1122,8 +1134,8 @@ impl Editor {
             (Some(Waiting::Open(opening)), Ok(Answer::Opened { file, path, text })) => {
                 return self.receive_opened(opening, file, path, &text);
             }
-            (Some(Waiting::Open(Opening::Rewrite { path, rewrite, .. })), _) => {
-                self.rewrite_missed(&path, &rewrite);
+            (Some(Waiting::Open(opening)), result) if opening.is_part() => {
+                return self.miss_opened(opening, &result);
             }
             (Some(Waiting::Open(Opening::Show)), Ok(Answer::Folder(folder))) => {
                 return self.show_folder(folder, None);
@@ -1268,9 +1280,25 @@ impl Editor {
             Opening::Rewrite { change, rewrite, .. } => {
                 effects.extend(self.rewrite_opened(index, &change, &rewrite));
             }
+            Opening::Followed { plugin, request } => {
+                effects.extend(self.report_document(&plugin, request, index));
+            }
             Opening::Moved { .. } => {}
         }
         effects
+    }
+
+    /// Reports that a file did not open to the work that needs it.
+    fn miss_opened(&mut self, opening: Opening, result: &Result<Answer, Problem>) -> Vec<Effect> {
+        match opening {
+            Opening::Rewrite { path, rewrite, .. } => self.rewrite_missed(&path, &rewrite),
+            Opening::Followed { plugin, request } => {
+                let reason = result.as_ref().map_or_else(explain, |_| "This is not a file".into());
+                return self.miss_document(&plugin, request, reason);
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// Returns the language servers of the current file for the mode line.

@@ -372,3 +372,19 @@ mod script {
         place.window.stop();
     }
 }
+
+#[test]
+fn the_window_opens_only_files_of_the_project_for_a_plugin() {
+    let place = Place::new("git");
+    let (inside, outside) = (place.folder.join("src/new.md"), place.data.join("allowed"));
+    let outside = outside.to_str().unwrap();
+    assert_eq!(
+        place.ask(&format!("document {outside}")),
+        format!("{outside} is not in the project")
+    );
+    let path = inside.to_str().unwrap().to_owned();
+    place.run(&format!("document {path}"));
+    let FromPlugin::Call { call, .. } = place.window.message() else { panic!("no call") };
+    assert_eq!(call, PluginCall::OpenDocument { path });
+    place.window.stop();
+}

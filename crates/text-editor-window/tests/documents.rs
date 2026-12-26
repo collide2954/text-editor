@@ -5,15 +5,16 @@ mod session;
 
 use proptest::prelude::*;
 use text_editor_interface::{
-    Block, BlockId, Button, ButtonIcon, Document, DocumentEvent, DocumentId, DocumentPlace,
-    FromPlugin, Line, PictureId, Piece, Place, Project, Strip, TextEdit, ToPlugin, Tone, View,
-    ViewId,
+    Block, BlockId, Button, ButtonIcon, Call as PluginCall, Document, DocumentEvent, DocumentId,
+    DocumentPlace, FromPlugin, Line, Outcome, PictureId, Piece, Place, Problem, Project, RequestId,
+    Strip, TextEdit, ToPlugin, Tone, View, ViewId,
 };
 use text_editor_plugin::{CodeCommand, Manifest};
 use text_editor_protocol::{Answer, Call, Event, FileId, TerminalId};
 use text_editor_window::{Code, Row, Screen, Tone as Style};
 
 use session::Session;
+use session::listing::listed;
 use session::plugin::command;
 
 const DOCUMENT: DocumentId = DocumentId(0);
@@ -841,4 +842,67 @@ fn the_plugin_replaces_a_button_until_it_ends() {
     let reason = "Notes has stopped".to_owned();
     notes.session.hear(Event::PluginEnded { plugin: "notes".into(), reason });
     assert_eq!(buttons(&mut notes), [(1, 8, "Run".into()), (3, 8, "Run".into())]);
+}
+
+#[test]
+fn a_file_opens_behind_the_visible_one_for_a_plugin() {
+    let mut notes = Notes::with("one");
+    let request = RequestId(5);
+    let open = |path: &str| {
+        let call = PluginCall::OpenDocument { path: path.into() };
+        FromPlugin::Call { request, call }
+    };
+    let replied = |result| ToPlugin::Replied { request, result };
+    let failed = |reason: &str| replied(Err(Problem::Failed(reason.into())));
+    let sent = |notes: &Notes| {
+        let calls = notes.session.calls.iter();
+        calls.filter(|request| matches!(request.call, Call::Open { .. })).count()
+    };
+
+    notes.session.press("C-c C-c");
+    notes.told();
+    notes.session.tell("notes", &open("/b.bib"));
+    assert_eq!(notes.told(), [replied(Err(Problem::NotAllowed))]);
+    assert_eq!(sent(&notes), 0);
+    notes.session.tell("notes", &open("/b.md"));
+    let answer = Answer::Opened { file: FileId(9), path: "/b.md".into(), text: "two".into() };
+    notes.session.answer(Ok(answer));
+    let document =
+        Document { id: DocumentId(9), path: "/b.md".into(), text: "two".into(), is_saved: true };
+    let opened = ToPlugin::Document(DocumentEvent::Opened(document));
+    let done = replied(Ok(Outcome::Document(DocumentId(9))));
+    assert_eq!(notes.told(), [opened, done.clone()]);
+    assert_eq!(notes.session.text(), "one", "the visible file stays");
+
+    // The file is open already.
+    let count = sent(&notes);
+    notes.session.tell("notes", &open("/b.md"));
+    assert_eq!(notes.told(), [done]);
+    assert_eq!(sent(&notes), count);
+
+    notes.session.tell("notes", &open("/c.md"));
+    notes.session.answer(Ok(listed("/c.md", Vec::new())));
+    assert_eq!(notes.told(), [failed("This is not a file")]);
+    notes.session.press("right");
+    notes.told();
+    notes.session.tell("notes", &open("/d.md"));
+    assert_eq!(notes.told(), [failed("d.md did not open, because you pressed a key")]);
+}
+
+#[test]
+fn a_new_text_in_a_file_behind_the_visible_one_starts_at_its_first_line() {
+    let mut notes = Notes::with("one");
+    notes.resize(10, 40);
+    notes.session.press("C-c C-c");
+    let call = PluginCall::OpenDocument { path: "/b.md".into() };
+    notes.tell(&FromPlugin::Call { request: RequestId(5), call });
+    let answer = Answer::Opened { file: FileId(9), path: "/b.md".into(), text: String::new() };
+    notes.session.answer(Ok(answer));
+    let (document, text) = (DocumentId(9), "a\nb\n".to_owned());
+    notes.tell(&FromPlugin::Replace { document, changes: 0, start: 0, end: 0, text });
+    notes.press("C-x b");
+    notes.session.write("b.md");
+    notes.press("RET");
+    assert_eq!(notes.session.editor.name(), "b.md");
+    assert_eq!(rows(&notes.draw())[..2], ["a", "b"]);
 }

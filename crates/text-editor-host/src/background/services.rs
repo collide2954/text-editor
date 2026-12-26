@@ -120,6 +120,13 @@ impl Services {
         let _ = self.reply.send(ToPlugin::Replied { request, result: Err(problem) });
     }
 
+    /// Whether the window can do what the host has checked. If not, the plugin gets the reason.
+    fn is_for_window(&self, request: RequestId, result: Result<(), Problem>) -> bool {
+        let window = || Problem::Failed("No window is open".into());
+        let result = result.and_then(|()| self.has_window.get().then_some(()).ok_or_else(window));
+        result.map_err(|problem| self.refuse(request, problem)).is_ok()
+    }
+
     /// Runs a call. Returns `true` if the window must do that instead.
     pub fn run(&self, request: RequestId, call: Call) -> bool {
         let right = match call {
@@ -146,12 +153,11 @@ impl Services {
                 return false;
             }
             Call::RunInTerminal(program) => {
-                let window = || Problem::Failed("No window is open".into());
-                let result = self.programs.check(&program).map(drop);
-                let result =
-                    result.and_then(|()| self.has_window.get().then_some(()).ok_or_else(window));
-                let result = result.map_err(|problem| self.refuse(request, problem));
-                return result.is_ok();
+                return self.is_for_window(request, self.programs.check(&program).map(drop));
+            }
+            Call::OpenDocument { path } => {
+                let result = self.projects.check_document(&path).map_err(Problem::Failed);
+                return self.is_for_window(request, result);
             }
             // The user has selected the file or its folder or trusts its project, or it is one of the
             // plugin itself.
