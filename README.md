@@ -91,6 +91,7 @@ editing, these are the main ones:
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition, or go back |
 | `M-?` | List every use of the name at the cursor. Type to filter the list, and `RET` jumps to the selected one |
+| `C-=`, `C--` | Grow the selection to the next larger part of the syntax, such as an expression or a function, or shrink it back |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
 | `C-c r` | Rename in every file |
 | `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. `RET` applies the selected one |
@@ -288,7 +289,8 @@ features = ["diagnostics", "format"]
 `features` limits what the editor uses from a server. If two servers have a feature, the first one
 handles its requests. The diagnostics of all servers are shown together, but for the same range only those
 of one server. `C-c a` lists the code actions of every server with `diagnostics`. The signature of a call is
-part of `completion`, and the references are part of `definition`. `options` has the `initializationOptions` for the start of the server, each `true` or
+part of `completion`, and the references and syntax
+nodes are part of `definition`. `options` has the `initializationOptions` for the start of the server, each `true` or
 `false`. The one above prevents that `ty` runs `uv`, which you have not allowed. `roots` has the names of
 the files and folders that mark the project folder.
 

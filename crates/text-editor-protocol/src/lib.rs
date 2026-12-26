@@ -220,6 +220,11 @@ pub enum Call {
         file: FileId,
         position: usize,
     },
+    /// Requests the syntax nodes around each position.
+    SyntaxNodes {
+        file: FileId,
+        positions: Vec<usize>,
+    },
     /// Requests the signature of the call around a position.
     Signature {
         file: FileId,
@@ -724,6 +729,8 @@ pub enum Answer {
     Signature(Option<Signature>),
     Actions(Vec<Action>),
     References(Vec<Reference>),
+    /// The nodes around each position, from the innermost to the outermost.
+    SyntaxNodes(Vec<Vec<Range<usize>>>),
     Folder(Folder),
     /// The current branch, and the files that differ from the last commit, including untracked and
     /// ignored ones. Without a repository, both are empty.

@@ -372,6 +372,24 @@ fn the_references_of_a_name_are_in_each_file() {
 }
 
 #[test]
+fn the_syntax_nodes_grow_from_a_name_to_the_file() {
+    let text = "// é 🦀\nfn main() {\n    drop(1 + 23);\n}\n";
+    let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
+    session.allow();
+    let ask = Call::SyntaxNodes { file: MAIN, positions: vec![after(text, "+ 2")] };
+    let answer = session.ask_until(&ask, |answer| matches!(answer, Answer::SyntaxNodes(_)));
+    let Answer::SyntaxNodes(nodes) = answer else { unreachable!() };
+    let all: Vec<char> = text.chars().collect();
+    let parts: Vec<String> =
+        nodes[0].iter().map(|node| all[node.clone()].iter().collect()).collect();
+    let places = ["23", "1 + 23", "(1 + 23)", "drop(1 + 23)", "drop(1 + 23);"].iter().map(|part| {
+        parts.iter().position(|other| other == part).unwrap_or_else(|| panic!("{part}: {parts:?}"))
+    });
+    assert!(places.is_sorted(), "{parts:?}");
+    assert_eq!(parts.last().unwrap(), text);
+}
+
+#[test]
 fn a_call_shows_its_signature_with_the_current_parameter() {
     let text = "// é 🦀\nfn b(a: u8, b: &str) {}\n\nfn main() {\n    b(1, \"é\");\n}\n";
     let Some(mut session) = Session::open(&[("src/main.rs", text)]) else { return };
@@ -384,7 +402,8 @@ fn a_call_shows_its_signature_with_the_current_parameter() {
         Answer::Signature(Some(Signature { label: label.into(), parameter }))
     };
     session.ask_until(&sign("\n    b("), |answer| *answer == marked("a: u8"));
-    assert_eq!(session.ask(sign("1, \"é")), Ok(marked("b: &str")));
+    // The server can be busy again, and then it says so.
+    session.ask_until(&sign("1, \"é"), |answer| *answer == marked("b: &str"));
     session.ask_until(&sign("main()"), |answer| *answer == Answer::Signature(None));
 }
 

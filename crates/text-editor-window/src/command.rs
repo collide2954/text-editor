@@ -79,6 +79,8 @@ commands! {
     TrustFolder "trust-folder" "Trusts a folder with its subfolders, so that programs can run the code in it."
     SetMark "set-mark" "Sets the mark. Each movement then extends the selection."
     SelectAll "select-all" "Selects the whole file."
+    GrowSelection "grow-selection" "Selects the next larger part of the syntax, such as an expression or a function."
+    ShrinkSelection "shrink-selection" "Returns to the selection before it last grew."
     CursorAbove "cursor-above" "Adds a cursor on the line above."
     CursorBelow "cursor-below" "Adds a cursor on the line below."
     Cut "cut" "Cuts the selection, or else the line."
@@ -134,6 +136,8 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("eglot-rename", Command::Rename),
     ("eldoc-doc-buffer", Command::Describe),
     ("end-of-buffer", Command::EndOfFile),
+    ("er/contract-region", Command::ShrinkSelection),
+    ("er/expand-region", Command::GrowSelection),
     ("eshell", Command::OpenTerminal),
     ("find-file", Command::OpenFile),
     ("forward-char", Command::Right),
@@ -386,6 +390,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-c T", Command::RunTests),
     ("C-SPC", Command::SetMark),
     ("C-x h", Command::SelectAll),
+    ("C-=", Command::GrowSelection),
+    ("C--", Command::ShrinkSelection),
     ("C-S-up", Command::CursorAbove),
     ("C-S-down", Command::CursorBelow),
     ("C-w", Command::Cut),

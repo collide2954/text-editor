@@ -7,6 +7,7 @@ mod disk;
 mod environments;
 mod files;
 mod git;
+mod growth;
 mod links;
 mod output;
 mod plugins;
@@ -50,6 +51,7 @@ use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
+use growth::{Growing, Growth};
 pub use prompts::Prompt;
 use prompts::Purpose;
 use questions::Blocked;
@@ -123,6 +125,7 @@ enum Lookup {
         revisions: Revisions,
     },
     Actions(Here),
+    SyntaxNodes(Here),
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +303,8 @@ pub struct Editor {
     signature: Option<(Argument, Option<Signature>)>,
     /// The argument of the pending request for a signature.
     asked_signature: Option<Argument>,
+    growth: Option<Growth>,
+    growing: Option<Growing>,
     /// The position of the cursor after the last key, if that key changed the text.
     edited: Option<Here>,
     terminal: Option<Terminal>,
@@ -369,6 +374,8 @@ impl Default for Editor {
             title: None,
             signature: None,
             asked_signature: None,
+            growth: None,
+            growing: None,
             edited: None,
             terminal: None,
             covers: Covers::default(),
@@ -877,6 +884,7 @@ impl Editor {
                 self.receive_references(here, revisions, result);
             }
             Lookup::Actions(here) => self.receive_actions(here, result),
+            Lookup::SyntaxNodes(here) => self.receive_syntax_nodes(here, result),
         }
         Vec::new()
     }
@@ -1231,6 +1239,8 @@ impl Editor {
                 let all = Selection { anchor: 0, head: document.text().len() };
                 document.select(&Selections::new(vec![all]));
             }
+            Command::GrowSelection => return self.grow_selection(),
+            Command::ShrinkSelection => self.shrink_selection(),
             Command::GoToLine => self.ask_for_line(),
             Command::Search | Command::SearchBackward => {
                 self.ask_for_search(command == Command::Search);

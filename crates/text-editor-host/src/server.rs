@@ -86,6 +86,7 @@ pub enum Question {
     Actions(Range<usize>),
     Signature(usize),
     References(usize),
+    SyntaxNodes(Vec<usize>),
     /// The edits of a code action from the last list.
     Act(ActionId),
     /// Organizes the imports, or requests formatting if they are already correct.
@@ -109,7 +110,7 @@ impl Question {
             Self::Complete(_) | Self::Import { .. } | Self::Signature(_) => Feature::Completion,
             // A fix belongs to the server that reports the error.
             Self::Actions(_) | Self::Act(_) => Feature::Diagnostics,
-            Self::Define(_) | Self::References(_) => Feature::Definition,
+            Self::Define(_) | Self::References(_) | Self::SyntaxNodes(_) => Feature::Definition,
             Self::Describe(_) => Feature::Hover,
             Self::Rename(..) => Feature::Rename,
             Self::Organize | Self::Format => Feature::Format,
@@ -587,6 +588,11 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Define(position) => ("definition", at(position)),
             Question::Describe(position) => ("hover", at(position)),
             Question::Signature(position) => ("signatureHelp", at(position)),
+            Question::SyntaxNodes(positions) => {
+                let place = |position: &usize| self.unit.write(&text, *position);
+                let positions: Vec<_> = positions.iter().map(place).collect();
+                ("selectionRange", json!({ "textDocument": document, "positions": positions }))
+            }
             Question::References(position) => {
                 let mut parameters = at(position);
                 parameters["context"] = json!({ "includeDeclaration": true });
@@ -810,6 +816,16 @@ impl<'a, Input: Write, Tell: Fn(Event)> Client<'a, Input, Tell> {
             Question::Rename(..) => self.changes(result).map(Answer::Changes),
             Question::Signature(_) => Ok(Answer::Signature(signature::read(result))),
             Question::References(_) => self.references(result).map(Answer::References),
+            Question::SyntaxNodes(_) => {
+                let nodes = result.as_array().into_iter().flatten().map(|node| {
+                    let nodes = std::iter::successors(Some(node), |node| node.get("parent"));
+                    let mut ranges: Vec<_> =
+                        nodes.filter_map(|node| self.unit.range(&text, &node["range"])).collect();
+                    ranges.dedup();
+                    ranges
+                });
+                Ok(Answer::SyntaxNodes(nodes.collect()))
+            }
             Question::Actions(_) => {
                 let actions = actions::read(result, self.has.resolves_actions);
                 let actions =
@@ -1479,6 +1495,25 @@ mod tests {
         let here = Spot { path: "/work/a b.rs".into(), position: 2 };
         let expected = [vec![there.clone()], vec![here, there], Vec::new()];
         assert_eq!(results, expected.map(|spots| Ok(Answer::Spots(spots))));
+    }
+
+    #[test]
+    fn each_position_has_its_syntax_nodes() {
+        let range = |start: u64, end: u64| {
+            json!({ "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": end } })
+        };
+        let outer = json!({ "range": range(0, 6), "parent": { "range": range(0, 6) } });
+        let nodes = json!([{ "range": range(2, 4), "parent": outer }, { "range": range(0, 6) }]);
+        let (messages, results) = consult("🦀ab()", |ask| {
+            let ask = |positions: &[usize]| ask(Question::SyntaxNodes(positions.to_vec()));
+            vec![ask(&[1, 0]), answer(1, nodes), ask(&[0]), answer(2, Value::Null)]
+        });
+        assert_eq!(messages[0]["method"], "textDocument/selectionRange");
+        let place = |character| json!({ "line": 0, "character": character });
+        assert_eq!(messages[0]["params"]["positions"], json!([place(2), place(0)]));
+        let nodes = |nodes| Ok(Answer::SyntaxNodes(nodes));
+        assert_eq!(results, [nodes(vec![vec![1..3, 0..5], vec![0..5]]), nodes(Vec::new())]);
     }
 
     #[test]

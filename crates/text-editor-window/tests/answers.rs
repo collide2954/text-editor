@@ -14,7 +14,7 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 42] = [
+const KEYS: [&str; 44] = [
     "a",
     "b",
     "a",
@@ -42,6 +42,8 @@ const KEYS: [&str; 42] = [
     "C-g",
     "S-right",
     "C-x h",
+    "C-=",
+    "C--",
     "C-x b RET",
     "C-x C-s",
     "M-.",
@@ -170,6 +172,10 @@ impl Host {
                     Reference { spot, line: 0, text: "a".into() }
                 };
                 Answer::References(vec![found("/a.rs", 0), found(path, position)])
+            }
+            Call::SyntaxNodes { file, positions } => {
+                let nodes = vec![two(&files[file].1), 0..files[file].1.len()];
+                Answer::SyntaxNodes(vec![nodes; positions.len()])
             }
             Call::Describe { .. } => {
                 Answer::Description { title: "a".into(), text: choice.new.clone() }
