@@ -61,20 +61,32 @@ class IPKernelApp:
         os.name = 'nt'
         kernel = kernel_class()
 
-        def interrupt():
-            thread = threading.Thread(target=lambda: asyncio.run(kernel.interrupt_request(5)))
-            thread.start()
-            return thread
+        runs = []
+
+        def reply():
+            asyncio.run(kernel.interrupt_request(5))
+
+        def reply_during_code():
+            # A signal during the start of this thread would stop the code of `threading`.
+            while not runs:
+                time.sleep(0.01)
+            reply()
 
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        interrupt().join()
+        first = threading.Thread(target=reply)
+        first.start()
+        first.join()
         print('waits', flush=True)
         signal.signal(signal.SIGINT, signal.default_int_handler)
+        second = threading.Thread(target=reply_during_code)
+        second.start()
         try:
-            interrupt()
+            runs.append(True)
             while True:
                 time.sleep(0.01)
         except KeyboardInterrupt:
+            # Two threads that print at the same time can mix their lines.
+            second.join()
             print('interrupted', flush=True)
 
     def load_connection_info(self, info):
@@ -109,11 +121,9 @@ fn start(kernel: &str, app: &str) -> (Option<i32>, String, String) {
 #[test]
 fn the_script_hides_the_key_and_interrupts_the_code() {
     let (code, output, errors) = start(KERNEL, APP);
-    let mut lines: Vec<&str> = output.lines().collect();
-    // The last two lines come from two threads.
-    lines[5..].sort_unstable();
-    let all = ["['ip', 'key']", "kernel 1 2 4", "False", "replied 5", "waits"];
-    assert_eq!(lines, [&all[..], &["interrupted", "replied 5"]].concat(), "{errors}");
+    let lines: Vec<&str> = output.lines().collect();
+    let first = ["['ip', 'key']", "kernel 1 2 4", "False", "replied 5"];
+    assert_eq!(lines, [&first[..], &["waits", "replied 5", "interrupted"]].concat(), "{errors}");
     assert_eq!(code, Some(0));
 }
 
