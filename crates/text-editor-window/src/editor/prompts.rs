@@ -1,11 +1,12 @@
 use text_editor_plugin::is_id;
-use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Reference};
+use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Spot};
 use text_editor_text::{Document, Selection, Selections, Text};
 
 use super::environments::{Found, Offer};
 use super::files::Buffer;
-use super::references::References;
+use super::places::{Place, Places};
 use super::search::Search;
+use super::symbols::Query;
 use super::themes::PLAIN;
 use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
@@ -39,8 +40,7 @@ pub enum Purpose {
         file: FileId,
         found: Found,
     },
-    /// A choice from the references of a name.
-    Visit(References),
+    Visit(Places),
     InstallPlugin,
     RestorePlugin,
     Overwrite {
@@ -198,6 +198,18 @@ impl Prompt {
         self.top.is_some()
     }
 
+    /// Returns the places of a search that depends on the input, with the input.
+    pub(super) const fn searched(&mut self) -> Option<(&mut Places, &String)> {
+        match &mut self.purpose {
+            Purpose::Visit(places) if places.query.is_some() => Some((places, &self.input)),
+            _ => None,
+        }
+    }
+
+    const fn query(&self) -> Option<&Query> {
+        if let Purpose::Visit(places) = &self.purpose { places.query.as_ref() } else { None }
+    }
+
     /// Whether the prompt accepts only one of its completions. The ID of a plugin that is not in
     /// the catalog is also accepted.
     fn needs_choice(&self) -> bool {
@@ -230,8 +242,8 @@ enum Goal {
     /// The plugin ID of a theme, or `None` for the look without one.
     Theme(Option<String>),
     Action(Here, ActionId),
-    /// The index of a reference.
-    Reference(usize),
+    /// The index of a place.
+    Place(usize),
 }
 
 /// A completion in a prompt.
@@ -345,17 +357,18 @@ impl Editor {
                 };
                 self.themes_for(input).into_iter().map(choice).collect()
             }
-            Purpose::Visit(References { places, .. }) => {
-                let choice = |(index, (name, found)): (usize, &(String, Reference))| Choice {
-                    name: name.clone(),
-                    detail: found.text.clone(),
-                    help: String::new(),
-                    goal: Goal::Reference(index),
+            Purpose::Visit(Places { list, query, .. }) => {
+                let choice = |(index, place): (usize, &Place)| Choice {
+                    name: place.name.clone(),
+                    detail: place.detail.clone(),
+                    help: place.help.clone(),
+                    goal: Goal::Place(index),
                 };
-                let fits = |(_, (name, found)): &(usize, &(String, Reference))| {
-                    has_words(&format!("{name} {}", found.text), input)
+                let fits = |(_, Place { name, detail, .. }): &(usize, &Place)| match query {
+                    Some(query) => query.fits(name),
+                    None => has_words(&format!("{name} {detail}"), input),
                 };
-                places.iter().enumerate().filter(fits).map(choice).collect()
+                list.iter().enumerate().filter(fits).map(choice).collect()
             }
             Purpose::Act { here, actions } => {
                 let choice = |action: &Action| Choice {
@@ -383,13 +396,18 @@ impl Editor {
     }
 
     /// Returns the completion that `RET` accepts, for the minibuffer. If nothing matches in a
-    /// prompt with completions, the hint is empty and its count is 0.
+    /// prompt with completions, the count is 0. While a search waits for its first result, there is
+    /// no hint.
     pub(super) fn hint(&self) -> Option<Hint> {
         let prompt = self.prompt.as_ref()?;
         let has_pane = prompt.has_pane();
         let choices = self.offered();
         let Some(choice) = choices.get(prompt.chosen) else {
-            return prompt.needs_choice().then(|| Hint { has_pane, ..Hint::default() });
+            let query = prompt.query();
+            let is_done = query.is_none_or(Query::is_done);
+            let about = query.map_or_default(|query| query.problem.clone());
+            let hint = || Hint { about, has_pane, ..Hint::default() };
+            return (prompt.needs_choice() && is_done).then(hint);
         };
         let rest = choice.name.strip_prefix(&prompt.input).map(str::to_owned);
         let is_path = matches!(choice.goal, Goal::Buffer(_));
@@ -404,6 +422,17 @@ impl Editor {
             count: choices.len(),
             has_pane,
         })
+    }
+
+    /// Returns the position of the place that `RET` accepts.
+    pub(super) fn chosen_spot(&self) -> Option<Spot> {
+        let Prompt { chosen, purpose: Purpose::Visit(places), .. } = self.prompt.as_ref()? else {
+            return None;
+        };
+        match self.offered().get(*chosen)?.goal {
+            Goal::Place(index) => Some(places.list[index].spot.clone()),
+            _ => None,
+        }
     }
 
     /// Returns the `*Completions*` pane, if it is open.
@@ -488,7 +517,7 @@ impl Editor {
             | Goal::Environment(..)
             | Goal::Theme(_)
             | Goal::Action(..)
-            | Goal::Reference(_) => String::new(),
+            | Goal::Place(_) => String::new(),
         };
         let Some(typed) = self.prompt.as_ref().map(|prompt| prompt.input.clone()) else { return };
         for text in [&only.name, &path] {
@@ -535,14 +564,24 @@ impl Editor {
         self.covers.completions = Some(Documentation::completions(&text));
     }
 
-    /// Passes a key to the prompt, and closes the `*Completions*` pane if the prompt closes.
+    /// Passes a key to the prompt.
     pub(super) fn press_in_prompt(&mut self, key: Key) -> Vec<Effect> {
         if self.is_searching() {
             return self.press_in_search(key);
         }
+        let mut effects = self.with_completions(|editor| editor.press_in_line(key));
+        effects.extend(self.ask_for_matches());
+        effects
+    }
+
+    /// Runs an action that can close the prompt, and then closes the `*Completions*` pane too.
+    pub(super) fn with_completions(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> Vec<Effect>,
+    ) -> Vec<Effect> {
         let pane = self.completions_pane(self.pane_height());
         self.keep_completions();
-        let effects = self.press_in_line(key);
+        let effects = act(self);
         if self.prompt.as_ref().is_none_or(|prompt| !prompt.has_pane()) {
             self.close_completions(pane);
         }
@@ -647,7 +686,10 @@ impl Editor {
         }
     }
 
-    fn finish_prompt(&mut self) -> Vec<Effect> {
+    pub(super) fn finish_prompt(&mut self) -> Vec<Effect> {
+        if self.waits_for_matches() {
+            return Vec::new();
+        }
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
         let choice = self.offered().into_iter().nth(chosen);
         let (name, goal) = choice.map(|choice| (choice.name, choice.goal)).unzip();
@@ -664,7 +706,7 @@ impl Editor {
             (purpose, Some(Goal::Plugin(id))) => self.choose_plugin(&purpose, &id),
             (_, Some(Goal::Environment(file, folder))) => self.use_environment(file, folder),
             (_, Some(Goal::Theme(id))) => self.keep_theme(id),
-            (purpose, Some(Goal::Reference(index))) => self.visit(purpose, index),
+            (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
             (_, Some(Goal::Action(here, action))) => {
                 vec![self.act(here, action, name.unwrap_or_default())]
             }
@@ -694,7 +736,7 @@ impl Editor {
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
                     Purpose::Act { .. } => "action",
-                    Purpose::Visit(_) => "reference",
+                    Purpose::Visit(places) => places.noun,
                     _ => "plugin",
                 };
                 self.message = format!("No {kind} matches {input}");

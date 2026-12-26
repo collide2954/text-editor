@@ -7,7 +7,7 @@ download.
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has
 multiple cursors, an undo tree, syntax highlighting for Go, Python and Rust, Git staging and commits, and a
 terminal. Language servers provide diagnostics with their fixes, completion, signatures, definitions,
-references, documentation, rename and formatting. Split panes, settings and SSH are still missing.
+references, symbols, documentation, rename and formatting. Split panes, settings and SSH are still missing.
 
 | Crate | Contents |
 |:--|:--|
@@ -90,6 +90,8 @@ editing, these are the main ones:
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x v a`, `C-x v c` | Stage the file, or commit |
 | `M-.`, `M-,` | Go to the definition, or go back |
+| `M-g i` | List the symbols of the file, such as functions and types, with the current one selected. Type to filter the list |
+| `C-x p s` | Search the symbols of the project while you type. `TAB` lists all matches, and `RET` jumps to the selected one |
 | `M-?` | List every use of the name at the cursor. Type to filter the list, and `RET` jumps to the selected one |
 | `C-=`, `C--` | Grow the selection to the next larger part of the syntax, such as an expression or a function, or shrink it back |
 | `C-h .` | Show the documentation of the name at the cursor in `*help*`. `q` closes it |
@@ -289,7 +291,7 @@ features = ["diagnostics", "format"]
 `features` limits what the editor uses from a server. If two servers have a feature, the first one
 handles its requests. The diagnostics of all servers are shown together, but for the same range only those
 of one server. `C-c a` lists the code actions of every server with `diagnostics`. The signature of a call is
-part of `completion`, and the references and syntax nodes are part of `definition`. `options` has the
+part of `completion`. The references, symbols and syntax nodes are part of `definition`. `options` has the
 `initializationOptions` for the start of the server, each `true` or `false`. The one above prevents that `ty`
 runs `uv`, which you have not allowed. `roots` has the names of the files and folders that mark the project
 folder.

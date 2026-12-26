@@ -10,11 +10,11 @@ use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
     Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Language,
-    Problem, Reference, Request, Signature, Spot,
+    Problem, Reference, Request, Signature, Spot, Symbol,
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 44] = [
+const KEYS: [&str; 47] = [
     "a",
     "b",
     "a",
@@ -49,6 +49,9 @@ const KEYS: [&str; 44] = [
     "M-.",
     "M-,",
     "M-?",
+    "M-g i",
+    "C-x p s",
+    "C-x p s a",
     "C-c r c RET",
     "C-c a",
     "RET",
@@ -172,6 +175,18 @@ impl Host {
                     Reference { spot, line: 0, text: "a".into() }
                 };
                 Answer::References(vec![found("/a.rs", 0), found(path, position)])
+            }
+            Call::Symbols { .. } | Call::ProjectSymbols { .. } => {
+                let position = choice.places[0].index(text_of(path).len() + 1);
+                let symbol = |name: &str, path: &str, position| Symbol {
+                    name: name.into(),
+                    kind: "type".into(),
+                    container: choice.new.replace('\n', ""),
+                    spot: Spot { path: path.into(), position },
+                    line: 0,
+                };
+                let symbols = vec![symbol("ab", "/a.rs", 0), symbol("a", path, position)];
+                Answer::Symbols { root: "/".into(), symbols }
             }
             Call::SyntaxNodes { file, positions } => {
                 let nodes = vec![two(&files[file].1), 0..files[file].1.len()];

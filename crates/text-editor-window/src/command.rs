@@ -55,6 +55,8 @@ commands! {
     SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
     References "find-references" "Lists every use of the name at the cursor, and jumps to one."
+    GoToSymbol "go-to-symbol" "Lists the functions, types and other symbols of the file, and jumps to one."
+    SearchSymbols "search-symbols" "Searches the symbols of the project while you type, and jumps to one."
     GoBack "go-back" "Returns to the position before the last jump."
     Describe "describe-name" "Shows the documentation of the name at the cursor. q closes it."
     Rename "rename-name" "Renames the name at the cursor in every file, without saving the files."
@@ -143,6 +145,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("forward-char", Command::Right),
     ("forward-word", Command::WordRight),
     ("goto-line", Command::GoToLine),
+    ("imenu", Command::GoToSymbol),
     ("isearch-backward", Command::SearchBackward),
     ("isearch-forward", Command::Search),
     ("keyboard-quit", Command::Cancel),
@@ -167,6 +170,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("undo-redo", Command::Redo),
     ("vc-next-action", Command::Commit),
     ("write-file", Command::SaveAs),
+    ("xref-find-apropos", Command::SearchSymbols),
     ("xref-find-definitions", Command::Define),
     ("xref-find-references", Command::References),
     ("xref-go-back", Command::GoBack),
@@ -374,6 +378,8 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
     ("M-?", Command::References),
+    ("M-g i", Command::GoToSymbol),
+    ("C-x p s", Command::SearchSymbols),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
     ("C-c a", Command::Actions),

@@ -96,7 +96,8 @@ pub struct Hint {
     /// The part of the completion after the input, or an arrow and the whole completion if it does
     /// not start with the input.
     pub rest: String,
-    /// The keys and the description of a command, or the path of a file.
+    /// The keys and the description of a command, or the path of a file. Without a completion, this
+    /// is the reason for it, or empty if nothing matches.
     pub about: String,
     pub is_path: bool,
     /// The position among all completions, counted from 1.

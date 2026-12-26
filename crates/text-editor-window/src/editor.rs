@@ -10,6 +10,7 @@ mod git;
 mod growth;
 mod links;
 mod output;
+mod places;
 mod plugins;
 mod preview;
 mod prompts;
@@ -22,6 +23,7 @@ mod save;
 mod save_as;
 mod search;
 mod signature;
+mod symbols;
 mod testing;
 mod themes;
 mod trust;
@@ -122,6 +124,16 @@ enum Lookup {
     },
     References {
         here: Here,
+        revisions: Revisions,
+    },
+    /// The symbols of the current file.
+    Symbols {
+        here: Here,
+        revisions: Revisions,
+    },
+    /// The symbols of the project for the input of a prompt.
+    ProjectSymbols {
+        query: String,
         revisions: Revisions,
     },
     Actions(Here),
@@ -750,7 +762,7 @@ impl Editor {
         self.file_mut().follows = true;
         let text = text.replace("\r\n", "\n");
         if self.paste_in_prompt(&text) {
-            return Vec::new();
+            return self.ask_for_matches();
         }
         if self.in_documentation() {
             self.refuse();
@@ -877,7 +889,10 @@ impl Editor {
     /// input for the file.
     fn drop_late_lists(&mut self) {
         for waiting in self.waiting.values_mut() {
-            if let Waiting::Lookup(Lookup::Actions(_) | Lookup::References { .. }) = waiting {
+            if let Waiting::Lookup(
+                Lookup::Actions(_) | Lookup::References { .. } | Lookup::Symbols { .. },
+            ) = waiting
+            {
                 *waiting = Waiting::GivenUp;
             }
         }
@@ -893,6 +908,10 @@ impl Editor {
             }
             Lookup::References { here, revisions } => {
                 self.receive_references(here, revisions, result);
+            }
+            Lookup::Symbols { here, revisions } => self.receive_symbols(here, revisions, result),
+            Lookup::ProjectSymbols { query, revisions } => {
+                return self.receive_matches(&query, revisions, result);
             }
             Lookup::Actions(here) => self.receive_actions(here, result),
             Lookup::SyntaxNodes(here) => self.receive_syntax_nodes(here, result),
@@ -1261,6 +1280,8 @@ impl Editor {
             Command::Rename => self.ask_for_name(),
             Command::Actions => return self.ask_for_actions(),
             Command::References => return self.ask_for_references(),
+            Command::GoToSymbol => return self.ask_for_symbols(),
+            Command::SearchSymbols => self.search_symbols(),
             Command::GoBack => self.go_back(),
             Command::NextFault => self.next_fault(),
             Command::CursorAbove => self.add_cursor(true),

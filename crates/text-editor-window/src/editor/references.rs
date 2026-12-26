@@ -1,17 +1,8 @@
 use text_editor_protocol::{Answer, Call, Problem, Reference, Spot};
 
-use super::prompts::{Prompt, Purpose};
-use super::{Editor, Effect, Here, Lookup, Opening, Revisions, Waiting, explain};
+use super::places::{Place, Places, located};
+use super::{Editor, Effect, Here, Lookup, Revisions, Waiting, explain};
 use crate::path;
-
-/// The references of a name, for a choice in a prompt.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct References {
-    pub here: Here,
-    revisions: Revisions,
-    /// Each reference with its file and line, as the list shows it.
-    pub places: Vec<(String, Reference)>,
-}
 
 impl Editor {
     pub(super) fn ask_for_references(&mut self) -> Vec<Effect> {
@@ -59,43 +50,15 @@ impl Editor {
         }
         let next = found.iter().position(is_here).map_or(0, |own| (own + 1) % found.len());
         let folder = shared_folder(found.iter().map(|found| found.spot.path.as_str()));
-        let named = |found: Reference| {
-            let path = &found.spot.path;
-            let path =
-                folder.as_deref().and_then(|folder| path::inside(folder, path)).unwrap_or(path);
-            (format!("{path}:{}", found.line + 1), found)
+        let place = |Reference { spot, line, text }| Place {
+            name: located(folder.as_deref(), &spot.path, line),
+            detail: text,
+            help: String::new(),
+            spot,
         };
-        let places = found.into_iter().map(named).collect();
-        let purpose = Purpose::Visit(References { here, revisions, places });
-        self.prompt = Some(Prompt::new("Reference: ".into(), String::new(), purpose).with_pane());
-        self.choose_at(next);
-        self.file_mut().follows = true;
-    }
-
-    /// Jumps to a reference, and opens its file first if necessary.
-    pub(super) fn visit(&mut self, purpose: Purpose, index: usize) -> Vec<Effect> {
-        let Purpose::Visit(References { here, revisions, mut places }) = purpose else {
-            return Vec::new();
-        };
-        let Spot { path, position } = places.swap_remove(index).1.spot;
-        self.go_to_spot(here, &revisions, path, position)
-    }
-
-    /// Jumps to a position from a response of the language server, and opens its file first if
-    /// necessary.
-    pub(super) fn go_to_spot(
-        &mut self,
-        here: Here,
-        revisions: &Revisions,
-        path: String,
-        position: usize,
-    ) -> Vec<Effect> {
-        let Some(index) = self.with_path(&path) else {
-            let waiting = Waiting::Open(Opening::Definition { here, position });
-            return vec![self.send(Call::Open { path }, waiting)];
-        };
-        self.jump(here, index, position, self.revision_of(index, revisions));
-        Vec::new()
+        let list = found.into_iter().map(place).collect();
+        let places = Places { here, revisions, noun: "reference", list, query: None };
+        self.list_places("Reference: ", places, next);
     }
 }
 

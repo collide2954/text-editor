@@ -1329,9 +1329,10 @@ fn cut_middle(text: &str, room: usize) -> String {
 fn in_line(hint: &Hint, room: usize) -> Vec<(usize, String)> {
     const GAP: usize = 3;
     if hint.count == 0 {
-        let none = "No match";
-        let start = room.checked_sub(cells(none)).filter(|start| *start >= GAP);
-        return start.map(|start| (start, none.to_owned())).into_iter().collect();
+        let reason = cut(&hint.about, room.saturating_sub(GAP));
+        let none = if reason.is_empty() { "No match".to_owned() } else { reason };
+        let start = room.checked_sub(cells(&none)).filter(|start| *start >= GAP);
+        return start.map(|start| (start, none)).into_iter().collect();
     }
     let rest = cut(&hint.rest, room);
     let about_start = cells(&rest) + GAP;
@@ -1429,6 +1430,9 @@ pub mod tests {
         assert_eq!(line(&hint, 20), "            No match");
         assert_eq!(line(&hint, 11), "   No match");
         assert_eq!(line(&hint, 10), "");
+        let hint = Hint { about: "No server".into(), ..hint };
+        assert_eq!(line(&hint, 14), "     No server");
+        assert_eq!(line(&hint, 11), "   No serv\u{2026}");
     }
 
     #[test]
