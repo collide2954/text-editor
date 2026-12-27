@@ -155,6 +155,10 @@ fn named(file: fs::File, folder: &Path) -> io::Result<NamedTempFile> {
 
 /// Writes the content and the properties of the old file at `path` to a new one. Returns `false` if the
 /// system does not allow the owner or the group.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(unused_variables, reason = "only Linux copies attributes")
+)]
 fn fill(mut new: &fs::File, path: &Path, old: Option<&Metadata>, bytes: &[u8]) -> io::Result<bool> {
     #[cfg(unix)]
     if let Some(old) = old
