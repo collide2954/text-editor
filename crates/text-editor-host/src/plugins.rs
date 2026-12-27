@@ -1713,7 +1713,9 @@ done
             |pair: &Pair| pair.plugins.servers.values().next().unwrap().start.program.clone();
         assert_eq!(program(&pair), Path::new("server-in-no-path"));
         let own = folder.join("bin/server-in-no-path");
-        fs::copy(server, &own).unwrap();
+        // Another process writes the file. A program that a second test starts at this moment would keep
+        // it open, and Linux does not start a program that is open for writing.
+        assert!(std::process::Command::new("cp").args([&server, &own]).status().unwrap().success());
         pair.plugins.look();
         assert_eq!(program(&pair), own);
         let types = fault(0, 0, "types 1");

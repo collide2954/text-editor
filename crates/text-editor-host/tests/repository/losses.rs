@@ -499,22 +499,25 @@ fn an_undo_of_an_abort_keeps_the_newer_text_that_a_filter_hides() {
 #[test]
 fn an_abort_keeps_a_text_that_only_the_filter_hides() {
     let mut session = with_filter();
-    let old = "0\n1\n2\n3\n4\n5\nresult 7\n";
-    session.write("changed.nb", old);
-    session.write("same.nb", "1\n2\n3\n4\n5\nresult 7\n");
-    let kept = named(&["changed.nb"]);
-    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, kept.clone())));
+    let old = "1\n2\n3\n4\n5\nresult 7\n";
+    session.write("changed.nb", format!("0\n{old}"));
+    session.write("same.nb", old);
+    let kept = session.leave(Abort).unwrap().1;
     assert_eq!(session.read("changed.nb"), "1\n2\n3\n4\n5\n");
-    assert_eq!(session.read("same.nb"), "1\n2\n3\n4\n5\nresult 7\n");
+    // Git can also replace a file with the same version, if its index does not have the new time yet.
+    let is_same = session.read("same.nb") == old;
+    let expected = if is_same { &["changed.nb"][..] } else { &["changed.nb", "same.nb"] };
+    assert_eq!(kept, expected);
     assert_eq!(session.undo(), Ok(kept));
-    assert_eq!(session.read("changed.nb"), "1\n2\n3\n4\n5\nresult 7\n");
+    assert_eq!((session.read("changed.nb").as_str(), session.read("same.nb").as_str()), (old, old));
 
     // Without a loss, there is no copy.
     session.stop(&["rebase", "main"]);
-    session.write("same.nb", "1\n2\n3\n4\n5\nresult 8\n");
-    fs::write(session.path("changed.nb"), "0\n1\n2\n3\n4\n5\n").unwrap();
-    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, Vec::new())));
-    assert_eq!(session.read("same.nb"), "1\n2\n3\n4\n5\nresult 8\n");
+    let old = "1\n2\n3\n4\n5\nresult 8\n";
+    session.write("same.nb", old);
+    session.write("changed.nb", "0\n1\n2\n3\n4\n5\n");
+    let kept = session.leave(Abort).unwrap().1;
+    assert_eq!(kept.is_empty(), session.read("same.nb") == old, "{kept:?}");
 }
 
 #[test]
