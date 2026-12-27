@@ -75,6 +75,10 @@ impl Discarded {
         let now = seconds();
         for number in 1.. {
             let id = format!("{now}-{number}");
+            // The copies of a discard that is back stay under its ID.
+            if self.restored(&id).try_exists()? {
+                continue;
+            }
             match File::create_new(self.path(&id)) {
                 Ok(mut file) => {
                     // Git skips all lines before the first diff.
@@ -102,6 +106,11 @@ impl Discarded {
 
     fn path(&self, id: &str) -> PathBuf {
         self.folder.join(format!("{id}.patch"))
+    }
+
+    /// Returns the path of a discard whose changes are back.
+    fn restored(&self, id: &str) -> PathBuf {
+        self.folder.join(format!("{id}.restored.patch"))
     }
 
     /// Returns the ID of the last discard in a repository that is not back yet.
@@ -133,7 +142,7 @@ impl Discarded {
 
     /// Notes that the changes of a discard are back. The file stays for the rest of its 30 days.
     pub fn finish(&self, id: &str) -> io::Result<()> {
-        fs::rename(self.path(id), self.folder.join(format!("{id}.restored.patch")))
+        fs::rename(self.path(id), self.restored(id))
     }
 
     /// Deletes a file whose changes were not discarded in the end.
@@ -252,5 +261,21 @@ mod tests {
         assert_eq!(count(), 4);
         assert!(!kept.folder.join(format!("{}-1.patch", seconds() - 31 * day)).exists());
         assert_eq!(fs::read_dir(&kept.originals).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_later_discard_does_not_get_the_id_of_one_that_is_back() {
+        let data = tempfile::tempdir().unwrap();
+        let kept = Discarded::new(data.path());
+        // Several of them are in the same second.
+        for _ in 0..5 {
+            let (id, _) = kept.create("/a", false).unwrap();
+            assert_eq!(kept.last("/a"), Some(id.clone()));
+            let place = kept.place(&id, 0);
+            assert!(!place.exists());
+            fs::write(place, "old").unwrap();
+            kept.finish(&id).unwrap();
+        }
+        assert_eq!(fs::read_dir(&kept.originals).unwrap().count(), 5);
     }
 }

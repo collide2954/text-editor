@@ -52,8 +52,11 @@ impl Original {
         let place = look.top.join(path);
         let held = match fs::symlink_metadata(&place) {
             Ok(data) if data.is_file() => {
-                fs::copy(&place, &held)?;
-                File::open(&held)?.sync_all()?;
+                let mut copy = File::create_new(&held)?;
+                io::copy(&mut File::open(&place)?, &mut copy)?;
+                copy.set_permissions(data.permissions())?;
+                // Windows refuses this for a file that is open only to read.
+                copy.sync_all()?;
                 Some(held)
             }
             Ok(_) => return Ok(None),
