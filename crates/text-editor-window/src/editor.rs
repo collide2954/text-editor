@@ -53,8 +53,8 @@ use std::time::Instant;
 use text_editor_interface::{PageFormat, RequestId};
 use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{
-    ActionId, Answer, Call, Event, FileId, PluginVersion, Problem, Reply, Request, ServerId,
-    ServerState, Service, Signature, Step, TerminalId,
+    ActionId, Answer, Call, Event, FileId, LONGEST_FILE, PluginVersion, Problem, Reply, Request,
+    ServerId, ServerState, Service, Signature, Step, TerminalId,
 };
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
@@ -1099,6 +1099,19 @@ impl Editor {
         effects
     }
 
+    /// Whether a file can have the text with a copy of `added` at each cursor.
+    fn has_room_for(&mut self, added: &str) -> bool {
+        let document = &self.file().document;
+        let size = document.text().byte(document.text().len());
+        let copies = document.selections().iter().count();
+        let has_room =
+            size.saturating_add(added.len().saturating_mul(copies)) <= LONGEST_FILE as usize;
+        if !has_room {
+            self.message = "The text would be too large for a file".into();
+        }
+        has_room
+    }
+
     fn paste_text(&mut self, text: &str) -> Vec<Effect> {
         self.stop_motion();
         self.kills = Kills::default();
@@ -1116,6 +1129,9 @@ impl Editor {
             let grid = self.terminal.as_ref().map(|terminal| &terminal.grid);
             let has_marks = grid.is_some_and(|grid| grid.has_bracketed_paste);
             return self.type_in(pasted(text, has_marks));
+        }
+        if !self.has_room_for(text) {
+            return Vec::new();
         }
         self.close_list();
         self.file_mut().go_to_input();

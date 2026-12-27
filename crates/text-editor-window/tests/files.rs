@@ -20,6 +20,23 @@ fn opened(file: FileId, path: &str, text: &str) -> Answer {
     Answer::Opened { file, path: path.into(), text: text.into() }
 }
 
+#[test]
+fn a_paste_that_no_file_can_have_is_refused() {
+    let mut session = Session::with(&"\n".repeat(300));
+    for _ in 0..299 {
+        session.press("C-S-down");
+    }
+    session.calls.clear();
+    for is_click in [false, true] {
+        let text = "x".repeat(1 << 20);
+        let editor = &mut session.editor;
+        let effects = if is_click { editor.paste_at(None, &text) } else { editor.paste(&text) };
+        session.take(effects);
+        assert_eq!(session.editor.message(), "The text would be too large for a file");
+        assert_eq!((session.text().len(), session.calls.len()), (300, 0));
+    }
+}
+
 /// The keys after a request for a file are for that file, however long the host reads it.
 #[test]
 fn keys_wait_for_a_file_that_opens() {

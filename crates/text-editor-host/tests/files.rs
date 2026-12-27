@@ -10,7 +10,8 @@ use shared::HOST;
 use tempfile::TempDir;
 use text_editor_host::{Files, serve};
 use text_editor_protocol::{
-    Answer, Call, FileId, FromHost, LONGEST_FRAME, Problem, Reply, Request, VERSION, read, write,
+    Answer, Call, FileId, FromHost, LONGEST_FILE, LONGEST_FRAME, Problem, Reply, Request, VERSION,
+    read, write,
 };
 use text_editor_text::{Change, Edit};
 
@@ -275,6 +276,18 @@ fn a_text_is_written_and_opened_under_another_name() {
     files.edit(second, &change(0..1, "")).unwrap();
     assert_eq!(files.save(second, false), Ok(Answer::Done));
     assert_eq!(fs::read(&new).unwrap(), b"one\r\ntwo\r\n");
+}
+
+/// The editor could not open such a file again.
+#[test]
+fn a_text_that_is_too_large_for_a_file_is_not_written() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let text = "x".repeat(LONGEST_FILE as usize + 1);
+    let saved = Files::default().save_as(None, path.to_str().unwrap(), &text, true);
+    assert_eq!(saved, Err(system("The text is too large for a file")));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one");
 }
 
 #[test]

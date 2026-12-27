@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use text_editor_protocol::Call;
+use text_editor_protocol::{Call, LONGEST_FRAME, Request};
 use text_editor_window::{Connection, Editor, Effect, Key, Kind, News, PluginJob, PluginNews};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -201,6 +201,27 @@ fn the_host_ends_with_its_connection() {
     let (connection, news) = start_in(folder.path());
     drop(connection);
     assert_eq!(news.recv_timeout(LONG).unwrap(), News::Closed("The host process exited".into()));
+}
+
+#[test]
+fn a_call_that_is_too_long_gets_an_answer_and_the_host_continues() {
+    let folder = tempfile::tempdir().unwrap();
+    let (connection, news) = start_in(folder.path());
+    let path = folder.path().join("a.txt").to_str().unwrap().to_owned();
+    for (id, length) in [(1, LONGEST_FRAME as usize), (2, 3)] {
+        let (path, text) = (path.clone(), "x".repeat(length));
+        let call = Call::SaveAs { file: None, path, text, overwrite: false };
+        connection.send(Request { id, call });
+        let reply = loop {
+            match news.recv_timeout(LONG).unwrap() {
+                News::Reply(reply) => break reply,
+                News::Event(_) => {}
+                News::Closed(reason) => panic!("{reason}"),
+            }
+        };
+        assert_eq!((reply.id, reply.result.is_ok()), (id, id == 2), "{:?}", reply.result);
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), "xxx");
 }
 
 #[test]

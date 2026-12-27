@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use text_editor_protocol::{Event, FileId, Problem};
+use text_editor_protocol::{Event, FileId, LONGEST_FILE, Problem};
 use text_editor_text::Text;
 
 use crate::files::{is_read_only, read, system};
@@ -68,9 +68,14 @@ pub struct Content {
 }
 
 impl Content {
-    fn bytes(&self) -> Vec<u8> {
+    /// Returns the bytes for the disk, unless no file can have so many.
+    fn bytes(&self) -> Result<Vec<u8>, Problem> {
         let text = self.text.to_string();
-        if self.has_windows_line_ends { text.replace('\n', "\r\n") } else { text }.into_bytes()
+        let text = if self.has_windows_line_ends { text.replace('\n', "\r\n") } else { text };
+        if text.len() > LONGEST_FILE as usize {
+            return Err(Problem::System("The text is too large for a file".into()));
+        }
+        Ok(text.into_bytes())
     }
 }
 
@@ -137,7 +142,7 @@ impl Disk {
         }
         check_writable(&path)?;
         make_folder(&path)?;
-        let bytes = content.bytes();
+        let bytes = content.bytes()?;
         let stamp = if overwrite { write_whole(&path, &bytes) } else { write_new(&path, &bytes) };
         let stamp = stamp.map_err(|error| match error.kind() {
             ErrorKind::AlreadyExists => Problem::Exists,
@@ -178,7 +183,7 @@ impl Disk {
         check_writable(&self.path)?;
         make_folder(&self.path)?;
         let content = Content { text, ..self.known.content };
-        let stamp = write_whole(&self.path, &content.bytes()).map_err(system)?;
+        let stamp = write_whole(&self.path, &content.bytes()?).map_err(system)?;
         self.known.content = content;
         self.set_stamp(Some(stamp));
         Ok(())
