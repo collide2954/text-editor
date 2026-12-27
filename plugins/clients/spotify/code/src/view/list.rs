@@ -4,6 +4,7 @@ use text_editor_interface::text::{cut, length};
 use text_editor_interface::{Line, Piece, Tone, View};
 
 use super::{Columns, GAP, INDENT, Item, LIST, LIST_KEYS, head, problem, text};
+use crate::logo;
 use crate::model::Track;
 use crate::player::clock;
 use crate::uri::{Kind, Uri};
@@ -37,6 +38,7 @@ impl List {
 /// Returns the view of a list. `present` is the track that plays.
 pub fn show(list: &List, present: Option<&Uri>, width: usize) -> View {
     let mut lines = head(&LIST_KEYS, width);
+    lines.extend(logo::lines(INDENT));
     let name = cut(&list.name, width.saturating_sub(INDENT) / 2);
     let owner = INDENT + length(&name) + GAP;
     let mut pieces = vec![
@@ -91,7 +93,7 @@ pub fn show(list: &List, present: Option<&Uri>, width: usize) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::tests::below_keys;
+    use crate::view::tests::below_logo;
 
     fn track(id: &str, title: &str) -> Track {
         Track {
@@ -108,12 +110,12 @@ mod tests {
     fn a_list_marks_the_track_that_plays() {
         let mut list =
             List::new(Uri::read("spotify:playlist:p").unwrap(), "Mix".into(), "ada".into());
-        assert_eq!(below_keys(&show(&list, None, 60)), ["  Mix  ada", "  Loading"]);
+        assert_eq!(below_logo(&show(&list, None, 60)), ["  Mix  ada", "  Loading"]);
         list.tracks = vec![Some(track("a", "One")), None, Some(track("b", "Two"))];
         list.has_more = false;
         let present = Uri::read("spotify:track:b");
         assert_eq!(
-            below_keys(&show(&list, present.as_ref(), 60)),
+            below_logo(&show(&list, present.as_ref(), 60)),
             [
                 "  Mix  ada",
                 "  1  One              Ann          First              1:01",
@@ -122,7 +124,7 @@ mod tests {
             ]
         );
         list.uri = Uri::read("spotify:album:p").unwrap();
-        let line = below_keys(&show(&list, None, 60))[1].clone();
+        let line = below_logo(&show(&list, None, 60))[1].clone();
         assert!(!line.contains("First"), "{line}");
     }
 
@@ -132,7 +134,7 @@ mod tests {
             List::new(Uri::read("spotify:playlist:p").unwrap(), "Mix".into(), String::new());
         (list.has_more, list.problem) = (false, Some("Not shared".into()));
         let view = show(&list, None, 60);
-        assert_eq!(below_keys(&view), ["  Mix", "  Not shared"]);
+        assert_eq!(below_logo(&view), ["  Mix", "  Not shared"]);
         assert!(view.lines.iter().any(|line| line.item == Some(Item::All.number())));
     }
 }

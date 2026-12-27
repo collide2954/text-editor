@@ -27,7 +27,7 @@ httparse.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-text-editor-interface = { workspace = true, features = ["http", "jpeg"] }
+text-editor-interface = { workspace = true, features = ["http", "jpeg", "png"] }
 tokio = { workspace = true, features = ["io-util", "net"] }
 url.workspace = true
 

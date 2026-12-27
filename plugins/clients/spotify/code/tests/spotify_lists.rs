@@ -56,7 +56,7 @@ async fn return_plays_from_the_track_at_the_cursor() {
         assert_eq!(window.server.track, 0);
         window.go("Track 5 ");
         window.press("spotify-add").await;
-        assert_eq!(window.last_said(), "Track 5, Ann is in the queue");
+        assert_eq!(window.last_said(), "Track 5, Ann is in the queue on Spotify");
         assert_eq!(window.server.queue.last(), Some(&5));
         window.press("spotify-browse").await;
         assert_eq!(window.pages, ["https://open.spotify.com/track/t5"]);
@@ -129,7 +129,10 @@ async fn a_result_plays_or_opens() {
         window.pass(1000).await;
         window.choose("blue song").await;
         let rows = ["play", "add to the queue", "open the album", "save"];
-        assert_eq!(window.question(), ("blue song, Ann: ", rows.map(str::to_owned).to_vec()));
+        assert_eq!(
+            window.question(),
+            ("blue song, Ann on Spotify: ", rows.map(str::to_owned).to_vec())
+        );
         window.choose("play").await;
         assert_eq!(window.server.track, 9);
         window.press("spotify-search").await;

@@ -363,7 +363,7 @@ impl Desk {
             self.order(Action::Save(uri, title), false);
             return Ok(());
         }
-        let question = format!("{title} is saved. Remove it from your library?");
+        let question = format!("{title} is saved on Spotify. Remove it from your library?");
         let answer = self.questions.ask(question, Form::Confirmation).await;
         if answer == Some(Answer::Confirmed(true)) {
             self.order(Action::Remove(uri, title), false);

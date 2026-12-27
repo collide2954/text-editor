@@ -40,9 +40,26 @@ async fn the_player_shows_the_state_of_the_account() {
             assert!(window.has(text), "{text}: {:#?}", window.lines());
         }
         assert_eq!((window.views[&NOW].status.as_str(), window.pictures), ("playing", 1));
+        // The cursor is at the track.
+        assert!(window.lines()[window.line as usize].contains("Track 1"));
         // The old key is replaced, and is nowhere else.
         assert_eq!(window.keyring["refresh-token"], "refresh-1");
         assert!(window.files.keys().eq(["client-id"]));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cursor_goes_to_the_track_even_if_the_playlists_load_first() {
+    with_account(async |window| {
+        window.server.faults.push(Fault::new("GET /v1/me/player?", 0, ""));
+        open(window).await;
+        assert!(window.has("Long") && window.has("Loading"), "{:#?}", window.lines());
+        assert_eq!(window.line, 0);
+        window.server.faults.clear();
+        window.respond();
+        window.pass(60_000).await;
+        assert!(window.lines()[window.line as usize].contains("Track 1"), "{:#?}", window.lines());
     })
     .await;
 }
@@ -183,15 +200,15 @@ async fn commands_work_from_a_file_without_the_view() {
     with_account(async |window| {
         window.press("spotify-toggle").await;
         window.pass(1000).await;
-        assert_eq!(window.last_said(), "Paused Track 1, Ann");
+        assert_eq!(window.last_said(), "Paused Track 1, Ann on Spotify");
         window.press("spotify-next").await;
         window.pass(1000).await;
         assert_eq!(window.server.track, 2);
-        assert_eq!(window.last_said(), "Paused Track 2, Ann");
+        assert_eq!(window.last_said(), "Paused Track 2, Ann on Spotify");
         window.press("spotify-previous").await;
         window.press("spotify-toggle").await;
         window.pass(3000).await;
-        assert_eq!(window.last_said(), "Playing Track 1, Ann");
+        assert_eq!(window.last_said(), "Playing Track 1, Ann on Spotify");
         assert!(window.views.is_empty());
         window.requests();
         window.pass(600_000).await;
@@ -213,7 +230,7 @@ async fn a_command_without_a_device_offers_the_devices() {
         window.choose("Phone").await;
         window.pass(1000).await;
         assert_eq!((window.server.active, window.server.is_playing), (Some(1), true));
-        assert_eq!(window.last_said(), "Playing Track 1, Ann");
+        assert_eq!(window.last_said(), "Playing Track 1, Ann on Spotify");
         (window.server.active, window.server.devices) = (None, Vec::new());
         window.press("spotify-next").await;
         let text = "Spotify does not run on any of your devices. Start it, and try again";
@@ -242,10 +259,13 @@ async fn a_track_is_saved_and_removed_after_a_question() {
     with_account(async |window| {
         open(window).await;
         window.press("spotify-save").await;
-        assert_eq!(window.last_said(), "Saved Track 1, Ann");
+        assert_eq!(window.last_said(), "Saved Track 1, Ann on Spotify");
         assert!(window.has("Saved yes") && window.server.saved.contains("spotify:track:t1"));
         window.press("spotify-save").await;
-        assert_eq!(window.question().0, "Track 1, Ann is saved. Remove it from your library?");
+        assert_eq!(
+            window.question().0,
+            "Track 1, Ann is saved on Spotify. Remove it from your library?"
+        );
         window.answer(Some(Answer::Confirmed(false)));
         window.pass(100).await;
         assert!(window.has("Saved yes"));
@@ -403,7 +423,7 @@ async fn a_new_window_gets_the_view_and_the_picture_again() {
     with_account(async |window| {
         open(window).await;
         window.views.clear();
-        window.pictures = 0;
+        (window.pictures, window.has_logo) = (0, false);
         window.shown = None;
         window.tell(text_editor_interface::ToPlugin::Attached { zone: "UTC".into(), width: 60 });
         window.pass(100).await;
@@ -411,7 +431,7 @@ async fn a_new_window_gets_the_view_and_the_picture_again() {
         window.show(NOW);
         window.pass(100).await;
         assert!(window.has("Playing on Kitchen"));
-        assert_eq!(window.pictures, 1);
+        assert_eq!((window.pictures, window.has_logo), (1, true));
     })
     .await;
 }

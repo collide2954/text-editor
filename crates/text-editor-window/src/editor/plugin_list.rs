@@ -552,7 +552,9 @@ mod tests {
         let found = found.collect();
         editor.hear_plugins(PluginNews::Newest(found));
         assert_eq!(editor.message(), "1 plugin has a newer version");
-        let expected = catalog::ALL.iter().map(|known| match known.id {
+        // The list is in the order of the names, and the catalog in the order of the IDs.
+        let entries = editor.plugin_entries();
+        let expected = entries.iter().map(|entry| match entry.id {
             "adwaita" => ("not installed, 1.0.0 is available", Tone::Quiet),
             "python" => ("installed", Tone::Plain),
             "rust" => ("installed, 1.1.0 is available", Tone::New),
@@ -562,7 +564,7 @@ mod tests {
         let expected: Vec<_> = expected.map(|(text, tone)| (text.to_owned(), tone)).collect();
         assert_eq!(states(&editor), expected);
 
-        let rust = catalog::ALL.iter().position(|known| known.id == "rust").unwrap();
+        let rust = entries.iter().position(|entry| entry.id == "rust").unwrap();
         let plugins = vec![plugin("rust", "1.1.0")];
         let (contents, message) = (Contents::default(), "Updated".into());
         editor.hear_plugins(PluginNews::Active { plugins, contents, message });

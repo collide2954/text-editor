@@ -44,7 +44,7 @@ pub const NOW_KEYS: [(&str, &str); 18] = [
     ("RET", "open the list"),
     ("a", "add to the queue"),
     ("l", "save the track"),
-    ("o", "open in Spotify"),
+    ("o", "open Spotify"),
     ("g", "update"),
     ("q", "close"),
 ];
@@ -58,7 +58,7 @@ pub const LIST_KEYS: [(&str, &str); 10] = [
     ("a", "add to the queue"),
     ("l", "save the track"),
     ("/", "search"),
-    ("o", "open in Spotify"),
+    ("o", "open Spotify"),
     ("g", "read the list again"),
     ("q", "close"),
 ];
@@ -192,6 +192,13 @@ pub mod tests {
         let texts = texts(&view.lines);
         let end = texts.iter().position(String::is_empty).unwrap();
         texts[end + 1..].to_vec()
+    }
+
+    /// Returns the lines of a view below its logo.
+    pub fn below_logo(view: &View) -> Vec<String> {
+        let lines = below_keys(view);
+        assert_eq!(lines[..3], ["  Spotify", "", ""]);
+        lines[3..].to_vec()
     }
 
     #[test]

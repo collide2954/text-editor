@@ -6,8 +6,10 @@
 
 mod account;
 mod api;
+mod corners;
 mod cover;
 mod desk;
+mod logo;
 #[cfg(all(target_os = "wasi", feature = "made-up-server"))]
 mod made_up;
 mod model;

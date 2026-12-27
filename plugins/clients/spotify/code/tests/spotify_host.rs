@@ -234,7 +234,7 @@ fn the_plugin_signs_in_and_controls_the_player_in_a_real_host() {
     let server = Arc::new(Mutex::new(Server::new()));
     let mut window = Window::new(serve(&server));
     window.command("spotify");
-    window.wait_for_bottom("Allow the Spotify plugin");
+    window.wait_for_bottom("Allow the Remote for Spotify plugin");
     window.press("C-c y");
     window.wait_for("http://127.0.0.1:43821/callback");
     window.press("i");
@@ -263,11 +263,11 @@ fn the_plugin_signs_in_and_controls_the_player_in_a_real_host() {
     window.write("blue");
     // The editor waits for the results, and takes the first one.
     window.press("RET");
-    window.wait_for_bottom("blue song, Ann: ");
+    window.wait_for_bottom("blue song, Ann on Spotify: ");
     window.press("C-g");
     // The commands without a view work from every place.
     window.command("spotify-next");
-    window.wait_for_bottom("Paused Track 2, Ann");
+    window.wait_for_bottom("Paused Track 2, Ann on Spotify");
     window.command("spotify-sign-out");
     window.wait_for_bottom("Signed out.");
     let own = window.data.path().join("host/plugin-data/spotify");

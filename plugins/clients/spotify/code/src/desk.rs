@@ -8,7 +8,7 @@ mod sign_in;
 mod workers;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ use tokio::time::Instant;
 use crate::account;
 use crate::api::{Action, Api, Failure, Servers};
 use crate::cover::Shown as Cover;
+use crate::logo;
 use crate::player::Player;
 use crate::redirect::Listener;
 use crate::sign_in::Attempt;
@@ -93,6 +94,8 @@ struct Desk {
     width: Cell<usize>,
     /// The views that are open.
     views: RefCell<BTreeMap<ViewId, Mirror>>,
+    /// The views whose cursor is at the first thing.
+    placed: RefCell<BTreeSet<ViewId>>,
     /// The views that the window shows.
     visible: RefCell<BTreeMap<ViewId, Visible>>,
 
@@ -102,6 +105,8 @@ struct Desk {
     shelf: RefCell<Shelf>,
     list: RefCell<Option<List>>,
     cover: RefCell<Cover>,
+    /// Whether the window has the picture with the logo.
+    has_logo: Cell<bool>,
     /// The sign-in that waits for the browser.
     attempt: RefCell<Option<Attempt>>,
     listener: RefCell<Option<Listener>>,
@@ -151,12 +156,14 @@ impl Desk {
             tasks,
             width: Cell::new(80),
             views: RefCell::default(),
+            placed: RefCell::default(),
             visible: RefCell::default(),
             player: RefCell::default(),
             problem: RefCell::default(),
             shelf: RefCell::default(),
             list: RefCell::default(),
             cover: RefCell::default(),
+            has_logo: Cell::default(),
             attempt: RefCell::default(),
             listener: RefCell::default(),
             pasted: RefCell::default(),
@@ -244,6 +251,7 @@ impl Desk {
             ToPlugin::Attached { width, .. } => {
                 self.width.set(width.into());
                 self.cover.borrow_mut().forget();
+                self.has_logo.set(false);
                 self.uncovered.notify_one();
                 self.visible.take();
                 for view in self.views.borrow_mut().values_mut() {
@@ -335,12 +343,26 @@ impl Desk {
             view.lines.iter().position(|line| is_first(line.item))
         };
         let line = first(&view).and_then(|line| u32::try_from(line).ok());
+        if id != SETUP && !self.has_logo.replace(true) {
+            // It is there before the view, so that nothing changes in the view later.
+            if let Some(picture) = logo::picture() {
+                self.tell(picture);
+            }
+        }
         let messages = mirror.update(view);
-        let is_new = matches!(&messages[..], [FromPlugin::Open(_)]);
+        let mut placed = self.placed.borrow_mut();
+        if matches!(&messages[..], [FromPlugin::Open(_)]) {
+            placed.remove(&id);
+        }
         for message in messages {
             self.tell(message);
         }
-        if let (true, Some(line)) = (is_new, line) {
+        // The first thing can load after the view opens, and the playlists can load before the track.
+        let is_track_known = self.player.borrow().is_known() || self.problem.borrow().is_some();
+        if let Some(line) = line
+            && (id != NOW || is_track_known)
+            && placed.insert(id)
+        {
             self.tell(FromPlugin::Go { view: id, line, cell: cell(2) });
         }
     }

@@ -110,7 +110,7 @@ impl Desk {
         let actions = ["play", "add to the queue", "open the album", "save"];
         let choice = |name: &str| Choice { name: name.to_owned(), ..Choice::default() };
         let form = Form::Choice { choices: actions.map(choice).to_vec() };
-        let label = format!("{}: ", title(&track));
+        let label = format!("{} on Spotify: ", title(&track));
         let Some(Answer::Text(name)) = self.questions.ask(label, form).await else { return Ok(()) };
         let uri = || track.uri.clone().ok_or_else(|| "This track cannot be used".to_owned());
         match name.as_str() {

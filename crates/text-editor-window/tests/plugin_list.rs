@@ -136,8 +136,8 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
             "  Modus                           theme             not installed",
             "  Pixi                            package manager   not installed",
             "  Python                          language          not installed",
+            "  Remote for Spotify              music player      not installed",
             "  Rust                  1.0.0     language          installed",
-            "  Spotify                         music player      not installed",
             "  Studio                          notebook          not installed",
             "  Telegram                        chat client       not installed",
             "  TOML, JSON and YAML             language          not installed",
@@ -211,8 +211,8 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(list(&mut session).len(), count - 5);
     go_to(&mut session, "Python");
     session.press("RET");
-    let rust = "  Rust                  1.0.0     language          installed";
-    assert_eq!(from(&mut session, "Python")[1..3], ["    Files     .py .pyi", rust]);
+    let next = "  Remote for Spotify              music player      not installed";
+    assert_eq!(from(&mut session, "Python")[1..3], ["    Files     .py .pyi", next]);
     go_to(&mut session, "Telegram");
     session.press("RET");
     let details = "              The details are in its package";

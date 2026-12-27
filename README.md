@@ -1347,6 +1347,11 @@ your devices in `*spotify*`, with its album, progress and volume. The next track
 below it. The plugin controls the Spotify app on that device through the Web API, and does not play music
 itself. The commands need an account with Premium.
 
+The full name of the plugin is Remote for Spotify. It is not a product of Spotify, and Spotify has not
+approved it. The logo and the round corners of the album picture follow the
+[design rules](https://developer.spotify.com/documentation/design) of Spotify. The license of the editor does
+not cover the name and the logo, which are trademarks of Spotify AB.
+
 Spotify requires an app for each program that uses the Web API. The first `M-x spotify` shows the steps for
 your own one:
 
@@ -1369,7 +1374,7 @@ on another computer. The sign-in lasts for 180 days, and Spotify then requires a
 | `RET` | Open the playlist, or the album of the track. In a list, `RET` plays from the track at the cursor |
 | `a` | Add the track to the queue |
 | `l` | Save the track in your library, or remove it from there after a question |
-| `o` | Open the track, the album or the playlist in Spotify |
+| `o` | Open Spotify with the track, the album or the playlist |
 | `g`, `n`, `p`, `q` | Read everything again, go to the next or the previous line, or close the view |
 
 `M-x spotify-toggle`, `M-x spotify-next` and `M-x spotify-previous` work from every file, without the view.
@@ -1381,10 +1386,11 @@ requests is reached, the plugin waits for as long as Spotify requires, and the v
 does not share the tracks of the playlists that it makes itself, but `RET` on the name of such a list plays
 it.
 
-The keyring of the desktop on Linux, or the Credential Manager on Windows, stores the key for the account.
-The client ID is in the folder of the plugin. `M-x spotify-sign-out` deletes the key. The app keeps its
-permission until you remove it on <https://www.spotify.com/account/apps>. Each user needs an own app, or a
-place in the list of users of the app.
+The plugin sends requests only to Spotify, and nobody else gets your data. The keyring of the desktop on
+Linux, or the Credential Manager on Windows, stores the key for the account. The client ID is in the folder of
+the plugin. `M-x spotify-sign-out` deletes the key. The app keeps its permission until you remove it on
+<https://www.spotify.com/account/apps>. Each user needs an own app, or a place in the list of users of the
+app.
 
 ## Which-key
 

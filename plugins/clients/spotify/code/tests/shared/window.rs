@@ -1,12 +1,13 @@
 //! An editor for the tests, which forwards the connections of the plugin to the made-up Spotify.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::mem::replace;
 use std::time::Duration;
 
 use text_editor_interface::text::length;
 use text_editor_interface::{
-    Answer, Call, Choice, ConnectionId, Form, FromPlugin, Outcome, Place, Problem, QuestionId,
-    ServiceEvent, ToPlugin, View, ViewId,
+    Answer, Call, Choice, ConnectionId, Form, FromPlugin, Outcome, PictureId, Place, Problem,
+    QuestionId, ServiceEvent, ToPlugin, View, ViewId,
 };
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -18,6 +19,7 @@ use super::server::{CLIENT, Server};
 pub const NOW: ViewId = ViewId(1);
 pub const LIST: ViewId = ViewId(2);
 pub const SETUP: ViewId = ViewId(3);
+const LOGO: PictureId = PictureId(0);
 /// The number of lines in the window.
 const HEIGHT: u32 = 40;
 const WIDTH: u16 = 80;
@@ -47,8 +49,9 @@ pub struct Window {
     pub problem: String,
     pub said: Vec<String>,
     pub pages: Vec<String>,
-    /// The number of pictures that the editor has.
+    /// The number of pictures that the editor has, without the logo.
     pub pictures: usize,
+    pub has_logo: bool,
 }
 
 /// Runs the plugin with an account that is signed in.
@@ -86,6 +89,7 @@ pub async fn with(test: impl AsyncFnOnce(&mut Window)) {
         said: Vec::new(),
         pages: Vec::new(),
         pictures: 0,
+        has_logo: false,
     };
     window.tell(ToPlugin::Attached { zone: "UTC".into(), width: WIDTH });
     // The pictures come from the same server as the answers.
@@ -140,6 +144,11 @@ impl Window {
     fn hear(&mut self, message: FromPlugin) {
         match message {
             FromPlugin::Open(view) => {
+                // Everything from Spotify is below the logo, which is there from the start.
+                let logo: Vec<_> = view.lines.iter().filter_map(|line| line.strip).collect();
+                let logo = logo.iter().take(3).map(|strip| (strip.picture, strip.row));
+                let is_first = logo.eq([(LOGO, 0), (LOGO, 1), (LOGO, 2)]) && self.has_logo;
+                assert_eq!(is_first, view.id != SETUP, "{view:?}");
                 self.changes.insert(view.id, 0);
                 self.views.insert(view.id, view);
             }
@@ -168,9 +177,13 @@ impl Window {
                 (self.found, self.problem) = (choices, problem);
             }
             FromPlugin::Browse(page) => self.pages.push(page),
-            FromPlugin::Picture { width, height, pixels, .. } => {
+            FromPlugin::Picture { picture, width, height, pixels } => {
                 assert_eq!(pixels.len(), (width * height * 4) as usize);
-                self.pictures += 1;
+                if picture == LOGO {
+                    assert!(!replace(&mut self.has_logo, true));
+                } else {
+                    self.pictures += 1;
+                }
             }
             FromPlugin::Forget { .. } => self.pictures -= 1,
             FromPlugin::Call { request, call } => {

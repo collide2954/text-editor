@@ -151,8 +151,10 @@ impl Desk {
         match (player.playback(), player.track()) {
             (None, _) => Failure::NoDevice.to_string(),
             (Some(_), None) => "Spotify plays an advertisement".into(),
-            (Some(own), Some(track)) if own.is_playing => format!("Playing {}", title(track)),
-            (Some(_), Some(track)) => format!("Paused {}", title(track)),
+            (Some(own), Some(track)) if own.is_playing => {
+                format!("Playing {} on Spotify", title(track))
+            }
+            (Some(_), Some(track)) => format!("Paused {} on Spotify", title(track)),
         }
     }
 
@@ -209,9 +211,11 @@ impl Desk {
         };
         self.api.act(&action, order.device.as_deref()).await?;
         match &action {
-            Action::Add(_, title) => self.say(format!("{title} is in the queue")),
-            Action::Save(_, title) => self.say(format!("Saved {title}")),
-            Action::Remove(_, title) => self.say(format!("Removed {title} from your library")),
+            Action::Add(_, title) => self.say(format!("{title} is in the queue on Spotify")),
+            Action::Save(_, title) => self.say(format!("Saved {title} on Spotify")),
+            Action::Remove(_, title) => {
+                self.say(format!("Removed {title} from your library on Spotify"));
+            }
             _ => {}
         }
         Ok(action)

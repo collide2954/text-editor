@@ -1,5 +1,5 @@
 id = "spotify"
-name = "Spotify"
+name = "Remote for Spotify"
 version = "1.0.0"
 interface = "^1.11"
 
@@ -120,7 +120,7 @@ keys = ["l"]
 
 [[command]]
 name = "spotify-browse"
-help = "Opens the track, the album or the playlist at the cursor in Spotify."
+help = "Opens Spotify with the track, the album or the playlist at the cursor."
 views = ["spotify", "spotify-list"]
 keys = ["o"]
 

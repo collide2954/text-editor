@@ -5,6 +5,7 @@ use text_editor_interface::{Line, PictureId, Piece, Strip, Tone, View, cell};
 use tokio::time::Instant;
 
 use super::{Columns, GAP, INDENT, Item, NOW, NOW_KEYS, head, problem, right, text};
+use crate::logo;
 use crate::model::{Playback, Playlist, Repeat, Track};
 use crate::player::{Player, clock};
 
@@ -40,6 +41,7 @@ pub struct Now<'a> {
 impl Now<'_> {
     pub fn view(&self, width: usize) -> View {
         let mut lines = head(&NOW_KEYS, width);
+        lines.extend(logo::lines(INDENT));
         if let Some(reason) = &self.problem {
             lines.extend([problem(reason, width), Line::default()]);
         }
@@ -213,9 +215,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::logo::LOGO;
     use crate::model::Device;
     use crate::uri::Uri;
-    use crate::view::tests::below_keys;
+    use crate::view::tests::below_logo;
 
     fn track(title: &str, artists: &str) -> Track {
         let (title, artists, album) = (title.into(), artists.into(), "Album".into());
@@ -229,7 +232,7 @@ mod tests {
     }
 
     fn lines(player: &Player, shelf: &Shelf, now: Instant, width: usize) -> Vec<String> {
-        below_keys(&Now { player, shelf, cover: None, problem: None, time: now }.view(width))
+        below_logo(&Now { player, shelf, cover: None, problem: None, time: now }.view(width))
     }
 
     #[test]
@@ -279,7 +282,7 @@ mod tests {
         let problem = Some("No connection".to_owned());
         let view = Now { player: &player, shelf: &shelf, cover: None, problem, time: now }.view(80);
         assert_eq!(
-            (below_keys(&view)[0].as_str(), &*view.status),
+            (below_logo(&view)[0].as_str(), &*view.status),
             ("  No connection", "not up to date")
         );
     }
@@ -293,10 +296,11 @@ mod tests {
             Now { player: &player, shelf: &shelf, cover, problem: None, time: now }.view(width)
         };
         let strips = |view: &View| -> Vec<_> {
-            view.lines.iter().filter_map(|line| line.strip.map(|strip| strip.row)).collect()
+            let strips = view.lines.iter().filter_map(|line| line.strip);
+            strips.filter(|strip| strip.picture != LOGO).map(|strip| strip.row).collect()
         };
         assert_eq!(strips(&view(80)), [0, 1, 2, 3, 4, 5]);
-        assert_eq!(below_keys(&view(80))[0], format!("{}One", " ".repeat(19)));
+        assert_eq!(below_logo(&view(80))[0], format!("{}One", " ".repeat(19)));
         assert_eq!(strips(&view(50)), [0_u16; 0]);
     }
 

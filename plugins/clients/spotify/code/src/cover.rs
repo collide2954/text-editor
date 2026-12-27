@@ -3,6 +3,7 @@
 use text_editor_interface::picture::{Decoded, SHARPNESS, area, jpeg, pixels};
 use text_editor_interface::{FromPlugin, PictureId, cell};
 
+use crate::corners::rounded;
 use crate::model::{Cover, Track};
 
 /// The maximum area in cells.
@@ -10,7 +11,7 @@ const MOST: [usize; 2] = [15, 6];
 /// The size that Spotify has for almost every picture, for one without a size in the answer.
 const USUAL: [u32; 2] = [300, 300];
 
-/// The picture of the present album. It is scaled as a whole, and nothing covers it.
+/// The picture of the present album. It is scaled as a whole with round corners, and nothing covers it.
 #[derive(Debug, Default)]
 pub struct Shown {
     /// The address of the picture that is shown or that loads.
@@ -63,8 +64,8 @@ impl Shown {
             return None;
         };
         self.area = area(decoded.size, MOST);
-        let Decoded { size: [width, height], pixels } =
-            decoded.fitted(pixels(self.area.map(cell), SHARPNESS));
+        let fitted = decoded.fitted(pixels(self.area.map(cell), SHARPNESS));
+        let Decoded { size: [width, height], pixels } = rounded(fitted, self.area);
         self.last += 1;
         let picture = PictureId(self.last);
         self.picture = Some(picture);
