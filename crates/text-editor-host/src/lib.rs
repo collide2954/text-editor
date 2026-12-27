@@ -219,6 +219,7 @@ impl Host {
             }
             Call::Hello { .. } => return Err(Problem::Version { host: VERSION }),
             _ if !self.greeted => return Err(Problem::NoHello),
+            Call::NumberFrom { first } => self.number_from(*first),
             Call::Open { path } if !from_home(path).is_dir() => self.files.open(path)?,
             Call::Open { path } | Call::List { path } => {
                 let path = from_home(path);
@@ -310,6 +311,13 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    const fn number_from(&mut self, first: u32) -> Answer {
+        self.files.number_from(first);
+        self.terminals.number_from(first);
+        self.plugins.number_from(first);
+        Answer::Done
     }
 
     fn start_terminal(&mut self, file: Option<FileId>, size: Size) -> Result<Answer, Problem> {

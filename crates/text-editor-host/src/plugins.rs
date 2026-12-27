@@ -134,6 +134,10 @@ impl Plugins {
         }
     }
 
+    pub const fn number_from(&mut self, first: u32) {
+        self.last = ServerId(first);
+    }
+
     /// Activates these plugins and returns the hashes of the missing packages. An old version stays
     /// active until the package of the new one arrives.
     pub fn choose(&mut self, active: Vec<PluginVersion>) -> Answer {

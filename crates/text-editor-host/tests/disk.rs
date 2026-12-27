@@ -4,7 +4,7 @@
 mod shared;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply, Request}
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Connection, Editor, Effect, Key, News};
 
+const HOST: &str = env!("CARGO_BIN_EXE_text-editor-host");
 const LONG: Duration = Duration::from_secs(20);
 /// Long enough for two checks of the watcher.
 const QUIET: Duration = Duration::from_millis(1300);
@@ -28,25 +29,31 @@ struct Session {
     has_windows_line_ends: bool,
 }
 
+/// Starts a host with this program and its arguments.
+fn start(folder: &Path, program: &[&str]) -> (Connection, Receiver<News>) {
+    let mut host = Command::new(program[0]);
+    host.args(&program[1..]).env("TEXT_EDITOR_DATA", folder.join("data"));
+    // A test can add a program to the folder.
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::env::split_paths(&paths);
+    let paths = std::env::join_paths([folder.into()].into_iter().chain(paths)).unwrap();
+    host.env("PATH", paths);
+    let (sender, news) = channel();
+    let connection = Connection::start(
+        || Ok(host),
+        move |news| {
+            let _ = sender.send(news);
+        },
+    );
+    (connection, news)
+}
+
 impl Session {
     /// Opens `a.txt` with this content.
     fn open(text: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("a.txt"), text).unwrap();
-        let mut host = Command::new(env!("CARGO_BIN_EXE_text-editor-host"));
-        host.env("TEXT_EDITOR_DATA", folder.path().join("data"));
-        // A test can add a program to the folder.
-        let paths = std::env::var_os("PATH").unwrap_or_default();
-        let paths = std::env::split_paths(&paths);
-        let paths = std::env::join_paths([folder.path().into()].into_iter().chain(paths)).unwrap();
-        host.env("PATH", paths);
-        let (sender, news) = channel();
-        let connection = Connection::start(
-            || Ok(host),
-            move |news| {
-                let _ = sender.send(news);
-            },
-        );
+        let (connection, news) = start(folder.path(), &[HOST]);
         let (changes, next, has_windows_line_ends) = (Vec::new(), 1, false);
         let mut session = Self { folder, connection, news, next, changes, has_windows_line_ends };
         session.ask(Call::Open { path: session.path("a.txt").to_str().unwrap().into() }).unwrap();
@@ -319,6 +326,49 @@ fn a_window_follows_the_disk_and_saves_afterwards() {
     window.press("C-x C-s y");
     window.wait(|editor| !editor.is_modified());
     assert_eq!(window.on_disk("a.txt"), "zero\nxmineone\ntwo\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_starts_a_new_host_and_saves_there() {
+    let mut window = Window::open("one\ntwo\n");
+    let number = window.session.path("number");
+    let script = format!("echo $$ > '{}'; exec '{HOST}'", number.display());
+    let program = ["sh", "-c", script.as_str()];
+    let folder = window.session.folder.path().to_owned();
+    // The first host has an end of its input, and the second one is killed.
+    for text in ["x", "y"] {
+        window.write(text);
+        let ended = std::mem::replace(
+            &mut window.session.connection,
+            Connection::start(|| Ok(Command::new("true")), |_| {}),
+        );
+        if text == "y" {
+            let number = fs::read_to_string(&number).unwrap();
+            Command::new("kill").args(["-9", number.trim()]).status().unwrap();
+        } else {
+            drop(ended);
+        }
+        let reason = loop {
+            if let News::Closed(reason) = window.session.news.recv_timeout(LONG).unwrap() {
+                break reason;
+            }
+        };
+        assert_eq!(window.editor.disconnect(&reason, Duration::ZERO), []);
+        window.write("z");
+        let effects = window.editor.press("C-x".parse().unwrap());
+        window.send(effects);
+        let effects = window.editor.press("C-s".parse().unwrap());
+        assert_eq!(effects[0], Effect::StartHost);
+        (window.session.connection, window.session.news) = start(&folder, &program);
+        window.send(effects);
+        window.wait(|editor| editor.message().starts_with("Saved"));
+        assert_eq!(window.on_disk("a.txt"), window.text());
+    }
+    assert_eq!(window.on_disk("a.txt"), "xzyzone\ntwo\n");
+    // The watcher of the new host follows the file.
+    window.session.write("a.txt", "new");
+    window.wait(|editor| editor.message() == "Reloaded a.txt");
 }
 
 #[test]

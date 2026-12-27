@@ -13,6 +13,7 @@ mod git;
 mod git_view;
 mod growth;
 mod guide;
+mod host;
 mod journal;
 mod letters;
 mod links;
@@ -46,7 +47,7 @@ mod themes;
 mod trust;
 mod work;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -123,6 +124,8 @@ pub enum Effect {
     Remember(String),
     /// Sends a job to the thread of the journal.
     Journal(JournalJob),
+    /// Replaces the connection with one to a new host. The effects after this one are for the new host.
+    StartHost,
 }
 
 /// Whether [`Editor::look`] is due when the keyboard focus returns from the terminal to a file. A
@@ -158,6 +161,10 @@ enum Opening {
     },
     /// The opened path is the new path of `file`, which was moved or renamed.
     Moved {
+        file: FileId,
+    },
+    /// A new host opens the file that an earlier one had open under this ID.
+    Again {
         file: FileId,
     },
     /// The user no longer wants the file.
@@ -433,6 +440,10 @@ pub struct Editor {
     look: Look,
     /// The reason for the closed connection to the host, or `None` while it is open.
     ended: Option<String>,
+    /// The number of hosts that have ended.
+    hosts: u32,
+    /// The files that the new host has not opened yet, by the ID from the old one.
+    lost: BTreeSet<FileId>,
     /// The closed pane, kept for its closing animation until the next key.
     leaving: Option<Pane>,
     tracker: Tracker,
@@ -527,6 +538,8 @@ impl Default for Editor {
             in_pane: false,
             look: Look::Done,
             ended: None,
+            hosts: 0,
+            lost: BTreeSet::new(),
             leaving: None,
             tracker: Tracker::default(),
             code: PluginCode::default(),
@@ -1224,7 +1237,8 @@ impl Editor {
             (Some(Waiting::ProjectFor { plugin, command, cursor }), result) => {
                 return self.receive_project(&plugin, command, cursor, result);
             }
-            (Some(Waiting::GivenUp), _) => {}
+            // An edit can reach a new host before the file is open there.
+            (Some(Waiting::GivenUp), _) | (None, Err(Problem::UnknownFile)) => {}
             (Some(Waiting::Stage { file, name }), result) => {
                 self.receive_stage(file, name, result);
             }
@@ -1261,6 +1275,13 @@ impl Editor {
                 self.receive_moved(old, file, path, &text)
             }
             (Opening::Canceled, result) => self.close_canceled(&result),
+            (Opening::Again { file: old }, Ok(Answer::Opened { file, path, text })) => {
+                self.receive_again(old, file, path, &text)
+            }
+            (Opening::Again { file }, result) => {
+                self.miss_again(file, &result);
+                Vec::new()
+            }
             (opening, Ok(Answer::Opened { file, path, text })) => {
                 self.receive_opened(opening, file, path, &text)
             }
@@ -1337,7 +1358,7 @@ impl Editor {
             Opening::Followed { plugin, request } => {
                 effects.extend(self.report_document(&plugin, request, index));
             }
-            Opening::Moved { .. } | Opening::Canceled => {}
+            Opening::Moved { .. } | Opening::Again { .. } | Opening::Canceled => {}
         }
         effects
     }
@@ -1571,21 +1592,6 @@ impl Editor {
             }
             None => self.message = "No errors or warnings".into(),
         }
-    }
-
-    pub fn disconnect(&mut self, reason: &str) {
-        self.last_saves.clear();
-        // A running save no longer gets a response.
-        for file in &mut self.files {
-            file.saving = None;
-        }
-        self.ended = Some(reason.to_owned());
-        self.waiting.retain(|_, waiting| !waiting.is_work() && !waiting.shows_file());
-        self.drop_keys();
-        self.lose_step();
-        self.prompt.take_if(|prompt| prompt.purpose.waits());
-        self.lose_all_plugins(reason);
-        reason.clone_into(&mut self.message);
     }
 
     /// Runs a command, which ends a search like the key of the command.

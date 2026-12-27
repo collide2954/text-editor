@@ -121,7 +121,8 @@ impl Host {
 
 /// An editor with the plugin.
 struct Window<'a> {
-    session: Session,
+    /// The editor is large, and each future of a test would contain it.
+    session: Box<Session>,
     host: &'a mut Host,
     plugin: UnboundedSender<ToPlugin>,
     messages: UnboundedReceiver<FromPlugin>,
@@ -134,7 +135,7 @@ struct Window<'a> {
 
 /// Runs the plugin with a window until the end of a test.
 async fn with(host: &mut Host, test: impl AsyncFnOnce(&mut Window<'_>)) {
-    let mut session = Session::with_plugin(include_str!("../../plugin.toml"));
+    let mut session = Box::new(Session::with_plugin(include_str!("../../plugin.toml")));
     let size = (40, 100);
     let effects = session.editor.set_size(size.0, size.1);
     session.take(effects);
@@ -390,7 +391,7 @@ async fn the_files_stay_unless_the_user_deletes_them() {
             ("D", "Remove sample and delete its downloaded files (98k)? (y/n)", false),
         ] {
             host.folders.clear();
-            Box::pin(with(&mut host, async |window| {
+            with(&mut host, async |window| {
                 window.press("M-x b i t t o r r e n t RET").await;
                 if window.host.values.contains_key("settings") {
                     window.press("a").await;
@@ -422,7 +423,7 @@ async fn the_files_stay_unless_the_user_deletes_them() {
                     }
                 };
                 assert!(timeout(Duration::from_secs(20), is_gone).await.is_ok());
-            }))
+            })
             .await;
             assert_eq!(host.folders[0].files.len(), usize::from(are_there));
         }

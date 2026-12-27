@@ -20,9 +20,9 @@ mod views;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use iced::futures::channel::mpsc::unbounded;
+use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 #[cfg(windows)]
 use iced::system;
 use iced::theme::Mode;
@@ -146,9 +146,28 @@ fn browse(page: String) -> Task<Message> {
     })
 }
 
+/// Starts a host. The journal answers before the window gets the content of a file.
+fn connect(options: &Options, journal: &Journal, sender: &UnboundedSender<Message>) -> Connection {
+    let (host, reader, sender) = (options.clone(), journal.reader(), sender.clone());
+    Connection::start(
+        move || host.host_command(),
+        move |news| {
+            let before = reader.before(&news).map(Message::Journal);
+            for message in before.into_iter().chain([Message::News(news)]) {
+                let _ = sender.unbounded_send(message);
+            }
+        },
+    )
+}
+
 struct App {
     editor: Editor,
     connection: Connection,
+    /// The start of the host.
+    started: Instant,
+    options: Options,
+    /// The channel for the messages of each host.
+    news: UnboundedSender<Message>,
     journal: Journal,
     plugins: Plugins,
     recent: Recent,
@@ -170,16 +189,8 @@ impl App {
         let journal = Journal::start(data, move |news| {
             let _ = own.unbounded_send(Message::Journal(news));
         });
-        let (host, reader) = (options.clone(), journal.reader());
-        let connection = Connection::start(
-            move || host.host_command(),
-            move |news| {
-                let before = reader.before(&news).map(Message::Journal);
-                for message in before.into_iter().chain([Message::News(news)]) {
-                    let _ = sender.unbounded_send(message);
-                }
-            },
-        );
+        let connection = connect(options, &journal, &sender);
+        let hosts = sender;
         let (sender, plugin_news) = unbounded();
         let file = options.plugin.as_deref();
         let (plugins, active) = Plugins::start(data, settings.clone(), file, move |news| {
@@ -196,6 +207,9 @@ impl App {
         let mut app = Self {
             editor: Editor::default(),
             connection,
+            started: Instant::now(),
+            options: options.clone(),
+            news: hosts,
             journal,
             plugins,
             recent,
@@ -296,7 +310,9 @@ impl App {
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),
             Message::News(News::Event(event)) => effects = self.editor.hear(event),
-            Message::News(News::Closed(reason)) => self.editor.disconnect(&reason),
+            Message::News(News::Closed(reason)) => {
+                effects = self.editor.disconnect(&reason, self.started.elapsed());
+            }
             Message::Journal(news) => effects = self.editor.hear_journal(news),
             Message::Plugins(news) => effects = self.editor.hear_plugins(news),
             Message::Limit(call) => effects = self.editor.give_up(call),
@@ -345,6 +361,11 @@ impl App {
                     return Task::done(Message::News(News::Reply(reply)));
                 }
                 self.connection.send(request);
+                Task::none()
+            }
+            Effect::StartHost => {
+                self.connection = connect(&self.options, &self.journal, &self.news);
+                self.started = Instant::now();
                 Task::none()
             }
             Effect::Plugins(job) => {

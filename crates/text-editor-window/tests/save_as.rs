@@ -2,9 +2,12 @@
 
 mod session;
 
+use std::time::Duration;
+
 use session::Session;
 use session::listing::{listed, listing};
 use text_editor_protocol::{Answer, Call, FileId, Problem};
+use text_editor_window::Effect;
 
 const B: FileId = FileId(1);
 const NEW: FileId = FileId(2);
@@ -200,12 +203,24 @@ fn a_listing_has_no_other_name() {
 }
 
 #[test]
-fn nothing_is_saved_as_without_a_host() {
+fn a_new_host_starts_before_a_file_is_saved_as() {
     let mut session = two_files();
     ask_for(&mut session, "c.rs");
-    session.editor.disconnect("The host process exited");
+    session.editor.disconnect("The host process exited", Duration::ZERO);
     assert_eq!(session.editor.prompt(), None);
     ask_for(&mut session, "c.rs");
-    let message = "The host process exited, so b.rs is not saved";
+    let message = "A new host is opening b.rs. Save it again";
     assert_eq!((session.editor.message(), session.editor.prompt()), (message, None));
+    assert_eq!(session.effects, [Effect::StartHost]);
+
+    // The `*scratch*` buffer is not a file on the host.
+    let mut session = Session::new();
+    session.write("one");
+    session.editor.disconnect("The host process exited", Duration::ZERO);
+    session.press("C-x C-w");
+    session.write("/c.rs");
+    session.press("RET");
+    assert_eq!(session.effects, [Effect::StartHost]);
+    let call = &session.calls.last().unwrap().call;
+    assert!(matches!(call, Call::SaveAs { path, .. } if path.ends_with("/c.rs")), "{call:?}");
 }

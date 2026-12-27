@@ -25,7 +25,7 @@ pub use repository::{
 pub use stash::{Stash, StashStep, Stashed};
 pub use stopped::{Resumed, StepKind, StopAct, Stopped};
 
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -63,6 +63,11 @@ pub struct Request {
 pub enum Call {
     Hello {
         version: u32,
+    },
+    /// Sets the first ID for files, terminals and language servers, so that the IDs of an earlier host
+    /// stay unused.
+    NumberFrom {
+        first: u32,
     },
     Open {
         path: String,

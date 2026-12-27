@@ -43,7 +43,10 @@ impl Editor {
             self.show(index);
             return self.refresh();
         }
-        vec![self.send(Call::Open { path: path.to_owned() }, Waiting::Open(Opening::Show))]
+        let mut effects = if self.ended.is_some() { self.start_host() } else { Vec::new() };
+        let call = Call::Open { path: path.to_owned() };
+        effects.push(self.send(call, Waiting::Open(Opening::Show)));
+        effects
     }
 
     /// Whether a file or a folder is about to replace the visible one. If a prompt, a search or a key
@@ -78,7 +81,7 @@ impl Editor {
 
     /// Reports that an opened file does not exist yet. `folder` is the missing folder around it.
     pub(super) fn hear_new(&mut self, file: FileId, folder: Option<String>) {
-        if self.file().id() != Some(file) || !self.message.is_empty() {
+        if self.hear_missing(file) || self.file().id() != Some(file) || !self.message.is_empty() {
             return;
         }
         self.message = match folder {

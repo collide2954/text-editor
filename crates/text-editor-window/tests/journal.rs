@@ -522,9 +522,10 @@ fn without_a_host_the_next_session_has_the_unsaved_text() {
     let data = data();
     let mut window = Window::with(&data, "/a.rs", "one\n");
     window.write("two ");
-    window.session.editor.disconnect("The host process exited");
+    window.session.editor.disconnect("The host process exited", Duration::ZERO);
     window.write("three ");
     window.press("C-x C-s");
+    window.session.editor.disconnect("The host process exited", Duration::ZERO);
     let message = "The host process exited, so a.rs is not saved. The next start can recover it";
     assert_eq!(window.message(), message);
     window.press("C-x C-c");

@@ -53,6 +53,10 @@ pub struct Files {
 }
 
 impl Files {
+    pub const fn number_from(&mut self, first: u32) {
+        self.next = first;
+    }
+
     pub fn open(&mut self, path: &str) -> Result {
         let path = resolved(&from_home(path)).map_err(system)?;
         check_name(&path)?;

@@ -2,6 +2,8 @@
 
 mod session;
 
+use std::time::Duration;
+
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Problem, Span, Spot};
 use text_editor_window::Effect;
@@ -80,7 +82,7 @@ fn keys_for_a_file_that_does_not_open_are_dropped() {
 
     // The host can end before it answers.
     session.press("C-x C-f b RET x y");
-    session.editor.disconnect("The host has ended");
+    session.editor.disconnect("The host has ended", Duration::ZERO);
     session.press("C-/");
     assert_eq!(session.text(), "one");
 }

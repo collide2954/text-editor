@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+use std::time::Duration;
+
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reply, Request};
 use text_editor_window::{Command, Editor, Effect, Key};
 
@@ -309,6 +311,7 @@ fn shift_with_a_movement_selects_and_a_movement_alone_ends_it() {
 #[test]
 fn a_host_that_ends_is_named_in_the_bottom_line() {
     let mut session = Session::with("");
-    session.editor.disconnect("The host process exited");
-    assert_eq!(session.editor.message(), "The host process exited");
+    session.editor.disconnect("The host process exited", Duration::ZERO);
+    let message = "The host process exited. The next save starts a new one";
+    assert_eq!(session.editor.message(), message);
 }

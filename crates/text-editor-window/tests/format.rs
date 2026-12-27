@@ -2,6 +2,8 @@
 
 mod session;
 
+use std::time::Duration;
+
 use session::Session;
 use text_editor_protocol::{Answer, Call, FileId, Problem};
 use text_editor_text::{Change, Edit};
@@ -254,16 +256,18 @@ fn quitting_waits_for_a_save_that_has_not_begun() {
 }
 
 #[test]
-fn without_its_host_the_editor_saves_nothing_and_says_so() {
+fn a_save_without_a_host_starts_a_new_one() {
     let mut session = Session::with("a");
     session.press("x");
     let format = save(&mut session);
     session.reply(format, Err(Problem::NoServer));
-    session.editor.disconnect("The host process exited");
+    session.editor.disconnect("The host process exited", Duration::ZERO);
+    session.effects.clear();
     session.press("C-x C-s");
+    assert_eq!(session.editor.message(), "Saving a.rs on a new host");
+    assert_eq!(session.effects, [Effect::StartHost]);
+    session.editor.disconnect("The host process exited", Duration::ZERO);
     assert_eq!(session.editor.message(), "The host process exited, so a.rs is not saved");
-    session.press("C-x C-f / b RET");
-    assert_eq!(session.editor.message(), "The host process exited");
     session.effects.clear();
     session.press("C-x C-c y");
     assert_eq!(session.effects, [Effect::Quit]);

@@ -61,16 +61,19 @@ impl Editor {
         overwrite: bool,
     ) -> Vec<Effect> {
         let Some(index) = self.buffer_of(file) else { return Vec::new() };
-        let open = &mut self.files[index];
-        if let Some(reason) = &self.ended {
-            self.message = format!("{reason}, so {}{}", open.not_saved(), open.recovery());
-            return Vec::new();
+        let mut effects = if self.ended.is_some() { self.start_host() } else { Vec::new() };
+        if file.is_some_and(|file| self.is_lost(file)) {
+            let name = self.files[index].name();
+            self.message = format!("A new host is opening {name}. Save it again");
+            return effects;
         }
+        let open = &mut self.files[index];
         let step = open.document.seal_step();
         let (revision, text) = (open.revision, open.document.text().to_string());
         self.ask(String::new(), Purpose::OverwriteOther { file, path: None });
         let waiting = Waiting::SaveAs { file, path: path.clone(), revision, step };
-        vec![self.send(Call::SaveAs { file, path, text, overwrite }, waiting)]
+        effects.push(self.send(Call::SaveAs { file, path, text, overwrite }, waiting));
+        effects
     }
 
     /// Saves under the path from the prompt, which can be relative to the folder of the file.

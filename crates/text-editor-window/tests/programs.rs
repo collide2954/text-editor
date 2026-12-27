@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+use std::time::Duration;
+
 use text_editor_protocol::{
     Answer, Call, Event, FileId, Grid, Hue, Problem, Reply, Run, TerminalId,
 };
@@ -248,7 +250,7 @@ fn quitting_does_not_wait_for_a_host_that_does_not_answer() {
     assert_eq!(session.editor.give_up(asked.unwrap()), []);
     assert_eq!(session.label(), RUNS);
     session.press("n");
-    session.editor.disconnect("The host process exited");
+    session.editor.disconnect("The host process exited", Duration::ZERO);
     assert_eq!(session.quit_with("C-x C-c"), (true, None));
 }
 

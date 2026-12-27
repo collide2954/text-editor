@@ -50,6 +50,8 @@ pub enum Saving {
         step: usize,
         again: bool,
     },
+    /// A new host opens the file first.
+    Reopening,
 }
 
 /// The minimum distance between a change of an older version and each later change.

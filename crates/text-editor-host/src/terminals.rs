@@ -20,6 +20,10 @@ impl Terminals {
         Self { tell: Arc::new(tell), running: BTreeMap::new(), next: 0 }
     }
 
+    pub const fn number_from(&mut self, first: u32) {
+        self.next = first;
+    }
+
     /// Starts a shell in a folder. With an environment, the shell finds the programs of the
     /// environment first.
     pub fn start(

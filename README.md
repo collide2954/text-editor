@@ -175,7 +175,15 @@ else the unit of its plugin, or four spaces.
 When another program changes an open file, the editor loads the new version, as one undo step. A file with
 unsaved changes is not touched. The minibuffer shows a warning, and the next save asks before it overwrites
 the file. `M-x revert-file` discards the unsaved changes and loads the version on the disk. The text of a
-deleted file stays open, and a save creates the file again.
+deleted file stays open, and the editor asks before you close it. `C-x C-s` creates the file again, but
+`C-x s` leaves it deleted.
+
+Keys that you type while a file opens go to that file, and `C-g` cancels the opening. A file can have up to
+256 MB, and its path must be UTF-8.
+
+A save writes a new file and then replaces the old one, so a crash leaves either the old version or the new
+one. The editor writes into the old file instead if the file has hard links or another owner that would
+change, or if the folder does not allow a new file.
 
 ### After a crash
 
@@ -184,6 +192,9 @@ whether to open the files with unsaved changes, and `C-c y` opens them. Nothing 
 save, and `M-x revert-file` discards the recovered changes. After `C-c n`, `M-x recover-files` opens the files
 later. This also works for `*scratch*`. If the computer itself crashes, the changes of the last five seconds
 can be missing.
+
+If only the host crashes, a new one starts and opens your files again, with their unsaved changes. The
+terminal and the running plugins close. If a host ends within ten seconds, the next save starts a new one.
 
 The undo steps of a file are in the journal too, so `C-/` continues to work after a restart. If you close a
 file and discard its unsaved changes, a redo brings them back the next time.
@@ -231,7 +242,7 @@ starts with a listing. A listing opens in the current pane and has the keys of `
 
 Before files are copied, moved or deleted, each line shows the new path of its file or `recycle bin`, and
 the minibuffer asks for confirmation. An operation never overwrites an existing file. Copies run in the
-background.
+background. If you close a listing with edited names, the editor asks first.
 
 Deleted files go to the recycle bin of the system, and one `C-/` restores all of them. On a system without
 a recycle bin, the editor deletes nothing and shows a message. A move to another disk copies the file and
@@ -293,8 +304,8 @@ a file with a filter of the repository change only as a whole. If a file has cha
 the key changes nothing and the view shows the new state.
 
 Before `k` discards changes, the minibuffer names them and asks for confirmation. A new file goes to the
-recycle bin. The editor keeps all discarded text for 30 days as patches in
-`~/.local/share/text-editor/discarded`.
+recycle bin. The editor keeps all discarded text for 30 days in `~/.local/share/text-editor/discarded`, as
+patches and as copies of the files.
 
 `C-/` brings the last discarded changes back, and the next `C-/` the ones before them. It asks first, unless
 the discard was your last step. If the lines around the changes are different now, or a file exists again, it
@@ -327,8 +338,8 @@ decides between a merge and a rebase. Without this setting, the editor asks. It 
 Windows has set it, which it does for every user. If the commits of both sides change the same lines, the pull
 stops for you to [solve the conflicts](#conflicts).
 
-A pull changes nothing if one of your changed files is in its way, or a file that Git does not track. The
-message names these files.
+A pull changes nothing if one of your changed files is in its way, or a file that Git does not track or
+ignores. The message names these files.
 
 You can continue to work during these steps, and the mode line of `*git*` shows the running one. Git never
 asks for a password here. It uses your credential helper or the SSH agent, and if a password is missing, the

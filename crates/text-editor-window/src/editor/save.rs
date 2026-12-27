@@ -16,6 +16,13 @@ pub struct Together {
     problem: String,
 }
 
+impl Together {
+    /// Returns the files that are not saved yet.
+    pub(super) fn files(&mut self) -> impl Iterator<Item = &mut FileId> {
+        self.waiting.iter_mut()
+    }
+}
+
 impl Editor {
     /// Sets whether the language server formats a file before each save.
     pub const fn set_formats(&mut self, formats: bool) {
@@ -45,8 +52,8 @@ impl Editor {
     /// opens before the file is overwritten. A second save waits for the first one.
     pub(super) fn save(&mut self, id: FileId) -> Vec<Effect> {
         let Some(index) = self.index(id) else { return Vec::new() };
-        if self.ended.is_some() {
-            return self.write(id, false);
+        if self.is_lost(id) {
+            return self.save_on_new_host(id);
         }
         let formats = self.formats;
         let file = &mut self.files[index];
@@ -59,7 +66,7 @@ impl Editor {
             return Vec::new();
         }
         match &mut file.saving {
-            Some(Saving::Formatting) => return Vec::new(),
+            Some(Saving::Formatting | Saving::Reopening) => return Vec::new(),
             Some(Saving::Writing { again, .. }) => {
                 *again = true;
                 return Vec::new();
@@ -148,12 +155,10 @@ impl Editor {
             // The user prefers this text to the one on the disk.
             self.stop_reload(id);
         }
-        let file = &mut self.files[index];
-        if let Some(reason) = &self.ended {
-            file.closes = false;
-            self.message = format!("{reason}, so {}{}", file.not_saved(), file.recovery());
-            return Vec::new();
+        if self.is_lost(id) {
+            return self.save_on_new_host(id);
         }
+        let file = &mut self.files[index];
         let step = file.document.seal_step();
         file.saving = Some(Saving::Writing { step, again: false });
         let waiting = Waiting::Save { file: id, step };
@@ -296,7 +301,7 @@ impl Editor {
 
     /// Counts a finished save of `save-all`, and after the last one shows the number of saved
     /// files.
-    fn count(&mut self, id: FileId, is_saved: bool) {
+    pub(super) fn count(&mut self, id: FileId, is_saved: bool) {
         let together = &mut self.together;
         let Some(place) = together.waiting.iter().position(|file| *file == id) else { return };
         together.waiting.swap_remove(place);

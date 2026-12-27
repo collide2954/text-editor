@@ -4,6 +4,8 @@
 
 mod session;
 
+use std::time::Duration;
+
 use proptest::prelude::*;
 use text_editor_interface::{
     Answer, Call as PluginCall, Choice, Form, FromPlugin, Input, LARGEST_PAGE, Line, Outcome,
@@ -591,7 +593,7 @@ fn the_views_close_with_the_plugin() {
     assert_eq!(plugin.message(), "No other file is open");
 
     let mut plugin = Plugin::with(room(0..2));
-    plugin.session.editor.disconnect("The host has exited");
+    plugin.session.editor.disconnect("The host has exited", Duration::ZERO);
     assert_eq!((plugin.name(), plugin.message()), ("a.rs", "The host has exited"));
     plugin.command("chat");
     assert_eq!(plugin.message(), "The host has exited");

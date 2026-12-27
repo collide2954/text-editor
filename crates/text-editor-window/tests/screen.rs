@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+use std::time::Duration;
+
 use text_editor_protocol::{
     Answer, Call, Difference, Event, Fault, FileId, Kind, Language, Reply, Request, ServerId,
     ServerState, Service, Span,
@@ -312,7 +314,7 @@ fn a_lost_host_leaves_no_language_server() {
     editor.hear(service_of(0, "server", service));
     editor.hear(Event::ServerState { server: ServerId(1), state: ServerState::Ready });
     assert!(mode(&mut editor).ends_with("  [server]"));
-    editor.disconnect("The host ended");
+    editor.disconnect("The host ended", Duration::ZERO);
     assert!(mode(&mut editor).ends_with("  [server: not running]"));
 }
 

@@ -3,6 +3,8 @@
 
 mod session;
 
+use std::time::Duration;
+
 use session::{Session, line};
 use text_editor_protocol::{
     Answer, Call, Combination, Combine, Combined, FileId, GitStep, LastCommit, Problem, Project,
@@ -482,7 +484,7 @@ fn a_lost_host_ends_the_step() {
     let mut session = status();
     ask(&mut session, "f", &remotes((1, 0)));
     session.press("u");
-    session.editor.disconnect("The host has ended");
+    session.editor.disconnect("The host has ended", Duration::ZERO);
     assert_eq!(session.editor.screen(40, 80).mode.notes, [""; 0]);
     session.press("C-c C-k");
     assert_eq!(session.editor.message(), "Git is not talking to a server");
