@@ -5,12 +5,20 @@
 
 use std::env;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
+#[cfg(unix)]
+use std::thread;
 use std::time::{Duration, Instant};
 
 use iced::Size;
+#[cfg(unix)]
+use iced::futures::executor::block_on_stream;
+#[cfg(unix)]
+use iced_test::runtime::{Action, task::into_stream};
 use tempfile::TempDir;
 use text_editor_plugin::pack_folder;
 use text_editor_window::{
@@ -23,6 +31,8 @@ use crate::page::{
     DARK, LIGHT, Look,
     tests::{simulator, theme},
 };
+#[cfg(unix)]
+use crate::{App, Input, Message};
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -661,4 +671,93 @@ fn go_to(session: &mut Session, name: &str) {
     for _ in 0..row {
         session.press("n");
     }
+}
+
+/// The program without its window.
+#[cfg(unix)]
+struct Running {
+    app: App,
+    messages: Receiver<Message>,
+}
+
+#[cfg(unix)]
+impl Running {
+    fn start(options: &Options, data: &Path) -> Self {
+        let settings = Settings::new(&data.join("settings"));
+        let (app, task) = App::new(options, &data.join("window"), &settings);
+        let (sender, messages) = channel();
+        let actions = into_stream(task).unwrap();
+        thread::spawn(move || {
+            for action in block_on_stream(actions) {
+                if let Action::Output(message) = action
+                    && sender.send(message).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { app, messages }
+    }
+
+    fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let _ = self.app.update(Message::Input(Input::Key(key.parse().unwrap())));
+        }
+    }
+
+    fn wait(&mut self, message: &str) {
+        while !self.app.editor.message().starts_with(message) {
+            let next = self.messages.recv_timeout(LONG);
+            let next = next.unwrap_or_else(|_| panic!("{:?}", self.app.editor.message()));
+            let _ = self.app.update(next);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "it needs a built host"]
+fn a_new_host_starts_after_the_old_one_ends() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let file = path("a.txt");
+    fs::write(&file, "one\n").unwrap();
+    let script = format!(
+        "#!/bin/sh\nexport TEXT_EDITOR_DATA='{}'\necho $$ > '{}'\nexec '{}'\n",
+        path("host").display(),
+        path("number").display(),
+        host().display()
+    );
+    fs::write(path("start"), script).unwrap();
+    fs::set_permissions(path("start"), fs::Permissions::from_mode(0o755)).unwrap();
+    let options = Options {
+        host: Some(path("start")),
+        path: Some(file.to_str().unwrap().to_owned()),
+        ..Options::default()
+    };
+    let mut running = Running::start(&options, folder.path());
+    let kill = || {
+        let number = fs::read_to_string(path("number")).unwrap();
+        assert!(Command::new("kill").args(["-9", number.trim()]).status().unwrap().success());
+    };
+    while running.app.editor.name() != "a.txt" {
+        let next = running.messages.recv_timeout(LONG).unwrap();
+        let _ = running.app.update(next);
+    }
+
+    // A host that ran for a short time does not start again by itself.
+    running.press("x");
+    kill();
+    running.wait("The host process exited. The next save starts a new one");
+    running.press("y C-x C-s");
+    running.wait("Saved ");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "xyone\n");
+
+    running.app.started -= Duration::from_secs(60);
+    running.press("z");
+    kill();
+    running.wait("The host process exited, and a new one starts");
+    running.press("C-x C-s");
+    running.wait("Saved ");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "xyzone\n");
 }
