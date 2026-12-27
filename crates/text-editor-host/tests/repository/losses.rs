@@ -435,3 +435,138 @@ fn a_copy_has_all_kinds_of_conflicts() {
         session.git(&["reset", "--quiet", "--hard"]);
     }
 }
+
+/// Returns a branch `topic` that is behind `main`. Its rebase stops with a conflict in `a`, and only `main`
+/// has the first line of `changed.nb`.
+fn with_filter() -> Session {
+    let nb = "1\n2\n3\n4\n5\n";
+    let session = Session::new(&[("a", "1\n"), ("changed.nb", nb), ("same.nb", nb)]);
+    session.git(&["config", "filter.f.clean", "grep -v result || true"]);
+    session.git(&["config", "filter.f.smudge", "cat"]);
+    session.commit(&[(".gitattributes", "*.nb filter=f\n")]);
+    session.git(&["switch", "--quiet", "--create", "topic"]);
+    session.commit_file("a", "topic\n");
+    session.git(&["switch", "--quiet", "main"]);
+    session.write("changed.nb", format!("0\n{nb}"));
+    session.git(&["add", "changed.nb"]);
+    session.commit_file("a", "main\n");
+    session.git(&["switch", "--quiet", "topic"]);
+    session.stop(&["rebase", "main"]);
+    session
+}
+
+/// Such as the results in a notebook.
+#[test]
+fn an_undo_of_an_abort_brings_the_text_back_that_a_filter_hides() {
+    let mut session = with_filter();
+    let old = "1\n2\n3\n4\nfive\nresult 7\n";
+    session.write("same.nb", old);
+    session.write("changed.nb", format!("0\n{old}"));
+    let both = named(&["changed.nb", "same.nb"]);
+    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, both.clone())));
+    assert_eq!(session.read("same.nb"), "1\n2\n3\n4\n5\n");
+    assert_eq!(session.undo(), Ok(both));
+    // The branch does not have the new line of `main`.
+    assert_eq!((session.read("same.nb").as_str(), session.read("changed.nb").as_str()), (old, old));
+}
+
+#[test]
+fn an_undo_of_an_abort_keeps_the_newer_text_that_a_filter_hides() {
+    let mut session = with_filter();
+    session.write("same.nb", "1\n2\n3\n4\nfive\nresult 7\n");
+    session.leave(Abort).unwrap();
+    session.write("same.nb", "result 8\n1\n2\n3\n4\n5\n");
+    session.undo().unwrap();
+    assert_eq!(session.read("same.nb"), "result 8\n1\n2\n3\n4\nfive\nresult 7\n");
+
+    // Without a place for both texts, nothing changes, and the message has the path of the exact file.
+    session.git(&["checkout", "--quiet", "--", "same.nb"]);
+    session.stop(&["rebase", "main"]);
+    let old = "1\n2\n3\n4\nfive\nresult 9\n";
+    session.write("same.nb", old);
+    session.leave(Abort).unwrap();
+    let new = "1\n2\n3\n4\n5\nresult 10\n";
+    session.write("same.nb", new);
+    let id = session.last().unwrap().id;
+    let step = GitStep::UndoDiscard { id };
+    let Err(Problem::GitFailed { reason, output, .. }) = session.step(step) else { panic!() };
+    assert_eq!(reason, "same.nb is different now, so the old text does not fit");
+    assert_eq!(fs::read_to_string(output.lines().last().unwrap()).unwrap(), old);
+    assert_eq!(session.read("same.nb"), new);
+}
+
+/// Git sees no change in such a file, but replaces it if the other commit has another version.
+#[test]
+fn an_abort_keeps_a_text_that_only_the_filter_hides() {
+    let mut session = with_filter();
+    let old = "0\n1\n2\n3\n4\n5\nresult 7\n";
+    session.write("changed.nb", old);
+    session.write("same.nb", "1\n2\n3\n4\n5\nresult 7\n");
+    let kept = named(&["changed.nb"]);
+    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, kept.clone())));
+    assert_eq!(session.read("changed.nb"), "1\n2\n3\n4\n5\n");
+    assert_eq!(session.read("same.nb"), "1\n2\n3\n4\n5\nresult 7\n");
+    assert_eq!(session.undo(), Ok(kept));
+    assert_eq!(session.read("changed.nb"), "1\n2\n3\n4\n5\nresult 7\n");
+
+    // Without a loss, there is no copy.
+    session.stop(&["rebase", "main"]);
+    session.write("same.nb", "1\n2\n3\n4\n5\nresult 8\n");
+    fs::write(session.path("changed.nb"), "0\n1\n2\n3\n4\n5\n").unwrap();
+    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, Vec::new())));
+    assert_eq!(session.read("same.nb"), "1\n2\n3\n4\n5\nresult 8\n");
+}
+
+#[test]
+fn new_and_deleted_files_with_a_filter_come_back_after_an_abort() {
+    let mut session = with_filter();
+    session.write("new.nb", "1\nresult 7\n");
+    session.git(&["add", "new.nb"]);
+    fs::remove_file(session.path("same.nb")).unwrap();
+    let both = named(&["new.nb", "same.nb"]);
+    assert_eq!(session.leave(Abort), Ok((Resumed::Finished, both.clone())));
+    assert!(!session.path("new.nb").exists() && session.path("same.nb").exists());
+    assert_eq!(session.undo(), Ok(both));
+    assert_eq!(session.read("new.nb"), "1\nresult 7\n");
+    assert!(!session.path("same.nb").exists());
+}
+
+/// Such as Git LFS without a network.
+#[test]
+fn the_exact_file_stays_if_the_filter_fails_for_the_old_commit() {
+    let mut session = with_filter();
+    session.git(&["config", "filter.f.required", "true"]);
+    session.git(&["config", "filter.f.smudge", "exit 1"]);
+    let old = "1\n2\n3\n4\nfive\nresult 7\n";
+    session.write("same.nb", old);
+    // Git cannot write the old version either, so the abort fails after it has started.
+    let stopped = session.stopped().unwrap();
+    let _ = session.step(GitStep::Resume { stopped, act: Abort });
+    session.git(&["config", "filter.f.smudge", "cat"]);
+    session.git(&["reset", "--quiet", "--hard"]);
+    let id = session.last().unwrap().id;
+    let undone = session.step(GitStep::UndoDiscard { id });
+    let Err(Problem::GitFailed { output, .. }) = undone else { panic!("{undone:?}") };
+    assert_eq!(fs::read_to_string(output.lines().last().unwrap()).unwrap(), old);
+}
+
+#[test]
+fn an_undo_of_an_abort_keeps_the_line_ends() {
+    for (setting, old) in
+        [("true", "1\n2\nnew\n"), ("true", "1\r\n2\r\nnew\r\n"), ("input", "1\r\n2\r\nnew\r\n")]
+    {
+        let mut session = started();
+        session.git(&["config", "core.autocrlf", setting]);
+        session.write("c", "1\n2\n3\n");
+        session.commit(&[]);
+        session.stop(&["merge", "topic~"]);
+        session.solve("a", "both\n2\n3\n");
+        session.write("c", old);
+        session.git(&["add", "c"]);
+        let kept = session.leave(Abort).unwrap().1;
+        assert!(kept.contains(&"c".to_owned()), "{kept:?}");
+        assert_ne!(session.read("c"), old);
+        session.undo().unwrap();
+        assert_eq!(session.read("c"), old, "{setting}");
+    }
+}

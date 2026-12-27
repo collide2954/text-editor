@@ -160,8 +160,8 @@ pub fn resume(
         && look.stopped().as_ref() == Some(own)
     {
         // Git has changed nothing, so an undo would only fail.
-        if let Some(own) = kept {
-            stores.discarded.delete(&own.id);
+        if let Some(id) = kept {
+            stores.discarded.delete(&id);
         }
         return Err(problem.clone());
     }
@@ -172,7 +172,8 @@ pub fn resume(
         Ok(()) if look.stopped_kind().is_some() => Resumed::Stopped,
         Ok(()) => Resumed::Finished,
     };
-    Ok((done, kept))
+    let kept = kept.map(|id| losses::after(look, id, stores)).transpose()?;
+    Ok((done, kept.flatten()))
 }
 
 /// Returns the names of some files for an error message, or `None` without any.

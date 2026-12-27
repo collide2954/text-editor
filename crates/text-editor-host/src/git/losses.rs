@@ -5,12 +5,14 @@
 //! user that go. `git apply` would refuse a change that is still there.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::{fs, io};
 
 use text_editor_protocol::{Area, ChangeState, Discard, Problem, StepKind};
 
 use super::arrange::{Stores, add_diff};
+use super::discarded::note_original;
 use super::look::{Entry, Look};
+use super::originals::{self, Original};
 use super::{list_of, refuse, undo};
 use crate::files::system;
 
@@ -97,13 +99,13 @@ pub fn check(look: &Look, kind: StepKind, entries: &[Entry]) -> Result<(), Probl
     }
 }
 
-/// Writes a copy of the changes of the user that go. Without any, there is no copy.
+/// Writes a copy of the changes of the user that go, and returns its ID. Without any, there is no copy.
 pub fn keep(
     look: &Look,
     kind: StepKind,
     entries: &[Entry],
     stores: &Stores,
-) -> Result<Option<Discard>, Problem> {
+) -> Result<Option<String>, Problem> {
     let AtRisk { paths, is_all } = at_risk(look, kind, entries).map_err(Problem::System)?;
     if paths.is_empty() {
         return Ok(None);
@@ -116,7 +118,16 @@ pub fn keep(
         return refuse(text);
     }
     let mut is_empty = true;
-    let (id, _) = stores.discarded.write(&look.project.folder, false, |_, copy| {
+    let (id, _) = stores.discarded.write(&look.project.folder, false, |id, copy| {
+        let place = |number| stores.discarded.place(id, number);
+        let exact = paths.iter().enumerate();
+        let exact = exact.map(|(number, path)| Original::keep(look, path, None, place(number)));
+        let exact: io::Result<Vec<_>> = exact.filter_map(Result::transpose).collect();
+        let mut exact = exact.map_err(system)?;
+        originals::add_before(look, &mut exact, &place(paths.len()))?;
+        for own in &exact {
+            note_original(copy, own).map_err(system)?;
+        }
         let start = copy.metadata().map_err(system)?.len();
         // The names in the question and in the copy are the same, also for a renamed file.
         let all = [NO_SUBMODULES, "--no-renames", "HEAD", "--"];
@@ -125,11 +136,22 @@ pub fn keep(
         for paths in groups {
             add_diff(look, copy, &[&all[..], &paths].concat())?;
         }
-        is_empty = copy.metadata().map_err(system)?.len() == start;
+        // The filters of the repository run only for the patches, and can remove the difference.
+        let has_patch = copy.metadata().map_err(system)?.len() != start;
+        is_empty = !has_patch && exact.iter().all(Original::is_unused);
         Ok(())
     })?;
     if is_empty {
-        // The filters of the repository run only for the copy, and can remove the difference.
+        stores.discarded.delete(&id);
+        return Ok(None);
+    }
+    Ok(Some(id))
+}
+
+/// Describes a copy after the abort or the skip. If Git has left all its files as they were, this deletes
+/// the copy.
+pub fn after(look: &Look, id: String, stores: &Stores) -> Result<Option<Discard>, Problem> {
+    if undo::is_unused(look, &id, stores)? {
         stores.discarded.delete(&id);
         return Ok(None);
     }

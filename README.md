@@ -412,8 +412,9 @@ the conflict. The keys also work for a cherry-pick or a revert that you have sta
 
 The question before them names the files that lose your changes. A rebase discards all changes in files that
 Git tracks. A merge keeps the ones that are not staged, except in the files with a conflict. The editor keeps
-a copy of your changes in these files for 30 days, and `C-/` brings them back. If a file is different now,
-nothing changes, and a pane shows where the copy is.
+a copy of your changes in these files for 30 days, and `C-/` brings them back. The copy also has the text that
+a Git filter hides, such as the results in a notebook. If your changes do not fit to the file any more, nothing
+changes, and a pane shows where the copy is.
 
 ### Commits
 
