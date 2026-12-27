@@ -511,6 +511,9 @@ fn an_abort_keeps_a_text_that_only_the_filter_hides() {
     assert_eq!(session.undo(), Ok(kept));
     assert_eq!((session.read("changed.nb").as_str(), session.read("same.nb").as_str()), (old, old));
 
+    // Git does not start a rebase if the size of a file has changed since the index was written, also if the
+    // filter hides the change.
+    session.git(&["add", "changed.nb", "same.nb"]);
     // Without a loss, there is no copy.
     session.stop(&["rebase", "main"]);
     let old = "1\n2\n3\n4\n5\nresult 8\n";
