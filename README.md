@@ -136,7 +136,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-c a` | List the fixes and refactorings for the cursor or the selection, such as an import or the missing arms of a `match`. The pane shows the changes of the selected one, and `RET` applies it |
 | `C-c f` | Apply the fix for the error at the cursor. If there are several, list them |
 | `C-c m` | Move to the next [merge conflict](#conflicts) in the file, and take one version or both |
-| `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
+| `C-c y`, `C-c n` | Answer yes or no to a question in the minibuffer. A question never takes the keyboard focus. In a narrow window, the keys are on its last line. In a terminal, use `M-x answer-yes` and `M-x answer-no` |
 | `M-g n` | Go to the next error or warning |
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
 | `M-;` | Comment or uncomment the line or the selected lines |

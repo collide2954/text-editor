@@ -1,3 +1,4 @@
+use text_editor_interface::text::wrap;
 use text_editor_protocol::{Call, FileId, Problem};
 
 use super::git_view::GitAct;
@@ -5,6 +6,7 @@ use super::{Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::plugins::{Download, PluginJob};
 use crate::question::Question;
+use crate::screen::{Row, cut, length as cells};
 
 /// An action that waits for the answer to a question, or for the end of a save.
 #[derive(Clone, Debug)]
@@ -72,9 +74,11 @@ impl Editor {
         }
     }
 
-    /// Returns the question for the minibuffer, unless a prompt, a key sequence or a message is
-    /// shown there.
-    pub(super) fn shown_question(&mut self) -> Option<String> {
+    /// Returns the question for the minibuffer in lines that fit into the window, unless a prompt, a
+    /// key sequence or a message is shown there. A question that is too long for one line has the
+    /// keys for the answers on its last line, and at most `most` lines before it. Without room for
+    /// them, it stays on one line.
+    pub(super) fn shown_question(&mut self, most: usize) -> Option<(Vec<Row>, String)> {
         if self.prompt.is_some() || !self.pending.is_empty() || !self.message.is_empty() {
             return None;
         }
@@ -85,7 +89,19 @@ impl Editor {
         let (yes, no) =
             if in_terminal { ("M-x answer-yes", "M-x answer-no") } else { ("C-c y", "C-c n") };
         let file = question.plugin().and_then(|id| self.active_plugin(id)?.file.as_deref());
-        Some(question.text(file, yes, no))
+        let (question, keys) = (question.text(file), format!("{yes} for yes, {no} for no"));
+        let line = format!("{question} {keys}");
+        let width = self.size.1;
+        if cells(&line) <= width || most == 0 {
+            return Some((Vec::new(), line));
+        }
+        let mut lines = wrap(&question, width);
+        if lines.len() > most {
+            // The last line gets the rest of the question, so that its end has an ellipsis.
+            let rest = lines.split_off(most - 1).join(" ");
+            lines.push(cut(&rest, width));
+        }
+        Some((lines.iter().map(|line| Row::plain(line)).collect(), keys))
     }
 
     /// Removes and returns the first question, if the minibuffer has shown it. A question that was

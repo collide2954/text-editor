@@ -231,8 +231,8 @@ pub struct Screen {
     pub has_question: bool,
     /// The text at the right end of the minibuffer, such as the number of matches of a search.
     pub note: String,
-    /// The list above the minibuffer with the keys that can follow. The rows of the pane above it, or
-    /// else those of the file, leave out as many rows.
+    /// The rows above the minibuffer, with the keys that can follow or the first lines of a long
+    /// question. The rows of the pane above them, or else those of the file, leave out as many rows.
     pub guide: Vec<Row>,
     pub terminal: Option<TerminalPane>,
     /// The read-only document that covers the terminal.
@@ -255,6 +255,13 @@ impl Screen {
         let height = self.documentation.as_ref().map(|pane| pane.height);
         let height = height.or(self.terminal.as_ref().map(|pane| pane.height));
         height.map(|rows| rows + self.guide.len())
+    }
+
+    /// Returns the text of the minibuffer and of the rows above it on one line, such as a question
+    /// that is too long for one row.
+    pub fn minibuffer(&self) -> String {
+        let above = self.guide.iter().map(Row::text);
+        above.chain([self.bottom.clone()]).collect::<Vec<_>>().join(" ")
     }
 
     /// Returns the pictures in all rows. A picture appears once for each of its rows.

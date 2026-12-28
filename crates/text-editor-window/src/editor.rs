@@ -658,7 +658,9 @@ impl Editor {
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         let (height, is_active) = (height(rows), self.in_pane);
         let width = self.size.1;
-        let guide = self.guide_rows(rows).to_vec();
+        let (above, question) = self.shown_question(guide::most_lines(rows)).unzip();
+        // A long question has its first lines in the place of the list of keys.
+        let guide = above.unwrap_or_else(|| self.guide_rows(rows).to_vec());
         let completions = self.completions_pane(height);
         if completions.is_none()
             && let Some(covering) = self.covering_mut()
@@ -688,7 +690,7 @@ impl Editor {
         let terminal = self.terminal_pane(height).filter(|_| documentation.is_none());
         let terminal = terminal.map(|pane| pane.cover(guide.len()));
         let all = rows;
-        // The list of keys takes its rows from the pane.
+        // The rows above the minibuffer take their place from the pane.
         let pane = documentation.as_ref().map(|pane| pane.height);
         let pane = pane.or(terminal.as_ref().map(|pane| pane.height));
         let rows = pane.map_or(rows, |height| rest(rows, height + guide.len()));
@@ -699,7 +701,6 @@ impl Editor {
         // The visible lines of the file are known only now.
         self.renew_labels_in(false);
         let list = self.list_pane();
-        let question = self.shown_question();
         let is_asking = self.prompt.as_ref().is_some_and(Prompt::is_question);
         let has_question = question.is_some() || is_asking;
         let hint = self.hint();

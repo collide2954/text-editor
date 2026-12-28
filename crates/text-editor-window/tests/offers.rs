@@ -4,7 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, Event, FileId, PluginVersion, TerminalId};
-use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews};
+use text_editor_window::{Contents, Download, Effect, PluginJob, PluginNews, Row};
 
 const OFFER: &str = "Download and install the Rust plugin from GitHub? C-c y for yes, C-c n for no";
 
@@ -123,9 +123,10 @@ fn a_question_names_keys_that_work_in_the_terminal() {
     let mut session = with(Vec::new());
     press(&mut session, "C-x t");
     session.answer(Ok(Answer::Terminal { terminal: TerminalId(0) }));
-    let expected = "Download and install the Rust plugin from GitHub? M-x answer-yes for yes, \
-                    M-x answer-no for no";
-    assert_eq!(bottom(&mut session), expected);
+    let screen = session.editor.screen(9, 80);
+    let question: Vec<_> = screen.guide.iter().map(Row::text).collect();
+    assert_eq!(question, ["Download and install the Rust plugin from GitHub?"]);
+    assert_eq!(screen.bottom, "M-x answer-yes for yes, M-x answer-no for no");
     press(&mut session, "M-x");
     session.write("answer-yes");
     press(&mut session, "RET");

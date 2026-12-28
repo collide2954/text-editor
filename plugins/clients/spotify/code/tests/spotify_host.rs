@@ -196,7 +196,7 @@ impl Window {
     }
 
     fn wait_for_bottom(&mut self, text: &str) {
-        self.wait(|screen| screen.bottom.starts_with(text));
+        self.wait(|screen| screen.minibuffer().starts_with(text));
     }
 
     /// Handles the next message, or fails with the state of the screen.

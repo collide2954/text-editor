@@ -73,9 +73,9 @@ impl Guides {
     }
 }
 
-/// Returns the maximum number of lines of a list in a window with `rows` rows. This is a quarter of
-/// them, which leaves at least one row to the pane below the file.
-fn most_lines(rows: usize) -> usize {
+/// Returns the maximum number of lines above the minibuffer in a window with `rows` rows. This is a
+/// quarter of them, which leaves at least one row to the pane below the file.
+pub(super) fn most_lines(rows: usize) -> usize {
     (rows / 4).min(height(rows) - 1)
 }
 

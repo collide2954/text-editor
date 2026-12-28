@@ -192,7 +192,7 @@ impl Window {
             "Allow the Studio plugin from studio.tar.gz to use local, browser, ",
             "Allow the Studio plugin from studio.tar.gz to run python, quarto, pixi, uv and poetry?",
         ] {
-            self.wait(|screen| screen.bottom.starts_with(question));
+            self.wait(|screen| screen.minibuffer().starts_with(question));
             self.press("C-c y");
         }
     }

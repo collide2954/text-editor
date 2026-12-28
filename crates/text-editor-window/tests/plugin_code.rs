@@ -941,7 +941,7 @@ fn a_command_for_a_project_asks_for_the_trust_and_then_for_the_program() {
     let problem = Problem::NotTrusted { project: trust.clone(), program: "Chat".into() };
     plugin.session.answer(Err(problem));
     assert_eq!(
-        plugin.session.editor.screen(12, 80).bottom,
+        plugin.session.editor.screen(12, 80).minibuffer(),
         "Trust the project work? C-c y for yes, C-c n for no"
     );
     plugin.session.calls.clear();
@@ -956,7 +956,7 @@ fn a_command_for_a_project_asks_for_the_trust_and_then_for_the_program() {
     let problem = Problem::NotAllowed { plugin: id, name, programs: programs.clone() };
     plugin.session.answer(Err(problem));
     let question = "Allow the Chat plugin to run tool and other? C-c y for yes, C-c n for no";
-    assert_eq!(plugin.session.editor.screen(12, 80).bottom, question);
+    assert_eq!(plugin.session.editor.screen(12, 80).minibuffer(), question);
     plugin.session.calls.clear();
     plugin.session.press("C-c y");
     let allow = Call::Allow { plugin: "chat".into(), programs };

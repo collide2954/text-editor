@@ -116,6 +116,7 @@ impl Window {
     }
 
     fn message(&mut self) -> String {
+        self.session.editor.set_size(20, 200);
         self.session.editor.screen(20, 200).bottom
     }
 

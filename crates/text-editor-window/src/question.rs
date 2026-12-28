@@ -52,30 +52,29 @@ impl Question {
         }
     }
 
-    /// Returns the text of the question. `yes` and `no` are the keys that answer it. A plugin that is
-    /// not from a release has its file.
-    pub fn text(&self, file: Option<&str>, yes: &str, no: &str) -> String {
+    /// Returns the text of the question, without the keys that answer it. A plugin that is not from a
+    /// release has its file.
+    pub fn text(&self, file: Option<&str>) -> String {
         let source = file.map_or_default(|file| format!(" from {}", shown(path::name(file))));
         match self {
             Self::Run { name, programs, .. } => {
                 let what = list(programs, "and");
-                format!("Allow the {name} plugin{source} to run {what}? {yes} for yes, {no} for no")
+                format!("Allow the {name} plugin{source} to run {what}?")
             }
             Self::Rights { name, rights, .. } => {
                 let what = list(rights, "and");
-                format!("Allow the {name} plugin{source} to use {what}? {yes} for yes, {no} for no")
+                format!("Allow the {name} plugin{source} to use {what}?")
             }
             Self::Trust { project, .. } => {
                 let kind = if project.has_subfolders { "project" } else { "files in" };
-                format!("Trust the {kind} {}? {yes} for yes, {no} for no", name(project))
+                format!("Trust the {kind} {}?", name(project))
             }
-            Self::Install { name, .. } => format!(
-                "Download and install the {name} plugin from GitHub? {yes} for yes, {no} for no"
-            ),
-            Self::Update { release, name, old } => format!(
-                "Update the {name} plugin from {old} to {}? {yes} for yes, {no} for no",
-                release.version
-            ),
+            Self::Install { name, .. } => {
+                format!("Download and install the {name} plugin from GitHub?")
+            }
+            Self::Update { release, name, old } => {
+                format!("Update the {name} plugin from {old} to {}?", release.version)
+            }
             Self::Recover { owners } => {
                 let names: Vec<_> = owners.iter().map(|owner| shown(owner.name())).collect();
                 let (names, have, them) = match &names[..] {
@@ -86,10 +85,7 @@ impl Question {
                         (format!("{first} and {} other files", names.len() - 1), "have", "them")
                     }
                 };
-                format!(
-                    "{names} {have} unsaved changes from an earlier session. Open {them}? \
-                     {yes} for yes, {no} for no"
-                )
+                format!("{names} {have} unsaved changes from an earlier session. Open {them}?")
             }
         }
     }

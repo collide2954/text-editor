@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use text_editor_protocol::{Answer, Call, Event, Fault, FileId, Kind, Reply, Span};
-use text_editor_window::{Editor, Effect, Part, Screen};
+use text_editor_window::{Editor, Effect, Part, Row, Screen};
 
 const FILE: FileId = FileId(0);
 
@@ -198,6 +198,49 @@ fn a_plugin_runs_a_program_only_after_a_yes() {
     editor.hear(asks());
     assert_eq!(press(&mut editor, "C-c n"), []);
     assert_eq!(editor.message(), "The Rust plugin is not allowed to run rust-analyzer");
+}
+
+/// Returns the lines of the minibuffer, with the rows above it.
+fn minibuffer(editor: &mut Editor, rows: usize, cells: usize) -> Vec<String> {
+    editor.set_size(rows, cells);
+    let screen = editor.screen(rows, cells);
+    screen.guide.iter().map(Row::text).chain([screen.bottom]).collect()
+}
+
+#[test]
+fn the_keys_of_a_long_question_have_their_own_line() {
+    let mut editor = editor("a\nb\nc\nd\ne\nf\ng\nh");
+    editor.hear(asks());
+    let whole = "Allow the Rust plugin to run rust-analyzer? C-c y for yes, C-c n for no";
+    let keys = "C-c y for yes, C-c n for no";
+    assert_eq!(minibuffer(&mut editor, 12, whole.len()), [whole]);
+    let question = "Allow the Rust plugin to run rust-analyzer?";
+    assert_eq!(minibuffer(&mut editor, 12, whole.len() - 1), [question, keys]);
+    let lines = ["Allow the Rust plugin to run", "rust-analyzer?", keys];
+    assert_eq!(minibuffer(&mut editor, 12, 30), lines);
+    assert_eq!(minibuffer(&mut editor, 3, 30), [whole]);
+
+    // The file stays in place behind the new rows, and gets them back after the answer.
+    let text = |screen: &Screen| screen.rows.iter().map(Row::text).collect::<Vec<_>>();
+    let asking = text(&editor.screen(12, 30));
+    press(&mut editor, "C-c n");
+    press(&mut editor, "C-g");
+    let after = editor.screen(12, 30);
+    assert_eq!(after.guide.len(), 0);
+    assert_eq!(asking[..], text(&after)[..asking.len()]);
+}
+
+#[test]
+fn a_question_that_is_longer_than_its_rows_ends_with_an_ellipsis() {
+    let mut editor = editor("");
+    editor.hear(asks_for(&["one", "two", "three", "four", "five", "six", "seven", "eight"]));
+    let lines = minibuffer(&mut editor, 9, 30);
+    let expected = [
+        "Allow the Rust plugin to run",
+        "one, two, three, four, five, \u{2026}",
+        "C-c y for yes, C-c n for no",
+    ];
+    assert_eq!(lines, expected);
 }
 
 #[test]

@@ -221,7 +221,7 @@ impl Window {
             "Trust the project",
             "Allow the HTTP plugin from http.tar.gz to use network, local, keyring",
         ] {
-            self.wait(|screen| screen.bottom.starts_with(question));
+            self.wait(|screen| screen.minibuffer().starts_with(question));
             self.press("C-c y");
         }
     }

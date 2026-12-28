@@ -1847,8 +1847,7 @@ impl Page<'_> {
         let page = Rectangle { x: -space.pad, y: 0.0, width: width + 2.0 * space.pad, height };
         brush.fill_round(page, border::bottom(space.corner), grays.page);
         if let Some(glow) = grays.glow.filter(|_| screen.has_question) {
-            let area = Rectangle { y: height - space.bar, height: space.bar, ..page };
-            brush.glow(area, space.corner, glow.scale_alpha(GLOW * motion.glow()));
+            brush.glow(page, space.corner, glow.scale_alpha(GLOW * motion.glow()));
         }
         brush.draw_edge(page, false);
         for (index, row) in screen.guide.iter().enumerate() {
@@ -2855,6 +2854,7 @@ pub mod tests {
             ("bevel-dired", with_icons(), 500.0, 260.0),
             ("bevel-guide", with_guide(screen()), 600.0, 240.0),
             ("bevel-question", with_question(), 700.0, 240.0),
+            ("bevel-question-narrow", with_long_question(), 450.0, 240.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
@@ -2866,6 +2866,13 @@ pub mod tests {
     fn with_question() -> Screen {
         let bottom = "Trust ~/work and start rust-analyzer? C-c y for yes, C-c n for no".into();
         Screen { bottom, bottom_cursor: None, has_question: true, ..screen() }
+    }
+
+    /// A question in a window that is too narrow for one line.
+    fn with_long_question() -> Screen {
+        let guide = vec![Row::plain("Allow the Rust plugin to run rust-analyzer?")];
+        let bottom = "C-c y for yes, C-c n for no".to_owned();
+        Screen { guide, bottom, hint: None, note: String::new(), ..with_question() }
     }
 
     #[test]
