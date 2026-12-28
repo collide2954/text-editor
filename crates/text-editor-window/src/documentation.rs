@@ -241,6 +241,15 @@ impl Documentation {
     /// Sets the size of the pane, which has at most `height` rows. Another width wraps the lines
     /// again, and the selections stay on their text.
     pub fn fit(&mut self, width: usize, height: usize) {
+        self.fit_to(width, height, self.is_fitted);
+    }
+
+    /// Sets the size of the view to a pane with a fixed height.
+    pub fn fill(&mut self, width: usize, height: usize) {
+        self.fit_to(width, height, false);
+    }
+
+    fn fit_to(&mut self, width: usize, height: usize, is_fitted: bool) {
         self.view.uncover(&mut self.covered);
         let old = (self.width, self.view.rows);
         if self.width != width {
@@ -248,7 +257,7 @@ impl Documentation {
             self.lay_out();
         }
         let count = self.document.text().line_count();
-        let height = if self.is_fitted { count.min(height) } else { height };
+        let height = if is_fitted { count.min(height) } else { height };
         self.follows |= old != (width, height);
         let cells = if self.layout == Layout::Never { width.max(1) } else { UNLIMITED };
         (self.view.rows, self.view.cells) = (height, cells);

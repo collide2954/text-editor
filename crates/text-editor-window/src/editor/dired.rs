@@ -182,6 +182,15 @@ impl Editor {
         self.refresh_at(self.current)
     }
 
+    /// Refreshes the listings in all panes.
+    pub(super) fn refresh_visible(&mut self) -> Vec<Effect> {
+        let mut effects = self.refresh();
+        let is_other = |index: &usize| *index != self.current && self.files[*index].is_visible();
+        let others: Vec<_> = (0..self.files.len()).filter(is_other).collect();
+        effects.extend(others.into_iter().flat_map(|index| self.refresh_at(index)));
+        effects
+    }
+
     /// Refreshes a listing, unless its names are editable.
     pub(super) fn refresh_at(&mut self, index: usize) -> Vec<Effect> {
         let file = &self.files[index];

@@ -32,7 +32,7 @@ impl Editor {
             }
         } else {
             let link = self.terminal.as_ref().zip(at).and_then(|(terminal, (row, cell))| {
-                let covered = self.guide_rows(self.size.0).len();
+                let covered = self.covered_rows();
                 let row = row + first_row(&terminal.grid, self.pane_height(), covered);
                 let mut links = terminal.links.iter();
                 links.find(|link| link.row == row && link.cells.contains(&cell)).cloned()

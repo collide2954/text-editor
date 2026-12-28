@@ -20,6 +20,8 @@ pub struct Terminal {
     /// The size on the host.
     pub rows: u16,
     pub cells: u16,
+    /// Whether it continues without a pane.
+    pub is_hidden: bool,
 }
 
 /// Input that the editor creates from a file.
@@ -106,12 +108,6 @@ pub fn first_row(grid: &Grid, height: usize, count: usize) -> usize {
 /// document is not as high.
 pub fn height(rows: usize) -> usize {
     (rows * 2 / 5).max(1)
-}
-
-/// Returns the height of the file above an open pane with `pane` rows. The mode line of the pane takes
-/// two rows.
-pub fn rest(rows: usize, pane: usize) -> usize {
-    rows.saturating_sub(pane + 2).max(1)
 }
 
 /// Converts pasted text to the input of a program. Escape characters are removed, so that the text

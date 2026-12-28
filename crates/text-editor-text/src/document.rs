@@ -84,6 +84,13 @@ impl Document {
         self.history.end_step();
     }
 
+    /// Exchanges the selections with those of another view of the document. The undo step continues, so
+    /// the first ones have to return before the next change.
+    pub fn swap_selections(&mut self, selections: &mut Selections) {
+        *selections = selections.within(self.text.len());
+        std::mem::swap(&mut self.selections, selections);
+    }
+
     pub const fn set_lock(&mut self, lock: Lock) {
         self.lock = lock;
     }

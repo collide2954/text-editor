@@ -126,10 +126,11 @@ async fn the_list_opens_after_a_pause() {
     assert_eq!(
         list,
         [
-            "b  switch-file    k  close-file    t    open-terminal    C-j  dired-jump",
-            "d  dired          o  other-pane    v    2 keys           C-s  save",
-            "g  git-status     p  1 key         C-c  quit             C-w  save-as",
-            "h  select-all     s  save-all      C-f  open-file",
+            "+  balance-panes        b  switch-file    o  other-pane       C-c  quit",
+            "0  close-pane           d  dired          p  1 key            C-f  open-file",
+            "1  close-other-panes    g  git-status     s  save-all         C-j  dired-jump",
+            "2  split-below          h  select-all     t  open-terminal    C-s  save",
+            "3  split-right          k  close-file     v  2 keys           C-w  save-as",
         ]
     );
     assert_eq!(window.note(), "");
@@ -190,7 +191,7 @@ async fn each_key_of_the_editor_is_in_the_list() {
 
 #[tokio::test(start_paused = true)]
 async fn a_long_list_has_pages() {
-    let mut window = Window::new(12, 40);
+    let mut window = Window::new(12, 60);
     let first = window.open("C-x").await;
     assert_eq!(first.len(), 3);
     assert_eq!(window.note(), "1 of 3, C-h n shows the next page");

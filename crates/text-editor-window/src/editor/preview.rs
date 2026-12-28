@@ -5,6 +5,7 @@ use text_editor_protocol::{Answer, Call, Problem};
 use super::{Cover, Editor, Effect, Waiting, explain};
 use crate::documentation::Documentation;
 use crate::listing::Listing;
+use crate::panes::Extent;
 use crate::path;
 
 #[derive(Debug, Default)]
@@ -34,7 +35,10 @@ impl Editor {
         }
         let file = self.file();
         if file.listing.is_none() {
-            self.close_documentation();
+            // A listing in another pane keeps its preview.
+            if !self.files.iter().any(|file| file.listing.is_some() && file.is_visible()) {
+                self.close_documentation();
+            }
             return None;
         }
         let path = file.line_here()?.path.clone();
@@ -63,7 +67,7 @@ impl Editor {
             Err(problem) => (explain(&problem), false),
         };
         let text = Documentation::preview(path::name(path), &text, is_code);
-        let (width, height) = (self.size.1, self.pane_height());
+        let Extent { rows: height, cells: width, .. } = self.tool_extent();
         // If the content is the same, the pane keeps its scroll position.
         if let Some(preview) = &mut self.covers.preview
             && preview.path == path

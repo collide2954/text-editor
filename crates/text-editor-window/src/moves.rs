@@ -1,5 +1,7 @@
 use text_editor_protocol::FileId;
 
+use crate::panes::PaneId;
+
 /// The animations of a frame. Each number identifies an animation, and a newer animation has a
 /// larger number. A key press or a click ends all earlier animations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,6 +22,8 @@ pub struct Moves {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Still {
     pub file: Option<FileId>,
+    pub pane: PaneId,
+    /// Whether there is a pane below all files, which slides open and closed.
     pub has_pane: bool,
     /// Whether there are completions at the cursor, and in a prompt.
     pub has_lists: [bool; 2],
@@ -70,7 +74,7 @@ impl Tracker {
             self.moves.pane = number;
         }
         // A pane that opens or closes can shift the text, and then both are animated together.
-        if old.file != new.file {
+        if (old.file, old.pane) != (new.file, new.pane) {
             self.moves.text = None;
         } else if glides || slides {
             self.moves.text = number;

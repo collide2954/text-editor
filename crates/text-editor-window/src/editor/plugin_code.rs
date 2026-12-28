@@ -45,6 +45,8 @@ pub(super) struct Running {
     /// The reason to ask before the window closes.
     unfinished: Option<String>,
     pub followed: Followed,
+    /// The width for its views that the plugin knows.
+    width: u16,
 }
 
 /// The plugins with code.
@@ -404,12 +406,13 @@ impl Editor {
 
     pub(super) fn start_plugin(&mut self, plugin: &str, command: Option<&str>) -> Effect {
         let name = self.name_of_plugin(plugin);
-        let running = Running { name, waiting: Some(Vec::new()), ..Running::default() };
+        let width = u16::try_from(self.file_extent().cells).unwrap_or(u16::MAX);
+        let running = Running { name, waiting: Some(Vec::new()), width, ..Running::default() };
         self.code.running.insert(plugin.to_owned(), running);
         let call = Call::StartPlugin {
             plugin: plugin.to_owned(),
             zone: TimeZone::system().iana_name().unwrap_or("UTC").to_owned(),
-            width: u16::try_from(self.size.1).unwrap_or(u16::MAX),
+            width,
         };
         let (plugin, command) = (plugin.to_owned(), command.map(str::to_owned));
         self.send(call, Waiting::StartPlugin { plugin, command })
@@ -472,12 +475,32 @@ impl Editor {
         Some(to_host(Call::ToPlugin { plugin: plugin.to_owned(), message }))
     }
 
-    /// Reports a new width of the window to all plugins.
-    pub(super) fn tell_width(&mut self) -> Vec<Effect> {
-        let width = u16::try_from(self.size.1).unwrap_or(u16::MAX);
-        let plugins: Vec<_> = self.code.running.keys().cloned().collect();
-        let tell = |plugin: String| self.tell_plugin(&plugin, ToPlugin::Resized { width });
-        plugins.into_iter().filter_map(tell).collect()
+    /// Returns the width of the narrowest pane with a view of a plugin.
+    fn width_of_views(&self, plugin: &str) -> Option<usize> {
+        let is_own = |(_, file): &(usize, &File)| {
+            let view = file.plugin_view.as_deref();
+            file.is_visible() && view.is_some_and(|view| view.plugin == plugin)
+        };
+        let files = self.files.iter().enumerate().filter(is_own);
+        let files = files.map(|(index, _)| self.width_of(index));
+        let tool = self.covering_view().filter(|own| own.view.plugin == plugin);
+        files.chain(tool.map(|_| self.tool_extent().cells)).min()
+    }
+
+    /// Reports the width of its views to each plugin that knows another one. After a change of the window,
+    /// a plugin without a visible view gets the width of the pane that would show it.
+    pub(super) fn tell_widths(&mut self, has_new_window: bool) -> Vec<Effect> {
+        let hidden = has_new_window.then(|| self.file_extent().cells);
+        let width = |(plugin, running): (&String, &Running)| {
+            let width = u16::try_from(self.width_of_views(plugin).or(hidden)?).unwrap_or(u16::MAX);
+            (width != running.width).then(|| (plugin.clone(), width))
+        };
+        let news: Vec<_> = self.code.running.iter().filter_map(width).collect();
+        let tell = |(plugin, width): (String, u16)| {
+            self.code.running.get_mut(&plugin)?.width = width;
+            self.tell_plugin(&plugin, ToPlugin::Resized { width })
+        };
+        news.into_iter().filter_map(tell).collect()
     }
 
     pub(super) fn view(&self, plugin: &str, id: ViewId) -> Option<usize> {
@@ -638,7 +661,7 @@ impl Editor {
 
     /// Moves the cursor of a view to a cell of a line.
     fn go_in_view(&mut self, plugin: &str, id: ViewId, line: u32, cell: u16) {
-        let rows = self.file_rows();
+        let rows = self.file_extent().rows;
         let line = usize::try_from(line).unwrap_or(usize::MAX);
         match self.view(plugin, id) {
             Some(index) => self.files[index].go_to_cell(line, cell.into(), rows),
@@ -690,9 +713,11 @@ impl Editor {
         };
         let old = self.view(plugin, id).or_else(|| self.files.iter().position(is_left));
         self.forget_shown(plugin, id);
-        match old {
-            Some(index) => self.files[index].renew(view, &input),
-            None => self.files.push(File::of_view(view, &input, self.size.1)),
+        if let Some(index) = old {
+            self.files[index].renew(view, &input);
+        } else {
+            let width = self.file_extent().cells;
+            self.files.push(File::of_view(view, &input, width));
         }
     }
 
@@ -720,7 +745,7 @@ impl Editor {
                     self.in_pane = false;
                     self.show(index);
                     self.file_mut().follows = true;
-                } else if index != self.current {
+                } else if !self.files[index].is_visible() {
                     self.message = format!("{} is open. C-x b shows it", self.files[index].name());
                 }
             }
@@ -961,12 +986,14 @@ impl Editor {
             };
             ((view.plugin.clone(), view.id), shown)
         };
-        let file = self.file();
-        let view = file.plugin_view.as_deref().filter(|view| !view.has_ended);
-        let view = view.map(|view| entry(view, file.view.shown(), !self.in_pane));
+        let views = self.files.iter().enumerate().filter_map(|(index, file)| {
+            let view = file.plugin_view.as_deref().filter(|view| !view.has_ended)?;
+            let is_active = index == self.current && !self.in_pane;
+            file.is_visible().then(|| entry(view, file.shown(), is_active))
+        });
         let below = self.covering_view();
         let below = below.map(|own| entry(&own.view, own.text.view.shown(), self.in_pane));
-        view.into_iter().chain(below).collect()
+        views.chain(below).collect()
     }
 
     /// Reports the changes of the open files, the pending keys, and the visible lines of the views. The
@@ -974,6 +1001,7 @@ impl Editor {
     pub fn after_screen(&mut self) -> Vec<Effect> {
         let mut effects = self.tell_documents();
         effects.extend(self.tell_pending());
+        effects.extend(self.tell_sizes(false));
         let shown = self.shown_views();
         let old = std::mem::replace(&mut self.code.shown, shown.clone());
         for ((plugin, view), _) in old.iter().filter(|(own, _)| !shown.contains_key(own)) {

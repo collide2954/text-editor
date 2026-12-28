@@ -1,3 +1,4 @@
+mod areas;
 mod button;
 mod mode_line;
 
@@ -20,13 +21,14 @@ use iced::{
     Theme, Vector, color, keyboard, window,
 };
 use text_editor_window::{
-    Cursor, DiffKind, DiffLine, DocumentationPane, Field, Fringe, Gap, Hint, Hue, Icon, Key, Kind,
-    ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture,
-    PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme,
-    ThemeColors, ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
+    Cursor, DiffKind, DiffLine, Direction, DocumentationPane, Field, Fringe, Gap, Hint, Hue, Icon,
+    Key, Kind, ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, PaneId,
+    Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Slot, Swatch, TerminalPane,
+    Theme as WindowTheme, ThemeColors, ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use self::areas::{Areas, Border as PaneBorder, PaneArea};
 use self::button::Touch;
 use crate::keyboard::keys;
 use crate::motion::{FRAME, Motion};
@@ -85,43 +87,6 @@ impl Space {
     fn inset(&self) -> f32 {
         (self.bar - self.line) / 2.0
     }
-
-    /// Returns the areas of the window, relative to its top left corner. `open` is the height of
-    /// the pane below the file, and `hidden` its part below the edge of the window. `guide` is the
-    /// number of rows in the list above the minibuffer.
-    fn areas(&self, size: Size, open: f32, hidden: f32, guide: usize) -> Areas {
-        let Self { gap, pad, bar, line, mode: mode_height, .. } = *self;
-        let (start, width) = (gap + pad, size.width - 2.0 * gap);
-        let row = |y| Rectangle { x: gap, y, width, height: mode_height };
-        let rows = |y, end| Rectangle { x: start, y, width: width - 2.0 * pad, height: end - y };
-        let end = size.height - gap;
-        let bottom = end - bar - float(guide) * line;
-        let pane_mode = row(bottom - mode_height + hidden);
-        let mode = row(bottom - mode_height - (open - hidden));
-        Areas {
-            file: rows(start, mode.y),
-            pane: rows(mode.y + mode_height + start, pane_mode.y),
-            bottom: rows(bottom, end),
-            mode,
-            pane_mode,
-        }
-    }
-
-    /// Returns the height of a pane with this many rows, with its mode line and the gap above it.
-    fn pane(&self, rows: usize) -> f32 {
-        self.gap + self.pad + float(rows) * self.line + self.mode
-    }
-}
-
-/// The areas of the window. Those with rows do not include the space around the rows.
-#[derive(Clone, Copy, Debug)]
-struct Areas {
-    file: Rectangle,
-    mode: Rectangle,
-    pane: Rectangle,
-    pane_mode: Rectangle,
-    /// The minibuffer and the list above it.
-    bottom: Rectangle,
 }
 
 /// The colors and the sizes of the window, in the dark or in the light version.
@@ -423,15 +388,26 @@ pub enum Input {
     ClickButton(usize),
     /// The release of the left button, which ends a click or a selection.
     Release,
-    /// A middle click, at a row and a cell of the file, or `None` below the file.
+    /// A middle click, at a row and a cell of the file, or `None` in the terminal or a prompt.
     ClickMiddle(Option<(usize, usize)>),
     Wheel(isize),
     WheelInPane(isize),
+    /// A turn of the wheel over another pane with a file.
+    WheelIn(PaneId, isize),
     /// A click on a row of the completion list.
     ClickList(usize),
-    /// A click on the mode line between the file and the pane below it.
+    /// A click on the mode line of the file.
     ClickMode,
-    /// A click in the pane below the file, at a row and a cell, or `None` on its mode line.
+    /// A click in another pane with a file, which gets the keyboard focus first.
+    In(PaneId, Box<Self>),
+    /// A movement of the border between the parts of a split. `second` is the new size of the second part
+    /// in rows or cells, and `of` that of both.
+    MoveBorder {
+        split: usize,
+        second: usize,
+        of: usize,
+    },
+    /// A click in the pane with the terminal or a document, at a row and a cell, or `None` on its mode line.
     ClickPane(Option<(usize, usize)>),
     /// A click with Shift in the read-only document of the pane, or a movement of the mouse with
     /// the button pressed.
@@ -439,12 +415,37 @@ pub enum Input {
         row: usize,
         cell: usize,
     },
-    /// The number of rows, and the widths of the file and of the window in cells.
+    /// The number of rows, the widths of the file and of the window in cells, and the cells between two
+    /// panes next to each other.
     Size {
         rows: usize,
         cells: usize,
         width: usize,
+        seam: usize,
     },
+}
+
+impl Input {
+    /// Returns the input for a pane with a file. `current` has the focus already.
+    fn in_pane(self, pane: PaneId, current: PaneId) -> Self {
+        if pane == current { self } else { Self::In(pane, Box::new(self)) }
+    }
+
+    /// Returns the input without its pane.
+    fn inner(&self) -> &Self {
+        if let Self::In(_, own) = self { own } else { self }
+    }
+}
+
+/// A file in a pane.
+#[derive(Clone, Copy, Debug)]
+struct Sheet<'a> {
+    pane: PaneId,
+    rows: &'a [Row],
+    is_listing: bool,
+    mode: &'a ModeLine,
+    /// Whether the pane has the keyboard focus.
+    is_active: bool,
 }
 
 /// A renderer for the text and the pictures of the window.
@@ -484,10 +485,16 @@ impl<'a> Page<'a> {
         (place * self.scale).round() / self.scale
     }
 
-    /// Returns the x position of the first cell of a row. A listing does not have line numbers or
-    /// fringes.
-    fn row_start(&self, advance: f32) -> f32 {
-        if self.screen.is_listing { EDGE } else { gutter(advance) }
+    /// Returns the file in a pane.
+    fn sheet(&self, pane: PaneId) -> Option<Sheet<'a>> {
+        let Screen { rows, is_listing, mode, others, .. } = self.screen;
+        if pane == self.screen.pane {
+            let is_active = !self.is_in_tool();
+            return Some(Sheet { pane, rows, is_listing: *is_listing, mode, is_active });
+        }
+        let own = others.iter().find(|own| own.pane == pane)?;
+        let (rows, mode) = (&own.rows, &own.mode);
+        Some(Sheet { pane, rows, is_listing: own.is_listing, mode, is_active: false })
     }
 
     fn documentation(&self) -> Option<&'a DocumentationPane> {
@@ -512,35 +519,64 @@ impl<'a> Page<'a> {
         self.screen.terminal.as_ref().or(leaving)
     }
 
-    /// Returns the rows of the open pane, also while it closes.
-    fn open_rows(&self) -> Option<usize> {
-        let height = self.documentation().map(|pane| pane.height);
-        height.or(self.terminal().map(|pane| pane.height))
+    /// Whether the terminal or the document in its pane has the keyboard focus.
+    fn is_in_tool(&self) -> bool {
+        let Screen { terminal, documentation, .. } = self.screen;
+        let terminal = terminal.as_ref().map(|pane| pane.is_active);
+        let documentation = documentation.as_ref().map(|pane| pane.mode.is_active);
+        terminal.or(documentation).unwrap_or(false)
     }
 
-    /// Returns the height of the open pane with its mode line, also while the pane closes.
+    /// Returns the rows of the pane that closes.
+    fn leaving_rows(&self) -> Option<usize> {
+        let leaving = self.screen.leaving.as_ref()?;
+        let rows = match leaving {
+            Pane::Documentation(pane) => pane.height,
+            Pane::Terminal(pane) => pane.height,
+        };
+        self.screen.layout.find(Slot::Tool).is_none().then_some(rows)
+    }
+
+    /// Returns the height of the pane that opens or closes below all others, with the gap above it. This
+    /// is zero without such a pane.
     fn open_height(&self) -> f32 {
-        self.open_rows().map_or(0.0, |rows| self.look.space.pane(rows))
+        let own = self.screen.layout.find(Slot::Tool);
+        let own = own.filter(|_| self.screen.layout.has_tool_below()).map(|own| own.shown);
+        let space = &self.look.space;
+        let rows = own.or_else(|| self.leaving_rows());
+        rows.map_or(0.0, |rows| space.gap + space.height(rows))
     }
 
-    /// Returns the height of the pane below the file with its mode line, and whether the pane is
-    /// active.
-    fn pane(&self) -> (f32, bool) {
-        let terminal = self.screen.terminal.as_ref().map(|pane| (pane.height, pane.is_active));
-        let documentation = self.screen.documentation.as_ref();
-        let pane = terminal.or(documentation.map(|pane| (pane.height, pane.mode.is_active)));
-        pane.map_or((0.0, false), |(rows, is_active)| (self.look.space.pane(rows), is_active))
+    /// Returns the lower end of the text in the current pane during an animation. It moves with the pane
+    /// below all others, between the last rows without and with that pane.
+    fn text_end(&self, size: Size, advance: f32, progress: f32) -> f32 {
+        let (screen, line) = (self.screen, self.look.space.line);
+        let slot = Slot::File(screen.pane);
+        let shown = screen.layout.find(slot).map_or(0, |own| own.shown);
+        let height = |hidden| {
+            let areas = self.areas(size, advance, hidden);
+            areas.find(slot).map_or(0.0, |own| own.rows.height)
+        };
+        let open = self.open_height();
+        let [with, without] = if height(0.0).total_cmp(&height(open)).is_eq() {
+            [shown; 2]
+        } else if screen.layout.has_tool_below() {
+            [shown, whole(height(open) / line)]
+        } else {
+            [rest(shown, self.leaving_rows().unwrap_or_default()), shown]
+        };
+        let [with, without] = [with, without].map(float);
+        self.on_pixel((without + (with - without) * progress) * line)
     }
 
-    /// Returns the areas of the window for the height of the pane below the file, which is `hidden`
-    /// below the edge of the window.
-    fn areas(&self, size: Size, pane: f32, hidden: f32) -> Areas {
-        self.look.space.areas(size, pane, hidden, self.screen.guide.len())
-    }
-
-    /// Returns the input for a turn of the mouse wheel, or `None` until the turns add up to a line.
-    /// `is_below` is set if the mouse is below the file.
-    fn wheel(&self, state: &mut State, delta: mouse::ScrollDelta, is_below: bool) -> Option<Input> {
+    /// Returns the input for a turn of the mouse wheel over a pane, or `None` until the turns add up to a
+    /// line.
+    fn wheel(
+        &self,
+        state: &mut State,
+        delta: mouse::ScrollDelta,
+        slot: Option<Slot>,
+    ) -> Option<Input> {
         state.wheel -= match delta {
             mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
             // A touchpad reports physical pixels.
@@ -556,8 +592,11 @@ impl<'a> Page<'a> {
         // The alternate screen cannot scroll, so there the wheel scrolls the file.
         let scrolls = |pane: &TerminalPane| pane.grid.scrollback != Scrollback::AlternateScreen;
         let has_scroll = documentation.is_some() || terminal.as_ref().is_some_and(scrolls);
-        let input = if is_below && has_scroll { Input::WheelInPane } else { Input::Wheel };
-        Some(input(lines))
+        Some(match slot {
+            Some(Slot::File(pane)) if pane != self.screen.pane => Input::WheelIn(pane, lines),
+            Some(Slot::Tool) if has_scroll => Input::WheelInPane(lines),
+            _ => Input::Wheel(lines),
+        })
     }
 
     /// Returns the text at the right end of the minibuffer, truncated to half of its cells.
@@ -636,71 +675,143 @@ impl<'a> Page<'a> {
     /// Returns the input for a press of the left button of the mouse, and remembers where it was.
     fn press(&self, state: &mut State, cursor: mouse::Cursor, bounds: Rectangle) -> Option<Input> {
         let at = cursor.position_in(bounds)?;
+        let areas = self.areas(bounds.size(), state.advance, 0.0);
         let click = mouse::Click::new(at, mouse::Button::Left, state.click);
         state.click = Some(click);
-        let input = self.click(state, at, bounds.size())?;
-        if let Input::ClickButton(_) = input {
+        let input = self.click(state, at, &areas);
+        if let Some(border) = areas.border(at) {
+            state.border = Some(Hold { split: border.split, second: border.sizes[0], input });
+            return None;
+        }
+        let input = input?;
+        if let Input::ClickButton(_) = input.inner() {
             // The second click of a double click would stop the cell that the first one runs.
             if click.kind() != mouse::click::Kind::Single {
                 return None;
             }
             state.is_held = true;
         }
-        state.pressed = match input {
-            Input::Click { .. } => Some(Area::File),
-            Input::SelectInPane { .. } => Some(Area::Pane),
-            Input::ClickPane(Some(_)) if self.has_document() => Some(Area::Pane),
-            _ => None,
-        };
+        state.pressed = self.selects_in(&input);
         Some(input)
     }
 
-    /// Returns the row with the button under the mouse, unless something covers it.
+    /// Returns the pane in which a movement of the mouse after this input selects text.
+    fn selects_in(&self, input: &Input) -> Option<Slot> {
+        match input {
+            Input::In(pane, own) if matches!(**own, Input::Click { .. }) => Some(Slot::File(*pane)),
+            Input::Click { .. } => Some(Slot::File(self.screen.pane)),
+            Input::SelectInPane { .. } => Some(Slot::Tool),
+            Input::ClickPane(Some(_)) if self.has_document() => Some(Slot::Tool),
+            _ => None,
+        }
+    }
+
+    /// Returns the pane and the row with the button under the mouse, unless something covers it.
     fn button_under(
         &self,
         state: &State,
         cursor: mouse::Cursor,
         bounds: Rectangle,
-    ) -> Option<usize> {
-        match self.click(state, cursor.position_in(bounds)?, bounds.size())? {
-            Input::ClickButton(row) => Some(row),
+    ) -> Option<(PaneId, usize)> {
+        let at = cursor.position_in(bounds)?;
+        let areas = self.areas(bounds.size(), state.advance, 0.0);
+        if areas.border(at).is_some() {
+            return None;
+        }
+        match self.click(state, at, &areas)? {
+            Input::ClickButton(row) => Some((self.screen.pane, row)),
+            Input::In(pane, own) => match *own {
+                Input::ClickButton(row) => Some((pane, row)),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// Returns the input for a click with the left button. Without a pane, the mode line and the
+    /// Returns the input for a click with the left button. The mode line of the only pane and the
     /// minibuffer do not react.
-    fn click(&self, state: &State, at: Point, size: Size) -> Option<Input> {
+    fn click(&self, state: &State, at: Point, areas: &Areas) -> Option<Input> {
         let line = self.look.space.line;
-        let (pane, _) = self.pane();
-        let areas = self.areas(size, pane, 0.0);
-        let in_file = within(at, areas.file);
-        let list = self.list_area(state.advance).filter(|area| area.contains(in_file));
-        if let Some(area) = list {
-            Some(Input::ClickList(whole((in_file.y - area.y - self.look.space.rim()) / line)))
-        } else if at.y <= areas.mode.y {
-            let button = self.button_at(state.advance, in_file).filter(|_| !state.shift);
-            if let Some(row) = button {
-                return Some(Input::ClickButton(row));
+        let current = areas.find(Slot::File(self.screen.pane));
+        if let Some((list, own)) = self.list_area(state.advance).zip(current) {
+            let in_file = within(at, own.rows);
+            if list.contains(in_file) {
+                let row = whole((in_file.y - list.y - self.look.space.rim()) / line);
+                return Some(Input::ClickList(row));
             }
-            let (row, cell) = state.cell_at(in_file, self.row_start(state.advance), line);
-            Some(Input::Click { row, cell, extend: state.shift })
-        } else if pane == 0.0 || at.y >= areas.pane_mode.y + areas.pane_mode.height {
-            None
-        } else if at.y < areas.mode.y + areas.mode.height {
-            Some(Input::ClickMode)
-        } else if at.y >= areas.pane_mode.y {
-            Some(Input::ClickPane(None))
-        } else if self.has_document() {
-            // In a document, the cursor goes to the nearest edge of a character.
-            let (row, cell) = state.cell_at(within(at, areas.pane), EDGE, line);
-            Some(if state.shift {
-                Input::SelectInPane { row, cell }
-            } else {
-                Input::ClickPane(Some((row, cell)))
-            })
-        } else {
-            Some(Input::ClickPane(Some(state.pane_cell_at(within(at, areas.pane), line))))
+        }
+        let PaneArea { slot, rows, mode } = *areas.at(at)?;
+        let in_rows = within(at, rows);
+        match slot {
+            Slot::File(pane) => {
+                let sheet = self.sheet(pane)?;
+                let input = if at.y > mode.y {
+                    (areas.panes.len() > 1).then_some(Input::ClickMode)?
+                } else if let Some(row) =
+                    self.button_at(sheet, state.advance, in_rows).filter(|_| !state.shift)
+                {
+                    Input::ClickButton(row)
+                } else {
+                    let start = row_start(sheet.is_listing, state.advance);
+                    let (row, cell) = state.cell_at(in_rows, start, line);
+                    Input::Click { row, cell, extend: state.shift }
+                };
+                Some(input.in_pane(pane, self.screen.pane))
+            }
+            Slot::Tool if at.y >= mode.y => Some(Input::ClickPane(None)),
+            Slot::Tool if self.has_document() => {
+                // In a document, the cursor goes to the nearest edge of a character.
+                let (row, cell) = state.cell_at(in_rows, EDGE, line);
+                Some(if state.shift {
+                    Input::SelectInPane { row, cell }
+                } else {
+                    Input::ClickPane(Some((row, cell)))
+                })
+            }
+            Slot::Tool => Some(Input::ClickPane(Some(state.pane_cell_at(in_rows, line)))),
+        }
+    }
+
+    /// Returns the input for a movement of the mouse with the left button pressed. Outside of the pane
+    /// where the button was pressed, the nearest row counts.
+    fn drag(&self, state: &mut State, at: Point, areas: &Areas) -> Option<Input> {
+        let space = &self.look.space;
+        if let Some(Hold { split, second, input }) = &mut state.border {
+            let border = areas.borders.iter().find(|border| border.split == *split)?;
+            let new = border.second_at(at, space, state.advance);
+            if new == *second {
+                return None;
+            }
+            (*second, *input) = (new, None);
+            return Some(Input::MoveBorder { split: *split, second: new, of: border.sizes[1] });
+        }
+        let PaneArea { slot, rows, .. } = *areas.find(state.pressed?)?;
+        let last = whole(rows.height / space.line).saturating_sub(1);
+        match slot {
+            // A prompt can keep the focus away from the pane.
+            Slot::File(pane) if pane != self.screen.pane => None,
+            Slot::File(_) => {
+                let start = row_start(self.screen.is_listing, state.advance);
+                let (row, cell) = state.cell_at(within(at, rows), start, space.line);
+                Some(Input::Click { row: row.min(last), cell, extend: true })
+            }
+            Slot::Tool => {
+                let (row, cell) = state.cell_at(within(at, rows), EDGE, space.line);
+                Some(Input::SelectInPane { row: row.min(last), cell })
+            }
+        }
+    }
+
+    /// Returns the input for a click with the middle button, which pastes the selection.
+    fn click_middle(&self, state: &State, at: Point, areas: &Areas) -> Option<Input> {
+        match areas.at(at) {
+            Some(PaneArea { slot: Slot::File(pane), rows, mode }) if at.y <= mode.y => {
+                let start = row_start(self.sheet(*pane)?.is_listing, state.advance);
+                let cell = state.cell_at(within(at, *rows), start, self.look.space.line);
+                Some(Input::ClickMiddle(Some(cell)).in_pane(*pane, self.screen.pane))
+            }
+            Some(PaneArea { slot: Slot::Tool, .. }) => Some(Input::ClickMiddle(None)),
+            _ => self.screen.bottom_cursor.map(|_| Input::ClickMiddle(None)),
         }
     }
 
@@ -708,19 +819,23 @@ impl<'a> Page<'a> {
     fn input_method(&self, state: &State, bounds: Rectangle) -> InputMethod {
         let (screen, advance) = (self.screen, state.advance);
         let space = &self.look.space;
-        let Areas { file, pane, bottom, .. } = self.areas(bounds.size(), self.open_height(), 0.0);
+        let areas = self.areas(bounds.size(), advance, 0.0);
+        let bottom = areas.bottom;
+        let rows = |slot| areas.find(slot).map_or(bottom, |own| own.rows);
         let terminal = screen.terminal.as_ref().filter(|pane| pane.is_active);
         let (area, x, y) = if screen.bottom_cursor.is_some() {
             let (_, cell) = self.bottom(text_cells(bottom.width, advance));
             let y = bottom.height - space.bar + space.inset();
             (bottom, EDGE + float(cell) * advance, y)
         } else if let Some((row, cell)) = terminal.and_then(|pane| pane.grid.cursor) {
-            (pane, EDGE + f32::from(cell) * advance, f32::from(row) * space.line)
+            (rows(Slot::Tool), EDGE + f32::from(cell) * advance, f32::from(row) * space.line)
         } else {
             let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
             let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
             let cell = cell.copied().unwrap_or_default();
-            (file, self.row_start(advance) + float(cell) * advance, float(row) * space.line)
+            let start = row_start(screen.is_listing, advance);
+            let area = rows(Slot::File(screen.pane));
+            (area, start + float(cell) * advance, float(row) * space.line)
         };
         let (x, y) = (bounds.x + area.x + x, bounds.y + area.y + y);
         InputMethod::Enabled {
@@ -731,24 +846,29 @@ impl<'a> Page<'a> {
     }
 }
 
-/// The part of the window where the user pressed the left button to select text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Area {
-    File,
-    /// The read-only document in the pane below the file.
-    Pane,
+/// A border that the mouse holds.
+#[derive(Debug)]
+struct Hold {
+    split: usize,
+    /// The last size of the second part of the split.
+    second: usize,
+    /// The input for a click without a movement.
+    input: Option<Input>,
 }
 
 #[derive(Default)]
 struct State {
     advance: f32,
-    size: (usize, usize),
-    /// `None` while the left button is not pressed.
-    pressed: Option<Area>,
+    /// The rows and the cells of the window, and the cells between two panes.
+    size: (usize, usize, usize),
+    /// The pane in which the user pressed the left button to select text. It is `None` while the button is
+    /// not pressed.
+    pressed: Option<Slot>,
+    border: Option<Hold>,
     /// The last click with the left button.
     click: Option<mouse::Click>,
-    /// The row with the button under the mouse.
-    over: Option<usize>,
+    /// The pane and the row with the button under the mouse.
+    over: Option<(PaneId, usize)>,
     /// Whether the left button is pressed on this button.
     is_held: bool,
     shift: bool,
@@ -771,23 +891,6 @@ impl State {
     /// Returns the row and the cell in the terminal.
     fn pane_cell_at(&self, at: Point, line: f32) -> (usize, usize) {
         (whole(at.y / line), whole((at.x - EDGE) / self.advance))
-    }
-
-    /// Returns the input for a movement of the mouse, or `None` if the left button is not pressed.
-    /// Outside of the area where the button was pressed, the nearest row counts.
-    fn drag(&self, at: Point, start: f32, areas: &Areas, line: f32) -> Option<Input> {
-        match self.pressed? {
-            Area::File => {
-                let (row, cell) = self.cell_at(within(at, areas.file), start, line);
-                let row = row.min(self.size.0.saturating_sub(1));
-                Some(Input::Click { row, cell, extend: true })
-            }
-            Area::Pane => {
-                let (row, cell) = self.cell_at(within(at, areas.pane), EDGE, line);
-                let rows = whole(areas.pane.height / line);
-                Some(Input::SelectInPane { row: row.min(rows.saturating_sub(1)), cell })
-            }
-        }
     }
 
     /// Makes a handle for each new picture on the screen, and drops those that are not on it.
@@ -827,6 +930,16 @@ impl State {
 /// Returns the position of a point relative to an area.
 const fn within(at: Point, area: Rectangle) -> Point {
     Point::new(at.x - area.x, at.y - area.y)
+}
+
+/// Returns the height of a file in rows above an open pane with `pane` rows and a mode line.
+fn rest(rows: usize, pane: usize) -> usize {
+    rows.saturating_sub(pane + 2).max(1)
+}
+
+/// Returns the x position of the first cell of a row. A listing does not have line numbers or fringes.
+fn row_start(is_listing: bool, advance: f32) -> f32 {
+    if is_listing { EDGE } else { gutter(advance) }
 }
 
 /// Returns the number of cells in an area without line numbers.
@@ -901,14 +1014,14 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         let space = &self.look.space;
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
-                let Areas { file, .. } = space.areas(bounds.size(), 0.0, 0.0, 0);
-                let rows = whole(file.height / space.line).max(1);
-                let cells =
-                    whole((file.width - gutter(state.advance) - FRINGE) / state.advance).max(1);
-                if state.size != (rows, cells) {
-                    state.size = (rows, cells);
-                    let width = text_cells(file.width, state.advance).max(1);
-                    shell.publish(Input::Size { rows, cells, width });
+                let Rectangle { width, height, .. } = space.whole(bounds.size());
+                let rows = whole(height / space.line).max(1);
+                let cells = whole((width - gutter(state.advance) - FRINGE) / state.advance).max(1);
+                let seam = space.seam(state.advance, self.scale);
+                if state.size != (rows, cells, seam) {
+                    state.size = (rows, cells, seam);
+                    let width = text_cells(width, state.advance).max(1);
+                    shell.publish(Input::Size { rows, cells, width, seam });
                 }
                 state.follow_pictures(self.screen);
                 if state.motion.follow(self.screen, rows, *now) {
@@ -951,16 +1064,9 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let Areas { file, mode, pane_mode, .. } =
-                    self.areas(bounds.size(), self.pane().0, 0.0);
-                let end = pane_mode.y + pane_mode.height;
-                let is_in_pane = (mode.y + mode.height..end).contains(&at.y);
-                if at.y <= mode.y {
-                    let start = self.row_start(state.advance);
-                    let cell = state.cell_at(within(at, file), start, space.line);
-                    shell.publish(Input::ClickMiddle(Some(cell)));
-                } else if is_in_pane || self.screen.bottom_cursor.is_some() {
-                    shell.publish(Input::ClickMiddle(None));
+                let areas = self.areas(bounds.size(), state.advance, 0.0);
+                if let Some(input) = self.click_middle(state, at, &areas) {
+                    shell.publish(input);
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -970,9 +1076,8 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                     shell.request_redraw();
                 }
                 let Some(at) = cursor.position_in(bounds) else { return };
-                let start = self.row_start(state.advance);
-                let areas = self.areas(bounds.size(), self.pane().0, 0.0);
-                if let Some(input) = state.drag(at, start, &areas, space.line) {
+                let areas = self.areas(bounds.size(), state.advance, 0.0);
+                if let Some(input) = self.drag(state, at, &areas) {
                     shell.publish(input);
                 }
             }
@@ -980,14 +1085,19 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
                 if std::mem::take(&mut state.is_held) {
                     shell.request_redraw();
                 }
-                if state.pressed.take().is_some() {
+                let mut pressed = state.pressed.take();
+                if let Some(input) = state.border.take().and_then(|hold| hold.input) {
+                    pressed = self.selects_in(&input);
+                    shell.publish(input);
+                }
+                if pressed.is_some() {
                     shell.publish(Input::Release);
                 }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let last = self.areas(bounds.size(), self.pane().0, 0.0).mode.y;
-                let is_below = cursor.position_in(bounds).is_some_and(|at| at.y > last);
-                if let Some(input) = self.wheel(state, *delta, is_below) {
+                let areas = self.areas(bounds.size(), state.advance, 0.0);
+                let own = cursor.position_in(bounds).and_then(|at| areas.at(at));
+                if let Some(input) = self.wheel(state, *delta, own.map(|own| own.slot)) {
                     shell.publish(input);
                 }
             }
@@ -1004,8 +1114,18 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         _: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
-        match self.button_under(state, cursor, layout.bounds()) {
-            Some(_) => mouse::Interaction::Pointer,
+        let bounds = layout.bounds();
+        let areas = self.areas(bounds.size(), state.advance, 0.0);
+        let border = match &state.border {
+            Some(hold) => areas.borders.iter().find(|border| border.split == hold.split),
+            None => cursor.position_in(bounds).and_then(|at| areas.border(at)),
+        };
+        match border.map(|border| border.direction) {
+            Some(Direction::Below) => mouse::Interaction::ResizingVertically,
+            Some(Direction::Beside) => mouse::Interaction::ResizingHorizontally,
+            None if self.button_under(state, cursor, bounds).is_some() => {
+                mouse::Interaction::Pointer
+            }
             None => mouse::Interaction::default(),
         }
     }
@@ -1021,54 +1141,44 @@ impl<Renderer: Draw> Widget<Input, Theme, Renderer> for Page<'_> {
         _: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
-        let State { advance, size: (rows, _), motion, pictures, .. } = state;
+        let State { advance, motion, pictures, .. } = state;
         #[cfg(test)]
         let motion = self.moment.as_ref().unwrap_or(motion);
         let bounds = layout.bounds();
-        let space = &self.look.space;
-        let height = self.open_height();
-        let hidden = self.on_pixel(height * (1.0 - motion.pane()));
-        let areas = self.areas(bounds.size(), height, hidden);
+        let open = self.open_height();
+        let hidden = self.on_pixel(open * (1.0 - motion.pane()));
+        let areas = self.areas(bounds.size(), *advance, hidden);
         let mut brush = Brush {
             renderer,
             window: bounds,
-            area: areas.file,
+            area: areas.bottom,
             look: self.look,
             advance: *advance,
             pictures,
             alpha: 1.0,
-            pulse: motion.pulse(),
+            pulse: 0.0,
         };
-        let shift = self.on_pixel(motion.text() * space.line);
-        self.draw_frame(&mut brush, areas.file, areas.mode);
-        brush.area = areas.file;
-        if motion.moves_text() {
-            // The lower edge of the text moves with the pane, between its positions without and
-            // with a pane.
-            let open = self.open_rows().map(|open| rest(*rows, open + self.screen.guide.len()));
-            let taken = open.map_or(0, |open| rows - open.min(*rows));
-            let taken = float(taken) * motion.pane();
-            // The list above the minibuffer takes its rows from the pane, if there is one.
-            let covered = if height == 0.0 { self.screen.guide.len() } else { 0 };
-            let end = self.on_pixel((float(*rows) - float(covered) - taken) * space.line);
-            self.draw_gliding_rows(&mut brush, shift, end);
-            self.draw_list(&mut brush, motion.list(), shift, end);
-        } else {
-            let touch = if state.is_held { Touch::Held } else { Touch::Over };
-            let over = self.button_under(state, cursor, bounds).map(|index| (index, touch));
-            self.draw_rows(&mut brush, over);
+        let touch = if state.is_held { Touch::Held } else { Touch::Over };
+        let over = self.button_under(state, cursor, bounds).map(|over| (over, touch));
+        for own in &areas.panes {
+            let sheet = match own.slot {
+                Slot::File(pane) => self.sheet(pane),
+                Slot::Tool => None,
+            };
+            if let Some(sheet) = sheet {
+                self.draw_file(&mut brush, sheet, own, &areas, motion, over);
+            } else if hidden == 0.0 || hidden < open {
+                self.draw_frame(&mut brush, own);
+                self.draw_pane(&mut brush, own, areas.bottom.y);
+                self.draw_well(&mut brush, own);
+            }
         }
-        brush.pulse = 0.0;
-        self.draw_mode(&mut brush, areas.mode, (&self.screen.mode, ""), areas.bottom.y);
-        self.draw_well(&mut brush, areas.file, areas.mode);
-        if hidden == 0.0 || hidden < height {
-            self.draw_frame(&mut brush, areas.pane, areas.pane_mode);
-            self.draw_pane(&mut brush, &areas);
-            self.draw_well(&mut brush, areas.pane, areas.pane_mode);
-        }
-        if !motion.moves_text() {
+        self.draw_borders(&mut brush, &areas);
+        if let Some(own) = areas.find(Slot::File(self.screen.pane)).filter(|_| !motion.moves_text())
+        {
             // The frame of a list that ends in the last row is in front of the mode line.
-            brush.area = areas.file;
+            brush.area = own.rows;
+            let shift = self.on_pixel(motion.text() * self.look.space.line);
             self.draw_list(&mut brush, motion.list(), shift, f32::INFINITY);
         }
         brush.area = areas.bottom;
@@ -1255,26 +1365,82 @@ const VERSION: f32 = 0.4;
 const PAD: f32 = 6.0;
 
 impl Page<'_> {
-    /// Draws the rows of the file. `over` is the row with the button under the mouse.
-    fn draw_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, over: Option<(usize, Touch)>)
-    where
+    /// Draws a file with its mode line. `over` is the pane and the row with the button under the mouse.
+    fn draw_file<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        sheet: Sheet<'_>,
+        own: &PaneArea,
+        areas: &Areas,
+        motion: &Motion,
+        over: Option<((PaneId, usize), Touch)>,
+    ) where
+        Renderer: Draw,
+    {
+        self.draw_frame(brush, own);
+        brush.area = own.rows;
+        if sheet.pane == self.screen.pane && motion.moves_text() {
+            brush.pulse = motion.pulse();
+            let shift = self.on_pixel(motion.text() * self.look.space.line);
+            let end = self.text_end(brush.window.size(), brush.advance, motion.pane());
+            self.draw_gliding_rows(brush, sheet, shift, end);
+            self.draw_list(brush, motion.list(), shift, end);
+        } else {
+            brush.pulse = if sheet.pane == self.screen.pane { motion.pulse() } else { 0.0 };
+            let over = over.filter(|((pane, _), _)| *pane == sheet.pane);
+            // Only another pane can have more rows than it shows, for the slide of the pane below.
+            let extent = self.screen.layout.find(own.slot);
+            let extent = extent.filter(|_| sheet.pane != self.screen.pane && !motion.moves_text());
+            let most = extent.map_or(usize::MAX, |extent| extent.shown);
+            self.draw_rows(brush, sheet, most, over.map(|((_, row), touch)| (row, touch)));
+        }
+        brush.pulse = 0.0;
+        self.draw_mode(brush, own.mode, (sheet.mode, ""), areas.bottom.y);
+        self.draw_well(brush, own);
+    }
+
+    /// Draws the lines between panes next to each other. With a gap, the background separates them.
+    fn draw_borders<Renderer: Draw>(&self, brush: &mut Brush<'_, Renderer>, areas: &Areas) {
+        let is_beside = |border: &&PaneBorder| border.direction == Direction::Beside;
+        for border in areas.borders.iter().filter(is_beside) {
+            if self.look.space.gap == 0.0 {
+                brush.area = border.area;
+                let Rectangle { width, height, .. } = border.area;
+                brush.fill(0.0, 0.0, width, height, self.look.grays.divider);
+            }
+        }
+    }
+
+    /// Draws at most this many rows of a file. `over` is the row with the button under the mouse.
+    fn draw_rows<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        sheet: Sheet<'_>,
+        most: usize,
+        over: Option<(usize, Touch)>,
+    ) where
         Renderer: Draw,
     {
         let line = self.look.space.line;
-        let count = whole(brush.area.height / line).min(self.screen.rows.len());
-        let rows = &self.screen.rows[..count];
+        let count = whole(brush.area.height / line).min(most).min(sheet.rows.len());
+        let rows = &sheet.rows[..count];
         for (index, row) in rows.iter().enumerate() {
             let touch = over.filter(|(at, _)| *at == index).map_or(Touch::None, |(_, touch)| touch);
-            self.draw_row(brush, row, float(index) * line, touch);
+            self.draw_row(brush, sheet, row, float(index) * line, touch);
         }
-        let start = self.row_start(brush.advance);
+        let start = row_start(sheet.is_listing, brush.advance);
         self.draw_pictures(brush, &rows.iter(), start, 0.0, float(count) * line);
     }
 
     /// Draws the rows during an animation, with an offset from their final position. The rows are
     /// clipped at `end`.
-    fn draw_gliding_rows<Renderer>(&self, brush: &mut Brush<'_, Renderer>, shift: f32, end: f32)
-    where
+    fn draw_gliding_rows<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        sheet: Sheet<'_>,
+        shift: f32,
+        end: f32,
+    ) where
         Renderer: Draw,
     {
         let Screen { rows, above, below, .. } = self.screen;
@@ -1284,12 +1450,13 @@ impl Page<'_> {
         for (index, row) in above.iter().chain(rows).chain(below).enumerate() {
             let y = first + float(index) * line;
             if y > -line && y < end {
-                self.draw_row(brush, row, y, Touch::None);
+                self.draw_row(brush, sheet, row, y, Touch::None);
             }
         }
         brush.renderer.end_layer();
         let rows = above.iter().chain(rows).chain(below);
-        self.draw_pictures(brush, &rows, self.row_start(brush.advance), first, end);
+        let start = row_start(sheet.is_listing, brush.advance);
+        self.draw_pictures(brush, &rows, start, first, end);
     }
 
     /// Draws the pictures of some rows, whose first one is at `top`. The rows can start or end in
@@ -1339,25 +1506,31 @@ impl Page<'_> {
         }
     }
 
-    fn draw_row<Renderer>(&self, brush: &mut Brush<'_, Renderer>, row: &Row, y: f32, touch: Touch)
-    where
+    fn draw_row<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        sheet: Sheet<'_>,
+        row: &Row,
+        y: f32,
+        touch: Touch,
+    ) where
         Renderer: Draw,
     {
-        let (_, pane_is_active) = self.pane();
-        let start = self.row_start(brush.advance);
+        let start = row_start(sheet.is_listing, brush.advance);
         if row.is_block {
             // A block has a gray background and no line number, because it is not part of the text.
             let x = start - EDGE;
             let width = brush.area.width - x;
             brush.fill(x, y, width, self.look.space.line, self.look.grays.line);
         }
-        self.draw_text(brush, row, start, y, !pane_is_active);
+        self.draw_text(brush, row, start, y, sheet.is_active);
         if let Some(button) = &row.button {
-            self.draw_button(brush, button, y, touch, row.is_dimmed);
+            let area = self.button_area(sheet, button, brush.advance, y);
+            self.draw_button(brush, button, area, touch, row.is_dimmed);
         }
         if row.is_block {
             self.draw_fringe(brush, row.fringe, y);
-        } else if !self.screen.is_listing {
+        } else if !sheet.is_listing {
             // Only the first row of a wrapped line has a number.
             if row.start == 0 {
                 let number = format!("{:>NUMBER$}", row.line);
@@ -1672,31 +1845,25 @@ impl Page<'_> {
 
     /// Draws the background of a pane from its top to its mode line. Without a theme, the panes
     /// have the background of the window.
-    fn draw_frame<Renderer>(
-        &self,
-        brush: &mut Brush<'_, Renderer>,
-        rows: Rectangle,
-        mode: Rectangle,
-    ) where
+    fn draw_frame<Renderer>(&self, brush: &mut Brush<'_, Renderer>, own: &PaneArea)
+    where
         Renderer: Draw,
     {
         let Look { grays, space, .. } = self.look;
         if grays.page == grays.window {
             return;
         }
-        let y = rows.y - space.pad;
-        let height = mode.y + mode.height - y;
-        brush.area = Rectangle { y, height, ..mode };
+        brush.area = own.card();
         let area = Rectangle { x: 0.0, y: 0.0, ..brush.area };
         brush.fill_round(area, space.corner, grays.page);
     }
 
     /// Draws the sunken edge around the text of a pane, in front of its last row.
-    fn draw_well<Renderer>(&self, brush: &mut Brush<'_, Renderer>, rows: Rectangle, mode: Rectangle)
+    fn draw_well<Renderer>(&self, brush: &mut Brush<'_, Renderer>, own: &PaneArea)
     where
         Renderer: Draw,
     {
-        let y = rows.y - self.look.space.pad;
+        let (mode, y) = (own.mode, own.card().y);
         // A mode line with space around it is inside the edge.
         let is_inside = self.look.mode_line.as_ref().is_some_and(|file| file.bar.inset);
         let end = if is_inside { mode.y + mode.height } else { mode.y };
@@ -1748,14 +1915,14 @@ impl Page<'_> {
     }
 
     /// Draws the terminal or the documentation with its mode line. While the pane opens or closes,
-    /// its lower part is below the edge of the window.
-    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, areas: &Areas)
+    /// its lower part is below the edge of the window. The minibuffer starts at `end`.
+    fn draw_pane<Renderer>(&self, brush: &mut Brush<'_, Renderer>, own: &PaneArea, end: f32)
     where
         Renderer: Draw,
     {
         let (grays, advance) = (&self.look.grays, brush.advance);
         let (line, inset) = (self.look.space.line, self.look.space.inset());
-        brush.area = areas.pane;
+        brush.area = own.rows;
         if let Some(pane @ DocumentationPane { rows, mode, .. }) = self.documentation() {
             if let Some(chosen) = pane.chosen {
                 let y = float(chosen) * line;
@@ -1781,7 +1948,7 @@ impl Page<'_> {
                 brush.write(sign, EDGE, y, color);
                 brush.write(text, EDGE + float(cells(sign)) * advance, y, color);
             }
-            self.draw_mode(brush, areas.pane_mode, (mode, pane.key_help), areas.bottom.y);
+            self.draw_mode(brush, own.mode, (mode, pane.key_help), end);
             let pad = self.look.space.pad;
             let room = text_cells(brush.area.width - 2.0 * pad, advance);
             let has_room = cells(&mode.to_string()) + 2 + cells(pane.key_help) <= room;
@@ -1814,7 +1981,7 @@ impl Page<'_> {
                 let color = if has_keys { grays.text } else { grays.quiet };
                 brush.fill(x, y, 2.0, line, color);
             }
-            self.draw_mode(brush, areas.pane_mode, (&pane.mode(), ""), areas.bottom.y);
+            self.draw_mode(brush, own.mode, (&pane.mode(), ""), end);
         }
     }
 
@@ -1954,8 +2121,8 @@ pub mod tests {
     use iced_test::runtime::user_interface::{self, Cache, UserInterface};
     use text_editor_interface::ButtonIcon;
     use text_editor_window::{
-        FileState, Found, Grid, Label, Link, Mark, Moves, Part, Piece, RowButton, Run, ServerMark,
-        ThemeFile,
+        Extent, FilePane, FileState, Found, Grid, Label, Layout as PaneLayout, Link, Mark, Moves,
+        Part, Piece, RowButton, Run, ServerMark, ThemeFile,
     };
 
     use super::*;
@@ -2109,7 +2276,8 @@ pub mod tests {
             mode: completions,
             ..DocumentationPane::default()
         };
-        let mut screen = Screen { documentation: Some(pane), ..screen() };
+        let layout = layout(3, Some(3));
+        let mut screen = Screen { documentation: Some(pane), layout, ..screen() };
         screen.hint = Some(Hint { rest: "ve-all".into(), place: 2, has_pane: true, ..hint() });
         screen
     }
@@ -2121,6 +2289,7 @@ pub mod tests {
         pane.rows = ["Import `HashMap`", "Qualify `HashMap`"].map(Row::plain).to_vec();
         pane.details = vec!["fix".into(), "fix".into()];
         (pane.detail_cell, pane.chosen, pane.height) = (20, Some(0), 6);
+        screen.layout = layout(3, Some(6));
         let line = |kind, text: &str| DiffLine { kind, text: text.into() };
         pane.diff = vec![
             line(DiffKind::Note, "main.rs:1"),
@@ -2203,6 +2372,55 @@ pub mod tests {
         Screen { bottom_cursor: Some(8), bottom, hint: Some(Hint::default()), ..screen() }
     }
 
+    fn pane(slot: Slot, rows: usize, cells: usize) -> PaneLayout {
+        PaneLayout::Pane { slot, extent: Extent { rows, shown: rows, cells } }
+    }
+
+    fn split(direction: Direction, number: usize, parts: [PaneLayout; 2]) -> PaneLayout {
+        let [first, second] = parts.each_ref().map(PaneLayout::extent);
+        let extent = match direction {
+            Direction::Below => {
+                let rows = first.rows + 2 + second.rows;
+                Extent { rows, shown: rows, ..first }
+            }
+            Direction::Beside => Extent { cells: first.cells + 3 + second.cells, ..first },
+        };
+        PaneLayout::Split { direction, number, extent, parts: Box::new(parts) }
+    }
+
+    /// The areas of a file with this many rows, and of a pane below it.
+    pub fn layout(rows: usize, tool: Option<usize>) -> PaneLayout {
+        let file = pane(Slot::File(0), rows, 60);
+        let Some(tool) = tool else { return file };
+        split(Direction::Below, 0, [file, pane(Slot::Tool, tool, 60)])
+    }
+
+    /// Two files, and a third one below the second. The second one has the keyboard focus.
+    fn with_files() -> Screen {
+        let mode =
+            |name: &str| ModeLine { name: name.into(), is_active: false, errors: 0, ..mode() };
+        let [mut file, listing] = [with_marks(), with_listing()];
+        file.rows[4].parts[0].text.truncate(38);
+        let others = vec![
+            FilePane { pane: 0, rows: file.rows, mode: mode("a.rs"), ..FilePane::default() },
+            FilePane { pane: 2, rows: listing.rows, is_listing: true, mode: mode("work"), top: 0 },
+        ];
+        let right = [pane(Slot::File(1), 7, 37), pane(Slot::File(2), 5, 37)];
+        let parts = [pane(Slot::File(0), 14, 47), split(Direction::Below, 1, right)];
+        let layout = split(Direction::Beside, 0, parts);
+        Screen { pane: 1, others, layout, ..screen() }
+    }
+
+    /// The files above a terminal with the keyboard focus.
+    fn with_files_and_terminal() -> Screen {
+        let Screen { layout, .. } = with_files();
+        let layout = split(Direction::Below, 2, [layout, pane(Slot::Tool, 3, 87)]);
+        let Screen { terminal, bottom, bottom_label, bottom_cursor, hint, .. } = with_terminal();
+        let mode = ModeLine { is_active: false, ..mode() };
+        let files = with_files();
+        Screen { layout, terminal, bottom, bottom_label, bottom_cursor, hint, mode, ..files }
+    }
+
     fn screen() -> Screen {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
         let row = |line, parts: &[Part]| Row { line, parts: parts.to_vec(), ..Row::default() };
@@ -2235,6 +2453,7 @@ pub mod tests {
             bottom_label: 4,
             bottom_cursor: Some(6),
             hint: Some(hint()),
+            layout: layout(7, None),
             ..Screen::default()
         }
     }
@@ -2312,6 +2531,7 @@ pub mod tests {
             bottom: String::new(),
             bottom_cursor: None,
             hint: None,
+            layout: layout(3, Some(3)),
             ..screen()
         }
     }
@@ -2396,6 +2616,7 @@ pub mod tests {
         let part = |cell, text: &str, kind| Part { cell, text: text.into(), kind };
         let mut screen = with_documentation();
         screen.documentation = None;
+        screen.layout = layout(7, None);
         screen.mode.is_active = true;
         screen.rows[1].parts = vec![part(0, "    ", None), part(4, "values.pu", None)];
         screen.rows[1].faults.clear();
@@ -2724,7 +2945,7 @@ pub mod tests {
         let old = Screen { rows, top: 0, above: Vec::new(), moves: Moves::default(), ..open };
         let leaving = old.terminal.clone().map(Pane::Terminal);
         let moves = Moves { pane: Some(2), text: Some(2), ..Moves::default() };
-        [old, Screen { leaving, moves, ..closed }]
+        [old, Screen { leaving, moves, layout: layout(8, None), ..closed }]
     }
 
     /// A file before and after a jump to its second line.
@@ -2795,6 +3016,8 @@ pub mod tests {
             ("guide", with_guide(screen()), 600.0, 200.0),
             ("mode", with_mode(), 480.0, 200.0),
             ("guide-terminal", with_guide(with_terminal()), 600.0, 260.0),
+            ("files", with_files(), 760.0, 330.0),
+            ("files-terminal", with_files_and_terminal(), 760.0, 430.0),
         ] {
             assert_picture(name, &screen, (width, height), None);
         }
@@ -2826,6 +3049,8 @@ pub mod tests {
             ("adwaita-dired", with_icons(), 480.0, 260.0),
             ("adwaita-guide", with_guide(screen()), 600.0, 240.0),
             ("adwaita-question", with_question(), 600.0, 240.0),
+            ("adwaita-files", with_files(), 780.0, 380.0),
+            ("adwaita-files-terminal", with_files_and_terminal(), 780.0, 490.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
@@ -2844,6 +3069,7 @@ pub mod tests {
             ("bevel-dired", with_icons(), 500.0, 260.0),
             ("bevel-guide", with_guide(screen()), 600.0, 240.0),
             ("bevel-question", with_question(), 700.0, 240.0),
+            ("bevel-files", with_files(), 780.0, 350.0),
             ("bevel-question-narrow", with_long_question(), 450.0, 240.0),
             ("bevel-mode-narrow", with_narrow_mode(), 330.0, 200.0),
         ] {
@@ -3031,12 +3257,11 @@ pub mod tests {
         let [look, _] = &adwaita();
         let Space { gap, pad, line, bar, .. } = look.space;
         let screen = with_documentation();
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         let click = |x, y| {
             let mut window = simulator(&screen, look, Size::new(480.0, 260.0));
             window.point_at(Point::new(x, y));
-            window.simulate([press.clone()]);
-            window.into_messages().collect::<Vec<_>>()
+            window.simulate(click(mouse::Button::Left));
+            window.into_messages().filter(|input| *input != Input::Release).collect::<Vec<_>>()
         };
         let start = gap + pad;
         let in_text = start + gutter(8.4) + 8.4 * 3.0;
@@ -3134,15 +3359,14 @@ pub mod tests {
     #[test]
     fn a_click_reaches_a_mode_line_of_another_height() {
         let screen = with_documentation();
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         for (look, height) in [(&adwaita()[0], 24), (DARK, 24), (DARK, 40)] {
             let own = with_mode_line(look, height);
             let Space { gap, pad, line, bar, .. } = own.space;
             let click = |y| {
                 let mut window = simulator(&screen, &own, Size::new(480.0, 300.0));
                 window.point_at(Point::new(gap + pad, y));
-                window.simulate([press.clone()]);
-                window.into_messages().collect::<Vec<_>>()
+                window.simulate(click(mouse::Button::Left));
+                window.into_messages().filter(|input| *input != Input::Release).collect::<Vec<_>>()
             };
             let height = f32::from(height);
             let end = 300.0 - gap - bar - height;
@@ -3294,16 +3518,15 @@ pub mod tests {
 
     #[test]
     fn a_movement_looks_as_it_did() {
-        for (name, [old, new], time, width, height) in [
-            ("glide", after_a_scroll(), 30, 480.0, 200.0),
-            ("opening", after_an_opening(), 25, 480.0, 220.0),
-            ("closing", after_a_closing(), 25, 480.0, 220.0),
-            ("fading-list", fading(with_list()), 17, 600.0, 200.0),
-            ("fading-choices", fading(screen()), 17, 480.0, 200.0),
-            ("jump", after_a_jump(), 60, 480.0, 200.0),
-        ] {
+        let check = |name, [old, new]: [Screen; 2], time, width, height| {
             assert_picture(name, &new, (width, height), Some(&between(&old, &new, time)));
-        }
+        };
+        check("glide", after_a_scroll(), 30, 480.0, 200.0);
+        check("opening", after_an_opening(), 25, 480.0, 220.0);
+        check("closing", after_a_closing(), 25, 480.0, 220.0);
+        check("fading-list", fading(with_list()), 17, 600.0, 200.0);
+        check("fading-choices", fading(screen()), 17, 480.0, 200.0);
+        check("jump", after_a_jump(), 60, 480.0, 200.0);
     }
 
     /// A window that keeps its state from screen to screen.
@@ -3341,13 +3564,30 @@ pub mod tests {
         }
 
         fn send(&mut self, screen: &Screen, event: Event) -> user_interface::State {
+            self.send_to(screen, Size::new(480.0, 200.0), mouse::Cursor::Unavailable, event)
+        }
+
+        /// Returns the shape of the mouse at a point.
+        fn shape(&mut self, screen: &Screen, size: Size, at: Point) -> mouse::Interaction {
+            let event = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let state = self.send_to(screen, size, mouse::Cursor::Available(at), event);
+            let user_interface::State::Updated { mouse_interaction, .. } = state else { panic!() };
+            mouse_interaction
+        }
+
+        fn send_to(
+            &mut self,
+            screen: &Screen,
+            size: Size,
+            cursor: mouse::Cursor,
+            event: Event,
+        ) -> user_interface::State {
             let cache = self.cache.take().unwrap();
             let page = Element::from(Page::new(screen, DARK, 2.0));
-            let size = Size::new(480.0, 200.0);
             let mut window = UserInterface::build(page, size, cache, &mut self.renderer);
             let (state, _) = window.update(
                 &[event],
-                mouse::Cursor::Unavailable,
+                cursor,
                 &mut self.renderer,
                 &mut iced::advanced::clipboard::Null,
                 &mut Vec::new(),
@@ -3382,6 +3622,12 @@ pub mod tests {
     }
 
     /// What a window with two pixels of the screen for each of its own reports after some events.
+    /// A press and a release of a button of the mouse.
+    fn click(button: mouse::Button) -> [Event; 2] {
+        [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)]
+            .map(Event::Mouse)
+    }
+
     fn reported(screen: &Screen, at: Point, events: impl IntoIterator<Item = Event>) -> Vec<Input> {
         let mut window = simulator(screen, DARK, Size::new(480.0, 200.0));
         window.point_at(at);
@@ -3471,8 +3717,8 @@ pub mod tests {
 
     #[test]
     fn a_click_into_the_pane_has_its_row_and_cell() {
-        let left = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let click = |x, y| reported(&with_terminal(), Point::new(x, y), [left.clone()]);
+        let left = mouse::Button::Left;
+        let click = |x, y| reported(&with_terminal(), Point::new(x, y), click(left));
         let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
         assert_eq!(click(EDGE + 8.4 * 4.5, top + 1.5 * LINE), [Input::ClickPane(Some((1, 4)))]);
         assert_eq!(click(EDGE, top), [Input::ClickPane(Some((0, 0)))]);
@@ -3481,14 +3727,14 @@ pub mod tests {
 
     #[test]
     fn a_click_on_a_mode_line_belongs_to_the_pane_above_it() {
-        let press = |button| Event::Mouse(mouse::Event::ButtonPressed(button));
         let click =
-            |screen: &Screen, y, button| reported(screen, Point::new(EDGE, y), [press(button)]);
+            |screen: &Screen, y, button| reported(screen, Point::new(EDGE, y), click(button));
         let (left, middle) = (mouse::Button::Left, mouse::Button::Middle);
         let end = 200.0 - 2.0 * BAR;
         let file_end = end - 3.0 * LINE - BAR;
         let split = with_terminal();
-        assert!(matches!(click(&split, file_end - 1.0, left)[..], [Input::Click { .. }]));
+        let in_file = click(&split, file_end - 1.0, left);
+        assert!(matches!(in_file[..], [Input::Click { .. }, Input::Release]));
         for y in [file_end + 1.0, file_end + BAR - 1.0] {
             assert_eq!(click(&split, y, left), [Input::ClickMode]);
             assert_eq!(click(&split, y, middle), []);
@@ -3499,6 +3745,121 @@ pub mod tests {
         assert_eq!(click(&split, end + BAR, left), []);
         // Without a pane, the file always has the keyboard focus.
         assert_eq!(click(&with_list(), end + 1.0, left), []);
+    }
+
+    /// The inputs of events in a window with three files.
+    fn in_files(events: impl IntoIterator<Item = (Point, Event)>) -> Vec<Input> {
+        let screen = with_files();
+        let mut window = simulator(&screen, DARK, FILES);
+        for (at, event) in events {
+            window.point_at(at);
+            window.simulate([event]);
+        }
+        window.into_messages().collect()
+    }
+
+    const FILES: Size = Size::new(760.0, 330.0);
+    /// The left edges of the panes on the right, and the lower end of the upper one.
+    const RIGHT: f32 = 760.0 - 2.0 * EDGE - 37.0 * 8.4;
+    const LOWER: f32 = 330.0 - 2.0 * BAR - 5.0 * LINE;
+
+    #[test]
+    fn a_click_in_another_pane_moves_the_focus_first() {
+        let press =
+            |x, y| in_files(click(mouse::Button::Left).map(|event| (Point::new(x, y), event)));
+        let place = |row, cell| Input::Click { row, cell, extend: false };
+        let other = |pane, input| Input::In(pane, Box::new(input));
+        let start = gutter(8.4);
+        assert_eq!(press(start, 30.0), [other(0, place(1, 0)), Input::Release]);
+        assert_eq!(press(RIGHT + start + 9.0, 30.0), [place(1, 1), Input::Release]);
+        assert_eq!(press(RIGHT + EDGE, LOWER + 30.0), [other(2, place(1, 0)), Input::Release]);
+        let end = 330.0 - BAR;
+        assert_eq!(press(20.0, end - 1.0), [other(0, Input::ClickMode)]);
+        assert_eq!(press(RIGHT + 20.0, end - 1.0), [other(2, Input::ClickMode)]);
+        assert_eq!(press(RIGHT + 20.0, LOWER - BAR + 1.0), [Input::ClickMode]);
+        assert_eq!(press(RIGHT + 20.0, end + 1.0), []);
+        let at = Point::new(start, 30.0);
+        let middle = in_files([(at, click(mouse::Button::Middle)[0].clone())]);
+        assert_eq!(middle, [other(0, Input::ClickMiddle(Some((1, 0))))]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_pane_without_the_focus() {
+        let delta = mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 };
+        let wheel = |x, y| {
+            let event = Event::Mouse(mouse::Event::WheelScrolled { delta });
+            in_files([(Point::new(x, y), event)])
+        };
+        assert_eq!(wheel(40.0, 40.0), [Input::WheelIn(0, 3)]);
+        assert_eq!(wheel(RIGHT + 40.0, 40.0), [Input::Wheel(3)]);
+        assert_eq!(wheel(RIGHT + 40.0, LOWER + 5.0), [Input::WheelIn(2, 3)]);
+    }
+
+    #[test]
+    fn the_mouse_moves_the_border_of_a_pane() {
+        let [press, release] = click(mouse::Button::Left);
+        let drag = |from: Point, to: Vector| {
+            let steps = [Vector::ZERO, to * 0.01, to, to];
+            let moved = steps.map(|step| {
+                let position = from + step;
+                (position, Event::Mouse(mouse::Event::CursorMoved { position }))
+            });
+            let ends = [(from, press.clone())].into_iter().chain(moved);
+            in_files(ends.chain([(from + to, release.clone())]))
+        };
+        let border = |split, second, of| Input::MoveBorder { split, second, of };
+        let beside = Point::new(RIGHT - 1.0, 100.0);
+        assert_eq!(drag(beside, Vector::new(-84.0, 0.0)), [border(0, 47, 84)]);
+        assert_eq!(drag(beside, Vector::new(84.0, 0.0)), [border(0, 27, 84)]);
+        assert_eq!(drag(beside, Vector::new(320.0, 0.0)), [border(0, 0, 84)]);
+        let below = Point::new(RIGHT + 60.0, LOWER);
+        assert_eq!(drag(below, Vector::new(0.0, -2.0 * LINE)), [border(1, 7, 12)]);
+        assert_eq!(drag(below, Vector::new(0.0, -LOWER)), [border(1, 12, 12)]);
+        // A selection in a pane does not move a border.
+        let text = drag(Point::new(RIGHT + 60.0, 50.0), Vector::new(-90.0, 0.0));
+        assert!(text.iter().all(|input| matches!(input, Input::Click { .. } | Input::Release)));
+    }
+
+    #[test]
+    fn the_shape_of_the_mouse_shows_a_border() {
+        let screen = with_files();
+        let mut window = Window::new();
+        let mut shape = |x, y| window.shape(&screen, FILES, Point::new(x, y));
+        assert_eq!(shape(RIGHT, 100.0), mouse::Interaction::ResizingHorizontally);
+        assert_eq!(shape(RIGHT + 60.0, LOWER), mouse::Interaction::ResizingVertically);
+        assert_eq!(shape(RIGHT + 60.0, 50.0), mouse::Interaction::None);
+    }
+
+    #[test]
+    fn the_panes_fill_the_window_without_an_overlap() {
+        let [round, _] = &adwaita();
+        let [bevel, _] = &bevel();
+        for look in [DARK, round, bevel] {
+            for size in [FILES, Size::new(1023.5, 611.25), Size::new(90.0, 60.0)] {
+                let screen = with_files_and_terminal();
+                let page = Page::new(&screen, look, 2.0);
+                let gap = look.space.gap;
+                for hidden in [0.0, page.open_height()] {
+                    let Areas { panes, borders, bottom } = page.areas(size, 8.4, hidden);
+                    let cards: Vec<_> = panes.iter().map(PaneArea::card).collect();
+                    assert_eq!((cards.len(), borders.len()), (4, 3));
+                    for (index, card) in cards.iter().enumerate() {
+                        let others = cards[..index].iter();
+                        let overlap = |other: &Rectangle| {
+                            let common = card.intersection(other);
+                            common.is_some_and(|common| common.width.min(common.height) > 0.01)
+                        };
+                        assert!(
+                            size == Size::new(90.0, 60.0)
+                                || !others.copied().any(|own| overlap(&own))
+                        );
+                    }
+                    let last = cards.iter().map(|card| card.x + card.width).fold(0.0, f32::max);
+                    assert!((last - (size.width - gap)).abs() < 0.01);
+                    assert!((bottom.y + bottom.height - (size.height - gap)).abs() < 0.01);
+                }
+            }
+        }
     }
 
     #[test]

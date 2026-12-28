@@ -4,6 +4,7 @@ mod session;
 
 use session::Session;
 use text_editor_protocol::{Answer, Call, FileId, Problem, Reference, Spot};
+use text_editor_window::Slot;
 
 const TEXT: &str = "fn one() {}\none();\nlet a = one();";
 
@@ -58,7 +59,10 @@ fn the_current_file_comes_first_and_the_next_reference_is_selected() {
 #[test]
 fn the_list_is_as_high_as_its_entries_and_keeps_its_height() {
     let mut session = with_references();
-    let height = |session: &mut Session| session.editor.screen(30, 80).pane_rows();
+    let height = |session: &mut Session| {
+        let layout = session.editor.screen(30, 80).layout;
+        layout.find(Slot::Tool).map(|own| own.rows)
+    };
     assert_eq!(height(&mut session), Some(4));
     session.write("c.rs");
     assert_eq!((list(&mut session).0.len(), height(&mut session)), (1, Some(4)));

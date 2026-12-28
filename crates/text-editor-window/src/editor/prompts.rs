@@ -26,6 +26,7 @@ use crate::diff::{DiffKind, DiffLine};
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::key::{Key, Name};
 use crate::mode::{self, ModeLine};
+use crate::panes::Extent;
 use crate::path;
 use crate::plugins::PluginFile;
 use crate::screen::{Hint, Pane, Row, cut, length};
@@ -763,7 +764,7 @@ impl Editor {
     }
 
     /// Returns the diff of the selected code action, cut to the rows and cells below the list.
-    fn diff_below(&self, list_height: usize, height: usize) -> Vec<DiffLine> {
+    fn diff_below(&self, list_height: usize, [height, width]: [usize; 2]) -> Vec<DiffLine> {
         let Some(Purpose::Act { outcomes, .. }) =
             self.prompt.as_ref().map(|prompt| &prompt.purpose)
         else {
@@ -783,13 +784,14 @@ impl Editor {
             diff.push(DiffLine { kind: DiffKind::Note, text });
         }
         for line in &mut diff {
-            line.text = cut(&line.text, self.size.1.saturating_sub(2));
+            line.text = cut(&line.text, width.saturating_sub(2));
         }
         diff
     }
 
-    /// Returns the `*Completions*` pane with at most `height` rows, if it is open.
-    pub(super) fn completions_pane(&self, height: usize) -> Option<DocumentationPane> {
+    /// Returns the `*Completions*` pane with at most this size, if it is open.
+    pub(super) fn completions_pane(&self, most: Extent) -> Option<DocumentationPane> {
+        let Extent { rows: height, cells, .. } = most;
         let prompt = self.prompt.as_ref()?;
         let choices = self.offered();
         let list_height = self.list_height(height);
@@ -797,7 +799,7 @@ impl Editor {
         let height = if has_diff { height } else { list_height };
         let top = prompt.top?.min(choices.len().saturating_sub(list_height));
         let (detail_cell, details) = described(&choices);
-        let room = self.size.1.saturating_sub(detail_cell);
+        let room = cells.saturating_sub(detail_cell);
         let shown = choices.iter().skip(top).take(list_height);
         Some(DocumentationPane {
             rows: shown.map(|choice| Row::plain(&choice.name)).collect(),
@@ -812,7 +814,7 @@ impl Editor {
                 .chosen
                 .checked_sub(top)
                 .filter(|row| *row < list_height && prompt.has_selection()),
-            diff: self.diff_below(list_height, height),
+            diff: self.diff_below(list_height, [height, cells]),
             diff_row: list_height + 1,
             height,
             mode: ModeLine {
@@ -1008,7 +1010,7 @@ impl Editor {
         &mut self,
         act: impl FnOnce(&mut Self) -> Vec<Effect>,
     ) -> Vec<Effect> {
-        let pane = self.completions_pane(self.pane_height());
+        let pane = self.completions_pane(self.tool_extent());
         self.keep_completions();
         let effects = act(self);
         if self.prompt.as_ref().is_none_or(|prompt| !prompt.has_pane()) {

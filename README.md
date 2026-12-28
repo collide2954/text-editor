@@ -8,8 +8,8 @@ keys of Vim are plugins too. All code of plugins is WebAssembly.
 Development is at an early stage. The editor opens local files, lists folders like `dired`, and has multiple
 cursors, an undo tree, syntax highlighting for Go, Python and Rust, and a terminal. A view like the one of
 Magit stages and commits the changes in Git. Language servers provide diagnostics with their fixes,
-completion, signatures, definitions, references, symbols, documentation, rename and formatting. Split panes,
-settings and SSH are still missing.
+completion, signatures, definitions, references, symbols, documentation, rename and formatting. Settings and
+SSH are still missing.
 
 | Crate | Contents |
 |:--|:--|
@@ -124,7 +124,8 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-'`, `M-g c` | Type two letters. Each place on the screen with them has a label, and the letters of the label jump there |
 | `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
 | `C-RET` | Run the selection in the Python prompt of the terminal, or else the cell or the line at the cursor |
-| `C-x t`, `C-x o` | Open a terminal, or switch between it and the file |
+| `C-x t` | Open a terminal, or go to it |
+| `C-x 2`, `C-x 3`, `C-x o` | Divide the [pane](#panes), or go to the next one |
 | `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |
 | `C-x g` | List the changes of the Git repository in [`*git*`](#git), to stage and commit them |
@@ -148,16 +149,6 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 A prompt in the minibuffer has the same keys for movement and editing as a file, such as `C-a`, `C-k` and
 `M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
 or a path from `~`, replaces the folder.
-
-The pane below the file shows the terminal, `*help*`, `*Completions*`, `*trust*`, a preview or the changes of
-a commit. All of them except the terminal are read-only. The keys for movement, the mark, `M-w` and the mouse
-work in them as in a file, and `q` closes them. `*help*`, `*trust*` and a list with few entries make the pane
-lower.
-
-`C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
-mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
-but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
-the file.
 
 A long line of code scrolls to the side, and a long line of prose is wrapped at its words, without a change
 of the text. Prose is a file such as `.md`, `.txt` or `README`, or the message of a commit. As in the
@@ -187,6 +178,30 @@ Keys that you type while a file opens go to that file, and `C-g` cancels the ope
 A save writes a new file and then replaces the old one, so a crash leaves either the old version or the new
 one. The editor writes into the old file instead if the file has hard links or another owner that would
 change, or if the folder does not allow a new file.
+
+### Panes
+
+| Key | Action |
+|:--|:--|
+| `C-x 2`, `C-x 3` | Divide the pane into two panes, below each other or side by side |
+| `C-x o` | Go to the next pane |
+| `C-x 0`, `C-x 1` | Close the pane, or all other panes |
+| `C-x +` | Make all panes equally large |
+
+Each pane has its own cursor and scroll position, also if two panes show the same file. A click moves the
+cursor to a pane, and the mouse wheel scrolls the pane below the mouse. The mouse also moves the border
+between two panes. A split needs room for 3 rows and 20 letters in each part.
+
+The pane below the files shows the terminal, `*help*`, `*Completions*`, `*trust*`, a preview or the changes of
+a commit. In the terminal, `C-x 0` closes only the pane, and `C-x t` shows it again with its running program.
+All others are read-only. The keys for movement, the mark, `M-w` and the mouse
+work in them as in a file, and `q` closes them. `*help*`, `*trust*` and a list with few entries make the pane
+lower.
+
+`C-x C-j` shows the output of the terminal in the same way, with up to 10,000 lines above the screen. The
+mouse wheel opens it too, and returns to the shell after the last line. The shell runs on in the meantime,
+but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
+the file.
 
 ### After a crash
 
@@ -1411,10 +1426,11 @@ pause of half a second in a key sequence, it lists the keys that can follow abov
 the list for `C-x`:
 
 ```text
-b  switch-file    o  other-pane       v    2 keys        C-s  save
-d  dired          p  1 key            C-c  quit          C-w  save-as
-h  select-all     s  save-all         C-f  open-file
-k  close-file     t  open-terminal    C-j  dired-jump
++  balance-panes        b  switch-file    o  other-pane       C-c  quit
+0  close-pane           d  dired          p  1 key            C-f  open-file
+1  close-other-panes    g  git-status     s  save-all         C-j  dired-jump
+2  split-below          h  select-all     t  open-terminal    C-s  save
+3  split-right          k  close-file     v  2 keys           C-w  save-as
 ```
 
 `2 keys` is the number of commands that start with `C-x v`. The list also has the keys of the current
@@ -1448,7 +1464,7 @@ mode, and a line below the text in replace mode or after an operator.
 | `C-d C-u`, `C-f C-b`, `C-e C-y`, `zt zz zb`, `H M L` | Scroll, or go to a visible line |
 | `q` and `@` with a letter, `@@` | Record a macro and run it |
 | `gd C-] C-t`, `K`, `]d` | Go to a definition and back, show the documentation, or go to the next error |
-| `C-w w`, `ZZ`, `ZQ` | Switch between the file and the pane, save and quit, or quit |
+| `C-w w`, `ZZ`, `ZQ` | Go to the next pane, save and quit, or quit |
 | `u`, `C-r`, `.` | Undo, redo, or repeat the last change |
 | `"` and a letter | Use a register. `"_` drops the text, and `"+` is the clipboard |
 

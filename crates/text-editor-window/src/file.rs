@@ -18,11 +18,16 @@ use crate::git_view::GitBuffer;
 use crate::journal::Owner;
 use crate::listing::Listing;
 use crate::mode::{self, FileState, ModeLine};
+use crate::panes::PaneId;
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::prose;
 use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::Wrap;
+
+mod sights;
+
+use self::sights::Sight;
 
 /// Number of changes that are kept, so that a late response can be mapped to the current version.
 const OLD_CHANGES: usize = 1000;
@@ -95,12 +100,17 @@ pub struct File {
     /// The buffer of the Git view, if this is one.
     pub git: Option<Box<GitBuffer>>,
     pub document: Document,
+    /// The pane to which the next fields and the cursors belong. It is `None` while no pane shows the
+    /// file.
+    pane: Option<PaneId>,
     pub view: View,
     covered: Option<Covered>,
-    /// The width of the window in cells.
+    /// The width of the pane in cells.
     width: usize,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
+    /// The other panes that show the file.
+    sights: Vec<Sight>,
     /// Whether the user wants wrapped lines in this buffer, or `None` without a choice.
     wraps: Option<bool>,
     pub colors: Colors,
@@ -497,7 +507,7 @@ impl File {
         }
     }
 
-    /// Sets the size of the view. `width` is the full width of the window, and `cells` is the width
+    /// Sets the size of the view. `width` is the full width of the pane, and `cells` is the width
     /// without the line numbers. A listing is drawn without line numbers and uses `width`.
     pub fn fit(&mut self, rows: usize, cells: usize, width: usize, has_icons: bool) {
         self.view.uncover(&mut self.covered);
@@ -562,7 +572,7 @@ impl File {
         self.view.scroll(rows, self.document.text());
     }
 
-    /// Sets the width of the window in cells, to which an input is wrapped.
+    /// Sets the width of the pane in cells, to which an input is wrapped.
     pub const fn set_width(&mut self, width: usize) {
         self.width = width;
     }
@@ -693,6 +703,11 @@ impl File {
             self.wrap_input();
         } else {
             self.view.follow_change(change, &old, self.colors.text());
+        }
+        if self.plugin_view.is_none() {
+            for sight in &mut self.sights {
+                sight.follow(change, [&old, self.colors.text()], &self.document);
+            }
         }
         move_faults(&mut self.faults, change);
         self.all_faults.values_mut().for_each(|faults| move_faults(faults, change));

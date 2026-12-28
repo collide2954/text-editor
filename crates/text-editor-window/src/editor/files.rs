@@ -123,6 +123,7 @@ impl Editor {
         (index, vec![self.send(Call::Close { file: id }, Waiting::Nothing)])
     }
 
+    /// Shows a file in the pane of the current one.
     pub(super) fn show(&mut self, mut index: usize) {
         if !self.in_pane {
             // The search belongs to the previous file, which has closed after a save.
@@ -131,11 +132,23 @@ impl Editor {
         }
         let old = self.current;
         let (rows, cells) = (self.file().view.rows, self.file().view.cells);
-        if index != old && self.file().is_scratch() && !self.file().is_modified() {
-            let file = self.files.remove(old);
-            self.end_journal(file);
-            index -= usize::from(index > old);
+        if index != old {
+            self.files[old].leave(self.panes.current);
+            self.files[index].enter(self.panes.current);
+            let file = &self.files[old];
+            if file.is_scratch() && !file.is_modified() && !file.is_visible() {
+                let file = self.files.remove(old);
+                self.end_journal(file);
+                index -= usize::from(index > old);
+            }
         }
+        self.put_in_front(index);
+        let file = self.file_mut();
+        (file.view.rows, file.view.cells) = (rows, cells);
+    }
+
+    /// Makes the file in the current pane the one for the commands.
+    pub(super) fn put_in_front(&mut self, index: usize) {
         self.current = index;
         self.marking = false;
         self.close_list();
@@ -145,7 +158,6 @@ impl Editor {
         let file = self.file_mut();
         file.shown = turn;
         file.follows = false;
-        (file.view.rows, file.view.cells) = (rows, cells);
     }
 
     /// Returns the indexes of the other files that match the input, with the best match first.
@@ -159,7 +171,9 @@ impl Editor {
                 [file.path(), file.label()].iter().any(|text| text.to_lowercase().contains(&input))
             })
             .collect();
-        found.sort_by_key(|&index| std::cmp::Reverse(self.files[index].shown));
+        found.sort_by_key(|&index| {
+            (self.files[index].is_visible(), std::cmp::Reverse(self.files[index].shown))
+        });
         found.sort_by_key(|&index| {
             let name = name(index);
             (name != input, !name.starts_with(&input), !name.contains(&input))
@@ -226,7 +240,7 @@ impl Editor {
     pub(super) fn about(&self, buffer: Buffer) -> &str {
         match buffer {
             Buffer::File(index) => self.files[index].about(),
-            Buffer::Terminal => "The terminal below the file",
+            Buffer::Terminal => "The terminal",
             Buffer::Help => "The last documentation shown",
             Buffer::Completions => "The last list of completions",
             Buffer::Trust => "The question that needs an answer",
@@ -286,6 +300,17 @@ impl Editor {
         if old == self.current {
             let next = self.others("").first().copied().unwrap_or_default();
             self.show(next);
+        }
+        // The other panes with the file show the last one that no pane shows.
+        for pane in self.files[old].panes().collect::<Vec<_>>() {
+            let other = |index: &usize| *index != old;
+            let next = (0..self.files.len())
+                .filter(other)
+                .max_by_key(|&index| (!self.files[index].is_visible(), self.files[index].shown));
+            self.files[old].leave(pane);
+            if let Some(next) = next {
+                self.files[next].split(pane);
+            }
         }
         let file = self.files.remove(old);
         self.end_journal(file);

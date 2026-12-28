@@ -1,7 +1,7 @@
 use std::mem;
 use std::time::{Duration, Instant};
 
-use text_editor_window::{Screen, rest};
+use text_editor_window::{Screen, Slot};
 
 use crate::page::float;
 
@@ -86,14 +86,14 @@ impl Motion {
         let glide = |from, to, time| Glide { from, to, start, time };
         let moves = screen.moves;
 
-        let is_open = screen.pane_rows().is_some();
+        let is_open = screen.layout.has_tool_below();
         let pane = glide(self.pane.shown, if is_open { 1.0 } else { 0.0 }, GLIDE);
         let pane = self.pane.follow(moves.pane, pane, now);
 
         // The text moves by at most the visible rows of the file, or by all rows of the window
         // while a pane opens or closes.
-        let height = screen.pane_rows().filter(|_| !pane);
-        let longest = float(height.map_or(rows, |height| rest(rows, height)));
+        let own = screen.layout.find(Slot::File(screen.pane)).filter(|_| !pane);
+        let longest = float(own.map_or(rows, |own| own.shown));
         let top = screen.top;
         let old = mem::replace(&mut self.top, top);
         let distance = float(old.abs_diff(top).min(2 * rows));
@@ -142,9 +142,10 @@ impl Motion {
 #[cfg(test)]
 pub mod tests {
     use proptest::prelude::*;
-    use text_editor_window::{Grid, Moves, TerminalPane};
+    use text_editor_window::Moves;
 
     use super::*;
+    use crate::page::tests::layout;
 
     const ROWS: usize = 40;
 
@@ -154,11 +155,15 @@ pub mod tests {
 
     /// A screen that starts at a row, after a scroll with a number.
     fn at(top: usize, text: Option<u64>) -> Screen {
-        Screen { top, moves: Moves { text, ..Moves::default() }, ..Screen::default() }
+        let moves = Moves { text, ..Moves::default() };
+        Screen { top, moves, layout: layout(ROWS, None), ..Screen::default() }
     }
 
-    fn pane() -> TerminalPane {
-        TerminalPane { grid: Grid::default(), links: Vec::new(), height: 3, is_active: true }
+    /// The rows of a file above a terminal with 3 rows and its mode line.
+    const ABOVE: usize = ROWS - 5;
+
+    fn with_pane(screen: Screen) -> Screen {
+        Screen { layout: layout(ABOVE, Some(3)), ..screen }
     }
 
     /// The motion between two screens after some milliseconds.
@@ -202,20 +207,16 @@ pub mod tests {
 
     #[test]
     fn a_long_jump_above_a_pane_glides_over_the_rows_of_the_file() {
-        let with_pane = |screen| Screen { terminal: Some(pane()), ..screen };
         let (old, new) = (with_pane(at(1, None)), with_pane(at(90_000, Some(1))));
-        assert_near(between(&old, &new, 0).text(), -float(rest(ROWS, pane().height)));
-        assert_near(
-            between(&new, &with_pane(at(1, Some(2))), 0).text(),
-            float(rest(ROWS, pane().height)),
-        );
+        assert_near(between(&old, &new, 0).text(), -float(ABOVE));
+        assert_near(between(&new, &with_pane(at(1, Some(2))), 0).text(), float(ABOVE));
     }
 
     #[test]
     fn a_pane_that_opens_pushes_the_text_from_its_place() {
-        let mut open = Screen { terminal: Some(pane()), ..at(39, Some(1)) };
+        let mut open = with_pane(at(39, Some(1)));
         open.moves.pane = Some(1);
-        assert!(rest(ROWS, pane().height) < 38);
+        const { assert!(ABOVE < 38) };
         assert_near(between(&at(1, None), &open, 0).text(), -38.0);
     }
 
@@ -239,19 +240,16 @@ pub mod tests {
 
     #[test]
     fn a_pane_slides_open_and_back_from_where_it_is() {
-        let with = |terminal: Option<TerminalPane>, pane| {
-            let moves = Moves { pane, ..Moves::default() };
-            Screen { terminal, moves, ..at(1, None) }
-        };
-        let open = with(Some(pane()), Some(1));
+        let with = |pane| Screen { moves: Moves { pane, ..Moves::default() }, ..at(1, None) };
+        let open = with_pane(with(Some(1)));
         let mut motion = between(&at(1, None), &open, 60);
         assert_near(motion.pane(), 0.875);
         let now = motion.last.unwrap();
-        motion.follow(&with(None, Some(2)), ROWS, now);
+        motion.follow(&with(Some(2)), ROWS, now);
         assert_near(motion.pane(), 0.875);
-        assert!(!motion.follow(&with(None, Some(2)), ROWS, now + ms(120)));
+        assert!(!motion.follow(&with(Some(2)), ROWS, now + ms(120)));
         assert_near(motion.pane(), 0.0);
-        assert_near(between(&at(1, None), &with(Some(pane()), None), 0).pane(), 1.0);
+        assert_near(between(&at(1, None), &with_pane(with(None)), 0).pane(), 1.0);
     }
 
     #[test]

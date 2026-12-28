@@ -20,6 +20,7 @@ use crate::heights::{Heights, Spot};
 use crate::listing::{Piece, RowIcon};
 use crate::mode::{self, ModeLine};
 use crate::moves::Moves;
+use crate::panes::{Layout, PaneId};
 use crate::picture::{Gap, Picture, PictureRow};
 use crate::plugin_view::AllPictures;
 use crate::swatch::{Swatch, swatches};
@@ -189,6 +190,19 @@ pub enum Pane {
     Documentation(Box<DocumentationPane>),
 }
 
+/// A pane with a file that does not have the last keyboard focus.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilePane {
+    pub pane: PaneId,
+    /// The visible rows. While the pane below all others slides, more rows follow.
+    pub rows: Vec<Row>,
+    /// The number of rows above the visible ones.
+    pub top: usize,
+    /// Whether the rows are a listing, which is drawn without line numbers and fringes.
+    pub is_listing: bool,
+    pub mode: ModeLine,
+}
+
 /// The completion that `RET` accepts in a prompt, shown after the input.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hint {
@@ -209,6 +223,8 @@ pub struct Hint {
 /// The content of a frame of the window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
+    /// The pane of the current file, to which the next fields belong.
+    pub pane: PaneId,
     pub rows: Vec<Row>,
     /// The number of rows above the visible ones.
     pub top: usize,
@@ -218,6 +234,10 @@ pub struct Screen {
     /// Whether the rows are a listing, which is drawn without line numbers and fringes.
     pub is_listing: bool,
     pub mode: ModeLine,
+    /// The other panes with a file.
+    pub others: Vec<FilePane>,
+    /// The areas of all panes.
+    pub layout: Layout,
     /// The content of the minibuffer.
     pub bottom: String,
     /// The length in bytes of the label at the start of `bottom`, which stays visible when a long
@@ -250,13 +270,6 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Returns the height of the pane below the file in rows, with the list of keys in it.
-    pub fn pane_rows(&self) -> Option<usize> {
-        let height = self.documentation.as_ref().map(|pane| pane.height);
-        let height = height.or(self.terminal.as_ref().map(|pane| pane.height));
-        height.map(|rows| rows + self.guide.len())
-    }
-
     /// Returns the text of the minibuffer and of the rows above it on one line, such as a question
     /// that is too long for one row.
     pub fn minibuffer(&self) -> String {
@@ -272,6 +285,7 @@ impl Screen {
             Pane::Terminal(_) => &[],
         });
         let rows = self.above.iter().chain(&self.rows).chain(&self.below);
+        let rows = rows.chain(self.others.iter().flat_map(|pane| &pane.rows));
         let rows = rows.chain(covering).chain(leaving);
         rows.flat_map(|row| &row.pictures).map(|row| &row.picture)
     }
@@ -408,6 +422,12 @@ impl View {
     pub fn wrap_again(&mut self, wrap: Option<Wrap>, text: &Text) {
         self.heights.wrap(wrap, text);
         self.clamp();
+    }
+
+    /// Fits the view to a new version of the whole text.
+    pub fn renew(&mut self, wrap: Option<Wrap>, text: &Text) {
+        self.top = self.top.min(text.line_count() - 1);
+        self.wrap_again(wrap, text);
     }
 
     /// Changes the number of rows below the lines with a block. The row of the cursor keeps its place,

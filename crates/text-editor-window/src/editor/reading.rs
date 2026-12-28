@@ -13,6 +13,7 @@ use crate::command::Command;
 use crate::documentation::{Documentation, DocumentationPane};
 use crate::file::File;
 use crate::git_view::DiffPane;
+use crate::panes::Extent;
 use crate::screen::{Pane, View};
 
 /// The read-only document that covers the terminal pane.
@@ -135,9 +136,9 @@ impl Editor {
     }
 
     pub(super) fn fit_cover(&mut self) {
-        let (height, width) = (self.pane_height(), self.size.1);
+        let Extent { rows, cells, .. } = self.tool_extent();
         if let Some(covering) = self.covering_mut() {
-            covering.fit(width, height);
+            covering.fit(cells, rows);
         }
     }
 
@@ -152,14 +153,13 @@ impl Editor {
         }
         let is_output = self.cover == Some(Cover::Output);
         let pane = self.cover_pane(true);
-        self.leaving = pane
-            .filter(|_| self.terminal.is_none())
-            .map(|pane| Pane::Documentation(Box::new(pane)));
+        self.leaving =
+            pane.filter(|_| !self.shows_terminal()).map(|pane| Pane::Documentation(Box::new(pane)));
         if self.cover == Some(Cover::Commit) {
             self.covers.commit = None;
         }
         self.cover = None;
-        self.in_pane &= is_output && self.terminal.is_some();
+        self.in_pane &= is_output && self.shows_terminal();
         if is_output {
             self.covers.output = Output::default();
         }

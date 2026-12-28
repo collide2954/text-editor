@@ -341,9 +341,9 @@ impl Editor {
                 };
                 listing.goal = goal.filter(is_near);
             }
-            effects = self.refresh_at(index);
-            if index != self.current {
-                effects.extend(self.refresh());
+            effects = self.refresh_visible();
+            if !self.files[index].is_visible() {
+                effects.extend(self.refresh_at(index));
             }
         }
         let files =

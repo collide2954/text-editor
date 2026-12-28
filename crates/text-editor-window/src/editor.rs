@@ -25,6 +25,7 @@ mod options;
 mod outcomes;
 mod output;
 mod pane_view;
+mod panes;
 mod places;
 mod plugin_code;
 mod plugin_list;
@@ -71,10 +72,11 @@ use crate::key::{Key, Name};
 use crate::link::Link;
 use crate::mode::{ModeLine, ServerMark};
 use crate::moves::{Still, Tracker};
+use crate::panes::{Extent, Layout, Panes, Slot};
 use crate::plugins::PluginJob;
 use crate::question::{Question, list};
 use crate::screen::{Pane, Row, Screen, cut, length};
-use crate::terminal::{Terminal, TerminalPane, height, pasted, rest};
+use crate::terminal::{Terminal, TerminalPane, height, pasted};
 use completion::Asked;
 pub use definition::Here;
 use definition::Revisions;
@@ -426,6 +428,8 @@ pub struct Editor {
     growing: Option<Growing>,
     /// The position of the cursor after the last key, if that key changed the text.
     edited: Option<Here>,
+    /// The panes of the window. Those with a file show the one that is in them.
+    panes: Panes,
     terminal: Option<Terminal>,
     covers: Covers,
     cover: Option<Cover>,
@@ -435,7 +439,7 @@ pub struct Editor {
     past: Vec<Past>,
     /// The end of the last action that can delete files.
     last_work: Option<Instant>,
-    /// Whether the pane below the file has the keyboard focus.
+    /// Whether the terminal or the document in its pane has the keyboard focus.
     in_pane: bool,
     look: Look,
     /// The reason for the closed connection to the host, or `None` while it is open.
@@ -481,8 +485,10 @@ fn bindings(list: &[(&str, Command)]) -> HashMap<Vec<Key>, Command> {
 
 impl Default for Editor {
     fn default() -> Self {
+        let mut scratch = File::default();
+        scratch.enter(0);
         Self {
-            files: vec![File::default()],
+            files: vec![scratch],
             current: 0,
             turn: 0,
             marking: false,
@@ -529,6 +535,7 @@ impl Default for Editor {
             growth: None,
             growing: None,
             edited: None,
+            panes: Panes::default(),
             terminal: None,
             covers: Covers::default(),
             cover: None,
@@ -612,7 +619,7 @@ impl Editor {
         self.leaving = None;
     }
 
-    /// Sets the size of the window, and resizes the terminal, which is as wide as the window.
+    /// Sets the size of the window, and resizes the terminal.
     pub fn set_size(&mut self, rows: usize, cells: usize) -> Vec<Effect> {
         if self.in_pane && self.size.1 != cells {
             // The lines of the pane are wrapped again, so the saved positions are not valid.
@@ -624,80 +631,21 @@ impl Editor {
         }
         let has_new_width = self.size.1 != cells;
         self.size = (rows, cells);
-        let mut effects: Vec<_> = self.resize_terminal().into_iter().collect();
-        if has_new_width {
-            effects.extend(self.tell_width());
-            self.renew_plugin_list();
-        }
-        effects
-    }
-
-    /// Sends the size of the terminal to the host, if the host has another one. A terminal that is
-    /// still starting is resized after it has received its ID.
-    fn resize_terminal(&mut self) -> Option<Effect> {
-        let (rows, cells) = self.terminal_size();
-        let terminal = self.terminal.as_mut()?;
-        let id = terminal.id?;
-        if (terminal.rows, terminal.cells) == (rows, cells) {
-            return None;
-        }
-        (terminal.rows, terminal.cells) = (rows, cells);
-        Some(self.send(Call::Resize { terminal: id, rows, cells }, Waiting::Nothing))
-    }
-
-    fn terminal_size(&self) -> (u16, u16) {
-        let number = |count| u16::try_from(count).unwrap_or(u16::MAX);
-        (number(height(self.size.0)), number(self.size.1))
-    }
-
-    fn pane_height(&self) -> usize {
-        height(self.size.0)
+        self.tell_sizes(has_new_width)
     }
 
     /// Returns the content of the window for a text area with this many rows and cells.
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
-        let (height, is_active) = (height(rows), self.in_pane);
-        let width = self.size.1;
+        self.settle_panes();
+        let is_active = self.in_pane;
         let (above, question) = self.shown_question(guide::most_lines(rows)).unzip();
         // A long question has its first lines in the place of the list of keys.
         let guide = above.unwrap_or_else(|| self.guide_rows(rows).to_vec());
-        let completions = self.completions_pane(height);
-        if completions.is_none()
-            && let Some(covering) = self.covering_mut()
-        {
-            covering.fit(width, height);
-            covering.cover(guide.len());
-        }
-        self.refresh_search();
-        self.renew_labels_in(true);
-        let documentation = completions.or_else(|| {
-            let mut pane = self.cover_pane(is_active)?;
-            self.mark_matches_in_pane(&mut pane.rows);
-            self.label_rows_in_pane(&mut pane.rows);
-            Some(pane)
-        });
-        let own_mode = self.shown_mode().0.filter(|_| is_active);
-        let documentation = documentation.map(|pane| DocumentationPane {
-            mode: ModeLine { editing: own_mode, ..pane.mode },
-            ..pane
-        });
-        let documentation = documentation.map(|pane| match self.cover {
-            Some(Cover::Output) if self.terminal.is_some() => {
-                DocumentationPane { key_help: "q returns to the shell", ..pane }
-            }
-            _ => pane,
-        });
-        let terminal = self.terminal_pane(height).filter(|_| documentation.is_none());
-        let terminal = terminal.map(|pane| pane.cover(guide.len()));
-        let all = rows;
-        // The rows above the minibuffer take their place from the pane.
-        let pane = documentation.as_ref().map(|pane| pane.height);
-        let pane = pane.or(terminal.as_ref().map(|pane| pane.height));
-        let rows = pane.map_or(rows, |height| rest(rows, height + guide.len()));
+        let shown = rows.saturating_sub(guide.len()).max(1);
+        let extent = Extent { rows, shown, cells: self.size.1 };
+        let (layout, documentation, terminal) = self.tool_pane(extent);
         let has_icons = self.theme().is_some_and(|theme| theme.file.icons);
-        let has_pane = pane.is_some();
-        self.file_mut().fit(rows, cells, width, has_icons);
-        self.file_mut().cover(if has_pane { 0 } else { guide.len() });
+        self.fit_file(&layout, cells, has_icons);
         // The visible lines of the file are known only now.
         self.renew_labels_in(false);
         let list = self.list_pane();
@@ -706,10 +654,14 @@ impl Editor {
         let hint = self.hint();
         let moves = self.tracker.compare(Still {
             file: self.file().id(),
-            has_pane,
+            pane: self.panes.current,
+            has_pane: layout.has_tool_below(),
             has_lists: [list.is_some(), hint.is_some()],
             has_question,
         });
+        // While the pane below all others slides, the panes above it have room for more rows.
+        let extra = moves.pane.map_or(0, |_| extent.rows);
+        let others = self.other_file_panes(&layout, (cells, extra), has_icons);
         let wants_key = match &self.prompt {
             Some(prompt) => prompt.is_question() || !self.types() || self.has_labels(),
             None => !self.pending.is_empty() || self.in_documentation() || !self.types(),
@@ -719,9 +671,9 @@ impl Editor {
         let rows = |shown| self.marked_rows(shown);
         let file = self.file();
         let shown = file.view.shown();
-        let around = moves.text.map_or(0, |_| all);
+        let around = moves.text.map_or(0, |_| extent.rows);
         let (bottom, bottom_strong) = self.bottom_line(question);
-        let (servers, counts) = (self.server_marks(), self.code.counts());
+        let (servers, counts) = (self.server_marks(file), self.code.counts());
         let (mode, cursor) = self.shown_mode();
         let mode = ModeLine {
             servers,
@@ -730,6 +682,9 @@ impl Editor {
             ..file.mode(!is_active)
         };
         Screen {
+            pane: self.panes.current,
+            others,
+            layout,
             top: shown.start,
             above: rows(shown.start.saturating_sub(around)..shown.start),
             below: rows(shown.end..shown.end + around),
@@ -761,9 +716,68 @@ impl Editor {
         let mut rows = self.file().rows(shown, &self.code.pictures);
         self.mark_matches(&mut rows);
         self.label_rows(&mut rows);
-        self.show_conflicts(&mut rows);
-        self.add_buttons(&mut rows);
+        self.show_conflicts(self.file(), &mut rows);
+        self.add_buttons(self.file(), &mut rows);
         rows
+    }
+
+    /// Returns rows of a file in a pane without the last keyboard focus.
+    fn plain_rows(&self, file: &File, shown: Range<usize>) -> Vec<Row> {
+        let mut rows = file.rows(shown, &self.code.pictures);
+        self.show_conflicts(file, &mut rows);
+        self.add_buttons(file, &mut rows);
+        rows
+    }
+
+    /// Returns the areas of the panes, with the read-only document or the terminal.
+    fn tool_pane(
+        &mut self,
+        extent: Extent,
+    ) -> (Layout, Option<DocumentationPane>, Option<TerminalPane>) {
+        let has_list = self.has_completions_pane();
+        let panes = if has_list { self.panes_with_tool() } else { self.panes.clone() };
+        let focus = if has_list { Slot::Tool } else { self.focus() };
+        let most = panes.layout(extent, height(extent.rows), focus).find(Slot::Tool);
+        let completions = most.and_then(|most| self.completions_pane(most));
+        let mut content = completions.as_ref().map(|pane| pane.height);
+        if let Some(most) = most.filter(|_| completions.is_none())
+            && let Some(covering) = self.covering_mut()
+        {
+            if panes.fits_tool() {
+                covering.fit(most.cells, most.rows);
+            } else {
+                covering.fill(most.cells, most.rows);
+            }
+            content = Some(covering.rows());
+        }
+        let layout = panes.layout(extent, content.unwrap_or(extent.rows), focus);
+        let own = layout.find(Slot::Tool);
+        if let Some(own) = own.filter(|_| completions.is_none())
+            && let Some(covering) = self.covering_mut()
+        {
+            covering.cover(own.rows - own.shown);
+        }
+        self.refresh_search();
+        self.renew_labels_in(true);
+        let Some(own) = own else { return (layout, None, None) };
+        let documentation = completions.or_else(|| {
+            let mut pane = self.cover_pane(self.in_pane)?;
+            self.mark_matches_in_pane(&mut pane.rows);
+            self.label_rows_in_pane(&mut pane.rows);
+            Some(pane)
+        });
+        let editing = self.shown_mode().0.filter(|_| self.in_pane);
+        let documentation = documentation
+            .map(|pane| DocumentationPane { mode: ModeLine { editing, ..pane.mode }, ..pane });
+        let documentation = documentation.map(|pane| match self.cover {
+            Some(Cover::Output) if self.terminal.is_some() => {
+                DocumentationPane { key_help: "q returns to the shell", ..pane }
+            }
+            _ => pane,
+        });
+        let terminal = self.terminal_pane(own.rows).filter(|_| documentation.is_none());
+        let terminal = terminal.map(|pane| pane.cover(own.rows - own.shown));
+        (layout, documentation, terminal)
     }
 
     /// Returns the text of the minibuffer, with the range of its strong part.
@@ -847,8 +861,10 @@ impl Editor {
     fn look_after_panes(&mut self) -> Vec<Effect> {
         self.follow_trust();
         self.show_waiting();
+        self.settle_panes();
         let mut effects = self.show_late_status();
         self.follow_message();
+        self.settle_panes();
         self.note_terminal();
         if !self.in_pane && std::mem::take(&mut self.look) == Look::Due {
             effects.extend(self.look());
@@ -868,7 +884,7 @@ impl Editor {
     /// The window calls this when it receives the focus, because another program may have changed
     /// them.
     pub fn look(&mut self) -> Vec<Effect> {
-        let mut effects = self.refresh();
+        let mut effects = self.refresh_visible();
         if self.files.iter().any(|file| file.id().is_some()) {
             effects.push(self.send(Call::Look, Waiting::Nothing));
         }
@@ -890,20 +906,6 @@ impl Editor {
         let Terminal { grid, links, .. } = self.terminal.as_ref()?;
         let (grid, links) = (grid.clone(), links.clone());
         Some(TerminalPane { grid, links, height, is_active: self.in_pane })
-    }
-
-    /// Returns the height of the file above the pane that is open.
-    fn file_rows(&self) -> usize {
-        let rows = self.size.0;
-        match self.covering() {
-            Some(covering) => rest(rows, covering.rows()),
-            None if self.has_pane() => rest(rows, height(rows)),
-            None => rows,
-        }
-    }
-
-    const fn has_pane(&self) -> bool {
-        self.terminal.is_some() || self.cover.is_some()
     }
 
     /// Handles a key. While a step waits for the clipboard, the later keys wait too, so that they
@@ -1377,8 +1379,8 @@ impl Editor {
         Vec::new()
     }
 
-    /// Returns the language servers of the current file for the mode line.
-    fn server_marks(&self) -> Vec<ServerMark> {
+    /// Returns the language servers of a file for the mode line.
+    fn server_marks(&self, file: &File) -> Vec<ServerMark> {
         let mark = |(program, service): &(String, Service)| {
             let state = match service {
                 Service::Server(id) if self.ended.is_none() => {
@@ -1388,7 +1390,7 @@ impl Editor {
             };
             ServerMark::new(program, *service, state)
         };
-        self.file().services.values().map(mark).collect()
+        file.services.values().map(mark).collect()
     }
 
     /// Handles an event, which the host sends without a request.
@@ -1497,7 +1499,8 @@ impl Editor {
                 Purpose::EndTerminal { .. } | Purpose::QuitWithProgram { program: Some(_) }
             )
         });
-        let terminal = self.terminal.take().filter(|_| !is_covered);
+        let terminal = self.terminal.take();
+        let terminal = terminal.filter(|terminal| !is_covered && !terminal.is_hidden);
         self.leaving = terminal.map(|Terminal { grid, links, .. }| {
             let height = self.pane_height();
             Pane::Terminal(TerminalPane { grid, links, height, is_active: self.in_pane })
@@ -1514,7 +1517,10 @@ impl Editor {
 
     /// Starts a shell, unless one is already running.
     fn start_terminal(&mut self) -> Vec<Effect> {
-        if self.terminal.is_some() {
+        if let Some(terminal) = &mut self.terminal {
+            if std::mem::take(&mut terminal.is_hidden) {
+                self.leaving = None;
+            }
             return Vec::new();
         }
         let (rows, cells) = self.terminal_size();
@@ -1682,7 +1688,7 @@ impl Editor {
             Command::TrustFolder => return self.ask_for_trusted_folder(),
             Command::OpenTerminal => return self.open_terminal(),
             Command::ReadTerminal => return self.read_terminal(),
-            Command::OtherPane => self.in_pane = !self.in_pane && self.has_pane(),
+            command if command.is_for_panes() => self.run_on_panes(command),
             Command::Undo if self.has_own_undo() => return self.undo_in_view(),
             Command::Quit => return self.ask_to_quit(),
             Command::SaveAndQuit => return self.save_and_quit(),

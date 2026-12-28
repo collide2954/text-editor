@@ -54,6 +54,8 @@ pub(super) struct PluginList {
     manifests: Vec<Manifest>,
     /// The folder of the file that was shown before the list.
     folder: Option<String>,
+    /// The width of the pane for which the lines are laid out.
+    width: usize,
 }
 
 impl PluginList {
@@ -281,14 +283,14 @@ impl Editor {
     fn key_lines(&self) -> Vec<Line> {
         let own = KEYS.map(|(key, action)| (self.keys_in_view(key), action));
         let keys: Vec<_> = own.iter().map(|(keys, action)| (keys.as_str(), *action)).collect();
-        keys::lines(&keys, self.size.1)
+        keys::lines(&keys, self.plugin_list.width)
     }
 
     /// Returns the list. Each plugin has one line, and the columns have their places before the versions
     /// on GitHub arrive, so that nothing moves then.
     fn plugin_lines(&self) -> Vec<Line> {
         let entries = self.plugin_entries();
-        let columns = Columns::new(&entries, self.size.1);
+        let columns = Columns::new(&entries, self.plugin_list.width);
         let has_newest = !self.plugin_list.newest.is_empty();
         let mut lines = self.key_lines();
         lines.push(Line::default());
@@ -326,7 +328,7 @@ impl Editor {
         let widest = commands().map(|command| length(&keys(command))).max().unwrap_or_default();
         let key_cell = DETAIL + names + 2;
         let help_cell = key_cell + if widest == 0 { 0 } else { widest + 2 };
-        let is_wide = self.size.1 >= help_cell + HELP;
+        let is_wide = self.plugin_list.width >= help_cell + HELP;
         let lines = commands().enumerate().flat_map(|(index, command)| {
             let label = if index == 0 { "Commands" } else { "" };
             let before = vec![
@@ -346,7 +348,7 @@ impl Editor {
 
     /// Wraps a string into lines that start at a cell, with other pieces before its first line.
     fn wrapped(&self, cell: usize, text: &str, tone: Tone, mut before: Vec<Piece>) -> Vec<Line> {
-        let rows = wrap(text, self.size.1.saturating_sub(cell + 1).max(LABEL));
+        let rows = wrap(text, self.plugin_list.width.saturating_sub(cell + 1).max(LABEL));
         let line = |row| {
             let mut pieces = std::mem::take(&mut before);
             pieces.push(Piece::new(cell, row, tone));
@@ -355,7 +357,14 @@ impl Editor {
         rows.into_iter().map(line).collect()
     }
 
+    /// Returns the width of the pane that shows the list, or would show it.
+    fn plugin_list_width(&self) -> usize {
+        let index = self.view(EDITOR, LIST);
+        index.map_or_else(|| self.file_extent().cells, |index| self.width_of(index))
+    }
+
     fn plugin_list_view(&mut self) -> PluginView {
+        self.plugin_list.width = self.plugin_list_width();
         let ids: Vec<_> = self.plugin_entries().iter().map(|entry| entry.id.to_owned()).collect();
         let known = &mut self.plugin_list.ids;
         for id in ids {
@@ -386,7 +395,7 @@ impl Editor {
             self.files[index].change_view(|old| *old = view);
             index
         } else {
-            let mut file = File::of_view(view, "", self.size.1);
+            let mut file = File::of_view(view, "", self.plugin_list.width);
             file.go_to_cell(first, INDENT, self.size.0);
             self.files.push(file);
             self.files.len() - 1
@@ -401,6 +410,13 @@ impl Editor {
         if let Some(index) = self.view(EDITOR, LIST) {
             let view = self.plugin_list_view();
             self.files[index].change_view(|old| *old = view);
+        }
+    }
+
+    /// Writes the list again if its pane has another width now.
+    pub(super) fn fit_plugin_list(&mut self) {
+        if self.plugin_list.width != self.plugin_list_width() {
+            self.renew_plugin_list();
         }
     }
 

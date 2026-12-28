@@ -233,7 +233,9 @@ impl Editor {
 
     /// Opens the pane with the changes below the message, and closes it below any other buffer.
     pub(in crate::editor) fn follow_message(&mut self) {
-        let own = self.file().commit_message().filter(|_| self.covers.diff.is_some());
+        let mut visible = self.files.iter().filter(|file| file.is_visible());
+        let own = visible.find_map(File::commit_message);
+        let own = own.filter(|_| self.covers.diff.is_some());
         let is_wanted = own.is_some_and(|own| !own.hides_diff);
         if self.cover == Some(Cover::Diff) && own.is_none() {
             self.cover = None;
@@ -251,7 +253,8 @@ impl Editor {
 
     /// Notes that the user has closed the pane below the message.
     pub(in crate::editor) fn hide_diff(&mut self) {
-        if let Some(own) = self.file_mut().commit_message_mut() {
+        let message = self.files.iter_mut().find_map(File::commit_message_mut);
+        if let Some(own) = message {
             own.hides_diff = true;
         }
     }

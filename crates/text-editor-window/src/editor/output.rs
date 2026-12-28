@@ -5,6 +5,7 @@ use text_editor_protocol::{Answer, Call, Problem, Scrollback, TerminalId};
 use super::reading::Cover;
 use super::{Editor, Effect, Waiting, explain};
 use crate::documentation::Documentation;
+use crate::panes::Extent;
 use crate::terminal::Terminal;
 
 /// The text of the scrollback and the screen of the terminal.
@@ -62,7 +63,8 @@ impl Editor {
         match result {
             Ok(Answer::Text(text)) => {
                 let mut text = Documentation::output(&text, &self.positions);
-                text.fit(self.size.1, self.pane_height());
+                let Extent { rows, cells, .. } = self.tool_extent();
+                text.fit(cells, rows);
                 text.scroll(self.covers.output.scrolled);
                 self.covers.output.text = Some(text);
             }

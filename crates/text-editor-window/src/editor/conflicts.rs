@@ -9,6 +9,7 @@ use super::git_view::{GitQuestion, many};
 use super::options::Pick;
 use super::{Editor, Effect};
 use crate::conflicts::{Conflict, Spot, Taken, Version, name_after};
+use crate::file::File;
 use crate::screen::{Part, Row, visible};
 
 /// An answer to the question about a conflict.
@@ -138,8 +139,7 @@ impl Editor {
 
     /// Adds the colors of the versions to the rows of the file, and replaces the marks with the names.
     /// A line with a cursor, a selection or a match of a search stays as it is in the text.
-    pub(super) fn show_conflicts(&self, rows: &mut [Row]) {
-        let file = self.file();
+    pub(super) fn show_conflicts(&self, file: &File, rows: &mut [Row]) {
         if file.conflicts.is_empty() || file.is_listing() {
             return;
         }

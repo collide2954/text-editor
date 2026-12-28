@@ -76,7 +76,12 @@ commands! {
     RunTest "run-test" "Runs the test at the cursor in the terminal."
     RunTests "run-tests" "Runs every test in the folder of the file in the terminal."
     OpenLink "open-link" "Opens the last file and line in the terminal output, and then the one above it."
-    OtherPane "other-pane" "Switches between the file and the pane below it."
+    OtherPane "other-pane" "Moves to the next pane."
+    SplitBelow "split-below" "Splits the pane with the cursor into two, one above the other."
+    SplitRight "split-right" "Splits the pane with the cursor into two, side by side."
+    ClosePane "close-pane" "Closes the pane with the cursor. Its file stays open, and a program in the terminal continues."
+    OnlyPane "close-other-panes" "Closes all panes but the one with the cursor."
+    BalancePanes "balance-panes" "Makes the panes in each row and each column equally large."
     SelectEnvironment "select-environment" "Lists the environments of the project and selects one."
     Accept "answer-yes" "Answers yes to the question in the minibuffer."
     Refuse "answer-no" "Answers no to the question in the minibuffer."
@@ -181,10 +186,13 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("avy-goto-char-2", Command::GoToLetters),
     ("backward-char", Command::Left),
     ("backward-word", Command::WordLeft),
+    ("balance-windows", Command::BalancePanes),
     ("beginning-of-buffer", Command::StartOfFile),
     ("beginning-of-line", Command::StartOfLine),
     ("comment-dwim", Command::Comment),
     ("comment-line", Command::Comment),
+    ("delete-other-windows", Command::OnlyPane),
+    ("delete-window", Command::ClosePane),
     ("eglot-code-action-quickfix", Command::Fix),
     ("eglot-code-actions", Command::Actions),
     ("eglot-rename", Command::Rename),
@@ -225,6 +233,8 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("set-mark-command", Command::SetMark),
     ("shell", Command::OpenTerminal),
     ("smerge-next", Command::SolveConflict),
+    ("split-window-below", Command::SplitBelow),
+    ("split-window-right", Command::SplitRight),
     ("switch-to-buffer", Command::SwitchFile),
     ("undo-redo", Command::Redo),
     ("vc-next-action", Command::Commit),
@@ -357,6 +367,19 @@ impl Command {
         )
     }
 
+    /// Whether the command opens, closes or selects a pane.
+    pub const fn is_for_panes(self) -> bool {
+        matches!(
+            self,
+            Self::OtherPane
+                | Self::SplitBelow
+                | Self::SplitRight
+                | Self::ClosePane
+                | Self::OnlyPane
+                | Self::BalancePanes
+        )
+    }
+
     /// Whether the command moves the cursor in a file or edits it.
     pub const fn works_on_text(self) -> bool {
         !self.is_for_git_view()
@@ -381,6 +404,11 @@ impl Command {
                     | Self::OpenTerminal
                     | Self::ReadTerminal
                     | Self::OtherPane
+                    | Self::SplitBelow
+                    | Self::SplitRight
+                    | Self::ClosePane
+                    | Self::OnlyPane
+                    | Self::BalancePanes
                     | Self::OpenLink
                     | Self::RunTest
                     | Self::RunTests
@@ -594,6 +622,11 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-RET", Command::RunCode),
     ("C-x t", Command::OpenTerminal),
     ("C-x o", Command::OtherPane),
+    ("C-x 2", Command::SplitBelow),
+    ("C-x 3", Command::SplitRight),
+    ("C-x 0", Command::ClosePane),
+    ("C-x 1", Command::OnlyPane),
+    ("C-x +", Command::BalancePanes),
     ("C-c t", Command::RunTest),
     ("C-c T", Command::RunTests),
     ("C-SPC", Command::SetMark),

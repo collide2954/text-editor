@@ -4,7 +4,7 @@ use iced::{Point, Rectangle};
 use text_editor_interface::ButtonIcon;
 use text_editor_window::RowButton;
 
-use super::{Brush, Draw, ICONS, Page, float, whole};
+use super::{Brush, Draw, ICONS, Page, Sheet, float, row_start, whole};
 
 /// The space above and below a button in its row.
 const INSET: f32 = 1.0;
@@ -42,9 +42,15 @@ const fn glyph(icon: ButtonIcon) -> &'static str {
 
 impl Page<'_> {
     /// Returns the area of a button in a row at `y`, relative to the file.
-    fn button_area(&self, button: &RowButton, advance: f32, y: f32) -> Rectangle {
+    pub(super) fn button_area(
+        &self,
+        sheet: Sheet<'_>,
+        button: &RowButton,
+        advance: f32,
+        y: f32,
+    ) -> Rectangle {
         Rectangle {
-            x: self.row_start(advance) + float(button.cell) * advance,
+            x: row_start(sheet.is_listing, advance) + float(button.cell) * advance,
             y: y + INSET,
             width: float(button.cells()) * advance,
             height: self.look.space.line - 2.0 * INSET,
@@ -53,11 +59,11 @@ impl Page<'_> {
 
     /// Returns the visible row with the button at a point of the file. The label of a state is not a
     /// button for the mouse.
-    pub(super) fn button_at(&self, advance: f32, at: Point) -> Option<usize> {
+    pub(super) fn button_at(&self, sheet: Sheet<'_>, advance: f32, at: Point) -> Option<usize> {
         let line = self.look.space.line;
         let index = whole(at.y / line);
-        let button = self.screen.rows.get(index)?.button.as_ref()?;
-        let area = self.button_area(button, advance, float(index) * line);
+        let button = sheet.rows.get(index)?.button.as_ref()?;
+        let area = self.button_area(sheet, button, advance, float(index) * line);
         (button.command.is_some() && area.contains(at)).then_some(index)
     }
 
@@ -66,13 +72,12 @@ impl Page<'_> {
         &self,
         brush: &mut Brush<'_, Renderer>,
         button: &RowButton,
-        y: f32,
+        area: Rectangle,
         touch: Touch,
         is_dimmed: bool,
     ) {
         let (grays, advance) = (&self.look.grays, brush.advance);
-        let area = self.button_area(button, advance, y);
-        let text = area.x + advance;
+        let (text, y) = (area.x + advance, area.y - INSET);
         if button.command.is_none() || is_dimmed {
             let label = text + if button.icon.is_some() { 2.0 * advance } else { 0.0 };
             brush.write(&button.label, label, y, grays.quiet);

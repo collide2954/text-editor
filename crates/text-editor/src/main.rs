@@ -291,7 +291,16 @@ impl App {
             Message::Input(Input::ClickMiddle(place)) => {
                 return clipboard::read_primary().map(move |text| Message::PastedAt(place, text));
             }
+            Message::Input(Input::In(pane, input)) => {
+                if self.editor.enter_file(pane) {
+                    return self.update(Message::Input(*input));
+                }
+            }
+            Message::Input(Input::MoveBorder { split, second, of }) => {
+                effects = self.editor.move_border(split, second, of);
+            }
             Message::Input(Input::Wheel(lines)) => self.editor.scroll(lines),
+            Message::Input(Input::WheelIn(pane, lines)) => self.editor.scroll_file(pane, lines),
             Message::Input(Input::WheelInPane(lines)) => {
                 effects = self.editor.scroll_pane(lines);
             }
@@ -301,8 +310,9 @@ impl App {
             Message::Input(Input::SelectInPane { row, cell }) => {
                 self.editor.select_in_pane(row, cell);
             }
-            Message::Input(Input::Size { rows, cells, width }) => {
+            Message::Input(Input::Size { rows, cells, width, seam }) => {
                 self.size = Some((rows, cells));
+                self.editor.set_seam(seam);
                 effects = self.editor.set_size(rows, width);
             }
             Message::News(News::Reply(reply)) => effects = self.editor.receive(reply),

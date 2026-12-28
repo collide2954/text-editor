@@ -154,12 +154,15 @@ impl Editor {
 
     /// Returns the plugins that have commands for the visible file.
     pub(super) fn plugins_here(&self) -> impl Iterator<Item = &Code> {
-        self.code.active.iter().filter(|code| follows(code, self.file()))
+        self.plugins_for(self.file())
+    }
+
+    fn plugins_for<'a>(&'a self, file: &'a File) -> impl Iterator<Item = &'a Code> {
+        self.code.active.iter().filter(move |code| follows(code, file))
     }
 
     /// Reports the changes of the open files to the plugins that follow them.
     pub(super) fn tell_documents(&mut self) -> Vec<Effect> {
-        let width = u16::try_from(self.file().view.cells).unwrap_or(u16::MAX);
         let mut news = Vec::new();
         for (plugin, running) in &mut self.code.running {
             let code = self.code.active.iter().find(|code| code.id == *plugin);
@@ -184,7 +187,12 @@ impl Editor {
                 }
                 events.extend(own);
             }
-            let file = &self.files[self.current];
+            // The current file comes first, and then those in the other panes.
+            let current = &self.files[self.current];
+            let others = self.files.iter().filter(|file| file.is_visible());
+            let mut visible = std::iter::once(current).chain(others);
+            let file = visible.find(|file| follows(code, file)).unwrap_or(current);
+            let width = u16::try_from(file.view.cells).unwrap_or(u16::MAX);
             let shown = (file.id().filter(|_| follows(code, file)), width);
             if known.shown != Some(shown) {
                 known.shown = Some(shown);
@@ -293,10 +301,9 @@ impl Editor {
     }
 
     /// Adds the buttons of the plugins to the rows of the visible file.
-    pub(super) fn add_buttons(&self, rows: &mut [Row]) {
-        let file = self.file();
+    pub(super) fn add_buttons(&self, file: &File, rows: &mut [Row]) {
         let (text, cells) = (file.document.text(), file.view.cells);
-        file.buttons.show(rows, text, file.path(), self.plugins_here(), cells);
+        file.buttons.show(rows, text, file.path(), self.plugins_for(file), cells);
     }
 
     /// Runs the command of the button in a row of the text area. The cursor moves to the end of the line
@@ -306,7 +313,7 @@ impl Editor {
         let shown = file.view.shown();
         let row = shown.start + row;
         let mut rows = file.rows(row..row + 1, &self.code.pictures);
-        self.add_buttons(&mut rows);
+        self.add_buttons(file, &mut rows);
         let Some((line, button)) = rows.pop().and_then(|row| Some((row.line, row.button?))) else {
             return Vec::new();
         };
@@ -406,7 +413,7 @@ impl Editor {
             self.message = format!("The text has changed, so {name} did not edit it");
             return Vec::new();
         }
-        if index != self.current {
+        if !file.is_visible() {
             self.message = format!("{name} has changed {}", file.name());
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
