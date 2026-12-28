@@ -1,6 +1,8 @@
 //! The buffer with the results of a search in the project. An edit there changes the files, and an edit in
 //! a file changes the results.
 
+use std::collections::BTreeSet;
+
 use text_editor_protocol::{Call, Problem};
 use text_editor_text::{Change, Document, Place, Selection, Selections};
 
@@ -16,6 +18,24 @@ pub struct EarlierResults {
     results: Box<Results>,
     document: Document,
     view: View,
+}
+
+/// The files that did not get their changes from the results since the last key.
+#[derive(Debug, Default)]
+pub struct Unchanged {
+    pub(super) entries: BTreeSet<usize>,
+    /// The reason for the first file.
+    reason: String,
+}
+
+impl Unchanged {
+    /// Returns the message about the files, or an empty one.
+    pub(super) fn message(&self) -> String {
+        match self.entries.len() {
+            0 | 1 => self.reason.clone(),
+            count => format!("{count} files stay as they are. {}", self.reason),
+        }
+    }
 }
 
 impl File {
@@ -166,7 +186,15 @@ impl Editor {
         let Some(results) = &mut self.files[own].results else { return };
         let (change, step) = (results.refuse(entry), results.step());
         self.change_results(own, |editor| drop(editor.change(own, &change, Some(step))));
-        self.message = message;
+        if message.is_empty() {
+            return;
+        }
+        if self.unchanged.entries.is_empty() {
+            self.unchanged.reason = message;
+        }
+        self.unchanged.entries.insert(entry);
+        self.message = self.unchanged.message();
+        self.note_refused_save();
     }
 
     /// Takes back all changes whose files are not open yet, because their host has ended.

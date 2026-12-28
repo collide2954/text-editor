@@ -117,6 +117,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x p f` | [Find a file of the project](#find-a-file) from some letters of its path |
 | `C-x p g` | [Search the files of the project](#search-a-project), and edit the lines with matches |
+| `C-x p r` | [Replace a text in the files of the project](#replace), with all changes on the screen first |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
@@ -261,11 +262,17 @@ these keys:
 | `RET` | Replace the match at the cursor, and go to the next one |
 | `C-RET` | Replace all matches that are left. One `C-/` undoes this |
 | `C-s`, `C-r` | Go to the next or the previous match without a change |
+| `M-k` | Leave the match out, so that `C-RET` does not replace it |
 | `C-g`, `ESC` | End, and return to the start. The replaced matches stay replaced |
 
 During a search, `M-%` replaces its matches. If both texts are lowercase, the new text takes over the capital
 letters of each match, so `Foo` becomes `Bar`. In a regular expression, `$1` or `\1` in the new text is the first
 group, and `\n` is a line break. In a folder, `C-x C-q` makes the file names editable first.
+
+`C-x p r` does the same in the files of the project. It [searches the project](#search-a-project) first, and
+`*search*` then shows both texts of each match. During `C-x p g`, `M-%` continues with this. One `C-/` in
+`*search*` undoes the replacement in all files, and `C-x C-s` there saves them. A new text for this cannot have
+a line break.
 
 ### Find a file
 
@@ -294,10 +301,11 @@ are those of the file. `RET` closes the prompt, and `C-g` also closes the pane.
 
 You can edit the lines in `*search*`. The edit also changes the file, which stays unsaved, and an edit in
 the file changes the line in `*search*`. One `C-/` undoes the edit in both. If the file has changed on the
-disk since the search, the editor takes the edit back and tells you.
+disk since the search, the editor undoes the edit and tells you.
 
 In `*search*`, `RET` opens the file at the line of the cursor, `C-x C-s` saves all its files, and
 `M-x revert-file` searches again. A search ends after 5,000 lines, and the number of matches then has a `+`.
+If you save while files still open for their edits, the save waits for them.
 
 ## Folders
 

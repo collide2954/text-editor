@@ -88,6 +88,7 @@ pub use definition::Here;
 use definition::Revisions;
 use dired::Reading;
 use documents::Cursor;
+use found::Unchanged;
 use git_view::{GitCall, GitView};
 use growth::{Growing, Growth};
 use guide::Guides;
@@ -103,7 +104,7 @@ use prompts::Purpose;
 use questions::Blocked;
 use reading::{Cover, Covers, Focused};
 use rename::{Rewrite, Rewriting};
-use save::Together;
+use save::{LateSave, Together};
 use search::LastSearch;
 use signature::Argument;
 use themes::{ModeLines, Themes};
@@ -413,6 +414,8 @@ pub struct Editor {
     next_call: u64,
     formats: bool,
     together: Together,
+    late_save: Option<LateSave>,
+    unchanged: Unchanged,
     /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
     kills: Kills,
@@ -539,6 +542,8 @@ impl Default for Editor {
             next_call: 1,
             formats: true,
             together: Together::default(),
+            late_save: None,
+            unchanged: Unchanged::default(),
             last_saves: Vec::new(),
             kills: Kills::default(),
             rewriting: Rewriting::default(),
@@ -900,6 +905,7 @@ impl Editor {
         self.settle_panes();
         let mut effects = self.show_late_status();
         effects.extend(self.show_session());
+        effects.extend(self.save_late());
         self.follow_message();
         self.settle_panes();
         self.note_terminal();
@@ -946,13 +952,15 @@ impl Editor {
     }
 
     /// Handles a key. While a step waits for the clipboard, the later keys wait too, so that they
-    /// keep their order. They also wait for a file that opens, because they are for that file.
+    /// keep their order. They also wait for a file that opens or for the results of a search, because they
+    /// are for these.
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
         let mut effects = Vec::new();
         if key == CANCEL {
             self.late_texts += usize::from(self.putting.take().is_some());
             self.drop_keys();
             effects = self.cancel_opening();
+            self.stop_awaiting_results();
         }
         self.queue.push_back(key);
         effects.extend(self.run_queue());
@@ -963,6 +971,7 @@ impl Editor {
         let mut effects = Vec::new();
         while self.putting.is_none()
             && !self.is_opening()
+            && !self.awaits_results()
             && let Some(key) = self.next_key()
         {
             effects.extend(self.press_next(key));
@@ -974,6 +983,9 @@ impl Editor {
     }
 
     fn press_next(&mut self, key: Key) -> Vec<Effect> {
+        if !self.is_replacing() {
+            self.unchanged = Unchanged::default();
+        }
         self.kills.has_continued = false;
         let (was_literal, was_once) = (self.modes.is_literal, self.modes.is_once());
         let mut effects = self.cancel_modes(key);
@@ -1698,7 +1710,8 @@ impl Editor {
         match command {
             Command::OpenFile => return self.ask_in_folder("Open file: ", Purpose::OpenFile),
             Command::OpenInProject => return self.ask_for_project_file(),
-            Command::SearchProject => self.ask_for_project_search(),
+            Command::SearchProject => self.ask_for_project_search(false),
+            Command::ReplaceInProject => self.ask_for_project_search(true),
             Command::OpenMatch => return self.go_to_found(),
             Command::Dired => return self.ask_in_folder("Dired: ", Purpose::ListFolder),
             Command::DiredJump => return self.list_around(),

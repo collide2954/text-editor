@@ -402,6 +402,149 @@ fn return_opens_the_line_in_the_file() {
 }
 
 #[test]
+fn incomplete_results_are_told() {
+    let mut session = session();
+    session.write("one");
+    let mut answer = found("one", &[("src/lib.rs", LIB)]);
+    if let Answer::Found { is_cut, .. } = &mut answer {
+        *is_cut = true;
+    }
+    session.answer(Ok(answer.clone()));
+    session.press("RET");
+    assert_eq!(session.editor.message(), "*search* has only the first matches");
+    session.press("C-x p r");
+    session.write("one");
+    session.answer(Ok(answer));
+    session.press("RET");
+    session.write("two");
+    assert_eq!(note(&mut session), "1 of 3+");
+    session.press("C-RET");
+    let message = "Replaced 3 matches in one file. The project has more";
+    assert_eq!(session.editor.message(), message);
+}
+
+/// The label and the input of the prompt.
+fn bottom(session: &mut Session) -> String {
+    session.editor.screen(30, 80).bottom
+}
+
+/// The text of the results from [`results`].
+const RESULTS: &str = "notes.txt\none\nsomeone\nsrc/lib.rs\n    let one = 1;\n    let one = one;";
+
+/// Returns the texts of the rows in the results, with the new text of each match in brackets.
+fn new_texts(session: &mut Session) -> Vec<String> {
+    let rows = session.editor.screen(30, 80).rows;
+    let texts = rows.iter().map(|row| {
+        let mut parts: Vec<_> =
+            row.parts.iter().map(|part| (part.cell, part.text.clone())).collect();
+        parts.extend(row.pieces.iter().map(|piece| (piece.cell, piece.text.clone())));
+        parts.extend(row.added.iter().map(|part| (part.cell, format!("[{}]", part.text))));
+        parts.sort();
+        parts.into_iter().map(|(_, text)| text).collect::<String>()
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_replacement_in_the_project_shows_all_changes_first() {
+    let mut session = session();
+    session.press("C-g C-x p r");
+    assert_eq!(bottom(&mut session), "Replace in project: ");
+    session.write("one");
+    session.answer(Ok(found("one", &[("notes.txt", NOTES), ("src/lib.rs", LIB)])));
+    session.press("RET");
+    session.write("two");
+    assert_eq!(bottom(&mut session), "Replace one with: two");
+    assert_eq!(note(&mut session), "1 of 5");
+    assert_eq!(session.text(), RESULTS);
+    let new = new_texts(&mut session);
+    assert_eq!(new[1], "one[two]");
+    assert_eq!(new.last().unwrap(), "    let one[two] = one[two];");
+    // One match of the file that is open stays as it is.
+    session.press("C-s M-k C-RET");
+    assert_eq!(session.editor.message(), "Replaced 4 matches in 2 files");
+    assert!(session.text().contains("    let two = 1;\n    let two = two;"));
+    let opens = session.calls.iter().filter(|request| matches!(request.call, Call::Open { .. }));
+    assert_eq!(opens.count(), 1);
+    open_notes(&mut session, NOTES);
+    session.press("C-/");
+    assert_eq!(session.text(), RESULTS);
+    assert!(!session.editor.is_modified());
+}
+
+#[test]
+fn keys_after_return_wait_for_the_results() {
+    let answer = |files| Ok(found("one", files));
+    let mut session = session();
+    session.press("C-g C-x p r");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET");
+    assert_eq!(
+        (session.text(), bottom(&mut session)),
+        (LIB.into(), "Replace in project: one".into())
+    );
+    session.answer(answer(&[("src/lib.rs", LIB)]));
+    assert_eq!(session.editor.message(), "Replaced 3 matches in one file");
+    // Without a match, the keys do not go to the file.
+    session.press("C-/ C-x 0 C-x p r");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.answer(answer(&[]));
+    assert_eq!(bottom(&mut session), "Replace in project: one");
+    assert_eq!(note(&mut session), "No match");
+    session.press("C-g C-x p g");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.answer(answer(&[]));
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(session.text(), LIB);
+    // C-g does not wait.
+    session.press("C-x p g");
+    session.write("one");
+    session.press("RET C-g");
+    assert!(session.editor.prompt().is_none());
+}
+
+#[test]
+fn a_canceled_replacement_in_the_project_closes_the_results() {
+    let mut session = session();
+    session.press("C-g C-x p r");
+    session.write("one");
+    session.press("RET");
+    session.answer(Ok(found("one", &[("src/lib.rs", LIB)])));
+    assert_eq!((panes(&mut session), bottom(&mut session).as_str()), (2, "Replace one with: "));
+    session.press("C-g");
+    assert_eq!((panes(&mut session), session.text()), (1, LIB.into()));
+    // After a change, the results stay.
+    session.press("C-x p r");
+    session.write("one");
+    session.answer(Ok(found("one", &[("src/lib.rs", LIB)])));
+    session.press("RET");
+    session.write("two");
+    session.press("RET C-g");
+    assert_eq!((panes(&mut session), name(&mut session)), (2, "*search*".into()));
+    assert_eq!(session.editor.message(), "Replaced one match in one file");
+}
+
+#[test]
+fn a_search_in_the_project_continues_as_a_replacement() {
+    let mut session = session();
+    session.press("C-g C-x p g M-%");
+    assert_eq!(bottom(&mut session), "Replace in project: ");
+    session.press("C-g C-x p g M-r");
+    // The match ends before the path of the next file.
+    session.write("one[^x]*");
+    session.answer(Ok(found("one", &[("notes.txt", "one"), ("src/lib.rs", LIB)])));
+    session.press("M-%");
+    session.write("-");
+    assert_eq!(new_texts(&mut session)[..3], ["notes.txt", "one[-]", "src/lib.rs"]);
+}
+
+#[test]
 fn a_save_in_the_results_saves_their_files() {
     let mut session = results();
     session.press("M->");
@@ -411,6 +554,61 @@ fn a_save_in_the_results_saves_their_files() {
     // Before the save, the file is formatted.
     let saves = |call: &Call| matches!(call, Call::Format { file: FileId(1), .. });
     assert_eq!(session.calls.iter().filter(|request| saves(&request.call)).count(), 1);
+}
+
+#[test]
+fn a_save_in_the_results_waits_for_files_that_open() {
+    let opened = |file, name: &str, text: &str| {
+        Ok(Answer::Opened { file: FileId(file), path: format!("/work/{name}"), text: text.into() })
+    };
+    let mut session = session();
+    session.press("C-g C-x p r");
+    session.write("one");
+    let files = [("a.txt", "one"), ("b.txt", "one"), ("c.txt", "one"), ("src/lib.rs", LIB)];
+    session.answer(Ok(found("one", &files)));
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET C-x C-s");
+    assert_eq!(session.editor.message(), "Saving after all files are open");
+    let ids = |session: &Session, is_wanted: fn(&Call) -> bool| -> Vec<u64> {
+        let calls = session.calls.iter().filter(|request| is_wanted(&request.call));
+        calls.map(|request| request.id).collect()
+    };
+    let formats = |call: &Call| matches!(call, Call::Format { .. });
+    let opens = ids(&session, |call| matches!(call, Call::Open { .. }));
+    assert_eq!(opens.len(), 3);
+    session.reply(opens[0], opened(2, "a.txt", "one"));
+    // This file has changed since the search.
+    session.reply(opens[1], opened(3, "b.txt", "a one"));
+    assert_eq!(session.editor.message(), "b.txt has changed since the search");
+    assert_eq!(ids(&session, formats).len(), 0);
+    session.reply(opens[2], opened(4, "c.txt", "one"));
+    let formats = ids(&session, formats);
+    assert_eq!(formats.len(), 3);
+    for id in formats {
+        assert_eq!(session.editor.message(), "Saving 3 files");
+        session.reply(id, Ok(Answer::Done));
+        let save = session.last(|call| matches!(call, Call::Save { .. }));
+        session.reply(save, Ok(Answer::Done));
+    }
+    let message = "Saved 3 of 4 files. b.txt has changed since the search";
+    assert_eq!(session.editor.message(), message);
+}
+
+#[test]
+fn a_replacement_tells_which_file_did_not_change() {
+    let mut session = session();
+    session.press("C-g");
+    session.open(FileId(2), "/work/notes.txt", "one more");
+    session.press("C-x p r");
+    session.write("one");
+    session.answer(Ok(found("one", &[("notes.txt", NOTES), ("src/lib.rs", LIB)])));
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET");
+    let message = "Replaced 3 matches in one file. notes.txt has changed since the search";
+    assert_eq!(session.editor.message(), message);
+    assert!(session.text().starts_with("notes.txt\none\nsomeone\n"));
 }
 
 #[test]

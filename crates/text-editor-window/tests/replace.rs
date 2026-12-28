@@ -241,6 +241,38 @@ fn a_change_of_the_file_keeps_the_matches() {
 }
 
 #[test]
+fn a_match_that_is_left_out_stays_as_it_is() {
+    let mut session = session("one one\none one");
+    session.press("M-%");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.press("C-s M-k");
+    assert_eq!(rows(&mut session)[0], "[one]{two} one");
+    assert_eq!((count(&mut session), cursor(&session)), ("2 of 3".into(), 8));
+    session.press("C-RET");
+    assert_eq!(session.text(), "two one\ntwo two");
+    assert_eq!(session.editor.message(), "Replaced 3 matches");
+    session.press("C-/ M-< M-%");
+    session.write("one");
+    session.press("RET M-k M-k M-k M-k");
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(session.text(), "one one\none one");
+}
+
+#[test]
+fn a_match_ends_with_the_selection() {
+    let mut session = session("a b c d");
+    session.press("C-SPC C-f C-f C-f M-% M-r");
+    session.write("[a-z ]+");
+    assert_eq!(count(&mut session), "1 of 1");
+    session.press("RET");
+    session.write("x");
+    session.press("C-RET");
+    assert_eq!(session.text(), "x c d");
+}
+
+#[test]
 fn a_click_ends_the_replacement() {
     let mut session = session("one two one");
     session.press("M-% o n e RET x RET");

@@ -164,6 +164,11 @@ impl Results {
         Lock::Outside(self.shown.parts.clone())
     }
 
+    /// Returns the places of the lines of the files.
+    pub fn ranges(&self) -> &[Range<usize>] {
+        self.shown.parts.ranges()
+    }
+
     pub fn matches(&self) -> &[Range<usize>] {
         &self.matches
     }

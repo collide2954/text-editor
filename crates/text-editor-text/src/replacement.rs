@@ -120,7 +120,11 @@ mod tests {
         let query = Query::new(input, is_regex)?;
         let new = Replacement::new(new, &query)?;
         let mut result = Text::from(text);
-        for found in query.matches(&Text::from(text)).iter().rev() {
+        for found in query
+            .matches_in(&Text::from(text), std::slice::from_ref(&(0..text.chars().count())))
+            .iter()
+            .rev()
+        {
             result.replace(found.range.clone(), &new.for_match(found));
         }
         Ok(result.to_string())

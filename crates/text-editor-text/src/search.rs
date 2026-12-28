@@ -103,22 +103,68 @@ impl Query {
             .collect()
     }
 
-    /// Returns the same matches as [`Query::find`] with the text of their groups.
-    pub fn matches(&self, text: &Text) -> Vec<Match> {
+    /// Returns the matches inside the ranges, which are in ascending order and do not overlap. At the end
+    /// of a range, a match can be shorter than in the whole document.
+    pub fn find_in(&self, text: &Text, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        self.each_in(text, ranges, |_, _, range| found.push(range));
+        found
+    }
+
+    /// Returns the same matches as [`Query::find_in`] with the text of their groups.
+    pub fn matches_in(&self, text: &Text, ranges: &[Range<usize>]) -> Vec<Match> {
+        let mut found = Vec::new();
+        self.each_in(text, ranges, |text, start, range| {
+            let groups = self.regex.captures_at(text, start);
+            let text_of = |group: Option<regex::Match<'_>>| {
+                group.map_or_default(|group| group.as_str().to_owned())
+            };
+            let groups = groups.map_or_default(|groups| groups.iter().map(text_of).collect());
+            found.push(Match { range, groups });
+        });
+        found
+    }
+
+    /// Calls `add` for each match inside the ranges, with the string that was searched and the first byte
+    /// of the match there.
+    fn each_in(
+        &self,
+        text: &Text,
+        ranges: &[Range<usize>],
+        mut add: impl FnMut(&str, usize, Range<usize>),
+    ) {
+        let ends = ranges.iter().map(|range| [range.start, range.end].map(|end| text.byte(end)));
+        let ends: Vec<_> = ends.collect();
         let text = text.to_string();
         let mut position_of = positions(&text);
-        let found = self.regex.captures_iter(&text).filter(|groups| !groups[0].is_empty());
-        let found = found.map(|groups| Match {
-            range: groups.get(0).map_or(0..0, |all| {
-                let start = position_of(all.start());
-                start..position_of(all.end())
-            }),
-            groups: groups
-                .iter()
-                .map(|group| group.map_or_default(|group| group.as_str().to_owned()))
-                .collect(),
-        });
-        found.collect()
+        // The first match from `at` on. For the next ranges it is often still the first one, so each part
+        // of the document is searched only once.
+        let mut next: Option<Range<usize>> = None;
+        for [start, end] in ends {
+            let mut at = start;
+            while at < end {
+                let first = next.take_if(|next| next.start >= at).unwrap_or_else(|| {
+                    let found = self.regex.find_at(&text, at);
+                    found.map_or(usize::MAX..usize::MAX, |found| found.range())
+                });
+                next = Some(first.clone());
+                if first.start >= end {
+                    break;
+                }
+                let is_inside = first.end <= end;
+                let text = if is_inside { text.as_str() } else { &text[..end] };
+                let shorter = || self.regex.find_at(text, first.start).map(|found| found.range());
+                let Some(found) = (if is_inside { Some(first.clone()) } else { shorter() }) else {
+                    break;
+                };
+                at = found.end;
+                if found.is_empty() {
+                    at += text[at..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                add(text, found.start, position_of(found.start)..position_of(found.end));
+            }
+        }
     }
 }
 

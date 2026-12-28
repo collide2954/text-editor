@@ -16,7 +16,29 @@ pub struct Together {
     problem: String,
 }
 
+/// The files that a save writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Meant {
+    /// The files with matches of the search in the project.
+    Found,
+    All,
+}
+
+/// A save that waits until the host has opened the files with the last changes in the results.
+#[derive(Debug)]
+pub struct LateSave {
+    meant: Meant,
+    /// The number of files that did not get their changes, and the message about them.
+    lost: usize,
+    problem: String,
+}
+
 impl Together {
+    /// Whether the message about this file comes with that about the others.
+    fn counts(&self, id: FileId) -> bool {
+        self.all > 1 && self.waiting.contains(&id)
+    }
+
     /// Returns the files that are not saved yet.
     pub(super) fn files(&mut self) -> impl Iterator<Item = &mut FileId> {
         self.waiting.iter_mut()
@@ -30,35 +52,75 @@ impl Editor {
     }
 
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
-        self.save_each(|_| true)
+        self.save_each(Meant::All)
     }
 
     /// Saves the files with a change in the results of a search in the project.
     pub(super) fn save_found(&mut self) -> Vec<Effect> {
-        self.save_each(|file| file.found.is_some() || file.results.is_some())
+        self.save_each(Meant::Found)
     }
 
-    fn save_each(&mut self, is_meant: impl Fn(&File) -> bool) -> Vec<Effect> {
+    fn save_each(&mut self, meant: Meant) -> Vec<Effect> {
+        if self.has_waiting_changes() {
+            let earlier = self.late_save.take();
+            let meant = earlier.map_or(meant, |earlier| earlier.meant.max(meant));
+            self.late_save = Some(LateSave { meant, lost: 0, problem: String::new() });
+            self.message = "Saving after all files are open".into();
+            return Vec::new();
+        }
+        self.save_now(meant, 0, String::new())
+    }
+
+    pub(super) fn has_waiting_changes(&self) -> bool {
+        self.results().is_some_and(|results| results.waiting().next().is_some())
+    }
+
+    /// Notes that a file did not get its changes before the save.
+    pub(super) fn note_refused_save(&mut self) {
+        let problem = self.unchanged.message();
+        if let Some(late) = &mut self.late_save {
+            late.lost += 1;
+            late.problem = problem;
+        }
+    }
+
+    /// Saves the files as soon as they all have their changes.
+    pub(super) fn save_late(&mut self) -> Vec<Effect> {
+        if self.late_save.is_none() || self.has_waiting_changes() {
+            return Vec::new();
+        }
+        let late = self.late_save.take();
+        late.map_or_default(|late| self.save_now(late.meant, late.lost, late.problem))
+    }
+
+    /// Saves the files. `lost` is the number of the files that did not get their changes.
+    fn save_now(&mut self, meant: Meant, lost: usize, lost_problem: String) -> Vec<Effect> {
+        let is_meant = |file: &File| meant == Meant::All || file.found.is_some();
         let meant = || self.files.iter().filter(|file| is_meant(file));
         let files: Vec<_> = meant().filter(|file| file.is_modified()).collect();
         // A deleted file can be missing for a reason, so only a save of its own creates it again.
         let is_other =
             |file: &&File| file.is_unsaved() && (file.id().is_none() || !file.is_modified());
-        let problem = meant().find(is_other).map_or_default(File::not_saved);
+        let problem = meant().find(is_other).map(File::not_saved);
+        let others = lost + usize::from(problem.is_some());
+        let problem = problem.unwrap_or(lost_problem);
         // A file that changed on disk is not counted, because it has its own prompt.
         let waiting = files.iter().filter(|file| !file.is_changed_on_disk());
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
         let files: Vec<_> = files.into_iter().filter_map(File::id).collect();
-        let all = waiting.len() + usize::from(!problem.is_empty());
+        let all = waiting.len() + others;
         if files.is_empty() {
             let message = if problem.is_empty() { "Every file is saved" } else { &problem };
             message.clone_into(&mut self.message);
+        }
+        if waiting.len() > 1 {
+            self.message = format!("Saving {} files", waiting.len());
         }
         self.together = Together { all, waiting, saved: 0, problem };
         files.into_iter().flat_map(|file| self.save(file)).collect()
     }
 
-    /// Saves the current file, or asks for the path of a new one.
+    /// Saves the current file, or opens the prompt for the path of a new one.
     pub(super) fn save_current(&mut self) -> Vec<Effect> {
         match self.file().id() {
             Some(file) => self.save(file),
@@ -216,7 +278,9 @@ impl Editor {
                 if again && file.is_modified() {
                     return self.save(id);
                 }
-                self.message = format!("Saved {}", file.path());
+                if !self.together.counts(id) {
+                    self.message = format!("Saved {}", file.path());
+                }
                 if std::mem::take(&mut file.closes) && !file.is_modified() {
                     self.count(id, is_saved);
                     return self.close(Some(id));

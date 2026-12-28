@@ -29,6 +29,7 @@ commands! {
     OpenFile "open-file" "Opens a file by its path."
     OpenInProject "open-file-in-project" "Finds a file of the project from some letters of its path, and opens it."
     SearchProject "search-project" "Searches the files of the project while you type. An edit in the results changes the files."
+    ReplaceInProject "replace-in-project" "Replaces matches in the files of the project. All of them show their new text first."
     OpenMatch "open-match" "Opens the file at the line of the cursor in the results of `search-project`."
     Dired "dired" "Lists a folder. Its keys open, mark, copy and rename files."
     DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
@@ -232,6 +233,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("previous-line", Command::Up),
     ("project-find-file", Command::OpenInProject),
     ("project-find-regexp", Command::SearchProject),
+    ("project-query-replace-regexp", Command::ReplaceInProject),
     ("query-replace", Command::Replace),
     ("replace-string", Command::Replace),
     ("revert-buffer", Command::Revert),
@@ -623,6 +625,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("C-x p f", Command::OpenInProject),
     ("C-x p s", Command::SearchSymbols),
     ("C-x p g", Command::SearchProject),
+    ("C-x p r", Command::ReplaceInProject),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
     ("C-c a", Command::Actions),

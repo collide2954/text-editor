@@ -34,7 +34,7 @@ impl Position {
         *selections = with_their_lines(selections, old, change);
     }
 
-    fn of(document: &Document, view: &View) -> Self {
+    pub(super) fn of(document: &Document, view: &View) -> Self {
         Self { selections: document.selections().clone(), view: view.clone() }
     }
 
@@ -408,10 +408,14 @@ impl Editor {
         let Some((search, input)) = self.search() else { return };
         let within = search.within.clone();
         let query = search.query(&input.clone());
-        let mut matches = query.map_or_default(|query| self.matches(&query));
-        if let Some(within) = within {
-            matches.retain(|range| self.can_replace(range, &within));
-        }
+        let matches = query.map_or_default(|query| match within {
+            Some(within) => {
+                let mut matches = query.find_in(&text, &self.searched_ranges(&within));
+                matches.retain(|range| self.can_replace(range, &within));
+                matches
+            }
+            None => self.matches(&query),
+        });
         if let Some((search, _)) = self.search() {
             (search.text, search.matches) = (text, matches);
         }

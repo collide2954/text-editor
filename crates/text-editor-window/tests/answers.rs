@@ -14,7 +14,7 @@ use text_editor_protocol::{
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 54] = [
+const KEYS: [&str; 58] = [
     "a",
     "b",
     "a",
@@ -56,6 +56,10 @@ const KEYS: [&str; 54] = [
     "C-x p s a",
     "C-x p g a",
     "C-x p g C-s RET",
+    "C-x p r a RET b",
+    "M-%",
+    "M-k",
+    "C-RET",
     "C-x o",
     "C-n C-e",
     "C-c r c RET",

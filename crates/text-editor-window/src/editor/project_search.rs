@@ -5,7 +5,7 @@ use text_editor_text::{Query, Selection, Selections};
 
 use super::found::EarlierResults;
 use super::prompts::{Prompt, Purpose};
-use super::search::{LastSearch, NO_SEARCH};
+use super::search::{LastSearch, NO_SEARCH, Position};
 use super::{CANCEL, Editor, Effect, Waiting, explain};
 use crate::command::Command;
 use crate::file::File;
@@ -15,19 +15,28 @@ use crate::results::{Results, Search};
 use crate::screen::Hint;
 use crate::terminal::height;
 
+/// Whether a search waits for the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    No,
+    Results,
+    /// `RET` waits for the results.
+    ResultsAfterReturn,
+}
+
 /// The input of a search in the project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     search: Search,
     /// The reason why the input cannot be searched.
     problem: Option<String>,
-    is_waiting: bool,
-    /// Whether `RET` waits for the results.
-    is_accepted: bool,
+    wait: Wait,
     /// The index of the match at the cursor.
     current: Option<usize>,
     /// Whether the results on the screen belong to this prompt.
     has_results: bool,
+    /// Whether the prompt for the new text of a replacement comes next.
+    replaces: bool,
 }
 
 /// The window before a search in the project, for a search that is canceled.
@@ -44,17 +53,22 @@ pub struct Before {
 
 impl Probe {
     fn label(&self) -> &'static str {
-        match (self.search.is_regex, self.search.all) {
-            (false, false) => "Search in project: ",
-            (true, false) => "Regex search in project: ",
-            (false, true) => "Search in project (with ignored): ",
-            (true, true) => "Regex search in project (with ignored): ",
+        match (self.replaces, self.search.is_regex, self.search.all) {
+            (false, false, false) => "Search in project: ",
+            (false, true, false) => "Regex search in project: ",
+            (false, false, true) => "Search in project (with ignored): ",
+            (false, true, true) => "Regex search in project (with ignored): ",
+            (true, false, false) => "Replace in project: ",
+            (true, true, false) => "Replace regex in project: ",
+            (true, false, true) => "Replace in project (with ignored): ",
+            (true, true, true) => "Replace regex in project (with ignored): ",
         }
     }
 }
 
 impl Editor {
-    pub(super) fn ask_for_project_search(&mut self) {
+    /// Opens the prompt of a search in the project. For a replacement, `RET` then opens that for the new text.
+    pub(super) fn ask_for_project_search(&mut self, replaces: bool) {
         if self.is_bringing() {
             return;
         }
@@ -64,17 +78,17 @@ impl Editor {
         let probe = Probe {
             search: Search { folder, ..Search::default() },
             problem: None,
-            is_waiting: false,
-            is_accepted: false,
+            wait: Wait::No,
             current: None,
             has_results: false,
+            replaces,
         };
         self.ask(probe.label().into(), Purpose::SearchProject(Box::new(probe)));
     }
 
     /// Whether files still open for changes in the results. Other results would lose these changes.
     fn is_bringing(&mut self) -> bool {
-        let is_waiting = self.results().is_some_and(|results| results.waiting().next().is_some());
+        let is_waiting = self.has_waiting_changes();
         if is_waiting {
             self.message = "The files with the last changes are still opening".into();
         }
@@ -94,6 +108,22 @@ impl Editor {
         }
     }
 
+    /// Whether `RET` waits for the results of a search. The next keys are for these or for the new text.
+    pub(super) fn awaits_results(&self) -> bool {
+        match &self.prompt {
+            Some(Prompt { purpose: Purpose::SearchProject(probe), .. }) => {
+                probe.wait == Wait::ResultsAfterReturn
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) const fn stop_awaiting_results(&mut self) {
+        if let Some((probe, _)) = self.probe() {
+            probe.wait = Wait::No;
+        }
+    }
+
     pub(super) fn press_in_project_search(&mut self, key: Key) -> Vec<Effect> {
         let command = self.keys.get([key].as_slice()).copied();
         let has_alt = |letter| key.name == Name::Character(letter) && key.alt && !key.control;
@@ -105,6 +135,11 @@ impl Editor {
             _ if key.name == Name::Enter => self.finish_project_search(),
             _ if has_alt('r') => self.change_probe(|search| search.is_regex = !search.is_regex),
             _ if has_alt('i') => self.change_probe(|search| search.all = !search.all),
+            Some(Command::Replace) => {
+                self.change_probe_label(|probe| probe.replaces = true);
+                let is_new = self.probe().is_some_and(|(_, input)| input.is_empty());
+                if is_new { Vec::new() } else { self.finish_project_search() }
+            }
             Some(Command::Search) => self.step_project_search(true),
             Some(Command::SearchBackward) => self.step_project_search(false),
             _ if key.name == Name::Tab && !key.shift => {
@@ -120,13 +155,18 @@ impl Editor {
     }
 
     fn change_probe(&mut self, change: impl FnOnce(&mut Search)) -> Vec<Effect> {
+        self.change_probe_label(|probe| change(&mut probe.search));
+        self.request_results()
+    }
+
+    /// Changes the search and the label for it.
+    fn change_probe_label(&mut self, change: impl FnOnce(&mut Probe)) {
         if let Some(prompt) = &mut self.prompt
             && let Purpose::SearchProject(probe) = &mut prompt.purpose
         {
-            change(&mut probe.search);
+            change(probe);
             prompt.label = probe.label().into();
         }
-        self.request_results()
     }
 
     /// Searches again if the input has changed.
@@ -141,7 +181,7 @@ impl Editor {
     fn request_results(&mut self) -> Vec<Effect> {
         let Some((probe, input)) = self.probe() else { return Vec::new() };
         input.clone_into(&mut probe.search.input);
-        (probe.problem, probe.is_accepted, probe.is_waiting) = (None, false, false);
+        (probe.problem, probe.wait) = (None, Wait::No);
         if input.is_empty() {
             let search = probe.search.clone();
             if probe.has_results {
@@ -153,7 +193,7 @@ impl Editor {
             probe.problem = Some(problem);
             return Vec::new();
         }
-        probe.is_waiting = true;
+        probe.wait = Wait::Results;
         let search = probe.search.clone();
         vec![self.request_search(search)]
     }
@@ -179,7 +219,7 @@ impl Editor {
     ) -> Vec<Effect> {
         let probe = self.probe().map(|(probe, _)| probe);
         let is_prompt = probe.is_some();
-        let is_own = probe.is_none_or(|probe| probe.is_waiting && probe.search == search);
+        let is_own = probe.is_none_or(|probe| probe.wait != Wait::No && probe.search == search);
         let is_again = || self.results().is_some_and(|results| results.search == search);
         if !is_own || !is_prompt && !is_again() {
             return Vec::new();
@@ -190,6 +230,7 @@ impl Editor {
             Ok(_) | Err(Problem::Stopped) => return Vec::new(),
             Err(problem) => {
                 if is_prompt {
+                    self.drop_keys();
                     self.cancel_project_search();
                 }
                 self.message = explain(&problem);
@@ -208,10 +249,10 @@ impl Editor {
             self.show_results(results);
         }
         let Some((probe, _)) = self.probe() else { return Vec::new() };
-        probe.is_waiting = false;
         probe.has_results |= is_shown;
         probe.current = (count > 0).then_some(0);
-        let is_accepted = std::mem::take(&mut probe.is_accepted);
+        let is_accepted = probe.wait == Wait::ResultsAfterReturn;
+        probe.wait = Wait::No;
         self.reach_result();
         if is_accepted { self.finish_project_search() } else { Vec::new() }
     }
@@ -304,7 +345,8 @@ impl Editor {
         }
     }
 
-    /// Closes the prompt with the cursor at the current match.
+    /// Closes the prompt with the cursor at the current match. For a replacement, the next prompt opens
+    /// then, and without a match this one stays.
     fn finish_project_search(&mut self) -> Vec<Effect> {
         let Some((probe, input)) = self.probe() else { return Vec::new() };
         if input.is_empty() {
@@ -313,18 +355,49 @@ impl Editor {
         if probe.problem.is_some() {
             return Vec::new();
         }
-        if probe.is_waiting {
-            probe.is_accepted = true;
+        if probe.wait != Wait::No {
+            probe.wait = Wait::ResultsAfterReturn;
             return Vec::new();
         }
         if probe.current.is_none() {
+            let stays = probe.replaces;
+            self.drop_keys();
+            if stays {
+                return Vec::new();
+            }
+            let input = self.probe().map_or_default(|(_, input)| input.clone());
             let message = format!("No match for {input}");
             self.cancel_project_search();
             self.message = message;
             return Vec::new();
         }
-        self.close_project_search();
+        if probe.replaces {
+            self.replace_results();
+        } else {
+            self.close_project_search();
+            self.before = Before::default();
+            if self.has_cut_results() {
+                self.message = "*search* has only the first matches".into();
+            }
+        }
         Vec::new()
+    }
+
+    /// Whether the project has more matches than the results.
+    pub(super) fn has_cut_results(&self) -> bool {
+        self.results().is_some_and(|results| results.is_cut)
+    }
+
+    /// Opens the prompt for the new text of the matches in the results.
+    fn replace_results(&mut self) {
+        let Some((probe, input)) = self.probe() else { return };
+        let Ok(query) = Query::new(input, probe.search.is_regex) else { return };
+        self.close_project_search();
+        self.marking = false;
+        let file = self.file_mut();
+        let start = Position::of(&file.document, &file.view);
+        let position = file.cursor();
+        self.ask_for_new_text(query, Vec::new(), start, position, true);
     }
 
     /// Closes the prompt, and keeps its input for the next search.
@@ -336,7 +409,6 @@ impl Editor {
             self.last_search = Some(LastSearch { input, is_regex, is_forward: true });
         }
         self.prompt = None;
-        self.before = Before::default();
         if let Some(results) = self.results_mut() {
             results.current = None;
         }
@@ -347,7 +419,14 @@ impl Editor {
         let has_results = self.probe().is_some_and(|(probe, _)| probe.has_results);
         let before = std::mem::take(&mut self.before);
         self.close_project_search();
-        let Some(index) = self.results_index().filter(|_| has_results) else { return };
+        if has_results {
+            self.leave_results(before);
+        }
+    }
+
+    /// Closes the results, or shows the earlier ones again.
+    pub(super) fn leave_results(&mut self, before: Before) {
+        let Some(index) = self.results_index() else { return };
         let Before { pane, in_tool, opened, covers, earlier } = before;
         if let Some(opened) = opened {
             self.focus_pane(pane);
@@ -384,7 +463,7 @@ impl Editor {
             return Some(String::new());
         }
         if !probe.has_results {
-            return Some(if probe.is_waiting { "Searching" } else { "No match" }.into());
+            return Some(if probe.wait == Wait::No { "No match" } else { "Searching" }.into());
         }
         let results = self.results()?;
         let (count, files) = (results.matches().len(), results.files());
@@ -400,7 +479,7 @@ impl Editor {
         let Some(Prompt { purpose: Purpose::SearchProject(probe), .. }) = &self.prompt else {
             return None;
         };
-        let is_empty = !probe.is_waiting && probe.current.is_none() && probe.problem.is_none();
+        let is_empty = probe.wait == Wait::No && probe.current.is_none() && probe.problem.is_none();
         let is_empty = is_empty && !probe.search.input.is_empty() && !probe.search.all;
         is_empty.then(|| Hint {
             about: "M-i adds the ignored files".into(),

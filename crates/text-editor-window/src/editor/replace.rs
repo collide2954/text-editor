@@ -1,8 +1,10 @@
 //! `replace`, which shows the new text beside each match before the change.
 //!
 //! The prompt for the old text is a search. The prompt for the new text has the matches that are left,
-//! and its keys replace one of them, skip it or replace all.
+//! and its keys replace one of them, skip it, leave it out or replace all. For the files of the project,
+//! the matches are those in the results of a search.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
@@ -10,6 +12,7 @@ use text_editor_text::{
     Change, Edit, Match, Query, Replacement, Selection, Selections, Side, Text,
 };
 
+use super::project_search::Before;
 use super::prompts::{Prompt, Purpose};
 use super::search::{Position, SWITCH, next_match};
 use super::{CANCEL, Editor, Effect};
@@ -38,6 +41,10 @@ pub struct Replacing {
     new: Result<Replacement, String>,
     /// The number of replaced matches.
     count: usize,
+    /// The number of replaced matches in each file, by its number in the results of a search.
+    files: BTreeMap<usize, usize>,
+    /// Whether only the matches of the search in the project are replaced.
+    is_in_project: bool,
 }
 
 impl Replacing {
@@ -144,29 +151,58 @@ impl Editor {
         };
         let Some(search) = self.close_search() else { return };
         self.end_searching();
-        let label = format!("Replace {} with: ", cut(&plain_name(query.input()), LONGEST));
-        let new = Replacement::new("", &query);
         let (within, start) = search.into_parts();
+        self.ask_for_new_text(query, within, start, current.start, false);
+    }
+
+    /// Opens the prompt for the new text at the first match after a position.
+    pub(super) fn ask_for_new_text(
+        &mut self,
+        query: Query,
+        within: Vec<Range<usize>>,
+        start: Position,
+        position: usize,
+        is_in_project: bool,
+    ) {
+        let label = format!("Replace {} with: ", cut(&plain_name(query.input()), LONGEST));
         let mut own = Replacing {
+            new: Replacement::new("", &query),
             query,
             within,
             start,
             text: Text::default(),
             left: Vec::new(),
             current: 0,
-            new,
             count: 0,
+            files: BTreeMap::new(),
+            is_in_project,
         };
-        self.find_left(&mut own, current.start);
+        self.find_left(&mut own, position);
         self.ask(label, Purpose::Replace(Box::new(own)));
         self.go_to_match();
+    }
+
+    /// Returns the ranges of the current file that a replacement searches, each by itself.
+    pub(super) fn searched_ranges(&self, within: &[Range<usize>]) -> Vec<Range<usize>> {
+        let file = self.file();
+        match &file.results {
+            _ if !within.is_empty() => within.to_vec(),
+            Some(results) => results.ranges().to_vec(),
+            None => std::iter::once(0..file.document.text().len()).collect(),
+        }
     }
 
     /// Finds the matches in the present text. The current one is the first match after a position.
     fn find_left(&self, own: &mut Replacing, position: usize) {
         own.text = self.document().text().clone();
-        own.left = own.query.matches(&own.text);
+        own.left = own.query.matches_in(&own.text, &self.searched_ranges(&own.within));
         own.left.retain(|found| self.can_replace(&found.range, &own.within));
+        if let Some(results) = self.file().results.as_ref().filter(|_| own.is_in_project) {
+            let known = results.matches();
+            own.left.retain(|found| {
+                known.binary_search_by_key(&found.range.start, |range| range.start).is_ok()
+            });
+        }
         let ranges: Vec<_> = own.left.iter().map(|found| found.range.clone()).collect();
         own.current = next_match(&ranges, position, true).unwrap_or(0);
     }
@@ -204,6 +240,7 @@ impl Editor {
             (Name::Enter, _) => return self.replace_matches(key.control),
             (_, Some(Command::Search)) => self.skip_match(true),
             (_, Some(Command::SearchBackward)) => self.skip_match(false),
+            (Name::Character('k'), _) if key.alt && !key.control => self.leave_match_out(),
             (Name::Tab, _) if !key.shift => {
                 self.paste_in_prompt("\t");
             }
@@ -231,6 +268,21 @@ impl Editor {
         self.go_to_match();
     }
 
+    /// Leaves the current match as it is, also when all others are replaced.
+    fn leave_match_out(&mut self) {
+        let Some(own) = self.replacing() else { return };
+        if own.current < own.left.len() {
+            own.left.remove(own.current);
+        }
+        match own.current.checked_rem(own.left.len()) {
+            Some(current) => {
+                own.current = current;
+                self.go_to_match();
+            }
+            None => self.end_replacement(),
+        }
+    }
+
     /// Moves the cursor to the start of the current match.
     fn go_to_match(&mut self) {
         let Some(own) = self.replacing() else { return };
@@ -251,6 +303,11 @@ impl Editor {
         let Ok(change) = Change::new(edits.collect()) else { return Vec::new() };
         let last = chosen.last().map(|found| found.range.end);
         let count = chosen.len();
+        let places = change.edits().iter().map(|edit| edit.range.start);
+        let results = self.file().results.as_ref();
+        let files: Vec<_> = results.map_or_default(|results| {
+            places.filter_map(|start| Some(results.place_of(start)?.0)).collect()
+        });
         if !change.edits().iter().all(|edit| self.document().accepts(edit)) {
             self.set_problem("A line break is not possible here");
             return Vec::new();
@@ -258,6 +315,9 @@ impl Editor {
         let effects = self.change(self.current, &change, None);
         let Some(own) = self.replacing() else { return effects };
         own.count += count;
+        for file in files {
+            *own.files.entry(file).or_default() += 1;
+        }
         if !own.left.is_empty() {
             self.go_to_match();
             return effects;
@@ -281,10 +341,14 @@ impl Editor {
         }
     }
 
-    /// Closes the prompt and returns to the start.
+    /// Closes the prompt and returns to the start. Before the first change in the project, the window
+    /// looks as before the search again.
     fn cancel_replacement(&mut self) {
-        if let Some(own) = self.close_replacement() {
-            self.reach(Some(&own.start), None);
+        let before = std::mem::take(&mut self.before);
+        match self.close_replacement() {
+            Some(own) if own.is_in_project && own.count == 0 => self.leave_results(before),
+            Some(own) => self.reach(Some(&own.start), None),
+            None => {}
         }
     }
 
@@ -302,10 +366,26 @@ impl Editor {
         else {
             return None;
         };
-        match own.count {
-            0 => {}
-            1 => self.message = "Replaced one match".into(),
-            count => self.message = format!("Replaced {count} matches"),
+        if own.is_in_project {
+            self.before = Before::default();
+        }
+        let is_refused = |file: &&usize| self.unchanged.entries.contains(*file);
+        let refused: Vec<_> = own.files.keys().filter(is_refused).collect();
+        let count = own.count - refused.iter().map(|file| own.files[*file]).sum::<usize>();
+        if count > 0 {
+            let noun = if count == 1 { "match" } else { "matches" };
+            let count = if count == 1 { "one".into() } else { count.to_string() };
+            let place = match own.files.len() - refused.len() {
+                0 => String::new(),
+                1 => " in one file".into(),
+                files => format!(" in {files} files"),
+            };
+            let mut rest = self.unchanged.message();
+            if rest.is_empty() && own.is_in_project && self.has_cut_results() {
+                rest = "The project has more".into();
+            }
+            let end = if rest.is_empty() { "" } else { ". " };
+            self.message = format!("Replaced {count} {noun}{place}{end}{rest}");
         }
         Some(own)
     }
@@ -314,7 +394,7 @@ impl Editor {
     pub(super) fn hint_of_replacement(&self) -> Option<Hint> {
         let Some(Prompt { purpose: Purpose::Replace(own), .. }) = &self.prompt else { return None };
         (own.new.is_ok() && !own.left.is_empty()).then(|| Hint {
-            about: "RET replace, C-RET all, C-s skip".into(),
+            about: "RET replace, C-RET all, C-s next, M-k leave out".into(),
             place: 1,
             count: 1,
             has_pane: true,
@@ -326,10 +406,11 @@ impl Editor {
     /// input.
     pub(super) fn note_of_replacement(&self) -> Option<String> {
         let Some(Prompt { purpose: Purpose::Replace(own), .. }) = &self.prompt else { return None };
+        let more = if own.is_in_project && self.has_cut_results() { "+" } else { "" };
         Some(match &own.new {
             Err(problem) => problem.clone(),
             Ok(_) if own.left.is_empty() => "No match".into(),
-            Ok(_) => format!("{} of {}", own.current + 1, own.left.len()),
+            Ok(_) => format!("{} of {}{more}", own.current + 1, own.left.len()),
         })
     }
 
