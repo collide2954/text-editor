@@ -9,6 +9,9 @@ use crate::model::Track;
 use crate::player::clock;
 use crate::uri::{Kind, Uri};
 
+/// The smallest width of the number of a track.
+const DIGITS: usize = 3;
+
 /// A playlist or an album with the tracks that are loaded.
 #[derive(Clone, Debug)]
 pub struct List {
@@ -47,7 +50,8 @@ pub fn show(list: &List, present: Option<&Uri>, width: usize) -> View {
     ];
     pieces.retain(|piece| !piece.text.is_empty());
     lines.push(Line { pieces, item: Some(Item::All.number()), strip: None });
-    let digits = list.tracks.len().to_string().len();
+    // The columns stay in their place while the rest of a long list loads.
+    let digits = list.tracks.len().to_string().len().max(DIGITS);
     let first = INDENT + digits + GAP;
     // The tracks of an album come without its name.
     let parts: &[usize] = if list.uri.kind == Kind::Album { &[3, 2] } else { &[4, 3, 3] };
@@ -75,7 +79,7 @@ pub fn show(list: &List, present: Option<&Uri>, width: usize) -> View {
     if let Some(reason) = &list.problem {
         lines.push(problem(reason, width));
     } else if list.has_more {
-        lines.push(text(INDENT, "Loading", Tone::Quiet));
+        lines.extend(columns.bars());
     } else if list.tracks.is_empty() {
         lines.push(text(INDENT, "This list is empty", Tone::Quiet));
     }
@@ -92,6 +96,8 @@ pub fn show(list: &List, present: Option<&Uri>, width: usize) -> View {
 
 #[cfg(test)]
 mod tests {
+    use text_editor_interface::skeleton;
+
     use super::*;
     use crate::view::tests::below_logo;
 
@@ -110,7 +116,8 @@ mod tests {
     fn a_list_marks_the_track_that_plays() {
         let mut list =
             List::new(Uri::read("spotify:playlist:p").unwrap(), "Mix".into(), "ada".into());
-        assert_eq!(below_logo(&show(&list, None, 60)), ["  Mix  ada", "  Loading"]);
+        let waiting = show(&list, None, 60);
+        assert_eq!(waiting.lines.iter().filter(|line| skeleton::is_pending(line)).count(), 12);
         list.tracks = vec![Some(track("a", "One")), None, Some(track("b", "Two"))];
         list.has_more = false;
         let present = Uri::read("spotify:track:b");
@@ -118,9 +125,9 @@ mod tests {
             below_logo(&show(&list, present.as_ref(), 60)),
             [
                 "  Mix  ada",
-                "  1  One              Ann          First              1:01",
-                "  2  Not available",
-                "> 3  Two              Ann          First              1:01",
+                "    1  One             Ann         First              1:01",
+                "    2  Not available",
+                ">   3  Two             Ann         First              1:01",
             ]
         );
         list.uri = Uri::read("spotify:album:p").unwrap();

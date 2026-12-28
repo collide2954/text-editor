@@ -54,7 +54,7 @@ async fn the_cursor_goes_to_the_track_even_if_the_playlists_load_first() {
     with_account(async |window| {
         window.server.faults.push(Fault::new("GET /v1/me/player?", 0, ""));
         open(window).await;
-        assert!(window.has("Long") && window.has("Loading"), "{:#?}", window.lines());
+        assert!(window.has("Long") && window.has_bars(NOW), "{:#?}", window.lines());
         assert_eq!(window.line, 0);
         window.server.faults.clear();
         window.respond();

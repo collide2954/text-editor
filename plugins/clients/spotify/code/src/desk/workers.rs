@@ -3,7 +3,7 @@
 use std::pin::pin;
 use std::time::Duration;
 
-use text_editor_interface::{FromPlugin, ViewId, cell};
+use text_editor_interface::{FromPlugin, ViewId, cell, skeleton};
 use tokio::select;
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -278,7 +278,7 @@ impl Desk {
                 && let Ok(queue) = self.api.queue().await
                 && self.session.get() == session
             {
-                self.player.borrow_mut().queue = queue;
+                self.player.borrow_mut().queue = Some(queue);
                 self.draw(NOW);
             }
             let track = self.player.borrow().track().and_then(|track| track.uri.clone());
@@ -320,10 +320,13 @@ impl Desk {
         }
     }
 
-    /// Whether the window shows the last lines of a view.
+    /// Whether the window shows the last loaded lines of a view.
     fn is_near_end(&self, view: ViewId) -> bool {
         let views = self.views.borrow();
-        let lines = views.get(&view).and_then(|mirror| Some(mirror.view()?.lines.len()));
+        let lines = views.get(&view).and_then(|mirror| {
+            let last = mirror.view()?.lines.iter().rposition(|line| !skeleton::is_pending(line));
+            Some(last.map_or(0, |last| last + 1))
+        });
         let end = self.visible.borrow().get(&view).map(|visible| visible.end as usize);
         end.is_some_and(|end| end + AHEAD >= lines.unwrap_or_default())
     }

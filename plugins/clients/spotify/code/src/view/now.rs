@@ -1,14 +1,19 @@
 //! The view with the player, the next tracks and the playlists.
 
 use text_editor_interface::text::{cut, length};
-use text_editor_interface::{Line, PictureId, Piece, Strip, Tone, View, cell};
+use text_editor_interface::{Line, PictureId, Piece, Strip, Tone, View, cell, skeleton};
 use tokio::time::Instant;
 
 use super::{Columns, GAP, INDENT, Item, NOW, NOW_KEYS, head, problem, right, text};
+use crate::cover::{self, UNKNOWN};
 use crate::logo;
 use crate::model::{Playback, Playlist, Repeat, Track};
 use crate::player::{Player, clock};
 
+/// The number of lines for the track, which is the same in every state.
+const TRACK: usize = 6;
+/// The usual widths of these lines, for a track that is still loading.
+const USUAL: [usize; TRACK] = [28, 20, 24, 72, 22, 46];
 /// The number of the next tracks in the view.
 const QUEUE: usize = 6;
 /// The maximum width of the bar in cells.
@@ -42,11 +47,11 @@ impl Now<'_> {
     pub fn view(&self, width: usize) -> View {
         let mut lines = head(&NOW_KEYS, width);
         lines.extend(logo::lines(INDENT));
-        if let Some(reason) = &self.problem {
-            lines.extend([problem(reason, width), Line::default()]);
-        }
-        lines.extend(self.track(width));
-        lines.push(Line::default());
+        let mut track = self.track(width);
+        track.resize(track.len().max(TRACK), Line::default());
+        lines.extend(track);
+        // The lines below do not move when a problem comes or goes.
+        lines.push(self.problem.as_ref().map_or_default(|reason| problem(reason, width)));
         lines.extend(self.queue(width));
         lines.extend(self.playlists(width));
         View {
@@ -66,21 +71,19 @@ impl Now<'_> {
             Some(playback) if playback.is_playing => "playing",
             Some(_) => "paused",
             None if self.player.is_known() => "no device",
-            None => "loading",
+            None => "",
         }
     }
 
     /// Returns the lines with the track and its picture.
     fn track(&self, width: usize) -> Vec<Line> {
         let Some(playback) = self.player.playback() else {
-            let hint = if self.player.is_known() {
-                "No device is active. SPC or a playlist starts one of yours"
-            } else if self.problem.is_some() {
-                return Vec::new();
-            } else {
-                "Loading"
+            let hint = "No device is active. SPC or a playlist starts one of yours";
+            return match (&self.problem, self.player.is_known()) {
+                (_, true) => vec![text(INDENT, hint, Tone::Quiet)],
+                (Some(_), false) => Vec::new(),
+                (None, false) => unknown_track(width),
             };
-            return vec![text(INDENT, hint, Tone::Quiet)];
         };
         let cover = self.cover.filter(|_| width >= NARROWEST);
         let start = cover.map_or(INDENT, |([width, _], _)| INDENT + width + GAP);
@@ -102,8 +105,9 @@ impl Now<'_> {
             pieces.retain(|piece| !piece.text.is_empty());
             let strip = cover.and_then(|([width, height], picture)| {
                 let [width, height, row] = [width, height, row].map(cell);
-                let picture = picture.filter(|_| row < height)?;
-                Some(Strip { picture, cell: cell(INDENT), width, height, row })
+                let picture = picture.unwrap_or(UNKNOWN);
+                let strip = Strip { picture, cell: cell(INDENT), width, height, row };
+                (row < height).then_some(strip)
             });
             Line { pieces, item: Some(Item::Present.number()), strip }
         };
@@ -157,22 +161,28 @@ impl Now<'_> {
     }
 
     fn queue(&self, width: usize) -> Vec<Line> {
-        let queue = &self.player.queue;
-        if queue.is_empty() || self.player.playback().is_none() {
+        let is_silent = self.player.playback().is_none();
+        if is_silent && (self.player.is_known() || self.problem.is_some()) {
             return Vec::new();
         }
         let columns = Columns::new(INDENT, &[3, 2], width);
-        let mut lines = vec![text(INDENT, "Next", Tone::Quiet)];
-        lines.extend(queue.iter().take(QUEUE).enumerate().map(|(index, track)| Line {
+        let track = |(index, track): (usize, &Track)| Line {
             pieces: columns.row(
                 &[(&track.title, Tone::Plain), (&track.artists, Tone::Quiet)],
                 &clock(track.length),
             ),
             item: Some(Item::Queued(index).number()),
             strip: None,
-        }));
-        lines.push(Line::default());
-        lines
+        };
+        let rows = self.player.queue.as_ref();
+        let mut rows = rows.map_or_else(
+            || columns.bars(),
+            |queue| queue.iter().take(QUEUE).enumerate().map(track).collect(),
+        );
+        // The playlists do not move when the queue arrives or gets shorter.
+        rows.resize(QUEUE + 1, Line::default());
+        rows[QUEUE] = Line::default();
+        [vec![text(INDENT, "Next", Tone::Quiet)], rows].concat()
     }
 
     fn playlists(&self, width: usize) -> Vec<Line> {
@@ -190,7 +200,7 @@ impl Now<'_> {
         }));
         match (reason, has_more) {
             (Some(reason), _) => lines.push(problem(reason, width)),
-            (None, None | Some(true)) => lines.push(text(INDENT, "Loading", Tone::Quiet)),
+            (None, None | Some(true)) => lines.extend(columns.bars()),
             (None, Some(false)) if playlists.is_empty() => {
                 lines.push(text(INDENT, "This account does not have a playlist", Tone::Quiet));
             }
@@ -198,6 +208,21 @@ impl Now<'_> {
         }
         lines
     }
+}
+
+/// Returns the bars and the area of the picture for a track that is still loading.
+fn unknown_track(width: usize) -> Vec<Line> {
+    let has_cover = width >= NARROWEST;
+    let [cells, height] = cover::MOST;
+    let start = if has_cover { INDENT + cells + GAP } else { INDENT };
+    let space = width.saturating_sub(start + INDENT);
+    let line = |(row, usual): (usize, usize)| {
+        let [width, height, row] = [cells, height, row].map(cell);
+        let strip = Strip { picture: UNKNOWN, cell: cell(INDENT), width, height, row };
+        let pieces = vec![skeleton::piece(start, usual.min(space))];
+        Line { pieces, item: None, strip: has_cover.then_some(strip) }
+    };
+    USUAL.into_iter().enumerate().map(line).collect()
 }
 
 fn device(playback: &Playback, start: usize, space: usize) -> Vec<Piece> {
@@ -239,7 +264,7 @@ mod tests {
     fn the_view_shows_the_track_the_queue_and_the_playlists() {
         let (mut player, now) = (Player::default(), Instant::now());
         player.receive(Some(playback()), now);
-        player.queue = vec![track("Two", "Cara")];
+        player.queue = Some(vec![track("Two", "Cara")]);
         player.is_saved = Some(true);
         let playlist = |name: &str, count| Playlist {
             uri: Uri::read("spotify:playlist:a").unwrap(),
@@ -265,6 +290,11 @@ mod tests {
                 "  Next",
                 "  Two                         Cara                    3:20",
                 "",
+                "",
+                "",
+                "",
+                "",
+                "",
                 "  Playlist                    Owner                 Tracks",
                 "  Morning                     ada                       12",
                 "  Evening                     ada",
@@ -275,14 +305,32 @@ mod tests {
     #[test]
     fn a_view_without_a_device_says_what_to_do() {
         let (mut player, now, shelf) = (Player::default(), Instant::now(), Shelf::default());
-        assert_eq!(lines(&player, &shelf, now, 80)[0], "  Loading");
+        let places = |player: &Player, shelf: &Shelf| {
+            let lines = lines(player, shelf, now, 80);
+            ["  Next", "  Playlist "]
+                .map(|head| lines.iter().position(|line| line.starts_with(head)))
+        };
+        let waiting = Now { player: &player, shelf: &shelf, cover: None, problem: None, time: now };
+        let waiting = waiting.view(80);
+        let bars = waiting.lines.iter().filter(|line| skeleton::is_pending(line));
+        assert_eq!(bars.count(), TRACK + 2 * skeleton::ROWS - (skeleton::ROWS - QUEUE));
+        // The track, the queue and the playlists arrive in any order, and nothing moves.
+        let before = places(&player, &shelf);
+        assert_eq!(before, [Some(TRACK + 1), Some(TRACK + QUEUE + 3)]);
+        let mut full = Player::default();
+        full.receive(Some(playback()), now);
+        assert_eq!(places(&full, &shelf), before);
+        full.queue = Some(vec![track("Two", "Cara")]);
+        assert_eq!(places(&full, &shelf), before);
+        let some = Shelf { has_more: Some(false), ..Shelf::default() };
+        assert_eq!(places(&player, &some)[0], before[0]);
         player.receive(None, now);
         let line = "  No device is active. SPC or a playlist starts one of yours";
         assert_eq!(lines(&player, &shelf, now, 80)[0], line);
         let problem = Some("No connection".to_owned());
         let view = Now { player: &player, shelf: &shelf, cover: None, problem, time: now }.view(80);
         assert_eq!(
-            (below_logo(&view)[0].as_str(), &*view.status),
+            (below_logo(&view)[TRACK].as_str(), &*view.status),
             ("  No connection", "not up to date")
         );
     }
@@ -311,7 +359,7 @@ mod tests {
         let long = "A long title ".repeat(20);
         state.track = Some(track(&long, &long));
         player.receive(Some(state), now);
-        player.queue = vec![track(&long, &long)];
+        player.queue = Some(vec![track(&long, &long)]);
         for width in [0, 1, 20, 40, 60, 100] {
             for line in lines(&player, &Shelf::default(), now, width) {
                 assert!(length(&line) <= width.max(40), "{width}: {line}");

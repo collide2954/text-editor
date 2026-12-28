@@ -16,8 +16,8 @@ pub struct Player {
     /// The time of the position in `playback`, or `None` before the first answer.
     at: Option<Instant>,
     hopes: Hopes,
-    /// The next tracks.
-    pub queue: Vec<Track>,
+    /// The next tracks, or `None` before the first answer.
+    pub queue: Option<Vec<Track>>,
     /// Whether the track is in the library, if this is known.
     pub is_saved: Option<bool>,
 }

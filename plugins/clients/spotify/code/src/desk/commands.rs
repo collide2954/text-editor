@@ -289,7 +289,7 @@ impl Desk {
         let track = |track: Option<&Track>| track.cloned().map(Target::Track);
         match item {
             Item::Present => track(self.player.borrow().track()),
-            Item::Queued(index) => track(self.player.borrow().queue.get(index)),
+            Item::Queued(index) => track(self.player.borrow().queue.iter().flatten().nth(index)),
             Item::Playlist(index) => {
                 self.shelf.borrow().playlists.get(index).cloned().map(Target::Playlist)
             }

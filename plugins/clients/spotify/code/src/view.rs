@@ -5,7 +5,7 @@ mod now;
 mod setup;
 
 use text_editor_interface::text::{cut, length};
-use text_editor_interface::{Line, Piece, Tone, ViewId, keys};
+use text_editor_interface::{Line, Piece, Tone, ViewId, keys, skeleton};
 
 pub use list::{List, show as show_list};
 pub use now::{Now, Shelf};
@@ -24,6 +24,8 @@ const INDENT: usize = 2;
 const GAP: usize = 2;
 /// The width of the column with the lengths of the tracks.
 const TIME: usize = 7;
+/// The usual width of a number in this column.
+const NUMBER: usize = 4;
 /// The smallest width for which the columns have a place.
 const NARROWEST: usize = 40;
 
@@ -153,6 +155,15 @@ impl Columns {
         }
         starts.push(start);
         Self { starts, end }
+    }
+
+    /// Returns the bars for rows that are still loading.
+    fn bars(&self) -> Vec<Line> {
+        let places = self.starts.iter().zip(self.starts.iter().skip(1));
+        let mut columns: Vec<_> =
+            places.map(|(start, end)| (*start, (end - start).saturating_sub(GAP))).collect();
+        columns.push((self.end - NUMBER, NUMBER));
+        skeleton::lines(&columns, skeleton::ROWS)
     }
 
     /// Returns the texts of a row, each as long as its column allows, with the number at the end.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use text_editor_interface::text::length;
 use text_editor_interface::{
     Answer, Call, Choice, ConnectionId, Form, FromPlugin, Outcome, PictureId, Place, Problem,
-    QuestionId, ServiceEvent, ToPlugin, View, ViewId,
+    QuestionId, ServiceEvent, ToPlugin, View, ViewId, skeleton,
 };
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -334,6 +334,11 @@ impl Window {
     /// Whether a line contains this text.
     pub fn has(&self, text: &str) -> bool {
         self.lines().iter().any(|line| line.contains(text))
+    }
+
+    /// Whether a view has gray bars in place of content that is still loading.
+    pub fn has_bars(&self, view: ViewId) -> bool {
+        self.views[&view].lines.iter().any(skeleton::is_pending)
     }
 
     /// Returns the requests since the last call.

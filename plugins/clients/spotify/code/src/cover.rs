@@ -7,7 +7,9 @@ use crate::corners::rounded;
 use crate::model::{Cover, Track};
 
 /// The maximum area in cells.
-const MOST: [usize; 2] = [15, 6];
+pub const MOST: [usize; 2] = [15, 6];
+/// The number of a picture that never arrives. Its area is gray, as for each one that is loading.
+pub const UNKNOWN: PictureId = PictureId(u64::MAX);
 /// The size that Spotify has for almost every picture, for one without a size in the answer.
 const USUAL: [u32; 2] = [300, 300];
 

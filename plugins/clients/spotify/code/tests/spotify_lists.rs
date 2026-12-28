@@ -26,13 +26,13 @@ async fn a_long_playlist_loads_while_the_user_moves() {
         };
         // The second part loads before the user comes to it.
         assert_eq!(loads(window.requests()), 2);
-        assert!(window.has(" 1  Track 0 ") && window.has("Loading"), "{:#?}", window.lines());
+        assert!(window.has(" 1  Track 0 ") && window.has_bars(LIST), "{:#?}", window.lines());
         window.pass(5000).await;
         assert_eq!(loads(window.requests()), 0);
         window.go("Track 99");
         window.pass(500).await;
         assert_eq!(loads(window.requests()), 1);
-        assert!(window.has(&format!("{LONG}  Track {}", LONG - 1)) && !window.has("Loading"));
+        assert!(window.has(&format!("{LONG}  Track {}", LONG - 1)) && !window.has_bars(LIST));
         // The track that plays has a mark.
         assert_eq!(window.lines().iter().filter(|line| line.starts_with('>')).count(), 1);
     })
