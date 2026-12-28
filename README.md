@@ -447,6 +447,9 @@ without them, and `%%` a read-only file. After that come the file name, the scro
 the column (both count from 1), the branch, the language, the number of errors, and the language servers.
 A Python file has two of them, `[ty] [ruff]`.
 
+In a narrow window, the mode line leaves out the fields that do not fit. The name, the number of errors
+and a server with a problem get their room first.
+
 | Language server | State |
 |:--|:--|
 | `[rust-analyzer]` | Ready |

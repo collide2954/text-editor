@@ -81,26 +81,46 @@ impl fmt::Display for ServerMark {
     }
 }
 
-impl ModeLine {
-    /// Returns the fields between the name and the number of errors.
-    pub fn details(&self) -> String {
-        let mut words = vec![self.part.clone()];
-        words.extend(self.place.map(|(line, column)| format!("({line},{column})")));
-        words.extend(self.editing.clone());
-        words.extend(self.branch.as_ref().map(|branch| format!("Git:{branch}")));
-        words.push(format!("({})", self.language));
-        words.extend(self.notes.iter().cloned());
-        words.extend(self.counts.iter().map(|(name, count)| format!("{name}:{count}")));
-        words.join("  ")
-    }
+/// A field in the mode line of Emacs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub field: ModeField,
+    pub text: String,
+    /// The server of this field, or `None` for all other fields.
+    pub server: Option<ServerMark>,
+}
 
-    /// Returns the number of errors as text, or `None` without errors.
-    pub fn errors(&self) -> Option<String> {
-        match self.errors {
-            0 => None,
-            1 => Some("1 error".into()),
-            count => Some(format!("{count} errors")),
-        }
+impl ModeLine {
+    /// Returns the fields of the mode line of Emacs in their order. `ModeField::Changed` has all
+    /// signs.
+    pub fn fields(&self) -> Vec<Field> {
+        let errors = match self.errors {
+            0 => String::new(),
+            1 => "1 error".into(),
+            count => format!("{count} errors"),
+        };
+        let place = self.place.map(|(line, column)| format!("({line},{column})"));
+        let branch = self.branch.as_ref().map(|branch| format!("Git:{branch}"));
+        let mut fields = vec![
+            (ModeField::Changed, self.signs.clone()),
+            (ModeField::Name, self.name.clone()),
+            (ModeField::Part, self.part.clone()),
+            (ModeField::Place, place.unwrap_or_default()),
+            (ModeField::Editing, self.editing.clone().unwrap_or_default()),
+            (ModeField::Branch, branch.unwrap_or_default()),
+            (ModeField::Language, format!("({})", self.language)),
+        ];
+        fields.extend(self.notes.iter().map(|note| (ModeField::Notes, note.clone())));
+        let counts = self.counts.iter().map(|(name, count)| format!("{name}:{count}"));
+        fields.extend(counts.map(|count| (ModeField::Counts, count)));
+        fields.push((ModeField::Errors, errors));
+        let servers = self.servers.iter().map(|server| Field {
+            field: ModeField::Servers,
+            text: server.to_string(),
+            server: Some(server.clone()),
+        });
+        let fields = fields.into_iter().filter(|(_, text)| !text.is_empty());
+        fields.map(|(field, text)| Field { field, text, server: None }).chain(servers).collect()
     }
 
     /// Returns the strings of a field in the mode line of a plugin, each with its tone. `keys` is the
@@ -154,9 +174,8 @@ impl ModeLine {
 
 impl fmt::Display for ModeLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}  {}  {}", self.signs, self.name, self.details())?;
-        self.errors().map_or(Ok(()), |errors| write!(f, "  {errors}"))?;
-        self.servers.iter().try_for_each(|server| write!(f, "  {server}"))
+        let fields: Vec<_> = self.fields().into_iter().map(|field| field.text).collect();
+        f.write_str(&fields.join("  "))
     }
 }
 

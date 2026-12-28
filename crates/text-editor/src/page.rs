@@ -20,10 +20,10 @@ use iced::{
     Theme, Vector, color, keyboard, window,
 };
 use text_editor_window::{
-    Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Gap, Hint, Hue, Icon, Key, Kind,
-    ListPane, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row,
-    RowIcon, Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors,
-    ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
+    Cursor, DiffKind, DiffLine, DocumentationPane, Field, Fringe, Gap, Hint, Hue, Icon, Key, Kind,
+    ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture,
+    PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme,
+    ThemeColors, ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1740,20 +1740,17 @@ impl Page<'_> {
             brush.fill(0.0, height - 1.0, width, 1.0, grays.divider);
         }
         brush.draw_edge(Rectangle { x: 0.0, y: 0.0, ..area }, true);
-        let servers = mode.servers.iter().map(|server| {
-            (FONT, server.to_string(), if server.is_off { ink.warning } else { text })
-        });
-        let parts = [
-            (FONT, mode.signs.clone(), text),
-            (BOLD, mode.name.clone(), text),
-            (FONT, mode.details(), text),
-            (FONT, mode.errors().unwrap_or_default(), ink.error),
-        ];
+        let room = text_cells(width - 2.0 * space.pad, brush.advance);
         let mut x = space.pad + EDGE;
-        let parts = parts.into_iter().chain(servers).filter(|(_, part, _)| !part.is_empty());
-        for (font, part, color) in parts {
+        for Field { field, text: part, server } in mode_line::fitting(mode, room) {
+            let font = if field == ModeField::Name { BOLD } else { FONT };
+            let color = match field {
+                ModeField::Errors => ink.error,
+                ModeField::Servers if server.is_some_and(|server| server.is_off) => ink.warning,
+                _ => text,
+            };
             brush.write_in(font, &part, x, space.inset(), color);
-            x += float(cells(&part) + 2) * brush.advance;
+            x += float(cells(&part) + mode_line::GAP) * brush.advance;
         }
     }
 
@@ -2855,6 +2852,7 @@ pub mod tests {
             ("bevel-guide", with_guide(screen()), 600.0, 240.0),
             ("bevel-question", with_question(), 700.0, 240.0),
             ("bevel-question-narrow", with_long_question(), 450.0, 240.0),
+            ("bevel-mode-narrow", with_narrow_mode(), 330.0, 200.0),
         ] {
             assert_picture_in([dark, light], name, &screen, (width, height), None);
         }
@@ -2873,6 +2871,13 @@ pub mod tests {
         let guide = vec![Row::plain("Allow the Rust plugin to run rust-analyzer?")];
         let bottom = "C-c y for yes, C-c n for no".to_owned();
         Screen { guide, bottom, hint: None, note: String::new(), ..with_question() }
+    }
+
+    /// A mode line that is too wide for its window.
+    fn with_narrow_mode() -> Screen {
+        let loading = ServerMark { program: "ra".into(), state: Some("loading"), is_off: false };
+        let mode = ModeLine { servers: vec![loading], ..mode() };
+        Screen { mode, hint: None, note: String::new(), ..screen() }
     }
 
     #[test]

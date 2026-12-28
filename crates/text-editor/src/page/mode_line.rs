@@ -3,7 +3,8 @@
 use iced::border::{self, Radius};
 use iced::{Color, Rectangle};
 use text_editor_window::{
-    ModeField, ModeFill, ModeItem, ModeLine, ModeLineFile, ModeSpace, ModeTone, cells, cut_start,
+    Field, ModeField, ModeFill, ModeItem, ModeLine, ModeLineFile, ModeSpace, ModeTone, cells,
+    cut_start,
 };
 
 use super::{Brush, Draw, EDGE, Grays, Look, SIZE, cut_middle, float, whole};
@@ -14,6 +15,57 @@ const LEAST_FOLDER: usize = 12;
 const LEAST_NAME: usize = 24;
 /// The fewest cells of a name beside a field that no list lets disappear, such as the errors.
 const LAST_NAME: usize = 8;
+
+/// The cells between two fields in the mode line of Emacs.
+pub(super) const GAP: usize = 2;
+
+/// The fields that the mode line of Emacs leaves out if they do not fit, the most important one first.
+/// The servers that are ready come after all of them, because the others show a problem or that the
+/// results are incomplete.
+const OPTIONAL: [ModeField; 7] = [
+    ModeField::Servers,
+    ModeField::Counts,
+    ModeField::Notes,
+    ModeField::Place,
+    ModeField::Branch,
+    ModeField::Part,
+    ModeField::Language,
+];
+
+/// Returns the position of a field in the order of importance. The fields at 0 always stay.
+fn rank(Field { field, server, .. }: &Field) -> usize {
+    match field {
+        ModeField::Changed | ModeField::Name | ModeField::Editing => 0,
+        ModeField::Errors => 1,
+        _ if server.as_ref().is_some_and(|server| server.state.is_none()) => OPTIONAL.len() + 2,
+        _ => OPTIONAL.iter().position(|other| other == field).unwrap_or(OPTIONAL.len()) + 2,
+    }
+}
+
+/// Returns the fields of the mode line of Emacs that fit into `room` cells. The name gets shorter for
+/// the errors, but only a very long one does for the other fields.
+pub(super) fn fitting(mode: &ModeLine, room: usize) -> Vec<Field> {
+    let name = cells(&mode.name);
+    let mut used = 0;
+    let mut fields: Vec<_> = mode.fields().into_iter().map(|field| (field, false)).collect();
+    for step in 0..=OPTIONAL.len() + 2 {
+        let least = name.min(if step < 2 { LAST_NAME } else { LEAST_NAME });
+        for (field, is_kept) in fields.iter_mut().filter(|(field, _)| rank(field) == step) {
+            let is_name = field.field == ModeField::Name;
+            let width = if is_name { 0 } else { cells(&field.text) + GAP };
+            if step == 0 || used + width + least <= room {
+                *is_kept = true;
+                used += width;
+            }
+        }
+    }
+    let kept = fields.into_iter().filter_map(|(field, is_kept)| is_kept.then_some(field));
+    let mut kept: Vec<_> = kept.collect();
+    if let Some(name) = kept.iter_mut().find(|field| field.field == ModeField::Name) {
+        name.text = cut_middle(&name.text, room.saturating_sub(used).max(1));
+    }
+    kept
+}
 
 /// A string in a mode line.
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +252,7 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
 
 #[cfg(test)]
 mod tests {
-    use text_editor_window::FileState;
+    use text_editor_window::{FileState, ServerMark};
 
     use super::*;
 
@@ -243,6 +295,54 @@ mod tests {
         assert!(width <= f32::from(room) * ADVANCE + 0.1, "{width} in {room} cells");
         let texts: Vec<_> = parts.0.iter().flatten().map(|piece| piece.text.as_str()).collect();
         texts.join(" ")
+    }
+
+    /// Returns the mode line of Emacs in a window with this many cells.
+    fn emacs(mode: &ModeLine, room: usize) -> String {
+        let fields: Vec<_> = fitting(mode, room).into_iter().map(|field| field.text).collect();
+        let line = fields.join("  ");
+        assert!(cells(&line) <= room, "{line} is wider than {room} cells");
+        line
+    }
+
+    #[test]
+    fn the_mode_line_of_emacs_leaves_out_complete_fields() {
+        let server = |program: &str, state| ServerMark {
+            program: program.into(),
+            state,
+            is_off: state == Some("not running"),
+        };
+        let mode = ModeLine {
+            signs: "U:**-".into(),
+            part: "Bot".into(),
+            branch: Some("main".into()),
+            servers: vec![server("ty", None), server("ruff", Some("not running"))],
+            ..mode("main.rs")
+        };
+        let whole =
+            "U:**-  main.rs  Bot  (40,11)  Git:main  (Rust)  2 errors  [ty]  [ruff: not running]";
+        assert_eq!(emacs(&mode, whole.len()), whole);
+        for (room, line) in [
+            (82, "U:**-  main.rs  Bot  (40,11)  Git:main  (Rust)  2 errors  [ruff: not running]"),
+            (76, "U:**-  main.rs  Bot  (40,11)  Git:main  2 errors  [ty]  [ruff: not running]"),
+            (68, "U:**-  main.rs  (40,11)  Git:main  2 errors  [ruff: not running]"),
+            (60, "U:**-  main.rs  Bot  (40,11)  2 errors  [ruff: not running]"),
+            (45, "U:**-  main.rs  2 errors  [ruff: not running]"),
+            (44, "U:**-  main.rs  (40,11)  Git:main  2 errors"),
+            (24, "U:**-  main.rs  2 errors"),
+            (23, "U:**-  main.rs  (40,11)"),
+            (12, "U:**-  \u{2026}n.rs"),
+        ] {
+            assert_eq!(emacs(&mode, room), line, "{room} cells");
+        }
+        // A long name makes room for the errors, and keeps more cells beside other fields.
+        let long = ModeLine { name: "a-very-long-name-of-a-module.rs".into(), ..mode };
+        assert_eq!(emacs(&long, 30), "U:**-  a-v\u{2026}module.rs  2 errors");
+        assert_eq!(emacs(&long, 50), "U:**-  a-very-\u{2026}e-of-a-module.rs  (40,11)  2 errors");
+        // Nothing is wider than the window at any width.
+        for room in 8..120 {
+            emacs(&long, room);
+        }
     }
 
     #[test]

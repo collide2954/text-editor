@@ -50,7 +50,7 @@ pub use journal::{Journal, JournalJob, JournalNews, JournalReader, Owner};
 pub use key::{Key, Name, UnknownKey};
 pub use link::Link;
 pub use listing::{Icon, Piece, RowIcon, Tone};
-pub use mode::{FileState, ModeLine, ServerMark};
+pub use mode::{Field, FileState, ModeLine, ServerMark};
 pub use moves::Moves;
 pub use picture::{Gap, Picture, PictureRow};
 pub use plugins::{
