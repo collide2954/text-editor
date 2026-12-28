@@ -1,4 +1,6 @@
 * text=auto eol=lf
+third-party/iced/iced_*/** linguist-generated linguist-vendored
+third-party/cosmic-text/cosmic-text/** linguist-generated linguist-vendored
 *.ttf binary
 *.wasm binary
 *.png binary

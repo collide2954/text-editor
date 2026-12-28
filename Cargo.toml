@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*", "crates/text-editor-host/tests/fixture", "plugins/*/*/code", "xtask"]
+exclude = ["third-party"]
 resolver = "3"
 
 [workspace.package]
@@ -93,6 +94,12 @@ zeromq = { version = "0.7.0", default-features = false, features = [
     "tokio-runtime",
 ] }
 zune-jpeg = { version = "0.5.19", default-features = false, features = ["neon", "std", "x86"] }
+
+# The official releases with the patches of text-editor. See the README.md files in third-party.
+[patch.crates-io]
+cosmic-text = { path = "third-party/cosmic-text/cosmic-text" }
+iced_tiny_skia = { path = "third-party/iced/iced_tiny_skia" }
+iced_winit = { path = "third-party/iced/iced_winit" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

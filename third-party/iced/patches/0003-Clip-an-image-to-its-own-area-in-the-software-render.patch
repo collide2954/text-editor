@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The text-editor Authors <text-editor@localhost>
+Date: Mon, 28 Dec 2026 16:37:05 +0000
+Subject: [PATCH] Clip an image to its own area in the software renderer
+
+A program gives each image a clip area. The software renderer ignored this area
+and only used the one of the layer. Text already has its own clip area there,
+and the renderer for the graphics card uses both areas.
+
+diff --git a/tiny_skia/src/engine.rs b/tiny_skia/src/engine.rs
+index d23a40c..e4e0e0c 100644
+--- a/tiny_skia/src/engine.rs
++++ b/tiny_skia/src/engine.rs
+@@ -562,15 +562,30 @@ impl Engine {
+     ) {
+         match image {
+             #[cfg(feature = "image")]
+-            Image::Raster { image, bounds, .. } => {
++            Image::Raster {
++                image,
++                bounds,
++                clip_bounds: local_clip_bounds,
++            } => {
++                let Some(clip_bounds) = _clip_bounds
++                    .intersection(&(*local_clip_bounds * _transformation))
++                else {
++                    return;
++                };
++
+                 let physical_bounds = *bounds * _transformation;
+ 
+-                if !_clip_bounds.intersects(&physical_bounds) {
++                if !clip_bounds.intersects(&physical_bounds) {
+                     return;
+                 }
+ 
+-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
+-                    .then_some(_clip_mask as &_);
++                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
++                    true => None,
++                    false => {
++                        adjust_clip_mask(_clip_mask, clip_bounds);
++                        Some(_clip_mask as &_)
++                    }
++                };
+ 
+                 let center = physical_bounds.center();
+                 let radians = f32::from(image.rotation);
+@@ -592,15 +607,30 @@ impl Engine {
+                 );
+             }
+             #[cfg(feature = "svg")]
+-            Image::Vector { svg, bounds, .. } => {
++            Image::Vector {
++                svg,
++                bounds,
++                clip_bounds: local_clip_bounds,
++            } => {
++                let Some(clip_bounds) = _clip_bounds
++                    .intersection(&(*local_clip_bounds * _transformation))
++                else {
++                    return;
++                };
++
+                 let physical_bounds = *bounds * _transformation;
+ 
+-                if !_clip_bounds.intersects(&physical_bounds) {
++                if !clip_bounds.intersects(&physical_bounds) {
+                     return;
+                 }
+ 
+-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
+-                    .then_some(_clip_mask as &_);
++                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
++                    true => None,
++                    false => {
++                        adjust_clip_mask(_clip_mask, clip_bounds);
++                        Some(_clip_mask as &_)
++                    }
++                };
+ 
+                 let center = physical_bounds.center();
+                 let radians = f32::from(svg.rotation);
+diff --git a/tiny_skia/src/lib.rs b/tiny_skia/src/lib.rs
+index 453fc34..3cc2c4d 100644
+--- a/tiny_skia/src/lib.rs
++++ b/tiny_skia/src/lib.rs
+@@ -171,6 +171,8 @@ impl Renderer {
+                         );
+                     }
+ 
++                    engine::adjust_clip_mask(clip_mask, layer_bounds);
++
+                     render_span.finish();
+                 }
+ 
+@@ -461,3 +463,101 @@ impl renderer::Headless for Renderer {
+         window::compositor::screenshot(self, &viewport, background_color)
+     }
+ }
++
++#[cfg(all(test, feature = "image"))]
++mod tests {
++    use super::*;
++
++    use crate::core::Renderer as _;
++    use crate::core::image::{Handle, Image, Renderer as _};
++    use crate::core::renderer::Headless as _;
++
++    /// Draws red images of the given size, each in its clip area, on black.
++    /// Returns for each pixel whether it is red.
++    fn draw(scale: f32, images: &[(Rectangle, Rectangle)]) -> Vec<Vec<bool>> {
++        let size = Size::new(8.0, 4.0);
++        let mut renderer = Renderer::new(Font::default(), Pixels(16.0));
++        renderer.reset(Rectangle::with_size(size));
++
++        for (bounds, clip_bounds) in images {
++            let handle = Handle::from_rgba(1, 1, vec![255, 0, 0, 255]);
++            renderer.draw_image(Image::new(handle), *bounds, *clip_bounds);
++        }
++
++        let width = (size.width * scale) as u32;
++        let height = (size.height * scale) as u32;
++        let pixels =
++            renderer.screenshot(Size::new(width, height), scale, Color::BLACK);
++
++        pixels
++            .chunks(4 * width as usize)
++            .map(|row| row.chunks(4).map(|pixel| pixel[0] > 0).collect())
++            .collect()
++    }
++
++    #[test]
++    fn a_text_after_an_image_is_not_clipped_to_the_image() {
++        use crate::graphics::text::cosmic_text::{
++            Attrs, Buffer, Family, Metrics, Shaping,
++        };
++        use crate::graphics::text::{Raw, Renderer as _, font_system};
++
++        let size = Size::new(24.0, 16.0);
++        let window = Rectangle::with_size(size);
++
++        // A check mark, which is in the only font that iced always has.
++        let mut font_system = font_system().write().unwrap();
++        let mut buffer =
++            Buffer::new(font_system.raw(), Metrics::new(16.0, 16.0));
++        buffer.set_text(
++            font_system.raw(),
++            "\u{f00c}",
++            &Attrs::new().family(Family::Name("Iced-Icons")),
++            Shaping::Basic,
++            None,
++        );
++        drop(font_system);
++        let buffer = std::sync::Arc::new(buffer);
++
++        let mut renderer = Renderer::new(Font::default(), Pixels(16.0));
++        renderer.reset(window);
++        let handle = Handle::from_rgba(1, 1, vec![0, 0, 255, 255]);
++        let left = Rectangle::with_size(Size::new(2.0, 16.0));
++        renderer.draw_image(Image::new(handle), window, left);
++        renderer.fill_raw(Raw {
++            buffer: std::sync::Arc::downgrade(&buffer),
++            position: Point::new(4.0, 0.0),
++            color: Color::from_rgb(1.0, 0.0, 0.0),
++            clip_bounds: window,
++        });
++
++        let pixels = renderer.screenshot(Size::new(24, 16), 1.0, Color::BLACK);
++        assert!(pixels.chunks(4).any(|pixel| pixel[0] > 0));
++    }
++
++    #[test]
++    fn an_image_stays_in_its_clip_area() {
++        let window = Rectangle::with_size(Size::new(8.0, 4.0));
++        let left = Rectangle::with_size(Size::new(3.0, 4.0));
++        let top = Rectangle::with_size(Size::new(8.0, 1.0));
++
++        for scale in [1.0, 2.0] {
++            let is_red = |images: &[_], x: f32, y: f32| {
++                let rows = draw(scale, images);
++                rows[(y * scale) as usize][(x * scale) as usize]
++            };
++
++            let clipped = [(window, left)];
++            assert!(is_red(&clipped, 2.5, 3.5));
++            assert!(!is_red(&clipped, 3.0, 0.0));
++
++            // The area of one image has no effect on the next one.
++            let both = [(window, left), (window, top)];
++            assert!(is_red(&both, 7.5, 0.5));
++            assert!(is_red(&both, 0.0, 3.5));
++            assert!(!is_red(&both, 7.5, 1.0));
++
++            assert!(is_red(&[(window, window)], 7.5, 3.5));
++        }
++    }
++}

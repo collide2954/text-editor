@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The text-editor Authors <text-editor@localhost>
+Date: Mon, 28 Dec 2026 16:37:04 +0000
+Subject: [PATCH] Send the cursor to an input method that opens
+
+An input method opens after the first frame of a window, and again each time
+the window gets the focus. iced had sent the area of the cursor already, and it
+only sends an area that is new, so the candidate window appeared at the wrong
+place until the cursor moved. The documentation of winit also says that a
+program sends the area after the event Ime::Enabled.
+
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index fe3269c..ea44836 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -1066,6 +1066,11 @@ async fn run_instance<P>(
+                             winit::event::WindowEvent::Resized(_) => {
+                                 window.raw.request_redraw();
+                             }
++                            winit::event::WindowEvent::Ime(
++                                winit::event::Ime::Enabled,
++                            ) => {
++                                window.open_ime();
++                            }
+                             winit::event::WindowEvent::ThemeChanged(theme) => {
+                                 let mode = conversion::theme_mode(theme);
+ 
+diff --git a/winit/src/window.rs b/winit/src/window.rs
+index 24d6356..09063f4 100644
+--- a/winit/src/window.rs
++++ b/winit/src/window.rs
+@@ -81,7 +81,7 @@ where
+                 mouse_interaction: mouse::Interaction::None,
+                 redraw_at: None,
+                 preedit: None,
+-                ime_state: None,
++                ime: Ime::default(),
+             },
+         );
+ 
+@@ -172,7 +172,37 @@ where
+     pub renderer: P::Renderer,
+     pub redraw_at: Option<Instant>,
+     preedit: Option<Preedit<P::Renderer>>,
+-    ime_state: Option<(Rectangle, input_method::Purpose)>,
++    ime: Ime,
++}
++
++/// What the input method of a window knows.
++#[derive(Debug, Default)]
++struct Ime {
++    is_allowed: bool,
++    cursor: Option<(Rectangle, input_method::Purpose)>,
++}
++
++impl Ime {
++    /// Returns whether the window has to allow its input method.
++    fn allow(&mut self) -> bool {
++        !std::mem::replace(&mut self.is_allowed, true)
++    }
++
++    /// Returns whether the input method has to receive the area of the cursor
++    /// and the purpose, because it does not know them.
++    fn place(
++        &mut self,
++        cursor: Rectangle,
++        purpose: input_method::Purpose,
++    ) -> bool {
++        self.cursor.replace((cursor, purpose)) != Some((cursor, purpose))
++    }
++
++    /// Forgets the area of the cursor. An input method that has just opened
++    /// did not receive the earlier requests.
++    fn open(&mut self) {
++        self.cursor = None;
++    }
+ }
+ 
+ impl<P, C> Window<P, C>
+@@ -279,25 +309,29 @@ where
+         cursor: Rectangle,
+         purpose: input_method::Purpose,
+     ) {
+-        if self.ime_state.is_none() {
++        if self.ime.allow() {
+             self.raw.set_ime_allowed(true);
+         }
+ 
+-        if self.ime_state != Some((cursor, purpose)) {
++        if self.ime.place(cursor, purpose) {
+             self.raw.set_ime_cursor_area(
+                 LogicalPosition::new(cursor.x, cursor.y),
+                 LogicalSize::new(cursor.width, cursor.height),
+             );
+             self.raw.set_ime_purpose(conversion::ime_purpose(purpose));
+-
+-            self.ime_state = Some((cursor, purpose));
+         }
+     }
+ 
++    /// Sends the area of the cursor again with the next frame.
++    pub fn open_ime(&mut self) {
++        self.ime.open();
++        self.raw.request_redraw();
++    }
++
+     fn disable_ime(&mut self) {
+-        if self.ime_state.is_some() {
++        if self.ime.is_allowed {
+             self.raw.set_ime_allowed(false);
+-            self.ime_state = None;
++            self.ime = Ime::default();
+         }
+ 
+         self.preedit = None;
+@@ -483,3 +517,28 @@ where
+         });
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn an_input_method_that_opens_receives_the_cursor_again() {
++        let cursor = Rectangle::with_size(Size::new(2.0, 20.0));
++        let purpose = input_method::Purpose::Normal;
++        let mut ime = Ime::default();
++
++        assert!(ime.allow());
++        assert!(ime.place(cursor, purpose));
++        assert!(!ime.allow());
++        assert!(!ime.place(cursor, purpose));
++
++        ime.open();
++
++        // The window must not allow the input method again, because this would
++        // open it again.
++        assert!(!ime.allow());
++        assert!(ime.place(cursor, purpose));
++        assert!(!ime.place(cursor, purpose));
++    }
++}

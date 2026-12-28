@@ -3,7 +3,11 @@ use std::process::Command;
 
 use crate::grammar::Result;
 
-/// Checks the comments, the messages and the README with the rules of the `prose-style` repository.
+/// The files for readers, from the root of the repository.
+const READMES: [&str; 3] =
+    ["README.md", "third-party/iced/README.md", "third-party/cosmic-text/README.md"];
+
+/// Checks the comments, the messages and the READMEs with the rules of the `prose-style` repository.
 pub fn check(root: &Path, rules: &Path) -> Result<String> {
     let manifest = rules.join("pixi.toml");
     if !manifest.is_file() {
@@ -22,7 +26,9 @@ pub fn check(root: &Path, rules: &Path) -> Result<String> {
     let code = pixi().arg("source").args(folders).status()?;
     let config = rules.join(".vale.ini");
     let mut vale = pixi();
-    vale.args(["vale", "--no-global", "--config"]).arg(config).arg(root.join("README.md"));
+    vale.args(["vale", "--no-global", "--config"])
+        .arg(config)
+        .args(READMES.map(|file| root.join(file)));
     if code.success() && vale.status()?.success() {
         Ok("The prose follows the rules".into())
     } else {

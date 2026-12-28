@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The text-editor Authors <text-editor@localhost>
+Date: Mon, 28 Dec 2026 16:51:11 +0000
+Subject: [PATCH] Allow a method that futures has deprecated
+
+Each build of text-editor shows two warnings about try_next, because
+text-editor builds this crate from its own folder. The method try_recv replaces
+it in futures 0.3.32, but this version of iced also accepts an older futures.
+
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index c32e71b..b7606b0 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -263,6 +263,7 @@ where
+     where
+         F: Future<Output = ()>,
+     {
++        #[allow(deprecated)] // The new method needs futures 0.3.32.
+         fn process_event(
+             &mut self,
+             event_loop: &winit::event_loop::ActiveEventLoop,
+@@ -559,6 +560,7 @@ async fn run_instance<P>(
+ 
+     'next_event: loop {
+         // Empty the queue if possible
++        #[allow(deprecated)] // The new method needs futures 0.3.32.
+         let event = if let Ok(event) = event_receiver.try_next() {
+             event
+         } else {

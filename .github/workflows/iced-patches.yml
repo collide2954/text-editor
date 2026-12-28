@@ -1,0 +1,36 @@
+name: iced patches
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - third-party/*/crates.txt
+      - third-party/*/patches/**
+      - .github/scripts/iced-patches.sh
+      - .github/workflows/iced-patches.yml
+      - rust-toolchain.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iced:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The clone is outside this repository, because Cargo looks for a workspace in the folders above.
+      - run: bash .github/scripts/iced-patches.sh open iced "$RUNNER_TEMP/iced"
+      - run: cp rust-toolchain.toml "$RUNNER_TEMP/iced"
+      - run: cargo test --locked --lib --package iced_winit --package iced_tiny_skia --features iced_tiny_skia/image
+        working-directory: ${{ runner.temp }}/iced
+
+  cosmic-text:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/scripts/iced-patches.sh open cosmic-text "$RUNNER_TEMP/cosmic-text"
+      - run: cp rust-toolchain.toml "$RUNNER_TEMP/cosmic-text"
+      # Git LFS has the fonts and the pictures of the tests.
+      - run: git lfs pull && cargo test
+        working-directory: ${{ runner.temp }}/cosmic-text

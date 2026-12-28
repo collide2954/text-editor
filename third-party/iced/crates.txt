@@ -1,0 +1,4 @@
+source https://github.com/iced-rs/iced 38237dd294da3256c2ac4d3f8288fc73956c91e0
+# crate version folder sha256
+iced_tiny_skia 0.14.1 tiny_skia c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8
+iced_winit 0.14.1 winit 7589888c8e951899cc688247a69933bb7a0511f0b4b2e122ac3fcd5dacb37f72

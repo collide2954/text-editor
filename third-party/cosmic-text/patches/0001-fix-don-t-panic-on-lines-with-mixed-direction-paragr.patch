@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Nikita T." <nikita@nikita.id>
+Date: Sat, 30 May 2026 14:17:31 +0300
+Subject: [PATCH] fix: don't panic on lines with mixed-direction paragraph
+ separators
+
+This is commit 1e0074c83926 of cosmic-text, which is newer than 0.15. The test
+is from text-editor.
+
+diff --git a/src/shape.rs b/src/shape.rs
+index ff654b1..d8ec3b8 100644
+--- a/src/shape.rs
++++ b/src/shape.rs
+@@ -906,12 +906,11 @@ impl ShapeLine {
+         }
+     }
+ 
+-    /// Shape a line into a set of spans, using a scratch buffer. If [`unicode_bidi::BidiInfo`]
+-    /// detects multiple paragraphs, they will be joined.
++    /// Shape a line into a set of spans, using a scratch buffer.
+     ///
+-    /// # Panics
+-    ///
+-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
++    /// When [`unicode_bidi::BidiInfo`] splits `line` into multiple paragraphs (on
++    /// any `BidiClass::B` separator, e.g. LF, CR, FS, NEL, PS), the whole line is
++    /// laid out in the first paragraph's base direction.
+     pub fn new(
+         font_system: &mut FontSystem,
+         line: &str,
+@@ -927,10 +926,6 @@ impl ShapeLine {
+     /// See [`Self::new`].
+     ///
+     /// Reuses as much of the pre-existing internal allocations as possible.
+-    ///
+-    /// # Panics
+-    ///
+-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
+     pub fn build(
+         &mut self,
+         font_system: &mut FontSystem,
+@@ -956,9 +951,6 @@ impl ShapeLine {
+         log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
+ 
+         for para_info in &bidi.paragraphs {
+-            let line_rtl = para_info.level.is_rtl();
+-            assert_eq!(line_rtl, rtl);
+-
+             let line_range = para_info.range.clone();
+             let levels = Self::adjust_levels(&unicode_bidi::Paragraph::new(&bidi, para_info));
+ 
+@@ -982,7 +974,7 @@ impl ShapeLine {
+                         line,
+                         attrs_list,
+                         start..i,
+-                        line_rtl,
++                        rtl,
+                         run_level,
+                         shaping,
+                     );
+@@ -997,7 +989,7 @@ impl ShapeLine {
+                 line,
+                 attrs_list,
+                 start..line_range.end,
+-                line_rtl,
++                rtl,
+                 run_level,
+                 shaping,
+             );
+diff --git a/tests/bidi_paragraphs.rs b/tests/bidi_paragraphs.rs
+new file mode 100644
+index 0000000..a0ad21f
+--- /dev/null
++++ b/tests/bidi_paragraphs.rs
+@@ -0,0 +1,36 @@
++use cosmic_text::{fontdb, Attrs, AttrsList, Family, FontSystem, ShapeLine, Shaping, Weight, Wrap};
++
++// A line can contain a character that ends a paragraph for the bidirectional algorithm. The
++// paragraphs before and after it can have different directions.
++#[test]
++fn paragraphs_with_different_directions_share_a_line() {
++    let mut font_system =
++        FontSystem::new_with_locale_and_db("en-US".into(), fontdb::Database::new());
++    for font in ["FiraMono-Medium", "NotoSansHebrew"] {
++        let font = std::fs::read(format!("fonts/{font}.ttf")).unwrap();
++        font_system.db_mut().load_font_data(font);
++    }
++    let attrs = AttrsList::new(
++        &Attrs::new()
++            .family(Family::Name("FiraMono"))
++            .weight(Weight::MEDIUM),
++    );
++
++    for end in [
++        "\n", "\r", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2029}",
++    ] {
++        for (first, second) in [("abc", "אבג"), ("אבג", "abc")] {
++            let text = format!("{first}{end}{second}");
++            for shaping in [Shaping::Basic, Shaping::Advanced] {
++                let line = ShapeLine::new(&mut font_system, &text, &attrs, shaping, 8);
++                let layout = line.layout(16.0, None, Wrap::None, None, None);
++
++                assert_eq!(layout.len(), 1, "{text:?}");
++                for (start, letter) in text.char_indices().filter(|(_, c)| c.is_alphabetic()) {
++                    let has_glyph = layout[0].glyphs.iter().any(|glyph| glyph.start == start);
++                    assert!(has_glyph, "{letter:?} of {text:?} has no glyph");
++                }
++            }
++        }
++    }
++}

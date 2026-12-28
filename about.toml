@@ -73,10 +73,9 @@ checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 
 [iced_tiny_skia.clarify]
 license = "MIT"
-override-git-commit = "38237dd294da3256c2ac4d3f8288fc73956c91e0"
 
-[[iced_tiny_skia.clarify.git]]
-path = "LICENSE"
+[[iced_tiny_skia.clarify.files]]
+path = "../LICENSE"
 checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 
 [iced_wgpu.clarify]
@@ -96,8 +95,8 @@ checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 [iced_winit.clarify]
 license = "MIT"
 
-[[iced_winit.clarify.git]]
-path = "LICENSE"
+[[iced_winit.clarify.files]]
+path = "../LICENSE"
 checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 
 [aws-lc-sys.clarify]

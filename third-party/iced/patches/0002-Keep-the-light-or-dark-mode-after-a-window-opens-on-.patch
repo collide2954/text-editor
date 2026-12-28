@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The text-editor Authors <text-editor@localhost>
+Date: Mon, 28 Dec 2026 16:37:04 +0000
+Subject: [PATCH] Keep the light or dark mode after a window opens on Linux
+
+winit does not know the theme of a window on Linux. iced used the mode None for
+this window, and lost the mode that it had already read from the desktop
+portal. It then reported None to the program.
+
+diff --git a/winit/src/conversion.rs b/winit/src/conversion.rs
+index 54260e1..bf3b3d6 100644
+--- a/winit/src/conversion.rs
++++ b/winit/src/conversion.rs
+@@ -484,6 +484,16 @@ pub fn theme_mode(theme: winit::window::Theme) -> theme::Mode {
+     }
+ }
+ 
++/// Returns the [`theme::Mode`] of the system after a window opens.
++///
++/// A window does not know its theme on Linux. The mode then stays the same.
++pub fn window_mode(
++    theme: Option<winit::window::Theme>,
++    system: theme::Mode,
++) -> theme::Mode {
++    theme.map_or(system, theme_mode)
++}
++
+ /// Converts a [`theme::Mode`] into a window theme.
+ ///
+ /// [`winit`]: https://github.com/rust-windowing/winit
+@@ -1264,3 +1274,20 @@ pub fn ime_purpose(
+ fn is_private_use(c: char) -> bool {
+     ('\u{E000}'..='\u{F8FF}').contains(&c)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_window_without_a_theme_keeps_the_mode_of_the_system() {
++        use theme::Mode;
++        use winit::window::Theme;
++
++        for system in [Mode::None, Mode::Light, Mode::Dark] {
++            assert_eq!(window_mode(None, system), system);
++            assert_eq!(window_mode(Some(Theme::Light), system), Mode::Light);
++            assert_eq!(window_mode(Some(Theme::Dark), system), Mode::Dark);
++        }
++    }
++}
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index ea44836..c32e71b 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -643,10 +643,8 @@ async fn run_instance<P>(
+                     }
+                 }
+ 
+-                let window_theme = window
+-                    .theme()
+-                    .map(conversion::theme_mode)
+-                    .unwrap_or_default();
++                let window_theme =
++                    conversion::window_mode(window.theme(), system_theme);
+ 
+                 if system_theme != window_theme {
+                     system_theme = window_theme;

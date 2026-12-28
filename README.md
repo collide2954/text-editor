@@ -100,6 +100,9 @@ if reduced motion is on in GNOME, or if animation effects are off in Windows.
 `cargo xtask source out` writes the source of the last commit into a zip file in `out`. The file contains
 neither the history nor the files for Git, such as `.gitignore` and `.github`.
 
+The window uses iced, with patches for the faults that the editor would otherwise have to work around.
+[`third-party/iced`](third-party/iced/README.md) lists them and has the steps to change one.
+
 ## Keys
 
 The key bindings are those of Emacs, and `M-x` lists every command. A plugin can replace them, such as
