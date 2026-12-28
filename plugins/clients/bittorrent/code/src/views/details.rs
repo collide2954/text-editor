@@ -3,14 +3,16 @@
 use std::time::Duration;
 
 use text_editor_interface::text::{cut, plain_name, short};
-use text_editor_interface::{Line, Piece, Tone, keys};
+use text_editor_interface::{Line, Piece, Tone, keys, skeleton};
 use url::Position;
 
-use super::table::{Column, INDENT, add_columns, detail, line, percent, ratio, speed, state, time};
+use super::table::{
+    Column, GAP, INDENT, add_columns, detail, line, percent, ratio, speed, state, time,
+};
 use crate::announce::Tracker;
 use crate::metainfo::Info;
 use crate::peer::Stage;
-use crate::torrent::Torrent;
+use crate::torrent::{Phase, Torrent};
 
 /// The keys of the view with their actions.
 pub const KEYS: [(&str, &str); 9] = [
@@ -37,6 +39,8 @@ const PEER: [Column; 3] = [
 ];
 /// The maximum number of files in the view.
 const MOST_FILES: usize = 5000;
+/// The width of the name of a file that is not known yet.
+const NAME: usize = 40;
 /// The width of the name of a program.
 const PROGRAM: usize = 24;
 
@@ -49,6 +53,9 @@ pub fn lines(torrent: &Torrent, now: Duration, width: usize) -> Vec<Line> {
     if let Some(info) = &torrent.info {
         lines.push(Line::default());
         lines.extend(files(torrent, info, width));
+    } else if is_waiting(torrent) {
+        lines.push(Line::default());
+        lines.extend(waiting_files(width));
     }
     lines.push(Line::default());
     lines.extend(trackers(torrent, now, width));
@@ -57,23 +64,52 @@ pub fn lines(torrent: &Torrent, now: Duration, width: usize) -> Vec<Line> {
     lines
 }
 
+/// Whether the names and sizes of the files come from other peers now.
+fn is_waiting(torrent: &Torrent) -> bool {
+    let is_running = matches!(torrent.phase, Phase::Running);
+    torrent.info.is_none() && is_running && torrent.obstacle.is_none()
+}
+
+/// Returns the lines in place of the files.
+fn waiting_files(width: usize) -> Vec<Line> {
+    let mut start = INDENT;
+    let mut columns: Vec<_> = FILE
+        .iter()
+        .map(|column| {
+            let own = (start, column.width);
+            start += column.width + GAP;
+            own
+        })
+        .collect();
+    columns.push((start, NAME.min(width.saturating_sub(start))));
+    let mut lines = vec![head(&FILE, INDENT, "File")];
+    lines.extend(skeleton::lines(&columns, skeleton::ROWS));
+    lines
+}
+
 fn summary(torrent: &Torrent, now: Duration, width: usize) -> Vec<Line> {
     let (size, done) = torrent.selection();
     let (state, tone) = state(torrent, now);
     let mut lines = vec![detail("State", &state, tone, width)];
+    if is_waiting(torrent) {
+        let bar = " ".repeat("1023M, 100% done".len());
+        lines.push(detail("Size", &bar, Tone::Pending, width));
+    }
     let mut add = |label, text: String| lines.push(detail(label, &text, Tone::Plain, width));
     if torrent.info.is_some() {
         add("Size", format!("{}, {} done", short(size), percent(done, size)));
     }
     let rate = |bytes| format!("{}/s", short(bytes));
     let (down, up) = (torrent.down.get(now), torrent.up.get(now));
-    add("Download", format!("{}, {} in total", rate(down), short(torrent.downloaded)));
+    // These bytes arrive at any time, and a line of their own would move the ones below.
+    let wasted = match torrent.wasted {
+        0 => String::new(),
+        wasted => format!(", {} of it damaged or twice", short(wasted)),
+    };
+    add("Download", format!("{}, {} in total{wasted}", rate(down), short(torrent.downloaded)));
     let part = ratio(torrent.uploaded, size);
     let part = if size > 0 { format!(", ratio {part}") } else { String::new() };
     add("Upload", format!("{}, {} in total{part}", rate(up), short(torrent.uploaded)));
-    if torrent.wasted > 0 {
-        add("Damaged", format!("{} arrived damaged or twice", short(torrent.wasted)));
-    }
     if let Some(place) = torrent.place() {
         add("Place", format!("{place} in the downloads folder"));
     }

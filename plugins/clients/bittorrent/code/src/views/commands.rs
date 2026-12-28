@@ -234,7 +234,6 @@ impl Views<'_> {
         match result {
             Ok(hash) => {
                 self.goal = Some(hash);
-                self.say("Waiting for the names and sizes of the files from other peers");
             }
             Err(message) => self.say(message),
         }

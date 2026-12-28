@@ -99,7 +99,7 @@ pub fn state(torrent: &Torrent, now: Duration) -> (String, Tone) {
         Phase::Running if torrent.info.is_none() => {
             return match &torrent.obstacle {
                 Some(obstacle) => (obstacle.clone(), Tone::Wrong),
-                None => ("Waiting for the names of the files".into(), Tone::Plain),
+                None => ("Waiting for file names".into(), Tone::Plain),
             };
         }
         Phase::Running if size == 0 => "No file is selected".into(),

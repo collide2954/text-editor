@@ -341,11 +341,13 @@ fn item(hash: InfoHash) -> u64 {
 mod tests {
     use std::fmt::Write as _;
 
+    use text_editor_interface::skeleton;
     use text_editor_interface::text::{length, moves_text};
 
     use super::*;
     use crate::address::Filter;
     use crate::client::Addition;
+    use crate::magnet::Magnet;
     use crate::metainfo::Metainfo;
     use crate::shared::Settings;
     use crate::torrent::Options;
@@ -396,5 +398,48 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn nothing_moves_when_the_names_of_the_files_arrive() {
+        let start = |addition: Addition, is_paused| {
+            let random = fastrand::Rng::with_seed(1);
+            let mut client = Client::new(Settings::default(), Filter::default(), 1, random);
+            let options = Options { is_paused, ..Options::default() };
+            let hash = client.add(addition, options, Duration::ZERO).unwrap();
+            (client, hash)
+        };
+        let texts = |lines: &[Line]| {
+            let text = |line: &Line| {
+                line.pieces.iter().map(|piece| (piece.cell, piece.text.clone())).collect::<Vec<_>>()
+            };
+            lines.iter().map(text).collect::<Vec<_>>()
+        };
+        let place = |lines: &[Line], text: &str| {
+            let has = |line: &Line| line.pieces.iter().any(|piece| piece.text == text);
+            lines.iter().position(has).unwrap()
+        };
+        let link = format!("magnet:?xt=urn:btih:{}&dn=short", "a".repeat(40));
+        let magnet = || Addition::Magnet(Magnet::read(&link).unwrap());
+        let file = Addition::File(Box::new(Metainfo::read(&hostile()).unwrap()));
+        let ((waiting, one), (known, other)) = (start(magnet(), false), start(file, true));
+        let lines = |client: &Client, hash| {
+            details::lines(client.torrent(hash).unwrap(), Duration::ZERO, 90)
+        };
+        let (before, after) = (lines(&waiting, one), lines(&known, other));
+        let bars = before.iter().filter(|line| skeleton::is_pending(line)).count();
+        assert_eq!(bars, 1 + skeleton::ROWS);
+        for text in ["Size", "Download", "Upload", "Hash"] {
+            assert_eq!(place(&before, text), place(&after, text), "{text}");
+        }
+        // A torrent that waits for the user loads nothing.
+        let (paused, hash) = start(magnet(), true);
+        assert!(!lines(&paused, hash).iter().any(skeleton::is_pending));
+        // The columns of the list do not depend on the names.
+        let head = |client| {
+            let lines = list::lines(client, Duration::ZERO, 120);
+            texts(&lines)[place(&lines, "Name")].clone()
+        };
+        assert_eq!(head(&waiting), head(&known));
     }
 }

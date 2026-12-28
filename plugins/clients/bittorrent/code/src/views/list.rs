@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use text_editor_interface::text::{cut, length, short};
+use text_editor_interface::text::{cut, short};
 use text_editor_interface::{Line, Piece, Tone, keys};
 
 use super::item;
@@ -68,8 +68,8 @@ fn table(torrents: &[&Torrent], now: Duration, width: usize) -> Vec<Line> {
             columns.retain(|own| *own != column);
         }
     }
-    let longest = torrents.iter().map(|torrent| length(torrent.name())).max().unwrap_or(0);
-    let name = longest.min(room(&columns)).clamp(SHORTEST_NAME, LONGEST_NAME);
+    // The real name of a magnet link arrives later, so the width does not depend on the names.
+    let name = room(&columns).clamp(SHORTEST_NAME, LONGEST_NAME);
     let start = INDENT + name + GAP;
 
     let mut head = vec![Piece::new(INDENT, "Name", Tone::Quiet)];
