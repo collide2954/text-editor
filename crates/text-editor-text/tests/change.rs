@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
+use std::ops::Range;
+
 use proptest::prelude::*;
 use text_editor_text::{Change, ChangeError, Edit, Side, Text};
 
@@ -61,8 +63,26 @@ fn text_and_edits() -> impl Strategy<Value = (String, Vec<(usize, usize, String)
     })
 }
 
+/// Moves a position past one edit after the other.
+fn walk(change: &Change, position: usize, side: Side) -> usize {
+    let (mut added, mut removed) = (0, 0);
+    for edit in change.edits() {
+        let Range { start, end } = edit.range;
+        let stays = side == Side::Before || start < end && position == start;
+        if position < start {
+            break;
+        }
+        if position < end || position == start && stays {
+            return start + added - removed + if stays { 0 } else { edit.text.chars().count() };
+        }
+        added += edit.text.chars().count();
+        removed += end - start;
+    }
+    position + added - removed
+}
+
 proptest! {
-    /// The result is the same as for one edit after the other, from the last to the first.
+    /// The result is the same as that of a walk over all edits.
     #[test]
     fn a_position_moves_past_each_edit((before, edits) in text_and_edits(), at in 0..60_usize) {
         let edits = edits.iter().map(|(a, b, text)| Edit::new(*a.min(b)..*a.max(b), text));
@@ -70,11 +90,7 @@ proptest! {
         let Ok(change) = change else { return Ok(()) };
         let at = at.min(before.chars().count());
         for side in [Side::Before, Side::After] {
-            let mut position = at;
-            for edit in change.edits().iter().rev() {
-                position = Change::new(vec![edit.clone()]).unwrap().map(position, side);
-            }
-            prop_assert_eq!(change.map(at, side), position, "{:?} {:?}", side, change);
+            prop_assert_eq!(change.map(at, side), walk(&change, at, side), "{:?} {:?}", side, change);
         }
     }
 
