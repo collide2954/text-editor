@@ -54,6 +54,8 @@ pub enum Side {
 #[serde(try_from = "Vec<Edit>", into = "Vec<Edit>")]
 pub struct Change {
     edits: Vec<Edit>,
+    /// The numbers of characters that the edits before each edit add and remove.
+    before: Vec<[usize; 2]>,
 }
 
 impl TryFrom<Vec<Edit>> for Change {
@@ -75,7 +77,17 @@ impl Change {
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         let inverted = edits.iter().any(|edit| edit.range.start > edit.range.end);
         let overlap = edits.windows(2).any(|pair| pair[1].range.start < pair[0].range.end);
-        if inverted || overlap { Err(ChangeError::Overlap) } else { Ok(Self { edits }) }
+        if inverted || overlap { Err(ChangeError::Overlap) } else { Ok(Self::sorted(edits)) }
+    }
+
+    fn sorted(edits: Vec<Edit>) -> Self {
+        let count = |sums: &mut [usize; 2], edit: &Edit| {
+            let before = *sums;
+            *sums = [sums[0] + edit.inserted(), sums[1] + edit.range.len()];
+            Some(before)
+        };
+        let before = edits.iter().scan([0; 2], count).collect();
+        Self { edits, before }
     }
 
     pub fn edits(&self) -> &[Edit] {
@@ -115,28 +127,28 @@ impl Change {
                 text.replace(edit.range.clone(), &edit.text);
             }
         }
-        Ok(Self { edits: inverse })
+        Ok(Self::sorted(inverse))
     }
 
     /// Maps a position in the document before the change to the position after it.
     pub fn map(&self, position: usize, side: Side) -> usize {
-        let (mut added, mut removed) = (0, 0);
-        for edit in &self.edits {
-            let Range { start, end } = edit.range;
-            if position < start {
-                break;
-            }
-            let new_start = start + added - removed;
-            let stays = side == Side::Before || start < end && position == start;
-            if position == start && stays {
-                return new_start;
-            }
-            if position < end {
-                return if stays { new_start } else { new_start + edit.inserted() };
-            }
-            added += edit.inserted();
-            removed += end - start;
+        // An insertion at the position itself is only before it on one side.
+        let is_before = |Edit { range, .. }: &Edit| {
+            range.end <= position && (side == Side::After || range.start < position)
+        };
+        let next = self.edits.partition_point(is_before);
+        let Some((edit, [added, removed])) = self.edits.get(next).zip(self.before.get(next)) else {
+            let last = self.edits.last().zip(self.before.last());
+            let [added, removed] = last.map_or_default(|(edit, [added, removed])| {
+                [added + edit.inserted(), removed + edit.range.len()]
+            });
+            return position + added - removed;
+        };
+        let Range { start, end } = edit.range;
+        if position < start {
+            return position + added - removed;
         }
-        position + added - removed
+        let stays = side == Side::Before || start < end && position == start;
+        start + added - removed + if stays { 0 } else { edit.inserted() }
     }
 }

@@ -267,3 +267,19 @@ fn names_in_a_folder_change_too() {
     session.press("C-/");
     assert_eq!(names(&mut session), ["src", "a.rs", "b9.rs", "b10.rs"]);
 }
+
+/// With a walk over all matches for each of them, this would take minutes.
+#[test]
+fn very_many_matches_are_replaced_at_once() {
+    const COUNT: usize = 50_000;
+    let old = "foo bar\n".repeat(COUNT);
+    let mut session = session(&old);
+    session.press("M-%");
+    session.write("foo");
+    session.press("RET");
+    session.write("x");
+    session.press("C-RET");
+    assert_eq!(session.text(), "x bar\n".repeat(COUNT));
+    session.press("C-/");
+    assert_eq!(session.text(), old);
+}

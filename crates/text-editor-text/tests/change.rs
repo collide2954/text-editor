@@ -62,6 +62,22 @@ fn text_and_edits() -> impl Strategy<Value = (String, Vec<(usize, usize, String)
 }
 
 proptest! {
+    /// The result is the same as for one edit after the other, from the last to the first.
+    #[test]
+    fn a_position_moves_past_each_edit((before, edits) in text_and_edits(), at in 0..60_usize) {
+        let edits = edits.iter().map(|(a, b, text)| Edit::new(*a.min(b)..*a.max(b), text));
+        let change = Change::new(edits.collect());
+        let Ok(change) = change else { return Ok(()) };
+        let at = at.min(before.chars().count());
+        for side in [Side::Before, Side::After] {
+            let mut position = at;
+            for edit in change.edits().iter().rev() {
+                position = Change::new(vec![edit.clone()]).unwrap().map(position, side);
+            }
+            prop_assert_eq!(change.map(at, side), position, "{:?} {:?}", side, change);
+        }
+    }
+
     #[test]
     fn the_inverse_brings_the_text_back((before, edits) in text_and_edits()) {
         let edits = edits
@@ -75,4 +91,13 @@ proptest! {
             prop_assert_eq!(text.to_string(), before);
         }
     }
+}
+
+#[test]
+fn many_positions_move_past_many_edits() {
+    const COUNT: usize = 300_000;
+    let edits = (0..COUNT).map(|at| Edit::new(2 * at..2 * at + 1, "ab"));
+    let change = Change::new(edits.collect()).unwrap();
+    // With a walk over the edits for each position, this would take minutes.
+    assert!((0..COUNT).all(|at| change.map(2 * at + 1, Side::After) == 3 * at + 2));
 }
