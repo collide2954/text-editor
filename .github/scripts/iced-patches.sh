@@ -59,10 +59,14 @@ write_tree() {
     { echo "${notice}"; cat "${tree}/${file}"; } > "${temporary}/changed"
     mv "${temporary}/changed" "${tree}/${file}"
   done
-  # Without the tests, their fonts and the examples, which only the upstream repository needs.
+  # Without the tests, their fonts and the examples, which only the upstream repository needs. The fonts
+  # of iced_graphics stay, because its source includes them.
   while read -r _ _ path _; do
     find "${tree}/${path}" -mindepth 1 -maxdepth 1 \
-      ! -name src ! -name Cargo.toml ! -name 'LICENSE*' -exec rm -rf {} +
+      ! -name src ! -name Cargo.toml ! -name 'LICENSE*' ! -name fonts -exec rm -rf {} +
+    if ! grep -rqF 'include_bytes!("../fonts/' "${tree}/${path}/src"; then
+      rm -rf "${tree}/${path}/fonts"
+    fi
   done < <(list)
 }
 

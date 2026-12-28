@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The text-editor Authors <text-editor@localhost>
+Date: Mon, 28 Dec 2026 18:58:26 +0000
+Subject: [PATCH] Join changed areas that overlap in the software renderer
+
+The software renderer draws each changed area by itself. Areas were joined only
+with the one before them in the order of their distance from the origin. With
+changes in two columns, this order alternates between the columns, so the
+renderer drew the same pixels many times. An area is now compared with every
+group.
+
+diff --git a/graphics/src/damage.rs b/graphics/src/damage.rs
+index 8aa4279..35a3b95 100644
+--- a/graphics/src/damage.rs
++++ b/graphics/src/damage.rs
+@@ -42,8 +42,11 @@ pub fn list<T>(
+     })
+ }
+ 
+-/// Groups the given damage regions that are close together inside the given
+-/// bounds.
++/// Groups the given damage regions that overlap or are close together inside
++/// the given bounds.
++///
++/// A renderer draws each of the returned regions separately. Two of them only
++/// overlap if a single region around both would be much larger.
+ pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
+     const AREA_THRESHOLD: f32 = 20_000.0;
+ 
+@@ -53,26 +56,102 @@ pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
+             .total_cmp(&b.center().distance(Point::ORIGIN))
+     });
+ 
+-    let mut output = Vec::new();
+-    let mut scaled = damage
++    let regions = damage
+         .into_iter()
+         .filter_map(|region| region.intersection(&bounds))
+         .filter(|region| region.width >= 1.0 && region.height >= 1.0);
+ 
+-    if let Some(mut current) = scaled.next() {
+-        for region in scaled {
+-            let union = current.union(&region);
++    let mut groups: Vec<Rectangle> = Vec::new();
+ 
+-            if union.area() - current.area() - region.area() <= AREA_THRESHOLD {
+-                current = union;
+-            } else {
+-                output.push(current);
+-                current = region;
+-            }
++    for mut region in regions {
++        // A larger region can be close to a group that was too far away before,
++        // so every join searches all of the groups again.
++        while let Some(index) = groups.iter().position(|group| {
++            let union = group.union(&region);
++
++            union.area() - group.area() - region.area() <= AREA_THRESHOLD
++        }) {
++            region = groups.remove(index).union(&region);
++        }
++
++        groups.push(region);
++    }
++
++    groups
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const WINDOW: Rectangle = Rectangle {
++        x: 0.0,
++        y: 0.0,
++        width: 1000.0,
++        height: 800.0,
++    };
++
++    fn region(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
++        Rectangle {
++            x,
++            y,
++            width,
++            height,
+         }
++    }
+ 
+-        output.push(current);
++    #[test]
++    fn changes_in_two_columns_are_drawn_once() {
++        // Sorted by their distance from the origin, the changes alternate
++        // between the columns.
++        let left = [0.0, 200.0, 400.0, 600.0]
++            .map(|y| region(0.0, y, 490.0, 800.0 - y));
++        let right = [0.0, 200.0, 320.0].map(|y| region(600.0, y, 4.0, 40.0));
++
++        let groups = group([&left[..], &right].concat(), WINDOW);
++
++        assert_eq!(
++            groups,
++            [
++                region(600.0, 0.0, 4.0, 360.0),
++                region(0.0, 0.0, 490.0, 800.0)
++            ]
++        );
++    }
++
++    #[test]
++    fn a_region_can_join_two_groups() {
++        let above = region(0.0, 0.0, 850.0, 100.0);
++        let below = region(0.0, 300.0, 830.0, 100.0);
++        let between = region(30.0, 100.0, 950.0, 200.0);
++
++        assert_eq!(group(vec![above, below], WINDOW), [above, below]);
++        assert_eq!(
++            group(vec![above, below, between], WINDOW),
++            [region(0.0, 0.0, 980.0, 400.0)]
++        );
+     }
+ 
+-    output
++    #[test]
++    fn regions_far_from_each_other_stay_separate() {
++        let corners = [
++            region(0.0, 0.0, 10.0, 10.0),
++            region(990.0, 790.0, 10.0, 10.0),
++        ];
++
++        assert_eq!(group(corners.to_vec(), WINDOW), corners);
++    }
++
++    #[test]
++    fn regions_outside_of_the_bounds_are_left_out() {
++        let groups = group(
++            vec![
++                region(1200.0, 0.0, 50.0, 50.0),
++                region(900.0, 700.0, 300.0, 300.0),
++            ],
++            WINDOW,
++        );
++
++        assert_eq!(groups, [region(900.0, 700.0, 100.0, 100.0)]);
++    }
+ }

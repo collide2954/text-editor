@@ -98,6 +98,7 @@ zune-jpeg = { version = "0.5.19", default-features = false, features = ["neon", 
 # The official releases with the patches of text-editor. See the README.md files in third-party.
 [patch.crates-io]
 cosmic-text = { path = "third-party/cosmic-text/cosmic-text" }
+iced_graphics = { path = "third-party/iced/iced_graphics" }
 iced_tiny_skia = { path = "third-party/iced/iced_tiny_skia" }
 iced_winit = { path = "third-party/iced/iced_winit" }
 

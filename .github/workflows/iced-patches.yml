@@ -22,7 +22,7 @@ jobs:
       # The clone is outside this repository, because Cargo looks for a workspace in the folders above.
       - run: bash .github/scripts/iced-patches.sh open iced "$RUNNER_TEMP/iced"
       - run: cp rust-toolchain.toml "$RUNNER_TEMP/iced"
-      - run: cargo test --locked --lib --package iced_winit --package iced_tiny_skia --features iced_tiny_skia/image
+      - run: cargo test --locked --lib --package iced_graphics --package iced_tiny_skia --package iced_winit --features iced_tiny_skia/image
         working-directory: ${{ runner.temp }}/iced
 
   cosmic-text:

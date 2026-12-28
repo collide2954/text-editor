@@ -18,6 +18,7 @@ The root `Cargo.toml` uses the changed crates in its section `[patch.crates-io]`
 | Send the cursor to an input method that opens | The candidate window opens at the cursor. Without the patch, an input method that opens after the first frame does not receive the position until the cursor moves. |
 | Keep the light or dark mode after a window opens on Linux | iced keeps the mode that it has read from the desktop. Without the patch, it forgets the mode when a window opens, and reports the mode `None`. |
 | Clip an image to its own area in the software renderer | A picture that has scrolled partly out of its area does not cover the lines next to it. |
+| Join changed areas that overlap in the software renderer | The software renderer draws each pixel about once per frame. Without the patch, a key press with two files side by side drew the panes up to eight times. |
 | Allow a method that futures has deprecated | The build shows no warnings from `iced_winit`. |
 
 ## Rules
@@ -44,7 +45,7 @@ The root `Cargo.toml` uses the changed crates in its section `[patch.crates-io]`
 3. Run the tests in the clone:
 
    ```sh
-   cargo test --locked --lib --package iced_winit --package iced_tiny_skia --features iced_tiny_skia/image
+   cargo test --locked --lib --package iced_graphics --package iced_tiny_skia --package iced_winit --features iced_tiny_skia/image
    ```
 
 4. Write the commits into this folder:

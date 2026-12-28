@@ -46,8 +46,8 @@ checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 [iced_graphics.clarify]
 license = "MIT"
 
-[[iced_graphics.clarify.git]]
-path = "LICENSE"
+[[iced_graphics.clarify.files]]
+path = "../LICENSE"
 checksum = "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
 
 [iced_program.clarify]
