@@ -76,6 +76,18 @@ fn a_new_host_opens_the_files_again() {
     assert!(!session.editor.is_modified());
 }
 
+/// The host reads the file without the unsaved text, which both panes already show.
+#[test]
+fn the_cursor_of_another_pane_stays_with_a_new_host() {
+    let mut session = Session::with("one two");
+    session.press("C-x 2 C-x o C-e C-b C-b C-b C-x o x y");
+    end(&mut session, LONG);
+    let Call::NumberFrom { first } = calls(&session)[0] else { panic!() };
+    answer(&mut session, "/a.rs", FileId(first), "one two");
+    session.press("C-x o !");
+    assert_eq!(session.text(), "xyone !two");
+}
+
 #[test]
 fn a_host_that_ends_soon_starts_again_with_a_save() {
     let mut session = two_files();

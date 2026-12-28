@@ -248,7 +248,10 @@ impl File {
             let step = self.document.seal_step();
             self.document.set_saved(Some(step));
         } else {
+            // The other panes already show the document, so the change does not move their cursors.
+            let sights = std::mem::take(&mut self.sights);
             self.follow(&change);
+            self.sights = sights;
             if self.document.is_saved() {
                 self.document.set_saved(None);
             }

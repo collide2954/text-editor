@@ -108,6 +108,24 @@ fn the_text_of_both_panes_follows_each_change() {
     assert_eq!(session.text(), "Yone\nXZtwo\nthree");
 }
 
+/// Undo takes back only the text that was typed in one pane.
+#[test]
+fn a_change_of_the_pane_ends_the_undo_step() {
+    let mut session = with("12345\n1\n12345");
+    session.press("C-x 2 a C-x o b");
+    assert_eq!(session.text(), "ba12345\n1\n12345");
+    session.press("C-/");
+    assert_eq!(session.text(), "a12345\n1\n12345");
+    session.press("C-/");
+    assert_eq!(session.text(), "12345\n1\n12345");
+
+    // The column of the last movement in the other pane does not count here.
+    session.press("C-n C-x o C-e C-n C-x o C-n x");
+    assert_eq!(session.text(), "12345\n1\nx12345");
+    session.press("C-x o y C-x 0 z C-/");
+    assert_eq!(session.text(), "12345\n1y\nx12345");
+}
+
 #[test]
 fn each_pane_scrolls_by_itself() {
     let mut session = numbered();

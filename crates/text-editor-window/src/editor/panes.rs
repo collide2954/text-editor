@@ -212,7 +212,7 @@ impl Editor {
         }
         let Some(index) = self.file_in(pane) else { return };
         self.panes.current = pane;
-        self.files[index].bring(pane);
+        self.files[index].focus(pane);
         self.put_in_front(index);
     }
 

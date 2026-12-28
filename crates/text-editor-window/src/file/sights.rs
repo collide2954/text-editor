@@ -121,6 +121,14 @@ impl File {
         self.show_blocks();
     }
 
+    /// Moves the sight of a pane to the front for the keyboard focus. An undo step and the column of a
+    /// vertical movement belong to one pane, so both end here.
+    pub fn focus(&mut self, pane: PaneId) {
+        self.bring(pane);
+        let cursors = self.document.selections().clone();
+        self.document.select(&cursors);
+    }
+
     /// Returns the visible rows of each pane as one range.
     pub fn shown(&self) -> Range<usize> {
         let ranges = self.sights.iter().map(|sight| sight.view.shown());
@@ -131,7 +139,7 @@ impl File {
     pub fn leave(&mut self, pane: PaneId) {
         if self.pane == Some(pane) {
             if let Some(next) = self.sights.first().map(|sight| sight.pane) {
-                self.bring(next);
+                self.focus(next);
             } else {
                 self.pane = None;
             }
