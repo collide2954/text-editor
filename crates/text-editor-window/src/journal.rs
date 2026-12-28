@@ -19,6 +19,7 @@ use text_editor_plugin::{hex, sha256};
 use text_editor_protocol::{Answer, Reply};
 use text_editor_text::{Document, Entries, Entry, Text};
 
+use crate::last_session::{LastSession, SessionFile};
 use crate::{News, path};
 
 /// The start of each file. The last digit is the version of the format.
@@ -73,6 +74,10 @@ pub enum JournalJob {
     Look,
     /// Opens the text of an earlier `*scratch*`.
     OpenScratch,
+    /// Stores the files and the panes of this window as the last session.
+    StoreSession(LastSession),
+    /// Requests the last session of an earlier window.
+    ReadSession,
 }
 
 /// A message from the thread of the journal.
@@ -83,6 +88,8 @@ pub enum JournalNews {
     /// The document of a file. It comes directly before the response of the host that opens the file.
     Opened(String, Box<Document>),
     Scratch(Box<Document>),
+    /// The last session, if there is one.
+    Session(Option<LastSession>),
     /// The last undo steps of a buffer could not be stored. The next job has to send all of them.
     Failed(Owner, String),
 }
@@ -111,8 +118,9 @@ impl Journal {
     pub fn start(data: &Path, tell: impl FnMut(JournalNews) + Send + 'static) -> Self {
         let (work, waiting) = channel();
         let folder = data.join("journal");
+        let session = SessionFile::new(data);
         let thread = thread::spawn(move || {
-            Writer { folder, open: HashMap::new(), syncs: syncing(), tell }.run(&waiting);
+            Writer { folder, open: HashMap::new(), syncs: syncing(), session, tell }.run(&waiting);
         });
         Self { work, thread: Some(thread) }
     }
@@ -190,6 +198,7 @@ struct Writer<T> {
     folder: PathBuf,
     open: HashMap<Owner, Own>,
     syncs: Sender<File>,
+    session: SessionFile,
     tell: T,
 }
 
@@ -256,6 +265,11 @@ impl<T: FnMut(JournalNews)> Writer<T> {
                     (self.tell)(JournalNews::Scratch(Box::new(document)));
                 }
             }
+            JournalJob::StoreSession(session) => {
+                // An error loses no text. The writes of the journal to the same folder report theirs.
+                let _ = self.session.store(&session);
+            }
+            JournalJob::ReadSession => (self.tell)(JournalNews::Session(self.session.earlier())),
         }
     }
 
@@ -538,8 +552,8 @@ mod tests {
     fn writer(folder: &Path) -> (Writer<impl FnMut(JournalNews)>, Receiver<JournalNews>) {
         let (sender, news) = channel();
         let tell = move |news| drop(sender.send(news));
-        let folder = folder.to_owned();
-        (Writer { folder, open: HashMap::new(), syncs: syncing(), tell }, news)
+        let (folder, session) = (folder.to_owned(), SessionFile::new(folder));
+        (Writer { folder, open: HashMap::new(), syncs: syncing(), session, tell }, news)
     }
 
     fn write(document: &mut Document, owner: &Owner) -> JournalJob {

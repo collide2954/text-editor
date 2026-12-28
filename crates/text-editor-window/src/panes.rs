@@ -1,6 +1,8 @@
 //! The panes of the window. They are the ends of a tree, and each other node of the tree divides an
 //! area into two parts.
 
+use serde::{Deserialize, Serialize};
+
 use crate::terminal::height;
 
 /// The rows between two panes, which are for the mode line of the upper one and for the space.
@@ -12,7 +14,7 @@ const ROOM: [usize; 2] = [3, 20];
 pub type PaneId = u32;
 
 /// The content of a pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
     File(PaneId),
     /// The terminal, a read-only document, or the completions of a prompt.
@@ -25,7 +27,7 @@ impl Default for Slot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     Below,
     /// To the right.
@@ -33,8 +35,8 @@ pub enum Direction {
 }
 
 /// The size of the second part of a split.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Share {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Share {
     /// Half of the area. The tool pane below other panes is only as high as its content needs.
     #[default]
     Even,
@@ -46,18 +48,40 @@ impl Share {
     fn of(self, total: usize) -> usize {
         match self {
             Self::Even => total / 2,
-            Self::Part { second, of } => (total * second + of / 2) / of.max(1),
+            // A stored session can have any numbers.
+            Self::Part { second, of } => {
+                total.saturating_mul(second).saturating_add(of / 2) / of.max(1)
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Node {
-    Pane(Slot),
+/// A tree of panes with their contents.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Node<T> {
+    Pane(T),
     Split { direction: Direction, share: Share, parts: Box<[Self; 2]> },
 }
 
-impl Node {
+impl<T> Node<T> {
+    /// Replaces the content of each pane. The neighbor of a pane without new content gets its space.
+    pub fn filter_map<U>(self, change: &mut impl FnMut(T) -> Option<U>) -> Option<Node<U>> {
+        match self {
+            Self::Pane(content) => change(content).map(Node::Pane),
+            Self::Split { direction, share, parts } => {
+                let [first, second] = *parts;
+                match (first.filter_map(change), second.filter_map(change)) {
+                    (Some(first), Some(second)) => {
+                        Some(Node::Split { direction, share, parts: Box::new([first, second]) })
+                    }
+                    (first, second) => first.or(second),
+                }
+            }
+        }
+    }
+}
+
+impl Node<Slot> {
     const fn split(direction: Direction, parts: Box<[Self; 2]>) -> Self {
         Self::Split { direction, share: Share::Even, parts }
     }
@@ -79,22 +103,6 @@ impl Node {
         match self {
             Self::Pane(own) => (*own == slot).then_some(self),
             Self::Split { parts, .. } => parts.iter_mut().find_map(|part| part.find(slot)),
-        }
-    }
-
-    /// Returns the tree without a pane, or `None` if this is the only pane.
-    fn without(self, slot: Slot) -> Option<Self> {
-        match self {
-            Self::Pane(own) => (own != slot).then_some(self),
-            Self::Split { direction, share, parts } => {
-                let [first, second] = *parts;
-                match (first.without(slot), second.without(slot)) {
-                    (Some(first), Some(second)) => {
-                        Some(Self::Split { direction, share, parts: Box::new([first, second]) })
-                    }
-                    (first, second) => first.or(second),
-                }
-            }
         }
     }
 
@@ -217,9 +225,9 @@ impl Layout {
 }
 
 /// The panes, and the one for the next file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Panes {
-    root: Node,
+    root: Node<Slot>,
     /// The pane with the current file. It is not in the tree while the tool pane fills the window.
     pub current: PaneId,
     /// The highest number of a pane.
@@ -312,13 +320,34 @@ impl Panes {
         let at = slots.iter().position(|own| *own == slot)?;
         let next = if at == 0 { slots.get(1) } else { slots.get(at - 1) };
         let next = *next?;
-        self.root = self.root.clone().without(slot)?;
+        self.root = self.root.clone().filter_map(&mut |own| (own != slot).then_some(own))?;
         Some(next)
     }
 
     /// Closes all panes but one.
     pub fn close_others(&mut self, slot: Slot) {
         self.root = Node::Pane(slot);
+    }
+
+    /// Returns the tree of the panes with a file, for the stored session.
+    pub fn stored<T>(&self, mut content: impl FnMut(PaneId) -> Option<T>) -> Option<Node<T>> {
+        self.root.clone().filter_map(&mut |slot| match slot {
+            Slot::File(pane) => content(pane),
+            Slot::Tool => None,
+        })
+    }
+
+    /// Replaces all panes with the ones of a stored session, and returns their new numbers and their
+    /// contents.
+    pub fn restore<T>(&mut self, tree: Node<T>) -> Vec<(PaneId, T)> {
+        let mut contents = Vec::new();
+        let root = tree.filter_map(&mut |content| {
+            self.last += 1;
+            contents.push((self.last, content));
+            Some(Slot::File(self.last))
+        });
+        self.root = root.unwrap_or(Node::Pane(Slot::File(self.current)));
+        contents
     }
 
     /// Makes the panes in each row and in each column equally large.
@@ -353,7 +382,7 @@ impl Panes {
 
     fn arrange(
         &self,
-        node: &Node,
+        node: &Node<Slot>,
         extent: Extent,
         tool: usize,
         number: &mut usize,

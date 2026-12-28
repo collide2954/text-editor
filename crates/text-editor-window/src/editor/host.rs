@@ -35,6 +35,7 @@ impl Editor {
         self.ended = Some(reason.to_owned());
         self.lost.clear();
         self.waiting.retain(|_, waiting| !waiting.is_work() && !waiting.shows_file());
+        self.journaling.restoring = None;
         self.drop_keys();
         self.lose_step();
         self.prompt.take_if(|prompt| prompt.purpose.waits());

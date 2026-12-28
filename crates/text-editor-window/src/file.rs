@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use text_editor_protocol::{Difference, Fault, FileId, Language, Service};
 use text_editor_text::{
-    Arguments, Change, Document, Edit, Motion, Query, Selection, Selections, Side, Syntax, Text,
-    arguments, brackets_at,
+    Arguments, Change, Document, Edit, Motion, Place, Query, Selection, Selections, Side, Syntax,
+    Text, arguments, brackets_at,
 };
 
 use crate::blocks::Blocks;
@@ -109,6 +109,8 @@ pub struct File {
     width: usize,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
+    /// The start of the first row for the next frame, in a file from the last session.
+    start: Option<Place>,
     /// The other panes that show the file.
     sights: Vec<Sight>,
     /// Whether the user wants wrapped lines in this buffer, or `None` without a choice.
@@ -521,6 +523,11 @@ impl File {
         self.follows |= (self.view.rows, self.view.cells) != (rows, cells);
         (self.view.rows, self.view.cells) = (rows.max(1), cells.max(1));
         self.renew_wrap();
+        if let Some(start) = self.start.take() {
+            let text = self.document.text();
+            self.view.show(self.view.row_of(text, text.position(start)));
+            self.follows = true;
+        }
         if std::mem::take(&mut self.follows) {
             self.view.follow(&self.document);
             let line = self.document.text().place(self.cursor()).line;

@@ -395,6 +395,16 @@ impl View {
         self.heights.row(self.top) + self.skip
     }
 
+    /// Returns the position at the start of the first visible row.
+    pub fn start(&self, text: &Text) -> usize {
+        match self.heights.spot(self.first()) {
+            Spot::Text { line, row } if line < text.line_count() => {
+                self.text_row(text, line, row).start
+            }
+            spot => text.line_start(spot.line().min(text.line_count() - 1)),
+        }
+    }
+
     /// Scrolls so that a row is the first visible one.
     pub fn show(&mut self, row: usize) {
         self.top = self.heights.spot(row).line();

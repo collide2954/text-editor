@@ -18,6 +18,7 @@ mod heights;
 mod indent;
 mod journal;
 mod key;
+mod last_session;
 mod link;
 mod listing;
 mod mode;

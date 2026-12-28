@@ -36,6 +36,7 @@ commands! {
     SaveAll "save-all" "Saves every changed file."
     Revert "revert-file" "Loads the file from the disk and discards the unsaved changes. An undo restores them."
     RecoverFiles "recover-files" "Opens the files with unsaved changes from an earlier session."
+    RestoreSession "restore-session" "Opens the files and the panes of the last session."
     SaveAndQuit "save-and-quit" "Saves the file and closes the editor. It asks the same as `quit`."
     Quit "quit" "Closes the editor. It asks first if there are unsaved changes or a running program."
     RunCommand "run-command" "Runs a command by its name."
@@ -193,6 +194,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("comment-line", Command::Comment),
     ("delete-other-windows", Command::OnlyPane),
     ("delete-window", Command::ClosePane),
+    ("desktop-read", Command::RestoreSession),
     ("eglot-code-action-quickfix", Command::Fix),
     ("eglot-code-actions", Command::Actions),
     ("eglot-rename", Command::Rename),

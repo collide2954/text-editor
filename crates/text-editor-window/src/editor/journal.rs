@@ -3,6 +3,7 @@
 use text_editor_protocol::{Call, FileId};
 use text_editor_text::Document;
 
+use super::last_session::Restoring;
 use super::{Editor, Effect, Waiting};
 use crate::file::{File, Saving};
 use crate::journal::{JournalJob, JournalNews, Owner};
@@ -23,6 +24,12 @@ pub struct Journaling {
     problem: Option<String>,
     /// Whether the editor quits, so that further changes do not count.
     has_ended: bool,
+    /// The hash of the files and the panes in the stored session, or `None` before the first file.
+    pub shape: Option<u64>,
+    /// Whether the session is stored again, although only its cursors can have changed.
+    pub is_due: bool,
+    /// The last session while its files open.
+    pub restoring: Option<Box<Restoring>>,
 }
 
 impl Journaling {
@@ -39,6 +46,7 @@ impl Editor {
             for file in &mut self.files {
                 note(file, &mut jobs);
             }
+            jobs.extend(self.note_session());
         }
         jobs.into_iter().map(Effect::Journal).collect()
     }
@@ -53,6 +61,9 @@ impl Editor {
     /// offers their unsaved text.
     pub(super) fn end_journals(&mut self) {
         self.journaling.has_ended = true;
+        self.journaling.is_due = true;
+        let session = self.note_session();
+        self.journaling.jobs.extend(session);
         let keeps = self.ended.is_some();
         for file in &mut self.files {
             end(file, keeps, &mut self.journaling.jobs);
@@ -66,6 +77,7 @@ impl Editor {
             }
             JournalNews::Unsaved(owners) => return self.receive_unsaved(owners),
             JournalNews::Scratch(document) => self.receive_scratch(*document),
+            JournalNews::Session(session) => return self.receive_session(session),
             JournalNews::Failed(owner, reason) => {
                 let file = self.files.iter_mut().find(|file| file.journal.as_ref() == Some(&owner));
                 if let Some(file) = file {

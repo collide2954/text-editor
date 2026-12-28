@@ -24,8 +24,12 @@ impl Waiting {
     pub(super) const fn shows_file(&self) -> bool {
         matches!(
             self,
-            Self::Open(Opening::Show | Opening::Definition { .. } | Opening::Link(_))
-                | Self::Folder(Reading::Show { .. })
+            Self::Open(
+                Opening::Show
+                    | Opening::Definition { .. }
+                    | Opening::Link(_)
+                    | Opening::Restored { .. }
+            ) | Self::Folder(Reading::Show { .. })
         )
     }
 }
@@ -58,9 +62,9 @@ impl Editor {
     }
 
     /// Keeps the visible file, whatever is about to replace it.
-    pub(super) fn cancel_opening(&mut self) {
+    pub(super) fn cancel_opening(&mut self) -> Vec<Effect> {
         if !self.is_opening() {
-            return;
+            return Vec::new();
         }
         for waiting in self.waiting.values_mut().filter(|waiting| waiting.shows_file()) {
             *waiting = match waiting {
@@ -68,6 +72,7 @@ impl Editor {
                 _ => Waiting::GivenUp,
             };
         }
+        self.cancel_session()
     }
 
     /// Closes a file on the host that has opened after its cancel.
@@ -82,7 +87,8 @@ impl Editor {
 
     /// Reports that an opened file does not exist yet. `folder` is the missing folder around it.
     pub(super) fn hear_new(&mut self, file: FileId, folder: Option<String>) {
-        if self.hear_missing(file) || self.file().id() != Some(file) || !self.message.is_empty() {
+        let is_known = self.hear_missing(file) || self.misses_in_session(file);
+        if is_known || self.file().id() != Some(file) || !self.message.is_empty() {
             return;
         }
         self.message = match folder {
@@ -124,7 +130,7 @@ impl Editor {
     }
 
     /// Shows a file in the pane of the current one.
-    pub(super) fn show(&mut self, mut index: usize) {
+    pub(super) fn show(&mut self, index: usize) {
         if !self.in_pane {
             // The search belongs to the previous file, which has closed after a save.
             self.close_search();
@@ -135,16 +141,24 @@ impl Editor {
         if index != old {
             self.files[old].leave(self.panes.current);
             self.files[index].enter(self.panes.current);
-            let file = &self.files[old];
-            if file.is_scratch() && !file.is_modified() && !file.is_visible() {
-                let file = self.files.remove(old);
-                self.end_journal(file);
-                index -= usize::from(index > old);
-            }
         }
         self.put_in_front(index);
         let file = self.file_mut();
         (file.view.rows, file.view.cells) = (rows, cells);
+        if self.files[old].is_scratch() {
+            self.drop_scratch();
+        }
+    }
+
+    /// Removes `*scratch*` if it is empty and no pane shows it.
+    pub(super) fn drop_scratch(&mut self) {
+        let is_unused =
+            |file: &File| file.is_scratch() && !file.is_modified() && !file.is_visible();
+        if let Some(old) = self.files.iter().position(is_unused) {
+            let file = self.files.remove(old);
+            self.end_journal(file);
+            self.current -= usize::from(self.current > old);
+        }
     }
 
     /// Makes the file in the current pane the one for the commands.

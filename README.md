@@ -203,6 +203,15 @@ mouse wheel opens it too, and returns to the shell after the last line. The shel
 but new output does not change the text. A click or `RET` on a file and line, such as `main.rs:10`, opens
 the file.
 
+### The last session
+
+`M-x restore-session` opens the files and the folders of the last session in the same panes, with their
+cursors and scroll positions. It works at any time, and your open files stay open. A file that no longer
+exists loses its pane. The terminal and the views of plugins do not come back. If you had more than
+one window, you get the one that you used last.
+
+The session is in `~/.local/share/text-editor/last-session.json`, and only your user can read it.
+
 ### After a crash
 
 The editor writes each change to a journal, so a crash does not lose unsaved text. The next start asks

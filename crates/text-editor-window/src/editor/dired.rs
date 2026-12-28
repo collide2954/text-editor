@@ -133,18 +133,8 @@ impl Editor {
     /// unless its names are editable.
     pub(super) fn show_folder(&mut self, folder: Folder, on: Option<String>) -> Vec<Effect> {
         let path = folder.path.clone();
-        let old = self.with_path(&path);
-        if old.is_some() {
-            self.renew(&path, |listing| listing.receive(folder.path, folder.items));
-        } else {
-            let branch = self.branch_near(&path);
-            let mut file = File::of_folder(folder);
-            if let Some(listing) = &mut file.listing {
-                listing.branch = branch;
-            }
-            self.files.push(file);
-        }
-        let index = old.unwrap_or(self.files.len() - 1);
+        let is_new = self.with_path(&path).is_none();
+        let index = self.add_folder(folder);
         if let Some(on) = on {
             self.files[index].go_to(&on);
         }
@@ -155,12 +145,28 @@ impl Editor {
             self.in_pane = false;
         }
         let index = self.with_path(&path);
-        index.map_or_default(|index| self.read_again(index, old.is_none()))
+        index.map_or_default(|index| self.read_again(index, is_new))
+    }
+
+    /// Adds a listing, or updates the old one, and returns its index.
+    pub(super) fn add_folder(&mut self, folder: Folder) -> usize {
+        let path = folder.path.clone();
+        if let Some(old) = self.with_path(&path) {
+            self.renew(&path, |listing| listing.receive(folder.path, folder.items));
+            return old;
+        }
+        let branch = self.branch_near(&path);
+        let mut file = File::of_folder(folder);
+        if let Some(listing) = &mut file.listing {
+            listing.branch = branch;
+        }
+        self.files.push(file);
+        self.files.len() - 1
     }
 
     /// Requests the Git status of a listing, and unless the listing is new, the contents of its
     /// expanded folders. The caller reads the listed folder itself.
-    fn read_again(&mut self, index: usize, is_new: bool) -> Vec<Effect> {
+    pub(super) fn read_again(&mut self, index: usize, is_new: bool) -> Vec<Effect> {
         let Some(listing) = &self.files[index].listing else { return Vec::new() };
         let path = listing.path().to_owned();
         let folders: Vec<_> = listing.folders().skip(1).cloned().collect();

@@ -2,9 +2,10 @@
 
 use std::ops::Range;
 
-use text_editor_text::{Change, Document, Selections, Text};
+use text_editor_text::{Change, Document, Place, Selection, Selections, Text};
 
 use super::File;
+use crate::last_session::StoredSight;
 use crate::panes::PaneId;
 use crate::screen::{Covered, View};
 
@@ -16,6 +17,7 @@ pub struct Sight {
     covered: Option<Covered>,
     width: usize,
     follows: bool,
+    start: Option<Place>,
     cursors: Selections,
     /// The text to which the other fields belong.
     text: Text,
@@ -24,11 +26,12 @@ pub struct Sight {
 impl Sight {
     /// Exchanges the sight with the one in front.
     fn swap(&mut self, file: &mut File) {
-        let File { document, view, covered, width, follows, .. } = file;
+        let File { document, view, covered, width, follows, start, .. } = file;
         std::mem::swap(&mut self.view, view);
         std::mem::swap(&mut self.covered, covered);
         std::mem::swap(&mut self.width, width);
         std::mem::swap(&mut self.follows, follows);
+        std::mem::swap(&mut self.start, start);
         document.swap_selections(&mut self.cursors);
         self.text = document.text().clone();
     }
@@ -83,13 +86,14 @@ impl File {
         if self.is_in(pane) {
             return;
         }
-        let Self { view, covered, width, follows, document, .. } = &*self;
+        let Self { view, covered, width, follows, start, document, .. } = &*self;
         let sight = Sight {
             pane,
             view: view.clone(),
             covered: covered.clone(),
             width: *width,
             follows: *follows,
+            start: *start,
             cursors: document.selections().clone(),
             text: document.text().clone(),
         };
@@ -133,6 +137,33 @@ impl File {
             }
         }
         self.sights.retain(|sight| sight.pane != pane);
+    }
+
+    /// Returns the place in the file for the stored session. Without a pane, or if the pane is in front, this
+    /// is the place in the current view.
+    pub fn stored_sight(&self, pane: Option<PaneId>) -> StoredSight {
+        let own = self.sights.iter().find(|sight| Some(sight.pane) == pane);
+        let (view, start, cursors, text) = own.map_or_else(
+            || (&self.view, self.start, self.document.selections(), self.document.text()),
+            |own| (&own.view, own.start, &own.cursors, &own.text),
+        );
+        let cursor = text.place(cursors.cursor());
+        let item = self.listing.as_ref().and_then(|listing| listing.line(cursor.line));
+        StoredSight {
+            cursor,
+            start: start.unwrap_or_else(|| text.place(view.start(text))),
+            item: item.map(|item| item.path.clone()),
+        }
+    }
+
+    /// Returns to a place in the file from the last session. The next frame scrolls there.
+    pub fn return_to(&mut self, sight: &StoredSight) {
+        let cursor = Selection::cursor(self.document.text().position(sight.cursor));
+        self.document.select(&Selections::new(vec![cursor]));
+        if let Some(item) = &sight.item {
+            self.go_to(item);
+        }
+        self.start = Some(sight.start);
     }
 
     /// Fits the sight in front to the new version of the whole text, for example in a listing. The

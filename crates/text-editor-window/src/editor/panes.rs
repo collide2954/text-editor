@@ -198,7 +198,7 @@ impl Editor {
         }
     }
 
-    fn file_in(&self, pane: PaneId) -> Option<usize> {
+    pub(super) fn file_in(&self, pane: PaneId) -> Option<usize> {
         self.files.iter().position(|file| file.is_in(pane))
     }
 

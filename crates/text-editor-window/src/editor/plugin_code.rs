@@ -190,6 +190,7 @@ impl Editor {
         self.registers.is_current = false;
         if !has_focus {
             self.guides.close();
+            self.journaling.is_due = true;
         }
     }
 

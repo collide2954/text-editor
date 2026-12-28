@@ -15,6 +15,7 @@ mod growth;
 mod guide;
 mod host;
 mod journal;
+mod last_session;
 mod letters;
 mod links;
 mod macros;
@@ -168,6 +169,10 @@ enum Opening {
     /// A new host opens the file that an earlier one had open under this ID.
     Again {
         file: FileId,
+    },
+    /// A file of the last session with its index, or `None` for the call after all of them.
+    Restored {
+        file: Option<usize>,
     },
     /// The user no longer wants the file.
     Canceled,
@@ -469,7 +474,7 @@ pub struct Editor {
     /// The keys that wait for the text of the clipboard.
     queue: VecDeque<Key>,
     macros: Macros,
-    journaling: Journaling,
+    journaling: Box<Journaling>,
     /// The rows and cells of the window that the file and the terminal share.
     size: (usize, usize),
 }
@@ -562,7 +567,7 @@ impl Default for Editor {
             typing: None,
             queue: VecDeque::new(),
             macros: Macros::default(),
-            journaling: Journaling::default(),
+            journaling: Box::default(),
             size: (24, 80),
         }
     }
@@ -863,6 +868,7 @@ impl Editor {
         self.show_waiting();
         self.settle_panes();
         let mut effects = self.show_late_status();
+        effects.extend(self.show_session());
         self.follow_message();
         self.settle_panes();
         self.note_terminal();
@@ -911,13 +917,15 @@ impl Editor {
     /// Handles a key. While a step waits for the clipboard, the later keys wait too, so that they
     /// keep their order. They also wait for a file that opens, because they are for that file.
     pub fn press(&mut self, key: Key) -> Vec<Effect> {
+        let mut effects = Vec::new();
         if key == CANCEL {
             self.late_texts += usize::from(self.putting.take().is_some());
             self.drop_keys();
-            self.cancel_opening();
+            effects = self.cancel_opening();
         }
         self.queue.push_back(key);
-        self.run_queue()
+        effects.extend(self.run_queue());
+        effects
     }
 
     fn run_queue(&mut self) -> Vec<Effect> {
@@ -1278,6 +1286,7 @@ impl Editor {
                 self.receive_moved(old, file, path, &text)
             }
             (Opening::Canceled, result) => self.close_canceled(&result),
+            (Opening::Restored { file }, result) => self.receive_restored(file, result),
             (Opening::Again { file: old }, Ok(Answer::Opened { file, path, text })) => {
                 self.receive_again(old, file, path, &text)
             }
@@ -1361,7 +1370,10 @@ impl Editor {
             Opening::Followed { plugin, request } => {
                 effects.extend(self.report_document(&plugin, request, index));
             }
-            Opening::Moved { .. } | Opening::Again { .. } | Opening::Canceled => {}
+            Opening::Moved { .. }
+            | Opening::Again { .. }
+            | Opening::Restored { .. }
+            | Opening::Canceled => {}
         }
         effects
     }
@@ -1667,6 +1679,7 @@ impl Editor {
             Command::Revert => return self.ask_to_revert(),
             Command::SaveAll => return self.save_all(),
             Command::RecoverFiles => return self.look_for_unsaved(),
+            Command::RestoreSession => return vec![Effect::Journal(JournalJob::ReadSession)],
             Command::StageFile => return self.stage(),
             Command::Commit => {
                 let file = self.file().id();
