@@ -22,6 +22,28 @@ fn opened(file: FileId, path: &str, text: &str) -> Answer {
     Answer::Opened { file, path: path.into(), text: text.into() }
 }
 
+/// The fields of the mode line do not move when the host tells the branch of the file.
+#[test]
+fn a_new_file_has_the_branch_of_the_folder_around_it() {
+    let mut session = Session::new();
+    let branch = |session: &mut Session| session.editor.screen(20, 80).mode.branch;
+    session.open(A, "/work/a.rs", "");
+    assert_eq!(branch(&mut session), None);
+    session.editor.hear(Event::Branch { file: A, branch: Some("main".into()) });
+    session.open(B, "/work/own/b.rs", "");
+    assert_eq!(branch(&mut session).as_deref(), Some("main"));
+    session.editor.hear(Event::Branch { file: B, branch: Some("topic".into()) });
+    session.open(FileId(2), "/work/own/src/c.rs", "");
+    assert_eq!(branch(&mut session).as_deref(), Some("topic"), "the nearest folder counts");
+    session.open(FileId(3), "/workshop/d.rs", "");
+    assert_eq!(branch(&mut session), None);
+    // The host knows it better.
+    session.editor.hear(Event::Branch { file: FileId(2), branch: None });
+    session.press("C-x b c . r s RET");
+    assert_eq!(session.editor.name(), "c.rs");
+    assert_eq!(branch(&mut session), None);
+}
+
 #[test]
 fn a_paste_that_no_file_can_have_is_refused() {
     let mut session = Session::with(&"\n".repeat(300));

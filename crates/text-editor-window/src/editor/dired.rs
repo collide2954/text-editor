@@ -137,7 +137,12 @@ impl Editor {
         if old.is_some() {
             self.renew(&path, |listing| listing.receive(folder.path, folder.items));
         } else {
-            self.files.push(File::of_folder(folder));
+            let branch = self.branch_near(&path);
+            let mut file = File::of_folder(folder);
+            if let Some(listing) = &mut file.listing {
+                listing.branch = branch;
+            }
+            self.files.push(file);
         }
         let index = old.unwrap_or(self.files.len() - 1);
         if let Some(on) = on {

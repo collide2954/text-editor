@@ -4,6 +4,7 @@ use super::dired::Reading;
 use super::prompts::Purpose;
 use super::{Cover, Editor, Effect, Opening, Waiting};
 use crate::file::File;
+use crate::path;
 
 /// A named buffer that a pane can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,11 +91,27 @@ impl Editor {
         };
     }
 
+    /// Returns the branch of the open file or listing whose folder is the nearest one to a path. The mode
+    /// line of a new file shows it at once, so that its fields do not move when the host tells it.
+    pub(super) fn branch_near(&self, path: &str) -> Option<String> {
+        let near = |file: &File| {
+            let (folder, branch) = match &file.listing {
+                Some(listing) => (listing.path(), &listing.branch),
+                None => (path::folder(file.path())?, &file.branch),
+            };
+            path::inside(folder, path)?;
+            Some((folder.len(), branch.clone()?))
+        };
+        self.files.iter().filter_map(near).max().map(|(_, branch)| branch)
+    }
+
     /// Adds a file that the host has opened, and returns its index. If the path is already open,
     /// the old file is kept and the new one is closed on the host.
     pub(super) fn add(&mut self, id: FileId, path: String, text: &str) -> (usize, Vec<Effect>) {
         let Some(index) = self.with_path(&path) else {
-            let file = File::new(id, path, text);
+            let branch = self.branch_near(&path);
+            let mut file = File::new(id, path, text);
+            file.branch = branch;
             self.offer(file.name());
             self.files.push(file);
             let index = self.files.len() - 1;
