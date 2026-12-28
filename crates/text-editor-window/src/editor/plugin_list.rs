@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use text_editor_interface::text::{length, wrap};
+use text_editor_interface::text::{cut, length, wrap};
 use text_editor_interface::{Line, Piece, Tone, View, ViewId, keys};
 use text_editor_plugin::{CodeCommand, CodeFile, Manifest, ServerProgram, Version};
 use text_editor_protocol::PluginVersion;
@@ -28,8 +28,8 @@ const LABEL: usize = 10;
 const DETAIL: usize = 2 * INDENT + LABEL;
 /// The smallest width for the help beside a command.
 const HELP: usize = 24;
-/// The smallest width for the last column. In a smaller window, the state is below the plugin.
-const STATE: usize = 14;
+/// The smallest width for the versions on GitHub after the other columns.
+const NOTE: usize = 18;
 /// The keys above the list with their actions.
 const KEYS: [(&str, &str); 8] = [
     ("i", "install"),
@@ -78,19 +78,6 @@ impl Entry<'_> {
         self.active.map_or("", |own| &own.version)
     }
 
-    /// Returns the last column with its tone.
-    fn state(&self) -> (String, Tone) {
-        let (state, tone) = match self.active {
-            Some(PluginVersion { file: Some(file), .. }) => {
-                return (format!("installed from {}", path::name(file)), Tone::Plain);
-            }
-            Some(_) => ("installed", Tone::Plain),
-            None => ("not installed", Tone::Quiet),
-        };
-        let text = self.note().map_or_else(|| state.into(), |note| format!("{state}, {note}"));
-        (text, if self.is_outdated() { Tone::New } else { tone })
-    }
-
     /// Returns the newest version on GitHub if it is newer than the active one.
     fn newer(&self) -> Option<&Version> {
         let release = self.newest?.as_ref().ok()?.release.as_ref()?;
@@ -105,20 +92,30 @@ impl Entry<'_> {
             && self.newer().is_some()
     }
 
-    /// Returns the note after the state.
-    fn note(&self) -> Option<String> {
+    /// Returns the installed version. One that is not from GitHub also has the name of its file.
+    fn installed(&self) -> String {
+        let file = self.active.and_then(|own| own.file.as_ref());
+        let file = file.map_or_default(|file| format!(" from {}", path::name(file)));
+        format!("{}{file}", self.version())
+    }
+
+    /// Returns the text of the last column with its tone. This is the newest version on GitHub, or the
+    /// reason why there is none.
+    fn note(&self) -> Option<(String, Tone)> {
         if self.is_downloading {
-            return Some("downloading".into());
+            return Some(("downloading".into(), Tone::Quiet));
         }
         if let Some(version) = self.newer() {
-            return Some(format!("{version} is available"));
+            let tone = if self.is_outdated() { Tone::New } else { Tone::Quiet };
+            return Some((version.to_string(), tone));
         }
-        match self.newest? {
-            Err(error) => Some(error.clone()),
-            Ok(Newest { misfit: Some(misfit), .. }) => Some(misfit.clone()),
-            Ok(Newest { release: None, .. }) => Some("no release yet".into()),
-            Ok(_) => None,
-        }
+        let text = match self.newest? {
+            Err(error) => error.clone(),
+            Ok(Newest { misfit: Some(misfit), .. }) => misfit.clone(),
+            Ok(Newest { release: Some(release), .. }) => release.version.to_string(),
+            Ok(_) => "no release yet".into(),
+        };
+        Some((text, Tone::Quiet))
     }
 
     /// Returns the details below the plugin except its commands, each with a label or an empty string.
@@ -138,14 +135,7 @@ impl Entry<'_> {
         if !files.is_empty() {
             details.push(("Files", files.join(" ")));
         }
-        let Some(manifest) = self.manifest else {
-            if self.active.is_some() {
-                details.push(("", "Reading the package".into()));
-            } else if details.is_empty() {
-                details.push(("", "The details are in its package".into()));
-            }
-            return details;
-        };
+        let Some(manifest) = self.manifest else { return details };
         let servers = manifest.servers.iter().map(ServerProgram::line);
         let tests = manifest.tests.iter().map(|tests| tests.program.clone());
         let interpreter = manifest.interpreter.iter().map(|own| own.program.clone());
@@ -159,6 +149,80 @@ impl Entry<'_> {
             details.push(("Uses", rights.join(", ")));
         }
         details
+    }
+}
+
+/// The columns after the names of the plugins.
+struct Columns {
+    /// The first cell of the kinds, if the window has space for them.
+    kind: Option<usize>,
+    installed: usize,
+    /// Whether the version of a plugin from a file has the name of the file. The details have it too.
+    has_files: bool,
+    /// The first cell of the versions on GitHub. In a narrow window, they replace the installed ones.
+    newest: usize,
+    /// The width of the last column.
+    space: usize,
+}
+
+impl Columns {
+    fn new(entries: &[Entry<'_>], width: usize) -> Self {
+        let widest = |head: &str, part: fn(&Entry<'_>) -> usize| {
+            entries.iter().map(part).max().unwrap_or_default().max(length(head)) + GAP
+        };
+        let first = INDENT + widest("Plugin", |entry| length(entry.name));
+        let kinds = widest("Kind", |entry| length(entry.kind));
+        let columns = |has_kinds, has_files| {
+            let installed = first + if has_kinds { kinds } else { 0 };
+            let versions = if has_files {
+                widest("Installed", |entry| length(&entry.installed()))
+            } else {
+                widest("Installed", |entry| length(entry.version()))
+            };
+            let newest = installed + versions;
+            let space = width.saturating_sub(newest + 1);
+            Self { kind: has_kinds.then_some(first), installed, has_files, newest, space }
+        };
+        let choices = [(true, true), (true, false), (false, true), (false, false)];
+        let mut all =
+            choices.map(|(has_kinds, has_files)| columns(has_kinds, has_files)).into_iter();
+        all.find(|columns| columns.space >= NOTE).unwrap_or_else(|| {
+            let columns = columns(false, false);
+            let space = width.saturating_sub(columns.installed + 1).max(1);
+            Self { newest: columns.installed, space, ..columns }
+        })
+    }
+
+    /// Whether the installed versions are visible beside those on GitHub, or instead of them.
+    const fn has_installed(&self, has_newest: bool) -> bool {
+        !has_newest || self.installed < self.newest
+    }
+
+    fn head(&self, has_newest: bool) -> Line {
+        let head = |cell, text| Piece::new(cell, text, Tone::Quiet);
+        let mut pieces = vec![head(INDENT, "Plugin")];
+        pieces.extend(self.kind.map(|cell| head(cell, "Kind")));
+        pieces.extend(self.has_installed(has_newest).then(|| head(self.installed, "Installed")));
+        pieces.extend(has_newest.then(|| head(self.newest, "On GitHub")));
+        Line { pieces, item: None, strip: None }
+    }
+
+    fn pieces(
+        &self,
+        entry: &Entry<'_>,
+        note: Option<&(String, Tone)>,
+        has_newest: bool,
+    ) -> Vec<Piece> {
+        let tone = if entry.active.is_some() { Tone::Plain } else { Tone::Quiet };
+        let mut pieces = vec![Piece::new(INDENT, entry.name, tone)];
+        pieces.extend(self.kind.map(|cell| Piece::new(cell, entry.kind, Tone::Quiet)));
+        if self.has_installed(has_newest || note.is_some()) {
+            let text = if self.has_files { entry.installed() } else { entry.version().into() };
+            pieces.push(Piece::new(self.installed, text, tone));
+        }
+        let note = note.map(|(text, tone)| Piece::new(self.newest, cut(text, self.space), *tone));
+        pieces.extend(note);
+        pieces
     }
 }
 
@@ -220,46 +284,25 @@ impl Editor {
         keys::lines(&keys, self.size.1)
     }
 
+    /// Returns the list. Each plugin has one line, and the columns have their places before the versions
+    /// on GitHub arrive, so that nothing moves then.
     fn plugin_lines(&self) -> Vec<Line> {
         let entries = self.plugin_entries();
-        let widest = |head: &str, part: fn(&Entry<'_>) -> usize| {
-            entries.iter().map(part).max().unwrap_or_default().max(length(head)) + GAP
-        };
-        let version = INDENT + widest("Plugin", |entry| length(entry.name));
-        let kind = version + widest("Version", |entry| length(entry.version()));
-        let state = kind + widest("Kind", |entry| length(entry.kind));
-        let is_wide = self.size.1 >= state + STATE;
-        // A long name of a plugin leaves too little space for the kinds in a narrow window.
-        let has_kinds = self.size.1 >= state - GAP;
-        let heads = [(INDENT, "Plugin"), (version, "Version"), (kind, "Kind"), (state, "State")];
-        let heads = heads.into_iter().take(if is_wide { 4 } else { 2 + usize::from(has_kinds) });
-        let head = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).collect();
+        let columns = Columns::new(&entries, self.size.1);
+        let has_newest = !self.plugin_list.newest.is_empty();
         let mut lines = self.key_lines();
         lines.push(Line::default());
-        lines.push(Line { pieces: head, item: None, strip: None });
+        lines.push(columns.head(has_newest));
         for entry in &entries {
-            let tone = if entry.active.is_some() { Tone::Plain } else { Tone::Quiet };
-            let (mut text, state_tone) = entry.state();
-            let start = lines.len();
-            let mut pieces = vec![
-                Piece::new(INDENT, entry.name, tone),
-                Piece::new(version, entry.version(), tone),
-            ];
-            if has_kinds {
-                pieces.push(Piece::new(kind, entry.kind, Tone::Quiet));
-            } else if !entry.kind.is_empty() {
-                text = format!("{}, {text}", entry.kind);
-            }
-            let cell = if is_wide {
-                state
-            } else {
-                lines.push(Line { pieces: std::mem::take(&mut pieces), item: None, strip: None });
-                2 * INDENT
-            };
-            lines.extend(self.wrapped(cell, &text, state_tone, pieces));
+            let note = entry.note();
             let item = self.plugin_list.ids.iter().position(|id| id == entry.id);
-            lines[start].item = item.and_then(|item| u64::try_from(item).ok());
+            let item = item.and_then(|item| u64::try_from(item).ok());
+            let pieces = columns.pieces(entry, note.as_ref(), has_newest);
+            lines.push(Line { pieces, item, strip: None });
             if self.plugin_list.open.contains(entry.id) {
+                if let Some((text, _)) = note.filter(|(text, _)| length(text) > columns.space) {
+                    lines.extend(self.detail_lines("GitHub", &text));
+                }
                 for (label, text) in entry.details() {
                     lines.extend(self.detail_lines(label, &text));
                 }
@@ -320,12 +363,11 @@ impl Editor {
                 known.push(id);
             }
         }
-        let count = self.plugins.as_ref().map_or(0, Vec::len);
         let content = View {
             id: LIST,
             name: "*plugins*".into(),
             kind: String::new(),
-            status: format!("{count} active"),
+            status: String::new(),
             is_unfinished: false,
             lines: self.plugin_lines(),
             input: None,
@@ -448,6 +490,13 @@ impl Editor {
                 None => self.message = self.not_installed(&id),
             },
             _ => {
+                let has_details =
+                    |entry: &Entry<'_>| entry.active.is_some() || !entry.details().is_empty();
+                if !self.plugin_entries().iter().any(|own| own.id == id && has_details(own)) {
+                    let name = self.name_of_plugin(&id);
+                    self.message = format!("{name} has no details before it is installed");
+                    return Vec::new();
+                }
                 let open = &mut self.plugin_list.open;
                 if !open.remove(&id) {
                     open.insert(id);
@@ -516,8 +565,8 @@ mod tests {
     }
 
     /// The last column for each plugin of the catalog.
-    fn states(editor: &Editor) -> Vec<(String, Tone)> {
-        editor.plugin_entries().iter().map(Entry::state).collect()
+    fn notes(editor: &Editor) -> Vec<Option<(String, Tone)>> {
+        editor.plugin_entries().iter().map(Entry::note).collect()
     }
 
     #[test]
@@ -532,13 +581,7 @@ mod tests {
     fn the_list_compares_the_versions_with_those_on_github() {
         let mut editor = Editor::default();
         editor.set_plugins(vec![plugin("python", "1.0.0"), plugin("rust", "1.0.0")]);
-        let is_installed = |own: &str| own == "python" || own == "rust";
-        let without_check = editor.plugin_entries().into_iter().map(|entry| {
-            let is_installed = is_installed(entry.id);
-            let state = if is_installed { "installed" } else { "not installed" };
-            (state.to_owned(), if is_installed { Tone::Plain } else { Tone::Quiet })
-        });
-        assert_eq!(states(&editor), without_check.collect::<Vec<_>>());
+        assert!(notes(&editor).iter().all(Option::is_none), "a usual state has no text");
         let newest = |id: &str, version: &str| {
             (id.to_owned(), Ok(Newest { release: Some(release(id, version)), misfit: None }))
         };
@@ -555,23 +598,23 @@ mod tests {
         // The list is in the order of the names, and the catalog in the order of the IDs.
         let entries = editor.plugin_entries();
         let expected = entries.iter().map(|entry| match entry.id {
-            "adwaita" => ("not installed, 1.0.0 is available", Tone::Quiet),
-            "python" => ("installed", Tone::Plain),
-            "rust" => ("installed, 1.1.0 is available", Tone::New),
-            "go" => ("not installed, Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
-            _ => ("not installed, no release yet", Tone::Quiet),
+            "adwaita" | "python" => ("1.0.0", Tone::Quiet),
+            "rust" => ("1.1.0", Tone::New),
+            "go" => ("Go 2.0.0 requires plugin interface ^2", Tone::Quiet),
+            _ => ("no release yet", Tone::Quiet),
         });
-        let expected: Vec<_> = expected.map(|(text, tone)| (text.to_owned(), tone)).collect();
-        assert_eq!(states(&editor), expected);
+        let expected: Vec<_> = expected.map(|(text, tone)| Some((text.to_owned(), tone))).collect();
+        assert_eq!(notes(&editor), expected);
 
         let rust = entries.iter().position(|entry| entry.id == "rust").unwrap();
         let plugins = vec![plugin("rust", "1.1.0")];
         let (contents, message) = (Contents::default(), "Updated".into());
         editor.hear_plugins(PluginNews::Active { plugins, contents, message });
-        assert_eq!(states(&editor)[rust].0, "installed");
+        let note = |editor: &Editor| notes(editor)[rust].clone();
+        assert_eq!(note(&editor), Some(("1.1.0".into(), Tone::Quiet)));
         let failed = vec![("rust".into(), Err("GitHub returned HTTP error 500".into()))];
         editor.hear_plugins(PluginNews::Newest(failed));
-        assert_eq!(states(&editor)[rust].0, "installed, GitHub returned HTTP error 500");
+        assert_eq!(note(&editor), Some(("GitHub returned HTTP error 500".into(), Tone::Quiet)));
         let count = catalog::ALL.len();
         assert_eq!(editor.message(), format!("Could not check 1 of {count} plugins"));
     }

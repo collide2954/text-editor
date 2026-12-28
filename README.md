@@ -492,8 +492,8 @@ offers to install it. The editor contacts GitHub only after you answer yes, or w
 check a plugin yourself.
 
 `M-x list-plugins` opens `*plugins*`, a list of all plugins with their versions, like `list-packages` in
-Emacs. The page shows its keys above the list. They act on the plugin at the cursor. The last column shows
-whether each plugin is installed, and after `g` also whether GitHub has a newer version.
+Emacs. The page shows its keys above the list. They act on the plugin at the cursor. The list has the version
+of each installed plugin, and after `g` also the newest one on GitHub.
 
 | Key | Command | Action |
 |:--|:--|:--|

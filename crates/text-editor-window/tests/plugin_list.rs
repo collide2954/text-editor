@@ -120,35 +120,34 @@ fn the_list_has_the_known_plugins_and_the_active_ones() {
     assert_eq!(
         list(&mut session),
         [
-            "  Plugin                Version   Kind              State",
-            "  Adwaita                         theme             not installed",
-            "  Adwaita mode line               mode line         not installed",
-            "  Bevel                           theme             not installed",
-            "  BitTorrent                      torrent client    not installed",
-            "  Chat                  0.2.0                       installed from chat.wasm",
-            "  EndNote                         citations         not installed",
-            "  GitHub                          code hosting      not installed",
-            "  Go                              language          not installed",
-            "  HTML                            language          not installed",
-            "  HTTP                            API client        not installed",
-            "  IRC                             chat client       not installed",
-            "  JavaScript                      language          not installed",
-            "  Modus                           theme             not installed",
-            "  Pixi                            package manager   not installed",
-            "  Python                          language          not installed",
-            "  Remote for Spotify              music player      not installed",
-            "  Rust                  1.0.0     language          installed",
-            "  Studio                          notebook          not installed",
-            "  Telegram                        chat client       not installed",
-            "  TOML, JSON and YAML             language          not installed",
-            "  TypeScript                      language          not installed",
-            "  Vim                             key bindings      not installed",
-            "  which-key                       key hints         not installed",
+            "  Plugin                Kind              Installed",
+            "  Adwaita               theme",
+            "  Adwaita mode line     mode line",
+            "  Bevel                 theme",
+            "  BitTorrent            torrent client",
+            "  Chat                                    0.2.0 from chat.wasm",
+            "  EndNote               citations",
+            "  GitHub                code hosting",
+            "  Go                    language",
+            "  HTML                  language",
+            "  HTTP                  API client",
+            "  IRC                   chat client",
+            "  JavaScript            language",
+            "  Modus                 theme",
+            "  Pixi                  package manager",
+            "  Python                language",
+            "  Remote for Spotify    music player",
+            "  Rust                  language          1.0.0",
+            "  Studio                notebook",
+            "  Telegram              chat client",
+            "  TOML, JSON and YAML   language",
+            "  TypeScript            language",
+            "  Vim                   key bindings",
+            "  which-key             key hints",
         ]
     );
     let screen = session.editor.screen(ROWS, 90);
     assert_eq!((screen.mode.name.as_str(), screen.mode.is_active), ("*plugins*", true));
-    assert!(screen.mode.details().contains("2 active"), "{}", screen.mode.details());
     assert_eq!(screen.bottom, "", "the page has the keys");
     session.press("q");
     assert_eq!(session.editor.screen(ROWS, 90).mode.name, "a.txt");
@@ -211,12 +210,13 @@ fn the_details_name_the_rights_and_the_commands() {
     assert_eq!(list(&mut session).len(), count - 5);
     go_to(&mut session, "Python");
     session.press("RET");
-    let next = "  Remote for Spotify              music player      not installed";
-    assert_eq!(from(&mut session, "Python")[1..3], ["    Files     .py .pyi", next]);
+    let shown = from(&mut session, "Python");
+    assert_eq!(shown[1], "    Files     .py .pyi");
+    assert!(shown[2].starts_with("  Remote for Spotify "));
     go_to(&mut session, "Telegram");
     session.press("RET");
-    let details = "              The details are in its package";
-    assert_eq!(from(&mut session, "Telegram")[1], details);
+    assert_eq!(session.editor.message(), "Telegram has no details before it is installed");
+    assert!(from(&mut session, "Telegram")[1].starts_with("  TOML"));
     go_to(&mut session, "TOML");
     session.press("RET");
     let files =
@@ -270,16 +270,61 @@ fn a_narrow_window_wraps_the_details() {
     let mut texts = pieces.map(|piece| (piece.cell + piece.text.chars().count(), &piece.text));
     assert!(texts.all(|(end, text)| end <= 40 && !text.contains('\u{2026}')));
     assert!(rows.len() > 20);
-    // The state is below the plugin, and belongs to it.
-    assert_eq!(rows[19].pieces.last().unwrap().text, "installed from chat.wasm");
-    go_to(&mut session, "installed from chat.wasm");
-    session.press("d");
-    let label = "Remove the Chat plugin from /work/chat.wasm? (y/n) ";
-    assert_eq!(session.editor.prompt().unwrap().label, label);
+    let of_chat =
+        rows.iter().find(|row| row.pieces[..].first().is_some_and(|own| own.text == "Chat"));
+    assert_eq!(of_chat.unwrap().pieces[1].text, "0.2.0", "the details have the file");
+}
+
+/// The complete row of a plugin selects it, also after the end of its text.
+#[test]
+fn a_click_anywhere_in_a_row_selects_the_plugin() {
+    let mut session = listed();
+    let row = list(&mut session).len();
+    let of_rust = |row: &String| row.starts_with("  Rust ");
+    let row = rows(&mut session).iter().position(of_rust).unwrap_or(row);
+    for cell in [0, 4, 89] {
+        session.press("M->");
+        let effects = session.editor.click(row, cell, false);
+        session.take(effects);
+        session.press("d");
+        assert_eq!(session.editor.prompt().unwrap().label, "Remove the Rust plugin? (y/n) ");
+        session.press("n");
+    }
+}
+
+/// The lines stay in their places, also in a narrow window.
+#[test]
+fn the_versions_on_github_do_not_move_the_plugins() {
+    for width in [40, 60, 90] {
+        let mut session = listed();
+        set_size(&mut session, 25, width);
+        let rows = |session: &mut Session| {
+            let rows = session.editor.screen(ROWS, width).rows.into_iter();
+            rows.map(|row| row.pieces).collect::<Vec<_>>()
+        };
+        let before = rows(&mut session);
+        let error = "GitHub did not respond within 30 seconds, so the version is not known";
+        hear(&mut session, PluginNews::Newest(vec![("rust".into(), Err(error.into()))]));
+        let after = rows(&mut session);
+        assert_eq!(after.len(), before.len());
+        for (old, new) in before.iter().zip(&after) {
+            // In a narrow window, the new column replaces the installed versions.
+            let same = if width == 40 { old.len().min(1) } else { old.len() };
+            assert_eq!(new[..same], old[..same], "{width} cells");
+        }
+        // The details have the whole text if its column is too narrow.
+        go_to(&mut session, "Rust");
+        session.press("RET");
+        let rows = session.editor.screen(ROWS, width).rows;
+        let text: String =
+            rows.iter().flat_map(|row| &row.pieces).map(|piece| piece.text.clone()).collect();
+        assert!(text.contains("On GitHub"));
+        assert!(text.replace(' ', "").contains("theversionisnotknown") || width == 90, "{text}");
+    }
 }
 
 #[test]
-fn the_kind_is_below_a_long_name_in_a_narrow_window() {
+fn a_long_name_leaves_out_the_kinds_in_a_narrow_window() {
     let mut session = listed();
     let manifest = "id = 'long'\nname = 'A plugin with a long name'\nversion = '1.0.0'\n\
         interface = '1'\ntheme = 'theme.toml'\n";
@@ -289,14 +334,8 @@ fn the_kind_is_below_a_long_name_in_a_narrow_window() {
     hear(&mut session, PluginNews::Active { plugins, contents, message: String::new() });
     set_size(&mut session, 24, 45);
     let shown = list(&mut session);
-    assert_eq!(
-        shown[..3],
-        [
-            "  Plugin                      Version",
-            "  A plugin with a long name   1.0.0",
-            "    theme, installed",
-        ]
-    );
+    let rows = ["  Plugin                      Installed", "  A plugin with a long name   1.0.0"];
+    assert_eq!(shown[..2], rows);
     assert!(!shown.concat().contains('\u{2026}'));
 }
 
