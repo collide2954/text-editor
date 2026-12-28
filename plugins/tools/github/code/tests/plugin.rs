@@ -5,7 +5,7 @@ mod shared;
 
 use serde_json::{Value, json};
 use shared::{DRAFT, LIST, NOW, RUN, Reply, TEXT, Window, World, ok, refused, text, with};
-use text_editor_interface::{Answer, Form, ToPlugin, Tone, ViewId};
+use text_editor_interface::{Answer, Form, ToPlugin, Tone, ViewId, skeleton};
 
 const PULLS: &str = "GET /repos/ada/tool/pulls?state=open&sort=updated&direction=desc&per_page=50";
 const ISSUES: &str =
@@ -363,15 +363,109 @@ async fn another_command_does_not_stop_a_comment() {
 #[tokio::test(start_paused = true)]
 async fn a_message_about_a_long_request_goes_away() {
     let world = World::new();
-    world.on(PULLS, ok(&json!([])));
-    world.is_silent.set(true);
+    for title in ["Old", "New"] {
+        world.on(PULLS, ok(&json!([pull(13, title)])));
+    }
     with(&world, async |window| {
         window.start("github-pull-requests", "/p");
+        window.settle().await;
+        world.is_silent.set(true);
+        window.at("github-refresh", "#13");
         assert_eq!(window.said().await, "Waiting for GitHub");
+        assert_eq!(window.tone("Old"), Tone::Plain, "the old entries stay");
         window.respond(&world);
         assert_eq!(window.said().await, "");
         window.settle().await;
-        assert_eq!(window.shown, Some(LIST));
+        assert_eq!(window.tone("New"), Tone::Plain);
+    })
+    .await;
+}
+
+/// Returns the number of lines with bars in the visible view.
+fn bars(window: &Window) -> usize {
+    let lines = &window.views[&window.shown.unwrap()].lines;
+    lines.iter().filter(|line| skeleton::is_pending(line)).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_view_opens_with_bars_before_the_answer() {
+    let world = World::new().signed_in();
+    let failed = run(1, "completed", Some("failure"));
+    world.on(RUNS, runs(std::slice::from_ref(&failed)));
+    world.on("GET /repos/ada/tool/actions/runs/1", ok(&failed));
+    let jobs = [
+        job(4, "Lint", "completed", Some("success")),
+        job(5, "Test", "completed", Some("failure")),
+    ];
+    world.on("GET /repos/ada/tool/actions/runs/1/jobs?per_page=100", ok(&json!({ "jobs": jobs })));
+    world.on("GET /repos/ada/tool/actions/jobs/5/logs", text("One\n##[error]Two"));
+    with(&world, async |window| {
+        let wait = async |window: &mut Window, view, count| {
+            window.settle().await;
+            assert_eq!((window.shown, bars(window)), (Some(view), count));
+            let cursor = window.cursor as usize;
+            let first = window.lines().len() - window.content().len();
+            window.respond(&world);
+            window.settle().await;
+            world.is_silent.set(true);
+            assert_eq!(bars(window), 0);
+            (cursor, first)
+        };
+        world.is_silent.set(true);
+        window.start("github-runs", "/p");
+        let (cursor, first) = wait(window, LIST, 12).await;
+        assert_eq!(
+            (cursor, window.cursor as usize),
+            (first, first),
+            "the cursor is at the first entry"
+        );
+        window.at("github-open", "Fix the font");
+        window.settle().await;
+        assert!(window.content()[0].contains("Fix the font"), "the list knows the run");
+        wait(window, RUN, 6).await;
+        assert!(window.lines()[window.cursor as usize].contains("Test"));
+        window.at("github-log", "Test");
+        wait(window, TEXT, 12).await;
+        assert!(window.lines()[window.cursor as usize].contains("Two"));
+    })
+    .await;
+}
+
+/// A view without an answer returns to its earlier content, or closes if it had none.
+#[tokio::test(start_paused = true)]
+async fn bars_do_not_stay_without_an_answer() {
+    let world = World::new();
+    world.on(PULLS, ok(&json!([pull(13, "Fix the font")])));
+    world.on(ISSUES, refused(503, "Later"));
+    world.on(RUNS, ok(&json!({ "workflow_runs": [] })));
+    with(&world, async |window| {
+        window.start("github-pull-requests", "/p");
+        window.settle().await;
+        window.at("github-show-issues", "");
+        assert!(window.said().await.starts_with("GitHub refused this"));
+        window.settle().await;
+        assert_eq!(window.status(), "ada/tool, open pull requests");
+        assert!(window.content()[0].contains("Fix the font"));
+        // A command that ends at once does not stop the request, and one with a question does.
+        world.is_silent.set(true);
+        window.at("github-show-issues", "");
+        window.settle().await;
+        window.at("github-more", "");
+        assert_eq!(window.said().await, "The content is still loading");
+        assert_eq!((window.status(), bars(window)), ("ada/tool, open issues", 12));
+        window.at("github-number", "");
+        window.answer(None).await;
+        window.settle().await;
+        assert_eq!((window.status(), bars(window)), ("ada/tool, open pull requests", 0));
+        // The user can close the view before the answer.
+        window.at("github-show-runs", "");
+        window.settle().await;
+        window.views.remove(&LIST);
+        window.shown = None;
+        window.tell(ToPlugin::Closed { view: LIST });
+        window.respond(&world);
+        window.settle().await;
+        assert_eq!((window.shown, window.views.len()), (None, 0));
     })
     .await;
 }
@@ -700,6 +794,7 @@ async fn a_refusal_has_a_reason_for_the_user() {
             let said = window.said().await;
             // The clock of the test can be a second later.
             assert_eq!(said.replace("in 11 minutes", "in 10 minutes"), expected);
+            window.settle().await;
             assert_eq!(window.shown, None);
         })
         .await;

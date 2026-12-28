@@ -2,13 +2,19 @@
 
 use text_editor_interface::clock::Clock;
 use text_editor_interface::text::{plain, plain_name, wrap};
-use text_editor_interface::{FromPlugin, Input, Line, Mirror, Piece, Tone, View, ViewId, keys};
+use text_editor_interface::{
+    FromPlugin, Input, Line, Mirror, Piece, Tone, View, ViewId, keys, skeleton,
+};
 
 use super::list::{INDENT, tone};
 use crate::body;
-use crate::model::{Comment, Issue, Outcome, Pull, Review, Run, State, login};
+use crate::model::{Comment, Issue, Outcome, Pull, Review, Run, login};
 use crate::remote::Repository;
 
+/// The usual widths of a title, of the line below it and of the text.
+const TITLE: usize = 36;
+const SOURCE: usize = 48;
+const BODY: usize = 72;
 /// The prompt of the input.
 const PROMPT: &str = "> ";
 /// The keys above an issue. A pull request also has the last ones.
@@ -70,6 +76,15 @@ impl Post {
     }
 }
 
+/// What the list already tells about an issue or a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub number: u64,
+    /// The title, or nothing if the user has typed the number.
+    pub title: String,
+    pub is_pull: bool,
+}
+
 /// The content of an issue or a pull request.
 #[derive(Clone, Debug)]
 pub struct Contents {
@@ -94,9 +109,9 @@ impl Contents {
         self.posts.sort_by_key(|post| post.second);
     }
 
-    /// Returns the words for this kind of thread.
-    pub const fn kind(&self) -> &'static str {
-        if self.issue.pull_request.is_some() { "pull request" } else { "issue" }
+    pub fn known(&self) -> Known {
+        let is_pull = self.issue.pull_request.is_some();
+        Known { number: self.issue.number, title: self.issue.title.clone(), is_pull }
     }
 }
 
@@ -104,19 +119,32 @@ impl Contents {
 pub struct Thread {
     pub view: ViewId,
     pub repository: Repository,
-    pub contents: Contents,
+    pub known: Known,
+    /// The content, or `None` before the answer of GitHub.
+    pub contents: Option<Contents>,
     /// Whether a comment is on its way.
     pub is_sending: bool,
     mirror: Mirror,
 }
 
 impl Thread {
-    pub fn new(view: ViewId, repository: Repository, contents: Contents) -> Self {
-        Self { view, repository, contents, is_sending: false, mirror: Mirror::default() }
+    pub fn new(view: ViewId, repository: Repository, known: Known) -> Self {
+        let mirror = Mirror::default();
+        Self { view, repository, known, contents: None, is_sending: false, mirror }
+    }
+
+    /// Changes the content, and keeps the view.
+    pub fn fill(&mut self, contents: Contents) {
+        (self.known, self.contents) = (contents.known(), Some(contents));
     }
 
     pub const fn number(&self) -> u64 {
-        self.contents.issue.number
+        self.known.number
+    }
+
+    /// Returns the words for this kind of thread.
+    const fn kind(&self) -> &'static str {
+        if self.known.is_pull { "pull request" } else { "issue" }
     }
 
     pub fn is(&self, repository: &Repository, number: u64) -> bool {
@@ -129,15 +157,15 @@ impl Thread {
 
     /// Returns the messages that show the present state in a window with this width.
     pub fn draw(&mut self, clock: &Clock, width: usize) -> Vec<FromPlugin> {
-        let state = self.contents.issue.state();
-        let status = format!("{} {}", state.name(), self.contents.kind());
+        let state = self.contents.as_ref().map(|contents| contents.issue.state());
+        let status = state.map_or_default(|state| format!("{} ", state.name())) + self.kind();
         let view = View {
             id: self.view,
             name: format!("*{}#{}*", self.repository, self.number()),
             kind: "github-thread".into(),
             status: if self.is_sending { "sending the comment".into() } else { status },
             is_unfinished: self.is_sending,
-            lines: self.lines(state, clock, width),
+            lines: self.lines(clock, width),
             input: Some(Input { prompt: PROMPT.into(), text: String::new() }),
         };
         let mut messages = self.mirror.update(view);
@@ -147,12 +175,16 @@ impl Thread {
         messages
     }
 
-    fn lines(&self, state: State, clock: &Clock, width: usize) -> Vec<Line> {
-        let Contents { issue, pull, posts, runs } = &self.contents;
-        let count = if pull.is_some() { KEYS.len() } else { 4 };
+    fn lines(&self, clock: &Clock, width: usize) -> Vec<Line> {
+        let count = if self.known.is_pull { KEYS.len() } else { 4 };
         let mut lines = keys::lines(&KEYS[..count], width);
         lines.push(Line::default());
         let cells = width.saturating_sub(INDENT).max(20);
+        let Some(Contents { issue, pull, posts, runs }) = &self.contents else {
+            lines.extend(self.bars(cells));
+            return lines;
+        };
+        let state = issue.state();
         let mut add = |text: &str, tone| {
             let text = wrap(&plain(text), cells).into_iter();
             lines.extend(text.map(|text| Line {
@@ -163,7 +195,7 @@ impl Thread {
         add(&plain_name(&issue.title), Tone::Head);
         let author = login(issue.user.as_ref());
         let when = clock.when(issue.created_at);
-        let name = format!("{} {} #{}", state.name(), self.contents.kind(), issue.number);
+        let name = format!("{} {} #{}", state.name(), self.kind(), issue.number);
         add(&format!("{name} by {author}, {when}"), Tone::Quiet);
         if let Some(Pull { head, base, additions, deletions, changed_files, mergeable, .. }) = pull
         {
@@ -213,6 +245,25 @@ impl Thread {
             let own = [head].into_iter().chain(body::lines(&post.body, INDENT * 2, width));
             lines.extend(own.map(|line| Line { item: Some(post.item), ..line }));
         }
+        lines.push(Line::default());
+        lines
+    }
+
+    /// Returns the title, and bars for the rest of the content.
+    fn bars(&self, cells: usize) -> Vec<Line> {
+        let title = wrap(&plain_name(&self.known.title), cells).into_iter();
+        let mut lines: Vec<_> = title
+            .filter(|text| !text.is_empty())
+            .map(|text| vec![Piece::new(INDENT, text, Tone::Head)])
+            .map(|pieces| Line { pieces, ..Line::default() })
+            .collect();
+        let bar = |usual: usize| vec![skeleton::piece(INDENT, usual.min(cells))];
+        if lines.is_empty() {
+            lines.push(Line { pieces: bar(TITLE), ..Line::default() });
+        }
+        lines.push(Line { pieces: bar(SOURCE), ..Line::default() });
+        lines.push(Line::default());
+        lines.extend(skeleton::lines(&[(INDENT, cells.min(BODY))], skeleton::ROWS / 2));
         lines.push(Line::default());
         lines
     }

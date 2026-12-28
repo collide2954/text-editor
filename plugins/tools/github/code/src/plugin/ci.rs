@@ -3,7 +3,9 @@
 use text_editor_interface::clock::Clock;
 use text_editor_interface::http::Url;
 use text_editor_interface::text::{cut, length, plain_name};
-use text_editor_interface::{FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys};
+use text_editor_interface::{
+    FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys, skeleton,
+};
 
 use super::list::{GAP, INDENT, tone};
 use crate::model::{Job, Outcome, Run, duration, login};
@@ -12,6 +14,8 @@ use crate::remote::Repository;
 pub const VIEW: ViewId = ViewId(2);
 /// The number of cells for the result of a job, such as `canceled`.
 const RESULT: usize = 8;
+/// The usual width of the name of a job.
+const NAME: usize = 24;
 
 const KEYS: [(&str, &str); 6] = [
     ("RET", "log of the job"),
@@ -27,26 +31,29 @@ const KEYS: [(&str, &str); 6] = [
 pub struct Ci {
     pub repository: Repository,
     pub run: Run,
-    pub jobs: Vec<Job>,
+    /// The jobs, or `None` before the answer of GitHub.
+    pub jobs: Option<Vec<Job>>,
+    /// Whether the cursor was at a job since the view has opened.
+    is_placed: bool,
     mirror: Mirror,
 }
 
 impl Ci {
-    pub fn new(repository: Repository, run: Run, jobs: Vec<Job>) -> Self {
-        Self { repository, run, jobs, mirror: Mirror::default() }
+    pub fn new(repository: Repository, run: Run) -> Self {
+        Self { repository, run, jobs: None, is_placed: false, mirror: Mirror::default() }
     }
 
     /// Changes the content, and keeps the view.
-    pub fn renew(&mut self, repository: Repository, run: Run, jobs: Vec<Job>) {
-        (self.repository, self.run, self.jobs) = (repository, run, jobs);
+    pub fn fill(&mut self, run: Run, jobs: Vec<Job>) {
+        (self.run, self.jobs) = (run, Some(jobs));
     }
 
     pub fn job(&self, item: Option<u64>) -> Option<&Job> {
-        self.jobs.iter().find(|job| Some(job.id) == item)
+        self.jobs.iter().flatten().find(|job| Some(job.id) == item)
     }
 
     pub fn forget(&mut self) {
-        self.mirror = Mirror::default();
+        (self.mirror, self.is_placed) = (Mirror::default(), false);
     }
 
     /// Returns the messages that show the present state in a window with this width.
@@ -71,16 +78,19 @@ impl Ci {
             outcome => format!("{}, {time}", outcome.name()),
         };
         add(plain_name(&format!("{} {result}", run.workflow())), tone(outcome));
-        if self.jobs.is_empty() && outcome == Outcome::Failed {
+        if self.jobs.as_ref().is_some_and(Vec::is_empty) && outcome == Outcome::Failed {
             add("GitHub ended the run before its first job".into(), Tone::Quiet);
         }
         lines.push(Line::default());
-        let jobs = self.jobs.iter().flat_map(|job| job_lines(job, now, width));
-        let jobs: Vec<_> = jobs.collect();
+        let name = INDENT + RESULT + GAP;
+        let bars = || skeleton::lines(&[(INDENT, RESULT), (name, NAME)], skeleton::ROWS / 2);
+        let lines_of =
+            |jobs: &Vec<Job>| jobs.iter().flat_map(|job| job_lines(job, now, width)).collect();
+        let jobs: Vec<_> = self.jobs.as_ref().map_or_else(bars, lines_of);
         // The first failed job is the one that the user looks for.
         let first = |outcome: Option<Outcome>| {
-            let own =
-                self.jobs.iter().find(|job| outcome.is_none_or(|own| job.outcome() == own))?;
+            let mut all = self.jobs.iter().flatten();
+            let own = all.find(|job| outcome.is_none_or(|own| job.outcome() == own))?;
             jobs.iter().position(|line| line.item == Some(own.id))
         };
         let place = first(Some(Outcome::Failed)).or_else(|| first(None)).unwrap_or(0) + lines.len();
@@ -100,7 +110,8 @@ impl Ci {
             input: None,
         };
         let mut messages = self.mirror.update(view);
-        if matches!(&*messages, [FromPlugin::Open(_)]) {
+        if !self.is_placed {
+            self.is_placed = self.jobs.is_some();
             let line = u32::try_from(place).unwrap_or(0);
             messages.push(FromPlugin::Go { view: VIEW, line, cell: cell(INDENT) });
         }

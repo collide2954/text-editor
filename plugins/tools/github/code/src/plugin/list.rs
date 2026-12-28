@@ -3,7 +3,9 @@
 use text_editor_interface::clock::Clock;
 use text_editor_interface::http::Url;
 use text_editor_interface::text::{cut, length, plain_name};
-use text_editor_interface::{FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys};
+use text_editor_interface::{
+    FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys, skeleton,
+};
 
 use crate::model::{Entry, Outcome, Run, State, duration};
 use crate::remote::Repository;
@@ -128,29 +130,33 @@ impl Row {
 #[derive(Debug)]
 pub struct List {
     pub query: Query,
-    pub rows: Vec<Row>,
+    /// The entries, or `None` before the answer of GitHub.
+    pub rows: Option<Vec<Row>>,
     /// The address of the entries after the last row.
     pub next: Option<Url>,
     mirror: Mirror,
 }
 
 impl List {
-    pub fn new(query: Query, rows: Vec<Row>, next: Option<Url>) -> Self {
-        Self { query, rows, next, mirror: Mirror::default() }
+    pub fn new(query: Query) -> Self {
+        Self { query, rows: None, next: None, mirror: Mirror::default() }
     }
 
-    /// Changes the content, and keeps the view.
-    pub fn renew(&mut self, query: Query, rows: Vec<Row>, next: Option<Url>) {
-        (self.query, self.rows, self.next) = (query, rows, next);
+    /// Changes the entries, and keeps the view.
+    pub fn fill(&mut self, rows: Vec<Row>, next: Option<Url>) {
+        (self.rows, self.next) = (Some(rows), next);
     }
 
     pub fn row(&self, item: Option<u64>) -> Option<&Row> {
-        self.rows.iter().find(|row| Some(row.item()) == item)
+        self.rows.iter().flatten().find(|row| Some(row.item()) == item)
     }
 
     /// Whether the list has a run that continues.
     pub fn has_active_run(&self) -> bool {
-        self.rows.iter().any(|row| matches!(row, Row::Run(run) if !run.outcome().is_over()))
+        self.rows
+            .iter()
+            .flatten()
+            .any(|row| matches!(row, Row::Run(run) if !run.outcome().is_over()))
     }
 
     /// Forgets the view, because another window does not have it.
@@ -164,10 +170,10 @@ impl List {
         lines.push(Line::default());
         let first = lines.len();
         lines.extend(self.lines(clock, width));
-        let note = match (&self.next, self.rows.is_empty()) {
-            (_, true) => format!("There are no {}", self.query.describe()),
-            (Some(_), false) => "m adds the next entries".into(),
-            (None, false) => String::new(),
+        let note = match (&self.next, &self.rows) {
+            (_, Some(rows)) if rows.is_empty() => format!("There are no {}", self.query.describe()),
+            (Some(_), Some(_)) => "m adds the next entries".into(),
+            _ => String::new(),
         };
         if !note.is_empty() {
             let pieces = vec![Piece::new(INDENT, note, Tone::Quiet)];
@@ -191,9 +197,9 @@ impl List {
     }
 
     fn lines(&self, clock: &Clock, width: usize) -> Vec<Line> {
+        let Some(own) = &self.rows else { return bars(self.query.kind, width) };
         let now = clock.now();
-        let rows: Vec<_> = self
-            .rows
+        let rows: Vec<_> = own
             .iter()
             .map(|row| match row {
                 Row::Thread(entry) => thread(entry, clock),
@@ -202,7 +208,7 @@ impl List {
             .collect();
         table(&rows, width)
             .into_iter()
-            .zip(&self.rows)
+            .zip(own)
             .map(|(line, row)| Line { item: Some(row.item()), ..line })
             .collect()
     }
@@ -253,6 +259,54 @@ fn ci_run(run: &Run, clock: &Clock, now: i64) -> Columns {
     }
 }
 
+/// The first cell and the width of each column. One without a width takes no space.
+struct Layout {
+    before: Vec<(usize, usize)>,
+    title: (usize, usize),
+    after: Vec<(usize, usize)>,
+}
+
+impl Layout {
+    /// Places columns with these widths in a window.
+    fn new(before: &[usize], after: &[usize], width: usize) -> Self {
+        let used = |columns: &[usize]| -> usize {
+            columns.iter().filter(|cells| **cells > 0).map(|cells| cells + GAP).sum()
+        };
+        let place = |mut at: usize, columns: &[usize]| {
+            let place = |cells: &usize| {
+                let start = at;
+                at += if *cells > 0 { cells + GAP } else { 0 };
+                (start, *cells)
+            };
+            columns.iter().map(place).collect()
+        };
+        let mut after = after.to_vec();
+        let start = INDENT + used(before);
+        // In a narrow window, the title is worth more than the columns after it.
+        while start + SHORTEST_TITLE + used(&after) > width
+            && let Some(column) = after.iter_mut().find(|cells| **cells > 0)
+        {
+            *column = 0;
+        }
+        let end = width.saturating_sub(used(&after)).max(start + SHORTEST_TITLE);
+        Self {
+            before: place(INDENT, before),
+            title: (start, end - start),
+            after: place(end + GAP, &after),
+        }
+    }
+}
+
+/// Returns the bars for a list that is still loading, in the usual columns of its kind.
+fn bars(kind: Kind, width: usize) -> Vec<Line> {
+    let layout = match kind {
+        Kind::Runs => Layout::new(&[7], &[12, 14, 5, 7], width),
+        Kind::Pulls | Kind::Issues => Layout::new(&[5], &[12, 5], width),
+    };
+    let columns = [layout.before, vec![layout.title], layout.after].concat();
+    skeleton::lines(&columns, skeleton::ROWS)
+}
+
 /// Returns a line for each row. A column that is empty in all rows takes no space.
 fn table(rows: &[Columns], width: usize) -> Vec<Line> {
     let widest = |text: &dyn Fn(&Columns) -> Option<usize>| {
@@ -262,39 +316,26 @@ fn table(rows: &[Columns], width: usize) -> Vec<Line> {
     let before: Vec<_> = (0..count(|row| row.before.len()))
         .map(|index| widest(&|row| row.before.get(index).map(|(text, _)| length(text))))
         .collect();
-    let mut after: Vec<_> = (0..count(|row| row.after.len()))
+    let after: Vec<_> = (0..count(|row| row.after.len()))
         .map(|index| widest(&|row| row.after.get(index).map(|text| length(text))))
         .collect();
-    let used = |columns: &[usize]| -> usize {
-        columns.iter().filter(|cells| **cells > 0).map(|cells| cells + GAP).sum()
-    };
-    let start = INDENT + used(&before);
-    // In a narrow window, the title is worth more than the columns after it.
-    while start + SHORTEST_TITLE + used(&after) > width
-        && let Some(column) = after.iter_mut().find(|cells| **cells > 0)
-    {
-        *column = 0;
-    }
-    let end = width.saturating_sub(used(&after)).max(start + SHORTEST_TITLE);
+    let Layout { before, title: (start, space), after } = Layout::new(&before, &after, width);
+    let end = start + space;
     let line = |row: &Columns| {
-        let mut pieces = Vec::new();
-        let mut at = INDENT;
-        for ((text, tone), cells) in row.before.iter().zip(&before).filter(|(_, cells)| **cells > 0)
-        {
-            pieces.push(Piece::new(at, cut(text, *cells), *tone));
-            at += cells + GAP;
-        }
-        let title = cut(&row.title.0, end - start);
+        let columns = row.before.iter().zip(&before).filter(|(_, (_, cells))| *cells > 0);
+        let mut pieces: Vec<_> = columns
+            .map(|((text, tone), (at, cells))| Piece::new(*at, cut(text, *cells), *tone))
+            .collect();
+        let title = cut(&row.title.0, space);
         let note = start + length(&title) + GAP;
         pieces.push(Piece::new(start, title, row.title.1));
         if !row.note.is_empty() && note + 4 <= end {
             pieces.push(Piece::new(note, cut(&row.note, end - note), Tone::Quiet));
         }
-        let mut at = end + GAP;
-        for (text, cells) in row.after.iter().zip(&after).filter(|(_, cells)| **cells > 0) {
-            pieces.push(Piece::new(at, cut(text, *cells), Tone::Quiet));
-            at += cells + GAP;
-        }
+        let columns = row.after.iter().zip(&after).filter(|(_, (_, cells))| *cells > 0);
+        pieces.extend(
+            columns.map(|(text, (at, cells))| Piece::new(*at, cut(text, *cells), Tone::Quiet)),
+        );
         pieces.retain(|piece| !piece.text.is_empty());
         Line { pieces, ..Line::default() }
     };

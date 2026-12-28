@@ -282,6 +282,7 @@ impl Window {
                 FromPlugin::Close { view } => {
                     self.views.remove(&view).unwrap();
                     self.inputs.remove(&view);
+                    self.shown = self.shown.filter(|shown| *shown != view);
                     self.tell(ToPlugin::Closed { view });
                 }
                 FromPlugin::Count(count) => self.count = count,

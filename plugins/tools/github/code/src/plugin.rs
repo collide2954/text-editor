@@ -6,7 +6,7 @@ mod sheet;
 mod thread;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
@@ -27,12 +27,14 @@ use tokio::time::sleep;
 use tokio::{select, try_join};
 
 use crate::api::{Api, Page};
-use crate::model::{Comment, Found, Issue, Jobs, Outcome, Pull, Review, Run, Runs, duration};
+use crate::model::{
+    Comment, Entry, Found, Issue, Jobs, Outcome, Pull, Review, Run, Runs, duration,
+};
 use crate::{Log, Repository, branch, remotes};
 use ci::{Ci, Watched, page, runs};
 use list::{Filter, Kind, List, Query, Row};
 use sheet::Sheet;
-use thread::{Contents, Post, Thread};
+use thread::{Contents, Known, Post, Thread};
 
 /// The view with the text of a new issue.
 const DRAFT: ViewId = ViewId(4);
@@ -49,6 +51,7 @@ const ISSUES: usize = 30;
 const MOST_PARTS: usize = 5;
 
 const NO_ENTRY: &str = "The cursor is not at an entry";
+const LOADING: &str = "The content is still loading";
 const DIFF: &str = "application/vnd.github.diff";
 const LOG: &str = "application/vnd.github+json";
 
@@ -64,8 +67,8 @@ enum Order {
     Cancel { repository: Repository, id: u64 },
 }
 
-/// Runs the plugin until the editor closes the connection. A new command replaces the one that still
-/// reads something or waits for an answer.
+/// Runs the plugin until the editor closes the connection. A new command that reads something or waits
+/// for an answer replaces the one before it.
 pub async fn run(
     clock: Clock,
     mut messages: UnboundedReceiver<ToPlugin>,
@@ -115,7 +118,9 @@ pub async fn run(
         // The first part runs at once. Otherwise, a quick second command would replace this one before
         // it has started, and a comment would be lost.
         let is_pending = poll_fn(|context| Poll::Ready(work.as_mut().poll(context).is_pending()));
-        reading = is_pending.await.then_some(work);
+        if is_pending.await {
+            reading = Some(work);
+        }
     }
 }
 
@@ -147,10 +152,33 @@ struct Desk {
     sheet: RefCell<Option<Sheet>>,
     draft: RefCell<Option<Draft>>,
     orders: RefCell<Vec<Order>>,
+    /// The number of the request that each view without content waits for.
+    loading: RefCell<HashMap<ViewId, u32>>,
+    requests: Cell<u32>,
     watched: RefCell<Vec<Watched>>,
     /// The number of runs that have ended since the last command.
     ended: Cell<u32>,
     wake: Notify,
+}
+
+/// Returns to the earlier content of a view if its request ends without an answer, or if another
+/// command replaces it.
+struct Undo<'a, F: FnOnce() -> bool> {
+    desk: &'a Desk,
+    view: ViewId,
+    request: u32,
+    back: Option<F>,
+}
+
+impl<F: FnOnce() -> bool> Drop for Undo<'_, F> {
+    fn drop(&mut self) {
+        let back = self.back.take().filter(|_| self.desk.ends(self.view, self.request));
+        match back.map(|back| back()) {
+            Some(true) => self.desk.draw(),
+            Some(false) => self.desk.tell([FromPlugin::Close { view: self.view }]),
+            None => {}
+        }
+    }
 }
 
 /// An issue that GitHub does not have yet.
@@ -202,6 +230,8 @@ impl Desk {
             sheet: RefCell::default(),
             draft: RefCell::default(),
             orders: RefCell::default(),
+            loading: RefCell::default(),
+            requests: Cell::new(0),
             watched: RefCell::default(),
             ended: Cell::new(0),
             wake: Notify::new(),
@@ -244,13 +274,16 @@ impl Desk {
                     self.shown.set(None);
                 }
             }
-            ToPlugin::Closed { view } => match view {
-                list::VIEW => drop(self.list.take()),
-                ci::VIEW => drop(self.ci.take()),
-                sheet::VIEW => drop(self.sheet.take()),
-                DRAFT => drop(self.draft.take()),
-                view => self.threads.borrow_mut().retain(|thread| thread.view != view),
-            },
+            ToPlugin::Closed { view } => {
+                self.loading.borrow_mut().remove(&view);
+                match view {
+                    list::VIEW => drop(self.list.take()),
+                    ci::VIEW => drop(self.ci.take()),
+                    sheet::VIEW => drop(self.sheet.take()),
+                    DRAFT => drop(self.draft.take()),
+                    view => self.threads.borrow_mut().retain(|thread| thread.view != view),
+                }
+            }
             _ => {}
         }
     }
@@ -303,6 +336,34 @@ impl Desk {
             self.say("");
         }
         result
+    }
+
+    /// Shows a view without its content, and waits for that. Returns `None` if the user closes the view
+    /// before. If there is no answer, `back` returns to the earlier content, or returns `false` if the
+    /// view had none.
+    async fn load<T>(
+        &self,
+        view: ViewId,
+        work: impl Future<Output = Result<T, String>>,
+        back: impl FnOnce() -> bool,
+    ) -> Result<Option<T>, String> {
+        let request = self.requests.get().wrapping_add(1);
+        self.requests.set(request);
+        self.loading.borrow_mut().insert(view, request);
+        self.show(view);
+        let _undo = Undo { desk: self, view, request, back: Some(back) };
+        let content = work.await?;
+        Ok(self.ends(view, request).then_some(content))
+    }
+
+    /// Ends the waiting of a view, unless it has ended before or waits for a later request.
+    fn ends(&self, view: ViewId, request: u32) -> bool {
+        let mut loading = self.loading.borrow_mut();
+        let is_own = loading.get(&view) == Some(&request);
+        if is_own {
+            loading.remove(&view);
+        }
+        is_own
     }
 
     /// Runs a command for the project of the current file.
@@ -454,15 +515,27 @@ impl Desk {
     // The list.
 
     async fn open_list(&self, query: Query) -> Result<(), String> {
-        let (rows, next) = self.patient(self.rows(&query, None)).await?;
-        {
-            let mut list = self.list.borrow_mut();
-            match list.as_mut() {
-                Some(list) => list.renew(query, rows, next),
-                None => *list = Some(List::new(query, rows, next)),
-            }
+        let is_same = |list: &List| list.query == query && list.rows.is_some();
+        let found = if self.list.borrow().as_ref().is_some_and(is_same) {
+            Some(self.patient(self.rows(&query, None)).await?)
+        } else {
+            let earlier = self.list.replace(Some(List::new(query.clone())));
+            let back = || {
+                let mut earlier = earlier.filter(|list| list.rows.is_some());
+                if let Some(earlier) = &mut earlier {
+                    earlier.forget();
+                }
+                let is_back = earlier.is_some();
+                self.list.replace(earlier);
+                is_back
+            };
+            self.load(list::VIEW, self.rows(&query, None), back).await?
+        };
+        let Some((rows, next)) = found else { return Ok(()) };
+        if let Some(list) = self.list.borrow_mut().as_mut().filter(|list| list.query == query) {
+            list.fill(rows, next);
         }
-        self.show(list::VIEW);
+        self.draw();
         Ok(())
     }
 
@@ -521,16 +594,20 @@ impl Desk {
     }
 
     async fn follow_in_list(&self, command: &str, place: &Place) -> Result<(), String> {
-        let (mut query, row, next) = {
+        let (mut query, row, next, is_waiting) = {
             let list = self.list.borrow();
             let Some(list) = list.as_ref() else { return Ok(()) };
-            (list.query.clone(), list.row(place.item).cloned(), list.next.clone())
+            let row = list.row(place.item).cloned();
+            (list.query.clone(), row, list.next.clone(), list.rows.is_none())
         };
         let repository = query.repository.clone();
         match command {
             "github-open" => match row.ok_or(NO_ENTRY)? {
-                Row::Thread(entry) => self.open_thread(repository, entry.number).await,
-                Row::Run(run) => self.open_run(repository, run.id).await,
+                Row::Thread(Entry { number, title, .. }) => {
+                    let known = Known { number, title, is_pull: query.kind == Kind::Pulls };
+                    self.open_thread(repository, known).await
+                }
+                Row::Run(run) => self.open_run(repository, run).await,
             },
             "github-show-pull-requests" => {
                 self.open_list(Query::new(repository, Kind::Pulls)).await
@@ -554,6 +631,7 @@ impl Desk {
                 query.search = text.trim().to_owned();
                 self.open_list(query).await
             }
+            "github-more" if is_waiting => Err(LOADING.into()),
             "github-more" => self.add_rows(query, next.ok_or("The list is complete")?).await,
             "github-number" => {
                 let form = Form::Text { initial: String::new() };
@@ -562,7 +640,10 @@ impl Desk {
                     return Ok(());
                 };
                 let number = text.trim().trim_start_matches('#').parse();
-                self.open_thread(repository, number.map_err(|_| "This is not a number")?).await
+                let number = number.map_err(|_| "This is not a number")?;
+                let known =
+                    Known { number, title: String::new(), is_pull: query.kind == Kind::Pulls };
+                self.open_thread(repository, known).await
             }
             "github-new-issue" => self.write_issue(repository).await,
             "github-browse" => {
@@ -590,7 +671,7 @@ impl Desk {
             for row in rows {
                 // An entry moves to the next part if a newer one arrives in the meantime.
                 if list.row(Some(row.item())).is_none() {
-                    list.rows.push(row);
+                    list.rows.get_or_insert_default().push(row);
                 }
             }
             list.next = next;
@@ -632,24 +713,43 @@ impl Desk {
         Ok(self.api.page::<Runs>(url).await?.content.workflow_runs)
     }
 
-    async fn open_thread(&self, repository: Repository, number: u64) -> Result<(), String> {
-        let contents = self.patient(self.read_thread(&repository, number)).await?;
-        let view = self.keep_thread(repository, contents);
-        self.show(view);
+    async fn open_thread(&self, repository: Repository, known: Known) -> Result<(), String> {
+        let number = known.number;
+        let has_contents = self
+            .threads
+            .borrow()
+            .iter()
+            .any(|own| own.is(&repository, number) && own.contents.is_some());
+        let view = self.keep_thread(repository.clone(), known);
+        let work = self.read_thread(&repository, number);
+        let contents = if has_contents {
+            Some(self.patient(work).await?)
+        } else {
+            let back = || {
+                self.threads.borrow_mut().retain(|thread| thread.view != view);
+                false
+            };
+            self.load(view, work, back).await?
+        };
+        if let Some(contents) = contents {
+            self.change_thread(view, |thread| thread.fill(contents));
+            self.draw();
+            if has_contents {
+                self.tell([FromPlugin::Show { view }]);
+            }
+        }
         Ok(())
     }
 
-    /// Replaces the content of an open thread, or adds the thread. Returns its view.
-    fn keep_thread(&self, repository: Repository, contents: Contents) -> ViewId {
+    /// Returns the view of a thread, and adds the thread if it is not open.
+    fn keep_thread(&self, repository: Repository, known: Known) -> ViewId {
         let mut threads = self.threads.borrow_mut();
-        let number = contents.issue.number;
-        if let Some(thread) = threads.iter_mut().find(|own| own.is(&repository, number)) {
-            thread.contents = contents;
+        if let Some(thread) = threads.iter().find(|own| own.is(&repository, known.number)) {
             return thread.view;
         }
         let view = ViewId(self.next_view.get());
         self.next_view.set(view.0 + 1);
-        threads.push(Thread::new(view, repository, contents));
+        threads.push(Thread::new(view, repository, known));
         view
     }
 
@@ -665,11 +765,12 @@ impl Desk {
             let threads = self.threads.borrow();
             let thread = threads.iter().find(|thread| thread.view == place.view);
             thread.map(|thread| {
-                (thread.repository.clone(), thread.contents.clone(), thread.is_sending)
+                let contents = thread.contents.clone();
+                (thread.repository.clone(), thread.known.clone(), contents, thread.is_sending)
             })
         };
-        let Some((repository, contents, is_sending)) = found else { return Ok(()) };
-        let number = contents.issue.number;
+        let Some((repository, known, contents, is_sending)) = found else { return Ok(()) };
+        let number = known.number;
         match command {
             "github-comment" => {
                 let text = place.input.clone().unwrap_or_default();
@@ -685,7 +786,7 @@ impl Desk {
                 Ok(())
             }
             "github-close" => {
-                let state = contents.issue.state();
+                let state = contents.ok_or(LOADING)?.issue.state();
                 if state == crate::model::State::Merged {
                     return Err("The pull request is already merged".into());
                 }
@@ -698,29 +799,28 @@ impl Desk {
                 }
                 Ok(())
             }
-            "github-reload" => self.open_thread(repository, number).await,
+            "github-reload" => self.open_thread(repository, known).await,
             "github-browse-thread" => {
                 self.tell([FromPlugin::Browse(thread_page(&repository, number))]);
                 Ok(())
             }
-            "github-diff" | "github-checks" if contents.pull.is_none() => {
+            "github-diff" | "github-checks" if !known.is_pull => {
                 Err("This is an issue, not a pull request".into())
             }
             "github-diff" => {
                 let path = format!("/repos/{repository}/pulls/{number}");
-                let text = self.patient(self.api.text(&path, DIFF)).await?;
                 let url = format!("{}/files", thread_page(&repository, number));
-                let sheet = Sheet::diff(&format!("{repository}#{number}"), url, &text);
-                self.sheet.replace(Some(sheet));
-                self.show(sheet::VIEW);
-                Ok(())
+                let name = format!("{repository}#{number}");
+                let sheet = Sheet::waiting(&name, url.clone(), false);
+                let read = |text: String| Sheet::diff(&name, url, &text);
+                self.open_sheet(sheet, self.api.text(&path, DIFF), read).await
             }
             "github-checks" => {
-                let commit = contents.pull.map_or_default(|pull| pull.head.sha);
+                let commit = contents.ok_or(LOADING)?.pull.map_or_default(|pull| pull.head.sha);
                 let runs = self.patient(self.runs_of(&repository, &commit)).await?;
                 match runs.as_slice() {
                     [] => Err("The last commit does not have a CI run".into()),
-                    [run] => self.open_run(repository, run.id).await,
+                    [run] => self.open_run(repository, run.clone()).await,
                     _ => {
                         let name = |run: &Run| plain_name(run.workflow());
                         let mut choices: Vec<Choice> = Vec::new();
@@ -738,7 +838,7 @@ impl Desk {
                         let Some(Answer::Text(name)) = answer else { return Ok(()) };
                         let index = choices.iter().position(|choice| choice.name == name);
                         let run = index.and_then(|index| runs.get(index)).ok_or(NO_ENTRY)?;
-                        self.open_run(repository, run.id).await
+                        self.open_run(repository, run.clone()).await
                     }
                 }
             }
@@ -798,17 +898,57 @@ impl Desk {
 
     // CI.
 
-    async fn open_run(&self, repository: Repository, id: u64) -> Result<(), String> {
-        let (run, jobs) = self.patient(self.read_run(&repository, id)).await?;
-        {
-            let mut ci = self.ci.borrow_mut();
-            match ci.as_mut() {
-                // The cursor stays at its job only in the same run.
-                Some(own) if own.run.id == id => own.renew(repository, run, jobs),
-                _ => *ci = Some(Ci::new(repository, run, jobs)),
-            }
+    async fn open_run(&self, repository: Repository, run: Run) -> Result<(), String> {
+        let id = run.id;
+        let is_same = |ci: &Ci| ci.run.id == id && ci.jobs.is_some();
+        let work = self.read_run(&repository, id);
+        let has_jobs = self.ci.borrow().as_ref().is_some_and(is_same);
+        let found = if has_jobs {
+            Some(self.patient(work).await?)
+        } else {
+            let earlier = self.ci.replace(Some(Ci::new(repository.clone(), run)));
+            let back = || {
+                let mut earlier = earlier.filter(|ci| ci.jobs.is_some());
+                if let Some(earlier) = &mut earlier {
+                    earlier.forget();
+                }
+                let is_back = earlier.is_some();
+                self.ci.replace(earlier);
+                is_back
+            };
+            self.load(ci::VIEW, work, back).await?
+        };
+        let Some((run, jobs)) = found else { return Ok(()) };
+        if let Some(ci) = self.ci.borrow_mut().as_mut().filter(|ci| ci.run.id == id) {
+            ci.fill(run, jobs);
         }
-        self.show(ci::VIEW);
+        self.draw();
+        if has_jobs {
+            self.tell([FromPlugin::Show { view: ci::VIEW }]);
+        }
+        Ok(())
+    }
+
+    /// Shows a log or a diff. `read` finds its lines in the answer of GitHub.
+    async fn open_sheet(
+        &self,
+        waiting: Sheet,
+        work: impl Future<Output = Result<String, String>>,
+        read: impl FnOnce(String) -> Sheet,
+    ) -> Result<(), String> {
+        let earlier = self.sheet.replace(Some(waiting));
+        let back = || {
+            let mut earlier = earlier.filter(|sheet| !sheet.is_waiting());
+            earlier.iter_mut().for_each(Sheet::forget);
+            let is_back = earlier.is_some();
+            self.sheet.replace(earlier);
+            is_back
+        };
+        let Some(text) = self.load(sheet::VIEW, work, back).await? else { return Ok(()) };
+        if let Some(sheet) = self.sheet.borrow_mut().as_mut() {
+            sheet.fill(read(text));
+        }
+        self.draw();
         Ok(())
     }
 
@@ -833,7 +973,7 @@ impl Desk {
             (ci.repository.clone(), ci.run.clone(), ci.job(place.item).cloned())
         };
         match command {
-            "github-refresh" => self.open_run(repository, run.id).await,
+            "github-refresh" => self.open_run(repository, run).await,
             "github-browse" => {
                 self.tell([FromPlugin::Browse(page(&repository, run.id, job.map(|job| job.id)))]);
                 Ok(())
@@ -857,12 +997,11 @@ impl Desk {
                     );
                 }
                 let path = format!("/repos/{repository}/actions/jobs/{}/logs", job.id);
-                let text = self.patient(self.api.text(&path, LOG)).await?;
                 let url = page(&repository, run.id, Some(job.id));
-                let sheet = Sheet::log(&plain_name(&job.name), url, Log::read(&text));
-                self.sheet.replace(Some(sheet));
-                self.show(sheet::VIEW);
-                Ok(())
+                let name = plain_name(&job.name);
+                let sheet = Sheet::waiting(&name, url.clone(), true);
+                let read = |text: String| Sheet::log(&name, url, Log::read(&text));
+                self.open_sheet(sheet, self.api.text(&path, LOG), read).await
             }
             "github-rerun" => {
                 match run.outcome() {
@@ -896,6 +1035,7 @@ impl Desk {
         let Some(sheet) = sheet.as_ref() else { return };
         match command {
             "github-browse" => self.tell([FromPlugin::Browse(sheet.url.clone())]),
+            _ if sheet.is_waiting() => {}
             "github-next" | "github-previous" => {
                 let is_forward = command == "github-next";
                 match sheet.step(place.item, is_forward) {
@@ -1010,20 +1150,19 @@ impl Desk {
             (Some(list::VIEW), Some(query), _) => {
                 let Ok((rows, _)) = self.rows(&query, None).await else { return };
                 if let Some(list) = self.list.borrow_mut().as_mut().filter(|own| own.query == query)
+                    && let Some(own) = &mut list.rows
                 {
                     // The later parts of the list stay as they are.
                     let mut rows = rows;
-                    let is_new = |old: &Row| rows.iter().all(|row| row.item() != old.item());
-                    let rest: Vec<_> =
-                        list.rows.iter().filter(|old| is_new(old)).cloned().collect();
-                    rows.extend(rest);
-                    list.rows = rows;
+                    own.retain(|old| rows.iter().all(|row| row.item() != old.item()));
+                    rows.append(own);
+                    *own = rows;
                 }
             }
             (Some(ci::VIEW), _, Some((repository, id))) => {
                 let Ok((run, jobs)) = self.read_run(&repository, id).await else { return };
                 if let Some(ci) = self.ci.borrow_mut().as_mut().filter(|own| own.run.id == id) {
-                    ci.renew(repository, run, jobs);
+                    ci.fill(run, jobs);
                 }
             }
             _ => return,
@@ -1061,7 +1200,12 @@ impl Desk {
         let sent = self.api.change::<Comment>("POST", &path, &json!({ "body": text })).await;
         self.change_thread(view, |thread| thread.is_sending = false);
         let result = sent.map(|comment| {
-            self.change_thread(view, |thread| thread.contents.posts.push(Post::comment(comment)));
+            self.change_thread(view, |thread| {
+                let posts = thread.contents.as_mut().map(|contents| &mut contents.posts);
+                if let Some(posts) = posts {
+                    posts.push(Post::comment(comment.clone()));
+                }
+            });
             self.clear(view, text);
             self.say("The comment is on GitHub");
         });
@@ -1078,7 +1222,11 @@ impl Desk {
         };
         let issue = self.api.change::<Issue>("PATCH", &path, &json!({ "state": state })).await?;
         self.say(format!("{name} is {}", issue.state().name()));
-        self.change_thread(view, |thread| thread.contents.issue = issue);
+        self.change_thread(view, |thread| {
+            if let Some(contents) = &mut thread.contents {
+                contents.issue = issue;
+            }
+        });
         self.draw();
         Ok(())
     }
@@ -1102,7 +1250,9 @@ impl Desk {
         self.draft.replace(None);
         self.clear(DRAFT, text);
         self.say(format!("{repository}#{} is created", issue.number));
-        let view = self.keep_thread(repository, Contents::new(issue, Vec::new()));
+        let contents = Contents::new(issue, Vec::new());
+        let view = self.keep_thread(repository, contents.known());
+        self.change_thread(view, |thread| thread.fill(contents));
         self.show(view);
         self.tell([FromPlugin::Close { view: DRAFT }]);
         Ok(())
@@ -1122,7 +1272,7 @@ impl Desk {
         if self.ci.borrow().as_ref().is_some_and(is_shown) {
             let (run, jobs) = self.read_run(&repository, id).await?;
             if let Some(ci) = self.ci.borrow_mut().as_mut().filter(|ci| is_shown(ci)) {
-                ci.renew(repository, run, jobs);
+                ci.fill(run, jobs);
             }
             self.draw();
         }
