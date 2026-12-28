@@ -22,6 +22,7 @@ mod painter;
 mod plugin;
 mod plugins;
 mod project;
+mod search;
 mod server;
 mod shell;
 mod terminal;
@@ -38,7 +39,7 @@ use std::thread;
 use text_editor_protocol::{
     Answer, Call, FileId, FromHost, Problem, Reply, Request, TerminalId, VERSION, read, write,
 };
-use text_editor_text::{Change, Text};
+use text_editor_text::{Change, Query, Text};
 
 pub use background::{check_code, run as run_in_background};
 use bin::Bin;
@@ -97,6 +98,7 @@ pub fn serve(
             ),
             comparer,
             works: Works::new(Bin::of_system()),
+            searches: search::Last::default(),
             linked: Linked::new(data, host, tell()),
             sender: sender.clone(),
             greeted: false,
@@ -118,6 +120,7 @@ struct Host {
     git: Git,
     comparer: Comparer,
     works: Works,
+    searches: search::Last,
     linked: Linked,
     sender: Sender<FromHost>,
     greeted: bool,
@@ -225,6 +228,7 @@ impl Host {
             Call::Open { .. }
             | Call::List { .. }
             | Call::ProjectFiles { .. }
+            | Call::Search { .. }
             | Call::Read { .. } => {
                 self.look_up(id, call);
                 return Ok(None);
@@ -323,6 +327,16 @@ impl Host {
                 self.beside(id, move || {
                     let root = project::root(&folder, &names).map_err(files::system)?;
                     Ok(project::files(&root, all))
+                });
+            }
+            Call::Search { folder, input, is_regex, all } => {
+                let (folder, names, all) = (from_home(folder), self.plugins.root_names(), *all);
+                let query = Query::new(input, *is_regex);
+                let (open, turn) = (self.files.texts(), self.searches.next());
+                self.beside(id, move || {
+                    let query = query.map_err(Problem::System)?;
+                    let root = project::root(&folder, &names).map_err(files::system)?;
+                    search::search(&root, &query, all, &open, &turn)
                 });
             }
             Call::Read { path } => {

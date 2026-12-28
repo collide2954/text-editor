@@ -443,6 +443,9 @@ impl Editor {
         if let Some(note) = self.note_of_replacement() {
             return note;
         }
+        if let Some(note) = self.note_of_project_search() {
+            return note;
+        }
         self.search().map_or_default(|(search, input)| search.note(input))
     }
 

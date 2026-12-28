@@ -59,7 +59,7 @@ fn is_file(entry: &DirEntry) -> bool {
 
 /// Returns the path of a file relative to a folder, with `/` as the separator. A path that is not
 /// UTF-8 or contains a line break does not fit in a list.
-fn inside(root: &Path, path: &Path) -> Option<String> {
+pub fn inside(root: &Path, path: &Path) -> Option<String> {
     let path = path.strip_prefix(root).ok()?.to_str()?;
     if path.contains(char::is_control) {
         return None;
@@ -69,24 +69,43 @@ fn inside(root: &Path, path: &Path) -> Option<String> {
 
 /// Returns the files of a project in the order of their names. A folder that cannot be read is left out.
 pub fn files(root: &Path, all: bool) -> Answer {
-    let (count, found) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let count = AtomicUsize::new(0);
+    let has_room = || count.fetch_add(1, Ordering::Relaxed) < MOST;
+    let mut paths = paths(root, all, is_file, has_room);
+    paths.sort_unstable();
+    let is_cut = count.into_inner() > MOST;
+    Answer::ProjectFiles { root: root.to_string_lossy().into_owned(), paths, is_cut }
+}
+
+/// Returns the files of a project in any order. A link to a file is left out, because its file can be in
+/// the project too. The walk ends early if `is_over` returns `true`.
+pub fn own_files(root: &Path, all: bool, is_over: impl Fn() -> bool + Sync) -> Vec<String> {
+    let is_own = |entry: &DirEntry| entry.file_type().is_some_and(|kind| kind.is_file());
+    paths(root, all, is_own, || !is_over())
+}
+
+/// Returns the paths that `wants` accepts, until `continues` returns `false` for one of them.
+fn paths(
+    root: &Path,
+    all: bool,
+    wants: impl Fn(&DirEntry) -> bool + Sync,
+    continues: impl Fn() -> bool + Sync,
+) -> Vec<String> {
+    let found = Mutex::new(Vec::new());
     walk(root, all).run(|| {
         let mut own = Own { paths: Vec::new(), all: &found };
-        let count = &count;
+        let (wants, continues) = (&wants, &continues);
         Box::new(move |entry| {
-            let Some(entry) = entry.ok().filter(is_file) else { return WalkState::Continue };
+            let Some(entry) = entry.ok().filter(wants) else { return WalkState::Continue };
             let Some(path) = inside(root, entry.path()) else { return WalkState::Continue };
-            if count.fetch_add(1, Ordering::Relaxed) >= MOST {
+            if !continues() {
                 return WalkState::Quit;
             }
             own.paths.push(path);
             WalkState::Continue
         })
     });
-    let mut paths = found.into_inner().unwrap_or_default();
-    paths.sort_unstable();
-    let is_cut = count.into_inner() > MOST;
-    Answer::ProjectFiles { root: root.to_string_lossy().into_owned(), paths, is_cut }
+    found.into_inner().unwrap_or_default()
 }
 
 /// The paths that one thread of a walk has found. They go to the others at its end.

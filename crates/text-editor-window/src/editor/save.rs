@@ -30,11 +30,21 @@ impl Editor {
     }
 
     pub(super) fn save_all(&mut self) -> Vec<Effect> {
-        let files: Vec<_> = self.files.iter().filter(|file| file.is_modified()).collect();
+        self.save_each(|_| true)
+    }
+
+    /// Saves the files with a change in the results of a search in the project.
+    pub(super) fn save_found(&mut self) -> Vec<Effect> {
+        self.save_each(|file| file.found.is_some() || file.results.is_some())
+    }
+
+    fn save_each(&mut self, is_meant: impl Fn(&File) -> bool) -> Vec<Effect> {
+        let meant = || self.files.iter().filter(|file| is_meant(file));
+        let files: Vec<_> = meant().filter(|file| file.is_modified()).collect();
         // A deleted file can be missing for a reason, so only a save of its own creates it again.
         let is_other =
             |file: &&File| file.is_unsaved() && (file.id().is_none() || !file.is_modified());
-        let problem = self.files.iter().find(is_other).map_or_default(File::not_saved);
+        let problem = meant().find(is_other).map_or_default(File::not_saved);
         // A file that changed on disk is not counted, because it has its own prompt.
         let waiting = files.iter().filter(|file| !file.is_changed_on_disk());
         let waiting: Vec<_> = waiting.filter_map(|file| file.id()).collect();
@@ -46,6 +56,15 @@ impl Editor {
         }
         self.together = Together { all, waiting, saved: 0, problem };
         files.into_iter().flat_map(|file| self.save(file)).collect()
+    }
+
+    /// Saves the current file, or asks for the path of a new one.
+    pub(super) fn save_current(&mut self) -> Vec<Effect> {
+        match self.file().id() {
+            Some(file) => self.save(file),
+            None if self.in_results() => self.save_found(),
+            None => self.ask_for_path(),
+        }
     }
 
     /// Saves a file. If the last save failed because another program had changed the file, a prompt

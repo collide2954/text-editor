@@ -28,6 +28,7 @@ impl Waiting {
                 Opening::Show
                     | Opening::Definition { .. }
                     | Opening::Link(_)
+                    | Opening::Match { .. }
                     | Opening::Restored { .. }
             ) | Self::Folder(Reading::Show { .. })
         )
@@ -40,7 +41,8 @@ impl Editor {
     }
 
     pub(super) fn with_path(&self, path: &str) -> Option<usize> {
-        self.files.iter().position(|file| !file.is_scratch() && file.path() == path)
+        let has_path = |file: &File| !file.is_scratch() && file.results.is_none();
+        self.files.iter().position(|file| has_path(file) && file.path() == path)
     }
 
     pub fn open(&mut self, path: &str) -> Vec<Effect> {
@@ -121,7 +123,10 @@ impl Editor {
             self.offer(file.name());
             self.files.push(file);
             let index = self.files.len() - 1;
-            return (index, self.restore(id, index).into_iter().collect());
+            let restored = self.restore(id, index);
+            let mut effects = self.bind_opened(index);
+            effects.splice(0..0, restored);
+            return (index, effects);
         };
         if self.files[index].id() == Some(id) {
             return (index, Vec::new());
@@ -328,8 +333,11 @@ impl Editor {
             }
         }
         let file = self.files.remove(old);
-        self.end_journal(file);
         self.current -= usize::from(self.current > old);
+        if file.results.is_some() {
+            self.bind_all();
+        }
+        self.end_journal(file);
     }
 
     /// Returns the warning about unsaved changes for the quit prompt, if there are any.

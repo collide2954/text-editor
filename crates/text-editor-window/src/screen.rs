@@ -74,11 +74,23 @@ pub struct Fringe {
     pub is_cut: [bool; 2],
 }
 
+/// The number beside a row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Number {
+    /// The number of the line in this document.
+    #[default]
+    Line,
+    /// The number of the line in the file that it comes from.
+    Other(usize),
+    Hidden,
+}
+
 /// A visible row of a line of the document or of a block below it, measured in cells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// The line number, counted from 1.
     pub line: usize,
+    pub number: Number,
     /// The column of the line where the row starts, which is 0 except in a wrapped line.
     pub start: usize,
     /// The column where the next row of a wrapped line starts, or `None` in its last row.

@@ -143,6 +143,9 @@ impl Editor {
     }
 
     pub(super) fn ask_to_revert(&mut self) -> Vec<Effect> {
+        if self.in_results() {
+            return self.renew_results();
+        }
         let Some(file) = self.file().id() else {
             self.message = "No file is open".into();
             return Vec::new();

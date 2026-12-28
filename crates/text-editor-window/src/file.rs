@@ -22,6 +22,7 @@ use crate::panes::PaneId;
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::prose;
+use crate::results::Results;
 use crate::screen::{Covered, Row, View, found_in};
 use crate::wrapping::Wrap;
 
@@ -99,6 +100,10 @@ pub struct File {
     pub plugin_view: Option<Box<PluginView>>,
     /// The buffer of the Git view, if this is one.
     pub git: Option<Box<GitBuffer>>,
+    /// The results of a search in the project, if this is their buffer.
+    pub results: Option<Box<Results>>,
+    /// The number of the file in these results, if they show its text.
+    pub found: Option<usize>,
     pub document: Document,
     /// The pane to which the next fields and the cursors belong. It is `None` while no pane shows the
     /// file.
@@ -259,6 +264,26 @@ impl File {
         change
     }
 
+    /// Shows the first rows in the next frame, which knows the size of the pane.
+    pub const fn show_start(&mut self) {
+        self.start = Some(Place { line: 0, column: 0 });
+    }
+
+    /// Shows another document in this buffer, and returns the old one.
+    pub fn replace_document(&mut self, document: Document) -> Document {
+        let old = std::mem::replace(&mut self.document, document);
+        self.colors = Colors::new(self.document.text().clone());
+        self.changes.clear();
+        self.revision += 1;
+        self.view.renew(self.wrap(), self.document.text());
+        self.follows = true;
+        // The other panes get the new text here, before a change of it.
+        for pane in self.panes().collect::<Vec<_>>() {
+            self.in_pane(pane, |_| {});
+        }
+        old
+    }
+
     /// Returns the change from the document to a new text, with small edits, so that the cursor and
     /// the view keep their positions in the text.
     pub fn change_to(&self, text: &str) -> Change {
@@ -284,6 +309,9 @@ impl File {
         if let Some(git) = &self.git {
             return git.folder();
         }
+        if let Some(results) = &self.results {
+            return &results.root;
+        }
         self.plugin_view.as_ref().map_or_else(|| self.path(), |view| &view.plugin_name)
     }
 
@@ -293,6 +321,7 @@ impl File {
             && self.listing.is_none()
             && self.plugin_view.is_none()
             && self.git.is_none()
+            && self.results.is_none()
     }
 
     /// Whether the rows are drawn without line numbers and fringes.
@@ -305,6 +334,9 @@ impl File {
     pub fn name(&self) -> &str {
         if let Some(git) = &self.git {
             return git.name();
+        }
+        if self.results.is_some() {
+            return "*search*";
         }
         match (&self.listing, &self.plugin_view) {
             (Some(listing), _) => listing.name(),
@@ -328,6 +360,9 @@ impl File {
             None if self.has_new_names() => {
                 format!("The new names in {} are not used", self.name())
             }
+            None if self.results.is_some() => {
+                "The files with the last changes in *search* are still opening".into()
+            }
             None if self.git.is_some() => format!("{} is without a commit", self.name()),
             None if self.is_scratch() => "*scratch* is not saved".into(),
             None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
@@ -345,6 +380,9 @@ impl File {
     pub fn is_modified(&self) -> bool {
         if let Some(view) = &self.plugin_view {
             return view.is_unfinished || self.has_text_of_user();
+        }
+        if let Some(results) = &self.results {
+            return results.waiting().next().is_some();
         }
         let is_overwritten = match self.saving {
             Some(Saving::Writing { step, .. }) => step != self.document.step(),
@@ -402,6 +440,10 @@ impl File {
         }
         let text = document.text();
         let mut rows = view.rows(shown.clone(), document, colors, faults, differences);
+        if let Some(results) = &self.results {
+            results.decorate(view, &mut rows);
+            return rows;
+        }
         for bracket in self.brackets().into_iter().flatten() {
             for row in &mut rows {
                 row.brackets.extend(view.covered(text, row, &(bracket..bracket + 1)));
@@ -638,8 +680,9 @@ impl File {
         let text = self.document.text();
         let place = text.place(self.cursor());
         let Kept { has_windows_line_ends, is_read_only } = self.kept;
-        let language = self.language.as_ref().map_or("Text", |language| &language.name);
-        let is_changed = self.is_unsaved();
+        let plain = if self.results.is_some() { "Search" } else { "Text" };
+        let language = self.language.as_ref().map_or(plain, |language| &language.name);
+        let is_changed = self.is_unsaved() && self.results.is_none();
         let language: Vec<_> = iter::once(language).chain(self.standing(0)).collect();
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, is_changed),

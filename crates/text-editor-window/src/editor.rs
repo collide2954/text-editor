@@ -9,6 +9,7 @@ mod disk;
 mod documents;
 mod environments;
 mod files;
+mod found;
 mod git;
 mod git_view;
 mod growth;
@@ -34,6 +35,7 @@ mod plugin_view;
 mod plugins;
 mod preview;
 mod project_files;
+mod project_search;
 mod prompts;
 mod questions;
 mod quit;
@@ -64,8 +66,8 @@ use text_editor_protocol::{
 use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
 
 use crate::command::{
-    Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, PLUGIN_LIST_KEYS, TERMINAL_KEYS,
-    VIEW_KEYS,
+    Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, PLUGIN_LIST_KEYS, RESULT_KEYS,
+    TERMINAL_KEYS, VIEW_KEYS,
 };
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
@@ -78,6 +80,7 @@ use crate::moves::{Still, Tracker};
 use crate::panes::{Extent, Layout, Panes, Slot};
 use crate::plugins::PluginJob;
 use crate::question::{Question, list};
+use crate::results;
 use crate::screen::{Pane, Row, Screen, cut, length};
 use crate::terminal::{Terminal, TerminalPane, height, pasted};
 use completion::Asked;
@@ -94,6 +97,7 @@ pub use modal::KeyTable;
 use modal::{KeyTables, Modes, Putting, Registers, Repeat, Typing};
 use plugin_code::PluginCode;
 use plugin_list::PluginList;
+use project_search::Before;
 pub use prompts::Prompt;
 use prompts::Purpose;
 use questions::Blocked;
@@ -176,6 +180,14 @@ enum Opening {
     Restored {
         file: Option<usize>,
     },
+    /// The file gets the changes that the user has made in the results of a search.
+    Found {
+        path: String,
+    },
+    /// The file of a line in these results.
+    Match {
+        position: usize,
+    },
     /// The user no longer wants the file.
     Canceled,
 }
@@ -183,7 +195,7 @@ enum Opening {
 impl Opening {
     /// Whether the file opens as a part of other work, which must also hear about a failure.
     const fn is_part(&self) -> bool {
-        matches!(self, Self::Rewrite { .. } | Self::Followed { .. })
+        matches!(self, Self::Rewrite { .. } | Self::Followed { .. } | Self::Found { .. })
     }
 }
 
@@ -286,6 +298,10 @@ enum Waiting {
         folder: String,
         all: bool,
     },
+    /// The results of a search in the project.
+    Results {
+        search: results::Search,
+    },
     /// The content of a file on the disk.
     Reload {
         file: FileId,
@@ -382,6 +398,8 @@ pub struct Editor {
     listing_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in a listing with editable names, which take precedence over `keys`.
     name_keys: HashMap<Vec<Key>, Command>,
+    /// The key bindings in the results of a search in the project, which take precedence over `keys`.
+    result_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in the terminal and in its output, which take precedence over `keys`.
     terminal_keys: HashMap<Vec<Key>, Command>,
     /// The key bindings in a view of a plugin without an input, which take precedence over `keys`.
@@ -428,6 +446,8 @@ pub struct Editor {
     /// closes.
     late: Option<String>,
     last_search: Option<LastSearch>,
+    /// The window before the search in the project whose prompt is open.
+    before: Before,
     list: Option<List>,
     asked: Option<Asked>,
     places: Option<Places>,
@@ -509,6 +529,7 @@ impl Default for Editor {
             keys: bindings(DEFAULT_KEYS),
             listing_keys: bindings(LISTING_KEYS),
             name_keys: bindings(NAME_KEYS),
+            result_keys: bindings(RESULT_KEYS),
             terminal_keys: bindings(TERMINAL_KEYS),
             view_keys: bindings(VIEW_KEYS),
             plugin_list_keys: bindings(&[VIEW_KEYS, PLUGIN_LIST_KEYS].concat()),
@@ -538,6 +559,7 @@ impl Default for Editor {
             downloading: Vec::new(),
             late: None,
             last_search: None,
+            before: Before::default(),
             list: None,
             asked: None,
             places: None,
@@ -1199,9 +1221,7 @@ impl Editor {
             (Some(Waiting::Import { file, revision, step }), result) => {
                 return self.receive_import(file, revision, step, result);
             }
-            (Some(Waiting::Open(opening)), result) => {
-                return self.receive_opening(opening, result);
-            }
+            (Some(Waiting::Open(opening)), result) => return self.receive_opening(opening, result),
             (Some(Waiting::Folder(reading)), result) => {
                 return self.receive_folder(reading, result);
             }
@@ -1239,6 +1259,9 @@ impl Editor {
             }
             (Some(Waiting::ProjectFiles { folder, all }), result) => {
                 return self.receive_files(&folder, all, result);
+            }
+            (Some(Waiting::Results { search }), result) => {
+                return self.receive_results(search, result);
             }
             (Some(Waiting::Reload { file, revision, reverts }), result) => {
                 return self.receive_reload(file, revision, reverts, result);
@@ -1376,6 +1399,8 @@ impl Editor {
             Opening::Definition { here, position } => self.jump(here, index, position, 0),
             Opening::Link(place) => self.go_to_place(index, place),
             Opening::Conflict => self.go_to_conflict(index),
+            Opening::Match { position } => self.go_to_match_in(index, position),
+            Opening::Found { path } => effects.extend(self.found_opened(&path)),
             Opening::Rewrite { change, rewrite, .. } => {
                 effects.extend(self.rewrite_opened(index, &change, &rewrite));
             }
@@ -1394,6 +1419,7 @@ impl Editor {
     fn miss_opened(&mut self, opening: Opening, result: &Result<Answer, Problem>) -> Vec<Effect> {
         match opening {
             Opening::Rewrite { path, rewrite, .. } => self.rewrite_missed(&path, &rewrite),
+            Opening::Found { path } => self.found_missed(&path, result.as_ref().err()),
             Opening::Followed { plugin, request } => {
                 let reason = result.as_ref().map_or_else(explain, |_| "This is not a file".into());
                 return self.miss_document(&plugin, request, reason);
@@ -1672,6 +1698,8 @@ impl Editor {
         match command {
             Command::OpenFile => return self.ask_in_folder("Open file: ", Purpose::OpenFile),
             Command::OpenInProject => return self.ask_for_project_file(),
+            Command::SearchProject => self.ask_for_project_search(),
+            Command::OpenMatch => return self.go_to_found(),
             Command::Dired => return self.ask_in_folder("Dired: ", Purpose::ListFolder),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),
@@ -1682,12 +1710,7 @@ impl Editor {
             Command::CloseFile if self.file().is_unsaved() => self.ask_to_close(),
             Command::CloseFile => return self.close(self.file().id()),
             Command::RunCommand => self.ask("M-x ".into(), Purpose::RunCommand),
-            Command::Save => {
-                return match self.file().id() {
-                    Some(file) => self.save(file),
-                    None => self.ask_for_path(),
-                };
-            }
+            Command::Save => return self.save_current(),
             Command::SaveAs => return self.ask_for_path(),
             Command::Revert => return self.ask_to_revert(),
             Command::SaveAll => return self.save_all(),
@@ -1869,25 +1892,31 @@ impl Editor {
         changes: impl IntoIterator<Item = Change>,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        for change in changes.into_iter().filter(|change| !change.is_empty()) {
-            self.files[index].follow(&change);
+        let changes: Vec<_> = changes.into_iter().filter(|change| !change.is_empty()).collect();
+        for change in &changes {
+            self.files[index].follow(change);
             for position in self.files[index].names.values_mut() {
                 *position = change.map(*position, Side::After);
             }
             if index == self.current {
-                self.follow(&change);
-                self.follow_typing(&change);
+                self.follow(change);
+                self.follow_typing(change);
             }
             if let Some(file) = self.files[index].id() {
                 let jumps = self.back.iter_mut().chain(&mut self.forward);
                 for (_, position) in jumps.filter(|(place, _)| *place == file) {
                     *position = change.map(*position, Side::After);
                 }
-                effects.push(self.send(Call::Edit { file, change }, Waiting::Nothing));
+                let call = Call::Edit { file, change: change.clone() };
+                effects.push(self.send(call, Waiting::Nothing));
             }
         }
         if index == self.current && !effects.is_empty() {
             self.edited = self.here();
+        }
+        if !changes.is_empty() {
+            self.follow_file(index, &changes);
+            effects.extend(self.follow_results(index, &changes));
         }
         effects
     }

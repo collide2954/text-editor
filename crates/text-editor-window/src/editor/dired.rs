@@ -56,6 +56,9 @@ impl Editor {
         if let Some(view) = &self.file().plugin_view {
             return Some(if view.has_input() { &self.input_keys } else { &self.view_keys });
         }
+        if self.in_results() {
+            return Some(&self.result_keys);
+        }
         let listing = self.file().listing.as_ref()?;
         Some(if listing.is_typed() { &self.name_keys } else { &self.listing_keys })
     }
@@ -66,6 +69,9 @@ impl Editor {
         let file = self.file();
         if let Some(git) = &file.git {
             return Some(git.folder());
+        }
+        if let Some(results) = &file.results {
+            return Some(&results.root);
         }
         match &file.listing {
             Some(listing) => Some(listing.path()),

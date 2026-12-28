@@ -116,6 +116,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-k` | Cut to the end of the line, or of the row of a wrapped line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
 | `C-x p f` | [Find a file of the project](#find-a-file) from some letters of its path |
+| `C-x p g` | [Search the files of the project](#search-a-project), and edit the lines with matches |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
@@ -278,6 +279,25 @@ Without an input, the files that were open last come first.
 The project is the nearest folder with a `.git`, or else the nearest one with a build file such as
 `Cargo.toml`. Without either, it is the folder of the file. The list leaves out the files that Git ignores,
 and `M-i` adds them.
+
+### Search a project
+
+`C-x p g` searches the files of the project while you type, with their unsaved changes. The lines with
+matches are in `*search*`, a pane below the file. The path of each file is above its lines, and the numbers
+are those of the file. `RET` closes the prompt, and `C-g` also closes the pane.
+
+| Key in the prompt | Action |
+|:--|:--|
+| `C-s`, `C-r` | Go to the next or the previous match |
+| `M-r` | Search for a regular expression |
+| `M-i` | Add the files that Git ignores |
+
+You can edit the lines in `*search*`. The edit also changes the file, which stays unsaved, and an edit in
+the file changes the line in `*search*`. One `C-/` undoes the edit in both. If the file has changed on the
+disk since the search, the editor takes the edit back and tells you.
+
+In `*search*`, `RET` opens the file at the line of the cursor, `C-x C-s` saves all its files, and
+`M-x revert-file` searches again. A search ends after 5,000 lines, and the number of matches then has a `+`.
 
 ## Folders
 

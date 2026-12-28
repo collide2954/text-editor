@@ -11,7 +11,7 @@ impl Editor {
     /// Opens the prompt for the new path of the current file.
     pub(super) fn ask_for_path(&mut self) -> Vec<Effect> {
         let file = self.file();
-        if file.is_listing() {
+        if file.is_listing() || file.results.is_some() {
             self.message = "No file is open".into();
             return Vec::new();
         }
@@ -143,6 +143,8 @@ impl Editor {
         };
         let file = &mut self.files[index];
         (file.on_disk, file.closes) = (OnDisk::Same, false);
+        // The results of a search have the lines of the old file.
+        file.found = None;
         self.move_file(index, new, path, text)
     }
 }

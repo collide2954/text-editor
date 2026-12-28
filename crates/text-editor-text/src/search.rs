@@ -87,13 +87,20 @@ impl Query {
         regex::escape(text)
     }
 
+    /// Returns the matches in a string as ranges of bytes, in the same order as [`Query::find`].
+    pub fn find_bytes(&self, text: &str) -> impl Iterator<Item = Range<usize>> {
+        let found = self.regex.find_iter(text).filter(|found| !found.is_empty());
+        found.map(|found| found.range())
+    }
+
     /// Returns the positions of all matches in ascending order, without overlaps and without empty
     /// matches.
     pub fn find(&self, text: &Text) -> Vec<Range<usize>> {
         let text = text.to_string();
         let mut position_of = positions(&text);
-        let found = self.regex.find_iter(&text).filter(|found| !found.is_empty());
-        found.map(|found| position_of(found.start())..position_of(found.end())).collect()
+        self.find_bytes(&text)
+            .map(|found| position_of(found.start)..position_of(found.end))
+            .collect()
     }
 
     /// Returns the same matches as [`Query::find`] with the text of their groups.
@@ -116,7 +123,7 @@ impl Query {
 }
 
 /// Returns a function that converts ascending positions in bytes to positions in characters.
-fn positions(text: &str) -> impl FnMut(usize) -> usize {
+pub fn positions(text: &str) -> impl FnMut(usize) -> usize {
     let (mut byte, mut position) = (0, 0);
     move |next| {
         position += text[byte..next].chars().count();

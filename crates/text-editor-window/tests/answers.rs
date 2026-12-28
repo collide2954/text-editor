@@ -9,12 +9,12 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use session::Session;
 use text_editor_protocol::{
-    Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Form, Kind,
-    Language, Passage, Problem, Reference, Request, Signature, Span, Spot, Symbol,
+    Action, ActionId, ActionKind, Answer, Call, Entry, Event, FileChange, FileId, Form, FoundFile,
+    FoundPart, Kind, Language, Passage, Problem, Reference, Request, Signature, Span, Spot, Symbol,
 };
 use text_editor_text::{Change, Edit, Text};
 
-const KEYS: [&str; 50] = [
+const KEYS: [&str; 54] = [
     "a",
     "b",
     "a",
@@ -54,6 +54,10 @@ const KEYS: [&str; 50] = [
     "a RET",
     "C-x p s",
     "C-x p s a",
+    "C-x p g a",
+    "C-x p g C-s RET",
+    "C-x o",
+    "C-n C-e",
     "C-c r c RET",
     "C-c a",
     "C-c f",
@@ -191,6 +195,7 @@ impl Host {
                 let symbols = vec![symbol("ab", "/a.rs", 0), symbol("a", path, position)];
                 Answer::Symbols { root: "/".into(), symbols }
             }
+            Call::Search { .. } => found(text_of),
             Call::SyntaxNodes { file, positions } => {
                 let nodes = vec![two(&files[file].1), 0..files[file].1.len()];
                 Answer::SyntaxNodes(vec![nodes; positions.len()])
@@ -230,6 +235,24 @@ impl Host {
             _ => Answer::Done,
         }
     }
+}
+
+/// Returns the lines with an `a` in all files.
+fn found(text_of: impl Fn(&str) -> Text) -> Answer {
+    let file = |path: &str| {
+        let text = text_of(path).to_string();
+        let mut start = 0;
+        let mut part = |(line, text): (usize, &str)| {
+            let matches = text.match_indices('a').map(|(at, _)| at..at + 1).collect();
+            let part = FoundPart { line, start, text: text.into(), matches };
+            start += text.len() + 1;
+            (!part.matches.is_empty()).then_some(part)
+        };
+        let parts = text.split('\n').enumerate().filter_map(&mut part).collect();
+        FoundFile { path: path[1..].into(), parts }
+    };
+    let files = PATHS.map(file).into_iter().filter(|file| !file.parts.is_empty());
+    Answer::Found { root: "/".into(), files: files.collect(), is_cut: false }
 }
 
 #[derive(Clone, Debug)]
@@ -285,11 +308,11 @@ proptest! {
             host.read(&mut session.calls);
             session.editor.screen(9, 30);
         }
-        for _ in 0..PATHS.len() {
+        for _ in 0..=PATHS.len() {
             session.press("ESC C-x b RET");
             host.read(&mut session.calls);
             let name = session.editor.name();
-            if name.is_empty() {
+            if name.is_empty() || name == "*search*" {
                 continue;
             }
             let is_saved = !session.editor.is_modified();

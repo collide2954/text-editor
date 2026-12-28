@@ -1,0 +1,517 @@
+//! The results of a search in the project, as a document whose parts belong to files.
+//!
+//! The document has the path of each file on a line of its own, and below it the lines with matches. Only
+//! those lines can change. An edit there also applies to the file, and an edit in the file to the results.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+
+use text_editor_interface::text::plain_name;
+use text_editor_protocol::FoundFile;
+use text_editor_text::{Change, Edit, Lock, Parts, Side, Text};
+
+use crate::listing::{Piece, Tone};
+use crate::path;
+use crate::screen::{Number, Part, Row, View, cut};
+
+/// A search in the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Search {
+    /// A folder in the project.
+    pub folder: String,
+    pub input: String,
+    pub is_regex: bool,
+    /// Whether the search includes the files that Git ignores.
+    pub all: bool,
+}
+
+/// The document of the results at a point in time.
+#[derive(Clone, Debug, Default)]
+struct Shown {
+    text: Text,
+    parts: Parts,
+}
+
+impl Shown {
+    fn part(&self, part: usize) -> String {
+        self.parts.ranges().get(part).map_or_default(|range| self.text.slice(range.clone()))
+    }
+}
+
+/// A file with matches.
+#[derive(Clone, Debug)]
+struct Entry {
+    path: String,
+    /// The index of the first part in the results.
+    first: usize,
+    /// The parts in the file.
+    own: Parts,
+    /// The number of the first line of each part in the file, counted from 0.
+    lines: Vec<usize>,
+    /// The last known undo step of the open file.
+    step: usize,
+    /// The undo step before the current one, with the parts at that time.
+    base: Option<(usize, Parts)>,
+    /// The parts at an undo step, before a change across one of their ends. An undo cannot tell which text
+    /// belonged to a part.
+    earlier: HashMap<usize, Parts>,
+}
+
+/// The changes of the results that a file does not have yet.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    /// The results and the parts in the file before the first of these changes.
+    before: Shown,
+    own: Parts,
+    changes: Vec<Typed>,
+    /// Whether the host opens the file for them.
+    is_opening: bool,
+}
+
+/// Changes of a file that the user has made in the results, from one undo step there to another.
+#[derive(Clone, Debug)]
+pub struct Typed {
+    pub changes: Vec<Change>,
+    pub steps: [usize; 2],
+}
+
+/// An undo step of the results that is also one in some files.
+#[derive(Clone, Debug)]
+struct Link {
+    /// The step before it.
+    before: usize,
+    /// The files, each with the steps before and after the change.
+    files: Vec<(usize, [usize; 2])>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Results {
+    pub search: Search,
+    /// The top folder of the project.
+    pub root: String,
+    /// Whether the project has more matches.
+    pub is_cut: bool,
+    entries: Vec<Entry>,
+    /// The entry of each part.
+    owners: Vec<usize>,
+    shown: Shown,
+    /// The places of the matches in the results.
+    matches: Vec<Range<usize>>,
+    /// The index of the match at the cursor, while the prompt of the search is open.
+    pub current: Option<usize>,
+    /// The undo step of the results, and the last one that was new.
+    step: usize,
+    newest: usize,
+    links: HashMap<usize, Link>,
+    pending: BTreeMap<usize, Pending>,
+    /// Whether the next change comes from a file.
+    pub is_following: bool,
+    /// The changes of a file since [`Results::take`], or `None` if there is no such file.
+    held: Option<Vec<Change>>,
+}
+
+impl Results {
+    /// Creates the results of a search in the project with this top folder.
+    pub fn new(search: Search, root: &str, files: Vec<FoundFile>, is_cut: bool) -> Self {
+        let (mut text, mut end) = (String::new(), 0);
+        let mut own = Self { search, root: root.into(), is_cut, ..Self::default() };
+        let mut parts = Vec::new();
+        let mut add = |line: &str| {
+            if !text.is_empty() {
+                text.push('\n');
+                end += 1;
+            }
+            text.push_str(line);
+            let start = end;
+            end += line.chars().count();
+            start..end
+        };
+        for (entry, file) in files.into_iter().enumerate() {
+            add(&plain_name(&file.path));
+            let first = parts.len();
+            let (mut ranges, mut lines) = (Vec::new(), Vec::new());
+            for part in file.parts {
+                let range = add(&part.text);
+                let place =
+                    |found: Range<usize>| range.start + found.start..range.start + found.end;
+                own.matches.extend(part.matches.into_iter().map(place));
+                ranges.push(part.start..part.start + range.len());
+                lines.push(part.line);
+                parts.push(range);
+                own.owners.push(entry);
+            }
+            let name = file.path.replace('/', path::separator(root));
+            own.entries.push(Entry {
+                path: path::join(root, &name),
+                first,
+                own: Parts::new(ranges),
+                lines,
+                step: 0,
+                base: None,
+                earlier: HashMap::new(),
+            });
+        }
+        own.shown = Shown { text: Text::from(text.as_str()), parts: Parts::new(parts) };
+        own
+    }
+
+    pub const fn text(&self) -> &Text {
+        &self.shown.text
+    }
+
+    /// Returns the lock that allows changes only in the lines of the files.
+    pub fn lock(&self) -> Lock {
+        Lock::Outside(self.shown.parts.clone())
+    }
+
+    pub fn matches(&self) -> &[Range<usize>] {
+        &self.matches
+    }
+
+    /// Adds the line numbers of the files, the paths and the matches to the rows.
+    pub fn decorate(&self, view: &View, rows: &mut [Row]) {
+        for row in rows.iter_mut() {
+            if let Some(number) = self.number_of(row.line - 1) {
+                row.number = Number::Other(number);
+                continue;
+            }
+            row.number = Number::Hidden;
+            let mut parts = std::mem::take(&mut row.parts);
+            if row.fringe.is_cut[0] && row.cursors.is_empty() {
+                // A path does not scroll to the side with the lines below it.
+                let text = self.shown.text.slice(row.range(&self.shown.text));
+                parts = Row::plain(&cut(&text, view.cells)).parts;
+                row.fringe.is_cut = [false; 2];
+            }
+            let piece = |part: Part| Piece { cell: part.cell, text: part.text, tone: Tone::Folder };
+            row.pieces = parts.into_iter().map(piece).collect();
+        }
+        view.mark_found(rows, &self.shown.text, &self.matches, self.current);
+    }
+
+    /// Returns the number of files.
+    pub const fn files(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns the index of the file with this path.
+    pub fn find(&self, path: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.path == path)
+    }
+
+    pub fn path(&self, entry: usize) -> &str {
+        &self.entries[entry].path
+    }
+
+    /// Notes the new path of an open file. The results still show the old one.
+    pub fn set_path(&mut self, entry: usize, path: &str) {
+        path.clone_into(&mut self.entries[entry].path);
+    }
+
+    /// Returns the number of a line in its file, counted from 1, or `None` for the line with a path.
+    pub fn number_of(&self, line: usize) -> Option<usize> {
+        let Shown { text, parts } = &self.shown;
+        let start = text.line_start(line);
+        let part = parts.find(&(start..start))?;
+        let entry = &self.entries[self.owners[part]];
+        let first = text.place(parts.ranges()[part].start).line;
+        Some(entry.lines[part - entry.first] + line - first + 1)
+    }
+
+    /// Returns the file at a position of the results, and the position there. The line with a path
+    /// belongs to the first part below it.
+    pub fn place_of(&self, position: usize) -> Option<(usize, usize)> {
+        let ranges = self.shown.parts.ranges();
+        let part = ranges.partition_point(|part| part.end < position);
+        let start = ranges.get(part)?.start;
+        let entry = self.owners[part];
+        let own = &self.entries[entry];
+        let own = own.own.ranges()[part - own.first].start;
+        Some((entry, own + position.saturating_sub(start)))
+    }
+
+    /// Whether the text of a file has the lines of the results at their places.
+    fn fits(&self, entry: usize, own: &Parts, shown: &Shown, text: &Text) -> bool {
+        let first = self.entries[entry].first;
+        own.ranges().iter().enumerate().all(|(index, range)| {
+            range.end <= text.len() && text.slice(range.clone()) == shown.part(first + index)
+        })
+    }
+
+    /// Notes that a file is open with this text at an undo step. Returns `false` if the file has changed
+    /// since the search.
+    pub fn open(&mut self, entry: usize, text: &Text, step: usize) -> bool {
+        let fits = match self.pending.get(&entry) {
+            Some(Pending { before, own, .. }) => self.fits(entry, own, before, text),
+            None => self.fits(entry, &self.entries[entry].own, &self.shown, text),
+        };
+        if fits {
+            let own = &mut self.entries[entry];
+            own.step = step;
+            own.base = None;
+            own.earlier.clear();
+            for link in self.links.values_mut() {
+                link.files.retain(|(other, _)| *other != entry);
+            }
+        }
+        fits
+    }
+
+    /// Follows changes of the results, which now have this text at an undo step. Returns the files whose
+    /// lines have changed, for [`Results::take`].
+    pub fn follow(&mut self, changes: &[Change], text: &Text, step: usize) -> Vec<usize> {
+        let before = self.shown.clone();
+        let old = std::mem::replace(&mut self.step, step);
+        if step > self.newest {
+            self.newest = step;
+            self.links.insert(step, Link { before: old, files: Vec::new() });
+        }
+        let mut all: BTreeMap<usize, (Parts, Vec<Change>)> = BTreeMap::new();
+        let mut touched = BTreeSet::new();
+        for change in changes {
+            if !self.is_following {
+                let parts = change
+                    .edits()
+                    .iter()
+                    .filter_map(|edit| Some((self.shown.parts.find(&edit.range)?, edit)));
+                let mut edits: BTreeMap<usize, Vec<Edit>> = BTreeMap::new();
+                for (part, edit) in parts {
+                    touched.insert(part);
+                    let entry = self.owners[part];
+                    let own = &self.entries[entry];
+                    let (parts, _) =
+                        all.entry(entry).or_insert_with(|| (own.own.clone(), Vec::new()));
+                    let from = self.shown.parts.ranges()[part].start;
+                    let to = parts.ranges()[part - own.first].start;
+                    let place = |position: usize| position - from + to;
+                    let range = place(edit.range.start)..place(edit.range.end);
+                    edits.entry(entry).or_default().push(Edit::new(range, edit.text.as_str()));
+                }
+                for (entry, edits) in edits {
+                    let Some((parts, changes)) = all.get_mut(&entry) else { continue };
+                    let Ok(change) = Change::new(edits) else { continue };
+                    parts.follow(&change);
+                    changes.push(change);
+                }
+            }
+            self.shown.parts.follow(change);
+            follow(&mut self.matches, change);
+        }
+        self.shown.text = text.clone();
+        // An undo of an edit that a file has refused does not change anything.
+        all.retain(|entry, _| {
+            let mut own = touched.iter().filter(|part| self.owners[**part] == *entry);
+            own.any(|part| before.part(*part) != self.shown.part(*part))
+        });
+        let entries = all.keys().copied().collect();
+        for (entry, (parts, changes)) in all {
+            let old_parts = std::mem::replace(&mut self.entries[entry].own, parts);
+            let pending = self.pending.entry(entry).or_insert_with(|| Pending {
+                before: before.clone(),
+                own: old_parts,
+                changes: Vec::new(),
+                is_opening: false,
+            });
+            pending.changes.push(Typed { changes, steps: [old, step] });
+        }
+        entries
+    }
+
+    /// Returns the files with changes that they do not have yet.
+    pub fn waiting(&self) -> impl Iterator<Item = usize> {
+        self.pending.keys().copied()
+    }
+
+    /// Notes that the host opens a file for its changes. Returns `false` if it already does.
+    pub fn start_opening(&mut self, entry: usize) -> bool {
+        let pending = self.pending.get_mut(&entry);
+        pending.is_some_and(|pending| !std::mem::replace(&mut pending.is_opening, true))
+    }
+
+    /// Takes the changes for an open file. The editor makes them there, and [`Results::hold`] collects
+    /// what the file reports in the meantime.
+    pub fn take(&mut self, entry: usize) -> Vec<Typed> {
+        self.held = Some(Vec::new());
+        self.pending.remove(&entry).map_or_default(|pending| {
+            self.entries[entry].own = pending.own;
+            pending.changes
+        })
+    }
+
+    /// Keeps changes that a file reports for [`Results::release`]. Returns `false` if they do not come
+    /// from the results.
+    pub fn hold(&mut self, changes: &[Change]) -> bool {
+        let held = self.held.as_mut();
+        held.map(|held| held.extend_from_slice(changes)).is_some()
+    }
+
+    /// Returns the changes of the file since [`Results::take`].
+    pub fn release(&mut self) -> Vec<Change> {
+        self.held.take().unwrap_or_default()
+    }
+
+    /// Drops the changes for a file, and returns the change that restores its lines in the results.
+    pub fn refuse(&mut self, entry: usize) -> Change {
+        let Some(pending) = self.pending.remove(&entry) else { return Change::default() };
+        self.entries[entry].own = pending.own;
+        let parts = self.parts_of(entry);
+        let edits = parts.map(|part| {
+            let range = self.shown.parts.ranges()[part].clone();
+            replacement(range, &self.shown.part(part), &pending.before.part(part))
+        });
+        Change::new(edits.flatten().collect()).unwrap_or_default()
+    }
+
+    fn parts_of(&self, entry: usize) -> Range<usize> {
+        let Entry { first, own, .. } = &self.entries[entry];
+        *first..first + own.ranges().len()
+    }
+
+    /// Returns the undo step to which a file has to go for an undo or a redo in the results.
+    pub fn step_for(&self, entry: usize, [old, new]: [usize; 2], now: usize) -> Option<usize> {
+        let steps = |step: usize, before: usize| {
+            let link = self.links.get(&step).filter(|link| link.before == before)?;
+            link.files.iter().find(|(other, _)| *other == entry).map(|(_, steps)| *steps)
+        };
+        let undone = steps(old, new).filter(|[_, after]| *after == now).map(|[before, _]| before);
+        undone.or_else(|| {
+            steps(new, old).filter(|[before, _]| *before == now).map(|[_, after]| after)
+        })
+    }
+
+    /// Returns the undo step of a file that continues with the current one of the results.
+    pub fn joined(&self, entry: usize, step: usize) -> Option<usize> {
+        let link = self.links.get(&step)?;
+        link.files.iter().find(|(other, _)| *other == entry).map(|(_, [_, after])| *after)
+    }
+
+    /// Notes that an undo step of the results contains the changes of a file between two of its steps.
+    pub fn link(&mut self, entry: usize, step: usize, file: [usize; 2]) {
+        let Some(link) = self.links.get_mut(&step) else { return };
+        match link.files.iter_mut().find(|(other, _)| *other == entry) {
+            Some((_, [_, after])) if *after == file[0] => *after = file[1],
+            // The file has other changes in between.
+            Some(_) => link.files.retain(|(other, _)| *other != entry),
+            None => link.files.push((entry, file)),
+        }
+    }
+
+    /// Follows changes of an open file, which now has this text at an undo step. Returns the change that
+    /// brings its lines to the results.
+    pub fn gather(
+        &mut self,
+        entry: usize,
+        changes: &[Change],
+        text: &Text,
+        step: usize,
+    ) -> Option<Gathered> {
+        let own = &mut self.entries[entry];
+        let old = std::mem::replace(&mut own.step, step);
+        if old != step {
+            own.base = Some((old, own.own.clone()));
+        }
+        let mut touched = BTreeSet::new();
+        for change in changes {
+            let ranges = own.own.ranges();
+            let mut crosses = false;
+            for edit in change.edits() {
+                let Range { start, end } = edit.range;
+                let first = ranges.partition_point(|part| part.end < start);
+                let parts = ranges[first..].iter().take_while(|part| part.start <= end);
+                for (index, part) in parts.enumerate() {
+                    touched.insert(first + index);
+                    crosses |= start < end && (start < part.start || part.end < end);
+                }
+            }
+            if let Some((before, parts)) = own.base.as_ref().filter(|_| crosses) {
+                own.earlier.entry(*before).or_insert_with(|| parts.clone());
+            }
+            own.own.follow(change);
+        }
+        if let Some(parts) = own.earlier.remove(&step) {
+            own.own = parts;
+            touched = (0..own.lines.len()).collect();
+        }
+        for (line, range) in own.lines.iter_mut().zip(own.own.ranges()) {
+            *line = text.place(range.start).line;
+        }
+        let change = self.difference(entry, touched, text);
+        if change.is_empty() {
+            return None;
+        }
+        let link = self.links.get(&self.step);
+        let link = link.filter(|link| link.files.len() == 1);
+        let own = link.and_then(|link| Some((link.before, link.files.first()?)));
+        let own = own.filter(|(_, (other, [_, after]))| *other == entry && *after == old);
+        let (mut goes_to, mut joins) = (None, None);
+        if let Some((before, (_, [first, _]))) = own {
+            if *first == step {
+                goes_to = Some(before);
+            } else if old == step {
+                joins = Some(self.step);
+            }
+        }
+        Some(Gathered { change, goes_to, joins, steps: [old, step] })
+    }
+
+    /// Returns the change that brings some lines of a file to the results.
+    pub fn difference(
+        &self,
+        entry: usize,
+        parts: impl IntoIterator<Item = usize>,
+        text: &Text,
+    ) -> Change {
+        let own = &self.entries[entry];
+        let edits = parts.into_iter().filter_map(|index| {
+            let range = self.shown.parts.ranges()[own.first + index].clone();
+            let old = self.shown.part(own.first + index);
+            replacement(range, &old, &text.slice(own.own.ranges()[index].clone()))
+        });
+        Change::new(edits.collect()).unwrap_or_default()
+    }
+
+    /// Returns the change that brings all lines of a file to the results.
+    pub fn whole_difference(&self, entry: usize, text: &Text) -> Change {
+        self.difference(entry, 0..self.entries[entry].lines.len(), text)
+    }
+
+    pub const fn step(&self) -> usize {
+        self.step
+    }
+}
+
+/// A change of a file for the results.
+#[derive(Clone, Debug)]
+pub struct Gathered {
+    pub change: Change,
+    /// The undo step of the results before the change that the file has undone.
+    pub goes_to: Option<usize>,
+    /// The undo step of the results that the change continues.
+    pub joins: Option<usize>,
+    /// The undo steps of the file before and after the change.
+    pub steps: [usize; 2],
+}
+
+/// Returns the edit that changes a part from `old` to `new`, without the equal text at both ends.
+fn replacement(range: Range<usize>, old: &str, new: &str) -> Option<Edit> {
+    if old == new {
+        return None;
+    }
+    let start = old.chars().zip(new.chars()).take_while(|(old, new)| old == new).count();
+    let (old_count, new_count) = (old.chars().count(), new.chars().count());
+    let rest = old_count.min(new_count) - start;
+    let end = old.chars().rev().zip(new.chars().rev()).take(rest);
+    let end = end.take_while(|(old, new)| old == new).count();
+    let text: String = new.chars().skip(start).take(new_count - start - end).collect();
+    Some(Edit::new(range.start + start..range.end - end, text))
+}
+
+/// Moves the matches with the text of a change.
+fn follow(matches: &mut [Range<usize>], change: &Change) {
+    let Some(first) = change.edits().first().map(|edit| edit.range.start) else { return };
+    let next = matches.partition_point(|found| found.end < first);
+    for found in &mut matches[next..] {
+        let start = change.map(found.start, Side::After);
+        *found = start..change.map(found.end, Side::Before).max(start);
+    }
+}

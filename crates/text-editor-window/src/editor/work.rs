@@ -366,6 +366,9 @@ impl Editor {
         let Some(index) = self.index(old) else {
             return vec![self.send(Call::Close { file: new }, Waiting::Nothing)];
         };
+        if let (Some(entry), Some(results)) = (self.files[index].found, self.results_mut()) {
+            results.set_path(entry, &path);
+        }
         self.move_file(index, new, path, text)
     }
 

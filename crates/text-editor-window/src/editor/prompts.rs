@@ -14,6 +14,7 @@ use super::options::{Options, Pick};
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
 use super::project_files::Finder;
+use super::project_search::Probe;
 use super::replace::Replacing;
 use super::search::Search;
 use super::symbols::Query;
@@ -22,7 +23,7 @@ use super::work::{Kind, Task};
 use super::{CANCEL, Editor, Effect, Here};
 use crate::command::{
     Command, DEFAULT_KEYS, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS, LISTING_KEYS, PLUGIN_LIST_KEYS,
-    TERMINAL_KEYS,
+    RESULT_KEYS, TERMINAL_KEYS,
 };
 use crate::diff::{DiffKind, DiffLine};
 use crate::documentation::{Documentation, DocumentationPane};
@@ -37,6 +38,7 @@ use crate::screen::{Hint, Pane, Row, cut, length};
 pub enum Purpose {
     OpenFile,
     OpenInProject(Box<Finder>),
+    SearchProject(Box<Probe>),
     ListFolder,
     SwitchFile,
     RunCommand,
@@ -520,7 +522,7 @@ impl Editor {
     /// that the list stays short.
     fn commands_for(&self, input: &str) -> Vec<Choice> {
         let own = |command: Command| {
-            let lists = LISTING_KEYS.iter().chain(PLUGIN_LIST_KEYS);
+            let lists = LISTING_KEYS.iter().chain(RESULT_KEYS).chain(PLUGIN_LIST_KEYS);
             let lists = lists.chain(GIT_STATUS_KEYS).chain(GIT_MESSAGE_KEYS);
             let mut keys = DEFAULT_KEYS.iter().chain(TERMINAL_KEYS).chain(lists);
             let keys = keys.find(|(_, bound)| *bound == command);
@@ -684,6 +686,9 @@ impl Editor {
     pub(super) fn hint(&self) -> Option<Hint> {
         if self.is_replacing() {
             return self.hint_of_replacement();
+        }
+        if self.is_searching_project() {
+            return self.hint_of_project_search();
         }
         let prompt = self.prompt.as_ref()?;
         let has_pane = prompt.has_pane();
@@ -1028,6 +1033,9 @@ impl Editor {
         }
         if self.is_replacing() {
             return self.press_in_replacement(key);
+        }
+        if self.is_searching_project() {
+            return self.press_in_project_search(key);
         }
         let mut effects = self.ask_for_names();
         if let Some(names) = self.prompt.as_mut().and_then(|prompt| prompt.names.as_mut()) {

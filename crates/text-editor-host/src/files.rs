@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
@@ -187,6 +187,11 @@ impl Files {
 
     pub fn text(&self, file: FileId) -> Option<Text> {
         self.open.get(&file).map(|file| file.text.clone())
+    }
+
+    /// Returns the texts of all open files with their paths.
+    pub fn texts(&self) -> HashMap<PathBuf, Text> {
+        self.open.values().map(|file| (file.path.clone(), file.text.clone())).collect()
     }
 
     /// Returns the state of a file on the disk, for the watcher.

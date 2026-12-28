@@ -3,6 +3,7 @@
 //! Each message has a length prefix, a little-endian `u32`, and a body in the postcard format.
 
 mod branches;
+mod found;
 mod log;
 mod repository;
 mod stash;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use text_editor_text::{Change, Tags};
 
 pub use branches::{Branch, Branched, Branches, DeletedBranch, Start, Switch};
+pub use found::{FoundFile, FoundPart};
 pub use log::{Commit, Committer, Log, WholeCommit};
 pub use repository::{
     Area, ChangeState, ChangedFile, ChosenPart, Combination, Combine, Combined, CommitContent,
@@ -387,6 +389,14 @@ pub enum Call {
     /// Git ignores.
     ProjectFiles {
         folder: String,
+        all: bool,
+    },
+    /// Searches the files of the project that a folder is in, with their unsaved changes. The next search
+    /// stops this one, whose answer is then `Problem::Stopped`.
+    Search {
+        folder: String,
+        input: String,
+        is_regex: bool,
         all: bool,
     },
 }
@@ -1000,6 +1010,14 @@ pub enum Answer {
         /// The paths relative to it, with `/` as the separator, in alphabetical order.
         paths: Vec<String>,
         /// Whether the project has more files than the list.
+        is_cut: bool,
+    },
+    Found {
+        /// The top folder of the project.
+        root: String,
+        /// The files with matches in alphabetical order.
+        files: Vec<FoundFile>,
+        /// Whether the project has more matches than the list.
         is_cut: bool,
     },
 }

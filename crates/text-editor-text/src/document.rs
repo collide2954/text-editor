@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::history::History;
 use crate::{
-    Blocks, Change, ChangeError, Edit, Entry, Place, Selection, Selections, Side, Signs, Syntax,
-    Text, comment, indent,
+    Blocks, Change, ChangeError, Edit, Entry, Parts, Place, Selection, Selections, Side, Signs,
+    Syntax, Text, comment, indent,
 };
 
 /// The entries of a document for its journal.
@@ -33,7 +33,7 @@ pub enum Motion {
 
 /// The changes that a document refuses. A change with one forbidden edit is refused as a whole.
 /// Undo, redo and `load` always work.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Lock {
     #[default]
     Open,
@@ -43,6 +43,8 @@ pub enum Lock {
     },
     /// Each change that starts before this position.
     Before(usize),
+    /// Each change that is not inside one of these parts. The parts move with their text.
+    Outside(Parts),
     All,
 }
 
@@ -91,8 +93,15 @@ impl Document {
         std::mem::swap(&mut self.selections, selections);
     }
 
-    pub const fn set_lock(&mut self, lock: Lock) {
+    pub fn set_lock(&mut self, lock: Lock) {
         self.lock = lock;
+    }
+
+    /// Moves the lock with the text of a change.
+    fn move_lock(&mut self, change: &Change) {
+        if let Lock::Outside(parts) = &mut self.lock {
+            parts.follow(change);
+        }
     }
 
     /// Inserts text at each cursor, or replaces the selections with it. Consecutive calls share an
@@ -408,6 +417,15 @@ impl Document {
         self.replay(steps)
     }
 
+    /// Moves to any undo step for a change that belongs to another document. The selections move with their
+    /// text.
+    pub fn follow_to(&mut self, step: usize) -> Vec<Change> {
+        let selections = self.selections.clone();
+        let changes = self.go_to(step);
+        self.selections = changes.iter().fold(selections, |own, change| own.moved(change));
+        changes
+    }
+
     /// Returns the text of an undo step.
     pub fn text_of(&self, step: usize) -> Text {
         let mut other = self.clone();
@@ -579,6 +597,7 @@ impl Document {
             return Change::default();
         }
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
+        self.move_lock(&change);
         let before = std::mem::replace(&mut self.selections, after);
         self.history.record(change.clone(), inverse, before, self.selections.clone());
         change
@@ -604,13 +623,14 @@ impl Document {
     /// Whether the document accepts a change with this edit.
     pub fn accepts(&self, edit: &Edit) -> bool {
         let line = |position| self.text.place(position).line;
-        match self.lock {
+        match &self.lock {
             Lock::Open => true,
             Lock::Lines { from } => {
                 let first = line(edit.range.start);
-                !edit.text.contains('\n') && first == line(edit.range.end) && first >= from
+                !edit.text.contains('\n') && first == line(edit.range.end) && first >= *from
             }
-            Lock::Before(end) => edit.range.start >= end,
+            Lock::Before(end) => edit.range.start >= *end,
+            Lock::Outside(parts) => parts.find(&edit.range).is_some(),
             Lock::All => false,
         }
     }
@@ -633,6 +653,7 @@ impl Document {
         let Some((changes, selections)) = step else { return Vec::new() };
         for change in &changes {
             let _ = change.apply(&mut self.text);
+            self.move_lock(change);
         }
         self.selections = selections;
         self.columns.clear();

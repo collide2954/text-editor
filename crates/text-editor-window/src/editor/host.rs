@@ -33,6 +33,7 @@ impl Editor {
             }
         }
         self.ended = Some(reason.to_owned());
+        self.refuse_waiting();
         self.lost.clear();
         self.waiting.retain(|_, waiting| !waiting.is_work() && !waiting.shows_file());
         self.journaling.restoring = None;

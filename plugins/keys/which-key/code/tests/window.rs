@@ -127,7 +127,7 @@ async fn the_list_opens_after_a_pause() {
         list,
         [
             "+  balance-panes        b  switch-file    o  other-pane       C-c  quit",
-            "0  close-pane           d  dired          p  2 keys           C-f  open-file",
+            "0  close-pane           d  dired          p  3 keys           C-f  open-file",
             "1  close-other-panes    g  git-status     s  save-all         C-j  dired-jump",
             "2  split-below          h  select-all     t  open-terminal    C-s  save",
             "3  split-right          k  close-file     v  2 keys           C-w  save-as",
@@ -159,7 +159,10 @@ async fn an_open_list_follows_the_keys_at_once() {
     window.open("C-x").await;
     assert_eq!(window.press("v").await, ["a  git-stage    c  git-commit"]);
     assert_eq!(window.press("C-g").await, NONE);
-    assert_eq!(window.open("C-x p").await, ["f  open-file-in-project    s  search-symbols"]);
+    assert_eq!(
+        window.open("C-x p").await,
+        ["f  open-file-in-project    g  search-project    s  search-symbols"]
+    );
 }
 
 #[tokio::test(start_paused = true)]

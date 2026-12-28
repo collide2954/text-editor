@@ -22,8 +22,8 @@ use iced::{
 };
 use text_editor_window::{
     Cursor, DiffKind, DiffLine, Direction, DocumentationPane, Field, Fringe, Gap, Hint, Hue, Icon,
-    Key, Kind, ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, PaneId,
-    Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Slot, Swatch, TerminalPane,
+    Key, Kind, ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Number, Pane,
+    PaneId, Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Slot, Swatch, TerminalPane,
     Theme as WindowTheme, ThemeColors, ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -1532,8 +1532,13 @@ impl Page<'_> {
             self.draw_fringe(brush, row.fringe, y);
         } else if !sheet.is_listing {
             // Only the first row of a wrapped line has a number.
-            if row.start == 0 {
-                let number = format!("{:>NUMBER$}", row.line);
+            let number = match row.number {
+                Number::Line => Some(row.line),
+                Number::Other(number) => Some(number),
+                Number::Hidden => None,
+            };
+            if let Some(number) = number.filter(|_| row.start == 0) {
+                let number = format!("{number:>NUMBER$}");
                 brush.write(&number, FRINGE, y, self.look.grays.quiet);
             }
             self.draw_fringe(brush, row.fringe, y);

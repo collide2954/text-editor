@@ -1,0 +1,281 @@
+//! The buffer with the results of a search in the project. An edit there changes the files, and an edit in
+//! a file changes the results.
+
+use text_editor_protocol::{Call, Problem};
+use text_editor_text::{Change, Document, Place, Selection, Selections};
+
+use super::{Editor, Effect, Opening, Waiting, explain};
+use crate::file::File;
+use crate::panes::PaneId;
+use crate::results::{Gathered, Results, Typed};
+use crate::screen::View;
+
+/// The results of an earlier search, for a search that is canceled.
+#[derive(Debug)]
+pub struct EarlierResults {
+    results: Box<Results>,
+    document: Document,
+    view: View,
+}
+
+impl File {
+    /// Creates the buffer with the results of a search.
+    pub(super) fn of_results(results: Results) -> Self {
+        let mut own = Self::default();
+        own.show_results(results);
+        own
+    }
+
+    /// Replaces the results with those of another search, and returns the old ones.
+    pub(super) fn show_results(&mut self, results: Results) -> Option<EarlierResults> {
+        let mut document = Document::new(results.text().clone());
+        document.set_lock(results.lock());
+        let view = self.view.clone();
+        let results = self.results.replace(Box::new(results));
+        let document = self.replace_document(document);
+        self.show_start();
+        results.map(|results| EarlierResults { results, document, view })
+    }
+
+    /// Shows the results of an earlier search again.
+    pub(super) fn restore_results(&mut self, earlier: EarlierResults) {
+        let EarlierResults { results, document, view } = earlier;
+        self.results = Some(results);
+        self.replace_document(document);
+        self.view.restore(&view, self.document.text());
+    }
+}
+
+impl Editor {
+    /// Returns the index of the buffer with the results.
+    pub(super) fn results_index(&self) -> Option<usize> {
+        self.files.iter().position(|file| file.results.is_some())
+    }
+
+    pub(super) fn results(&self) -> Option<&Results> {
+        self.files.iter().find_map(|file| file.results.as_deref())
+    }
+
+    pub(super) fn results_mut(&mut self) -> Option<&mut Results> {
+        self.files.iter_mut().find_map(|file| file.results.as_deref_mut())
+    }
+
+    pub(super) fn in_results(&self) -> bool {
+        !self.in_pane && self.file().results.is_some()
+    }
+
+    /// Connects the open files with new results, or with none.
+    pub(super) fn bind_all(&mut self) {
+        for index in 0..self.files.len() {
+            self.bind(index);
+        }
+    }
+
+    /// Connects an open file with its lines in the results. Returns `false` if the results do not have
+    /// the file, or if it has changed since the search.
+    pub(super) fn bind(&mut self, index: usize) -> bool {
+        let file = &self.files[index];
+        let (path, text) = (file.path().to_owned(), file.document.text().clone());
+        let step = file.document.step();
+        let is_file = file.id().is_some();
+        let found = self.results_mut().filter(|_| is_file).and_then(|results| {
+            let entry = results.find(&path)?;
+            results.open(entry, &text, step).then_some(entry)
+        });
+        self.files[index].found = found;
+        found.is_some()
+    }
+
+    /// Connects a file that has just opened with the results, and makes the changes that wait for it.
+    pub(super) fn bind_opened(&mut self, index: usize) -> Vec<Effect> {
+        self.bind(index);
+        let entry = self.files[index].found.filter(|entry| self.is_waiting_for(*entry));
+        entry.map_or_default(|entry| self.write_found(entry))
+    }
+
+    fn is_waiting_for(&self, entry: usize) -> bool {
+        self.results().is_some_and(|results| results.waiting().any(|waiting| waiting == entry))
+    }
+
+    /// Brings the changes of the results to their files.
+    pub(super) fn follow_results(&mut self, index: usize, changes: &[Change]) -> Vec<Effect> {
+        let file = &mut self.files[index];
+        let (text, step) = (file.document.text().clone(), file.document.step());
+        let Some(results) = &mut file.results else { return Vec::new() };
+        let entries = results.follow(changes, &text, step);
+        entries.into_iter().flat_map(|entry| self.write_found(entry)).collect()
+    }
+
+    /// Makes the changes of the results in a file. If the file is not open yet, the host opens it first.
+    fn write_found(&mut self, entry: usize) -> Vec<Effect> {
+        let Some(path) = self.results().map(|results| results.path(entry).to_owned()) else {
+            return Vec::new();
+        };
+        let Some(index) = self.with_path(&path) else {
+            if let Some(reason) = self.ended.clone() {
+                self.refuse_found(entry, reason);
+                return Vec::new();
+            }
+            if !self.results_mut().is_some_and(|results| results.start_opening(entry)) {
+                return Vec::new();
+            }
+            let waiting = Waiting::Open(Opening::Found { path: path.clone() });
+            return vec![self.send(Call::Open { path }, waiting)];
+        };
+        if self.files[index].found != Some(entry) && !self.bind(index) {
+            let name = self.files[index].name();
+            self.refuse_found(entry, format!("{name} has changed since the search"));
+            return Vec::new();
+        }
+        let typed = self.results_mut().map_or_default(|results| results.take(entry));
+        let mut effects = Vec::new();
+        for Typed { changes, steps } in typed {
+            let now = self.files[index].document.step();
+            let results = self.results();
+            let goal = results.and_then(|results| results.step_for(entry, steps, now));
+            let mut joins = results.and_then(|results| results.joined(entry, steps[1]));
+            if let Some(goal) = goal {
+                let changes = self.files[index].document.follow_to(goal);
+                effects.extend(self.changed_in(index, changes));
+                continue;
+            }
+            if let Some(edit) = changes.first().and_then(|change| change.edits().first())
+                && !self.files[index].is_visible()
+            {
+                // An undo in the file returns to this place.
+                let cursor = Selections::new(vec![Selection::cursor(edit.range.start)]);
+                self.files[index].document.select(&cursor);
+            }
+            for change in changes {
+                effects.extend(self.change(index, &change, joins));
+                joins = Some(self.files[index].document.step());
+            }
+            let file_steps = [now, self.files[index].document.step()];
+            if let Some(results) = self.results_mut() {
+                results.link(entry, steps[1], file_steps);
+            }
+        }
+        let held = self.results_mut().map_or_default(Results::release);
+        self.gather(index, &held);
+        effects
+    }
+
+    /// Takes back the changes for a file, which cannot get them.
+    fn refuse_found(&mut self, entry: usize, message: String) {
+        let Some(own) = self.results_index() else { return };
+        let Some(results) = &mut self.files[own].results else { return };
+        let (change, step) = (results.refuse(entry), results.step());
+        self.change_results(own, |editor| drop(editor.change(own, &change, Some(step))));
+        self.message = message;
+    }
+
+    /// Takes back all changes whose files are not open yet, because their host has ended.
+    pub(super) fn refuse_waiting(&mut self) {
+        let waiting: Vec<_> = self.results().map_or_default(|results| results.waiting().collect());
+        for entry in waiting {
+            self.refuse_found(entry, String::new());
+        }
+    }
+
+    /// Handles the file that the host has opened for a change of the results.
+    pub(super) fn found_opened(&mut self, path: &str) -> Vec<Effect> {
+        let entry = self.waiting_entry(path);
+        entry.map_or_default(|entry| self.write_opened(entry, path))
+    }
+
+    fn write_opened(&mut self, entry: usize, path: &str) -> Vec<Effect> {
+        if self.with_path(path).is_some() {
+            return self.write_found(entry);
+        }
+        self.refuse_found(entry, format!("{path} has moved since the search"));
+        Vec::new()
+    }
+
+    /// Handles a file that the host could not open for a change of the results.
+    pub(super) fn found_missed(&mut self, path: &str, problem: Option<&Problem>) {
+        if let Some(entry) = self.waiting_entry(path) {
+            let reason = problem.map_or_else(|| format!("{path} is not a file"), explain);
+            self.refuse_found(entry, reason);
+        }
+    }
+
+    fn waiting_entry(&self, path: &str) -> Option<usize> {
+        self.results()?.find(path).filter(|entry| self.is_waiting_for(*entry))
+    }
+
+    /// Brings the changes of a file to the results.
+    pub(super) fn follow_file(&mut self, index: usize, changes: &[Change]) {
+        if self.files[index].found.is_some()
+            && self.results_mut().is_some_and(|results| !results.hold(changes))
+        {
+            self.gather(index, changes);
+        }
+    }
+
+    fn gather(&mut self, index: usize, changes: &[Change]) {
+        let file = &self.files[index];
+        let Some((entry, own)) = file.found.zip(self.results_index()) else { return };
+        let (text, step) = (file.document.text().clone(), file.document.step());
+        let Some(results) = &mut self.files[own].results else { return };
+        let Some(gathered) = results.gather(entry, changes, &text, step) else { return };
+        let Gathered { change, goes_to, joins, steps } = gathered;
+        self.change_results(own, |editor| {
+            if let Some(goal) = goes_to {
+                let changes = editor.files[own].document.follow_to(goal);
+                editor.changed_in(own, changes);
+                let results = editor.results();
+                let rest = results.map_or_default(|own| own.whole_difference(entry, &text));
+                editor.change(own, &rest, None);
+                return;
+            }
+            editor.change(own, &change, joins);
+            if let Some(results) = editor.results_mut() {
+                results.link(entry, results.step(), steps);
+            }
+        });
+    }
+
+    /// Changes the results for a file, so that the change does not go back to it.
+    fn change_results(&mut self, index: usize, change: impl FnOnce(&mut Self)) {
+        let follow = |editor: &mut Self, is_following| {
+            if let Some(results) = &mut editor.files[index].results {
+                results.is_following = is_following;
+            }
+        };
+        follow(self, true);
+        change(self);
+        follow(self, false);
+    }
+
+    /// Opens the file of the line at the cursor in the results, in the last used pane beside them.
+    pub(super) fn go_to_found(&mut self) -> Vec<Effect> {
+        let cursor = self.file().cursor();
+        let Some(results) = self.file().results.as_deref() else { return Vec::new() };
+        let Some((entry, position)) = results.place_of(cursor) else { return Vec::new() };
+        let path = results.path(entry).to_owned();
+        let last = |pane: &PaneId| self.file_in(*pane).map(|index| self.files[index].shown);
+        if let Some(pane) = self.panes.others().max_by_key(last) {
+            self.focus_pane(pane);
+        }
+        let Some(index) = self.with_path(&path) else {
+            return vec![
+                self.send(Call::Open { path }, Waiting::Open(Opening::Match { position })),
+            ];
+        };
+        self.go_to_match_in(index, position);
+        Vec::new()
+    }
+
+    /// Jumps to a position that the results have for a file.
+    pub(super) fn go_to_match_in(&mut self, index: usize, position: usize) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let file = &self.files[index];
+        let text = file.document.text();
+        // The file can have changed since the search.
+        let place = text.place(position.min(text.len()));
+        let place = if file.found.is_some() { place } else { Place { column: 0, ..place } };
+        self.go_to_place(index, place);
+    }
+}

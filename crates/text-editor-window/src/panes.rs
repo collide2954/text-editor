@@ -106,6 +106,16 @@ impl Node<Slot> {
         }
     }
 
+    /// Returns the split that has a pane as one of its two parts.
+    fn parent(&mut self, slot: Slot) -> Option<&mut Self> {
+        let Self::Split { parts, .. } = &*self else { return None };
+        if parts.iter().any(|part| matches!(part, Self::Pane(own) if *own == slot)) {
+            return Some(self);
+        }
+        let Self::Split { parts, .. } = self else { return None };
+        parts.iter_mut().find_map(|part| part.parent(slot))
+    }
+
     /// Returns the smallest rows or cells of the area, with those between the panes.
     fn least(&self, along: Direction, room: usize, seam: usize) -> usize {
         match self {
@@ -284,6 +294,16 @@ impl Panes {
         self.last += 1;
         self.put(slot, direction, Slot::File(self.last));
         self.last
+    }
+
+    /// Divides a pane, and returns the number of the new one below it. The new one has `rows` of `all`
+    /// rows.
+    pub fn split_off(&mut self, slot: Slot, rows: usize, all: usize) -> PaneId {
+        let pane = self.split(slot, Direction::Below);
+        if let Some(Node::Split { share, .. }) = self.root.parent(Slot::File(pane)) {
+            *share = Share::Part { second: rows.min(all / 2), of: all.saturating_sub(SEAM) };
+        }
+        pane
     }
 
     fn put(&mut self, slot: Slot, direction: Direction, new: Slot) {

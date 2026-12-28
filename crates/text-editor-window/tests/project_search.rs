@@ -1,0 +1,549 @@
+#![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
+
+mod session;
+
+use proptest::prelude::*;
+use session::{Session, line};
+use text_editor_protocol::{Answer, Call, FileId, FoundFile, FoundPart, Problem};
+use text_editor_window::{Number, Slot};
+
+const LIB: &str = "mod a;\n\nfn main() {\n    let one = 1;\n    let one = one;\n}\n";
+const NOTES: &str = "one\ntwo\nthree\nsomeone\n";
+
+/// The matches of a search for `input` as the host finds them. Adjacent lines are one part.
+fn found(input: &str, files: &[(&str, &str)]) -> Answer {
+    let part = |text: &str, line: usize, start: usize| FoundPart {
+        line,
+        start,
+        text: text.into(),
+        matches: text.match_indices(input).map(|(at, _)| at..at + input.len()).collect(),
+    };
+    let file = |(path, text): &(&str, &str)| {
+        let mut parts: Vec<FoundPart> = Vec::new();
+        let (mut start, mut last) = (0, None);
+        for (number, own) in text.lines().enumerate() {
+            if own.contains(input) {
+                match parts.last_mut().filter(|_| last.is_some_and(|last| last + 1 == number)) {
+                    Some(before) => {
+                        *before =
+                            part(&format!("{}\n{own}", before.text), before.line, before.start);
+                    }
+                    None => parts.push(part(own, number, start)),
+                }
+                last = Some(number);
+            }
+            start += own.len() + 1;
+        }
+        FoundFile { path: (*path).into(), parts }
+    };
+    let files = files.iter().map(file).filter(|file| !file.parts.is_empty()).collect();
+    Answer::Found { root: "/work".into(), files, is_cut: false }
+}
+
+/// A session with one of two files of a project open, and with the prompt of the search.
+fn session() -> Session {
+    let mut session = Session::new();
+    session.open(FileId(1), "/work/src/lib.rs", LIB);
+    session.editor.set_size(30, 80);
+    session.press("C-x p g");
+    session
+}
+
+/// Searches for "one" in both files, with the results in their pane.
+fn results() -> Session {
+    let mut session = session();
+    session.write("one");
+    session.answer(Ok(found("one", &[("notes.txt", NOTES), ("src/lib.rs", LIB)])));
+    session.press("RET");
+    session
+}
+
+fn searches(session: &Session) -> Vec<(String, String, bool, bool)> {
+    let own = |call: &Call| match call {
+        Call::Search { folder, input, is_regex, all } => {
+            Some((folder.clone(), input.clone(), *is_regex, *all))
+        }
+        _ => None,
+    };
+    session.calls.iter().filter_map(|request| own(&request.call)).collect()
+}
+
+/// The rows of the current pane, each with its number.
+fn rows(session: &mut Session) -> Vec<String> {
+    rows_in(session, 30)
+}
+
+/// The rows of the current pane in a window with this height.
+fn rows_in(session: &mut Session, height: usize) -> Vec<String> {
+    let screen = session.editor.screen(height, 80);
+    let row = |row: &text_editor_window::Row| match row.number {
+        Number::Line => format!("line {} {}", row.line, line(row)),
+        Number::Other(number) => format!("{number} {}", line(row)),
+        Number::Hidden => line(row),
+    };
+    screen.rows.iter().map(row).collect()
+}
+
+fn note(session: &mut Session) -> String {
+    session.editor.screen(30, 80).note
+}
+
+/// The host opens the file with the notes.
+fn open_notes(session: &mut Session, text: &str) {
+    let file =
+        Answer::Opened { file: FileId(2), path: "/work/notes.txt".into(), text: text.into() };
+    session.reply(session.last(|call| matches!(call, Call::Open { .. })), Ok(file));
+}
+
+/// The number of panes in the window.
+fn panes(session: &mut Session) -> usize {
+    session.editor.screen(30, 80).others.len() + 1
+}
+
+fn name(session: &mut Session) -> String {
+    session.editor.screen(30, 80).mode.name
+}
+
+/// The text of the file in the other pane.
+fn other(session: &mut Session) -> String {
+    session.press("C-x o");
+    let text = session.text();
+    session.press("C-x o");
+    text
+}
+
+fn edits(session: &Session) -> usize {
+    session.calls.iter().filter(|request| matches!(request.call, Call::Edit { .. })).count()
+}
+
+#[test]
+fn the_results_are_in_a_pane_below_the_file() {
+    let mut session = session();
+    session.write("one");
+    let search = |input: &str| ("/work/src".to_owned(), input.to_owned(), false, false);
+    assert_eq!(searches(&session), [search("o"), search("on"), search("one")]);
+    assert_eq!(panes(&mut session), 1);
+    assert_eq!(note(&mut session), "Searching");
+    session.answer(Ok(found("one", &[("notes.txt", NOTES), ("src/lib.rs", LIB)])));
+    assert_eq!(panes(&mut session), 2);
+    assert_eq!(name(&mut session), "*search*");
+    let all = [
+        "notes.txt",
+        "1 one",
+        "4 someone",
+        "src/lib.rs",
+        "4     let one = 1;",
+        "5     let one = one;",
+    ];
+    assert_eq!(rows(&mut session), all);
+    assert_eq!(note(&mut session), "1 of 5 in 2 files");
+    session.press("C-s C-s");
+    assert_eq!(note(&mut session), "3 of 5 in 2 files");
+    session.press("C-r C-r C-r");
+    assert_eq!(note(&mut session), "5 of 5 in 2 files");
+    session.press("RET");
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(name(&mut session), "*search*");
+    // The cursor is at the last match.
+    session.write("X");
+    assert!(session.text().ends_with("let one = Xone;"));
+}
+
+#[test]
+fn a_canceled_search_leaves_the_window_as_it_was() {
+    let mut session = session();
+    session.write("one");
+    session.answer(Ok(found("one", &[("notes.txt", NOTES)])));
+    assert_eq!(panes(&mut session), 2);
+    session.press("C-g");
+    assert_eq!((panes(&mut session), name(&mut session)), (1, "lib.rs".into()));
+
+    // The earlier results come back, with their cursor and their changes.
+    let mut session = results();
+    session.press("C-e");
+    session.write("!");
+    open_notes(&mut session, NOTES);
+    let before = session.text();
+    session.press("C-x p g");
+    session.write("mod");
+    session.answer(Ok(found("mod", &[("src/lib.rs", LIB)])));
+    assert_eq!(rows(&mut session), ["src/lib.rs", "1 mod a;"]);
+    session.write("x");
+    session.answer(Ok(found("modx", &[("src/lib.rs", LIB)])));
+    assert_eq!(rows(&mut session), [""]);
+    assert_eq!(note(&mut session), "No match");
+    session.press("C-g");
+    assert_eq!(session.text(), before);
+    session.write("?");
+    assert!(session.text().starts_with("notes.txt\none!?\n"));
+}
+
+#[test]
+fn an_older_answer_is_not_shown() {
+    let mut session = session();
+    session.write("on");
+    let first = session.last(|call| matches!(call, Call::Search { .. }));
+    session.write("e");
+    session.reply(first, Ok(found("on", &[("notes.txt", NOTES)])));
+    assert_eq!(panes(&mut session), 1);
+    session.reply(first, Err(Problem::Stopped));
+    session.answer(Ok(found("one", &[("notes.txt", NOTES)])));
+    assert_eq!(note(&mut session), "1 of 2 in 1 file");
+}
+
+#[test]
+fn a_search_without_a_match_says_so() {
+    let mut session = session();
+    session.write("xyz");
+    session.answer(Ok(found("xyz", &[("notes.txt", NOTES)])));
+    assert_eq!((panes(&mut session), note(&mut session)), (1, "No match".into()));
+    let hint = session.editor.screen(30, 80).hint.unwrap();
+    assert_eq!(hint.about, "M-i adds the ignored files");
+    session.press("M-i");
+    let label = session.editor.prompt().unwrap().label.clone();
+    assert_eq!(label, "Search in project (with ignored): ");
+    assert!(searches(&session).last().unwrap().3);
+    session.answer(Ok(found("xyz", &[("notes.txt", NOTES)])));
+    assert_eq!(session.editor.screen(30, 80).hint, None);
+    session.press("RET");
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(session.editor.message(), "No match for xyz");
+
+    // A regular expression with an error is not sent.
+    session.press("C-x p g M-r");
+    session.write("(");
+    assert_eq!(session.editor.prompt().unwrap().label, "Regex search in project: ");
+    let count = searches(&session).len();
+    session.press("M-r");
+    assert_eq!(searches(&session).len(), count + 1);
+}
+
+#[test]
+fn return_waits_for_the_results() {
+    let mut session = session();
+    session.write("one");
+    session.press("RET");
+    assert!(session.editor.prompt().is_some());
+    session.answer(Ok(found("one", &[("notes.txt", NOTES)])));
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(name(&mut session), "*search*");
+}
+
+#[test]
+fn an_edit_in_the_results_changes_an_open_file() {
+    let mut session = results();
+    session.press("M-> C-b");
+    session.calls.clear();
+    session.write("ab");
+    assert!(session.text().ends_with("let one = oneab;"));
+    assert_eq!(edits(&session), 2);
+    let text = LIB.replace("= one;", "= oneab;");
+    assert_eq!(other(&mut session), text);
+    // One undo takes the typed letters back in both places, from either side.
+    session.press("C-/");
+    assert!(session.text().ends_with("let one = one;"));
+    assert_eq!(other(&mut session), LIB);
+    session.press("C-S-z");
+    assert_eq!(other(&mut session), text);
+    session.press("C-x o C-/ C-x o");
+    assert!(session.text().ends_with("let one = one;"));
+    assert_eq!(other(&mut session), LIB);
+}
+
+#[test]
+fn an_edit_in_a_file_changes_the_results() {
+    let mut session = results();
+    session.press("C-x o M-<");
+    session.write("// ");
+    session.press("RET C-x o");
+    let all = rows(&mut session);
+    assert_eq!(all[4..], ["5     let one = 1;", "6     let one = one;"]);
+    session.press("C-x o C-n C-n C-n C-e");
+    session.write(" // here");
+    session.press("C-x o");
+    assert_eq!(rows(&mut session)[4], "5     let one = 1; // here");
+    session.press("C-x o C-/ C-x o");
+    assert_eq!(rows(&mut session)[4], "5     let one = 1; // ");
+}
+
+#[test]
+fn the_paths_and_the_borders_of_the_lines_do_not_change() {
+    let mut session = results();
+    let before = session.text();
+    session.press("M-<");
+    session.write("x");
+    assert_eq!(session.text(), before);
+    // The line break after a line belongs to the results.
+    session.press("C-n C-e C-d");
+    assert_eq!(session.text(), before);
+    session.press("C-a DEL");
+    assert_eq!(session.text(), before);
+}
+
+#[test]
+fn the_host_opens_a_file_for_an_edit() {
+    let mut session = results();
+    session.press("M-< C-n");
+    session.calls.clear();
+    session.write("X");
+    let opens = |session: &Session| {
+        session.calls.iter().filter(|request| matches!(request.call, Call::Open { .. })).count()
+    };
+    assert_eq!(opens(&session), 1);
+    // The next letters do not wait for the host, and go to the file with the first one.
+    session.write("YZ");
+    assert_eq!(opens(&session), 1);
+    assert_eq!(session.text().lines().nth(1), Some("XYZone"));
+    session.press("C-x p g");
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(session.editor.message(), "The files with the last changes are still opening");
+    let opened =
+        Answer::Opened { file: FileId(2), path: "/work/notes.txt".into(), text: NOTES.into() };
+    session.reply(session.last(|call| matches!(call, Call::Open { .. })), Ok(opened));
+    assert!(session.text().starts_with("notes.txt\nXYZone\n"));
+    assert_eq!(name(&mut session), "*search*");
+    session.press("C-x b");
+    session.write("notes.txt");
+    session.press("RET");
+    assert_eq!(session.text(), format!("XYZ{NOTES}"));
+    assert!(session.editor.is_modified());
+    session.press("C-/ C-x o C-x o");
+    assert_eq!(session.text(), NOTES);
+}
+
+#[test]
+fn an_undo_in_a_file_goes_to_the_change_from_the_results() {
+    let mut session = results();
+    session.press("M-< C-n C-n");
+    session.write("X");
+    open_notes(&mut session, NOTES);
+    session.press("C-x o C-x b");
+    session.write("notes.txt");
+    session.press("RET M-< C-/");
+    assert_eq!(session.text(), NOTES);
+    let document = session.editor.document();
+    assert_eq!(document.text().place(document.selections().cursor()).line, 3);
+}
+
+#[test]
+fn the_paths_do_not_scroll_to_the_side() {
+    let mut session = session();
+    session.write("one");
+    let long = format!("one{}", " two".repeat(40));
+    session.answer(Ok(found("one", &[("notes.txt", &long)])));
+    session.press("RET C-e");
+    let all = rows(&mut session);
+    assert_eq!(all[0], "notes.txt");
+    assert!(all[1].starts_with("1 ") && all[1].ends_with(" two"), "{all:?}");
+    assert!(!all[1].contains("one"));
+}
+
+#[test]
+fn a_file_opened_with_return_has_the_changes_from_the_results() {
+    let mut session = results();
+    session.press("M-< C-n");
+    session.write("X");
+    let first = session.last(|call| matches!(call, Call::Open { .. }));
+    session.press("RET");
+    // The file for the visible pane opens first.
+    open_notes(&mut session, NOTES);
+    assert_eq!((name(&mut session), session.text()), ("notes.txt".into(), format!("X{NOTES}")));
+    session.write("Y");
+    session.reply(first, Err(Problem::System("Too many files".into())));
+    assert_eq!(session.text(), format!("XY{NOTES}"));
+    session.press("C-x o");
+    assert_eq!(session.text().lines().nth(1), Some("XYone"));
+}
+
+#[test]
+fn a_file_that_has_changed_since_the_search_refuses_an_edit() {
+    let mut session = results();
+    let before = session.text();
+    session.press("M-< C-n");
+    session.write("X");
+    let opened = |text: &str| Answer::Opened {
+        file: FileId(2),
+        path: "/work/notes.txt".into(),
+        text: text.into(),
+    };
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.reply(open, Ok(opened("zero\none\n")));
+    assert_eq!(session.text(), before);
+    assert_eq!(session.editor.message(), "notes.txt has changed since the search");
+
+    let mut session = results();
+    session.press("M-< C-n");
+    session.write("X");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.reply(open, Err(Problem::System("Permission denied".into())));
+    assert_eq!(session.text(), before);
+    assert_ne!(session.editor.message(), "");
+}
+
+#[test]
+fn return_opens_the_line_in_the_file() {
+    let mut session = results();
+    session.press("M-> RET");
+    assert_eq!(name(&mut session), "lib.rs");
+    assert_eq!(panes(&mut session), 2);
+    let document = session.editor.document();
+    assert_eq!(document.text().place(document.selections().cursor()).line, 4);
+
+    session.press("C-x o M-< C-n C-n RET");
+    let opened =
+        Answer::Opened { file: FileId(2), path: "/work/notes.txt".into(), text: NOTES.into() };
+    session.answer(Ok(opened));
+    assert_eq!(name(&mut session), "notes.txt");
+    let document = session.editor.document();
+    assert_eq!(document.text().place(document.selections().cursor()).line, 3);
+    let screen = session.editor.screen(30, 80);
+    assert!(screen.layout.find(Slot::File(screen.others[0].pane)).is_some());
+    assert_eq!(screen.others[0].mode.name, "*search*");
+}
+
+#[test]
+fn a_save_in_the_results_saves_their_files() {
+    let mut session = results();
+    session.press("M->");
+    session.write("x");
+    session.calls.clear();
+    session.press("C-x C-s");
+    // Before the save, the file is formatted.
+    let saves = |call: &Call| matches!(call, Call::Format { file: FileId(1), .. });
+    assert_eq!(session.calls.iter().filter(|request| saves(&request.call)).count(), 1);
+}
+
+#[test]
+fn the_results_can_be_read_again() {
+    let mut session = results();
+    session.press("C-n");
+    session.press("M-x");
+    session.write("revert-file");
+    session.press("RET");
+    assert_eq!(searches(&session).len(), 4);
+    session.answer(Ok(found("one", &[("notes.txt", "one\none\none\n")])));
+    assert_eq!(rows(&mut session), ["notes.txt", "1 one", "2 one", "3 one"]);
+    assert_eq!(session.editor.message(), "3 matches");
+}
+
+/// A window with the open file above the results, and a host that opens the notes.
+struct Window {
+    session: Session,
+}
+
+impl Window {
+    /// Works in the pane of the open file.
+    fn above<T>(&mut self, work: impl FnOnce(&mut Session) -> T) -> T {
+        self.session.press("C-x o");
+        let result = work(&mut self.session);
+        self.session.press("C-x o");
+        result
+    }
+
+    fn text_of(&mut self, name: &str) -> String {
+        self.above(|session| {
+            session.press("C-x b");
+            session.write(name);
+            session.press("RET");
+            let text = session.text();
+            session.press("C-x b");
+            session.write("lib.rs");
+            session.press("RET");
+            text
+        })
+    }
+
+    fn answer_opens(&mut self) {
+        let calls = std::mem::take(&mut self.session.calls);
+        for request in calls {
+            if matches!(request.call, Call::Open { .. }) {
+                self.session.calls.push(request);
+                open_notes(&mut self.session, NOTES);
+                self.session.calls.clear();
+            }
+        }
+    }
+
+    /// Whether each line of the results is in the line of the file with its number.
+    fn fits(&mut self) -> Result<(), TestCaseError> {
+        let has_notes = self.has_notes();
+        let notes = if has_notes { self.text_of("notes.txt") } else { NOTES.to_owned() };
+        let files = [notes, self.text_of("lib.rs")];
+        let mut file = 0;
+        self.session.editor.scroll(-1000);
+        for row in rows_in(&mut self.session, 1000) {
+            if row == "notes.txt" || row == "src/lib.rs" {
+                file = usize::from(row == "src/lib.rs");
+                continue;
+            }
+            let (number, text) = row.split_once(' ').unwrap();
+            let line = files[file].split('\n').nth(number.parse::<usize>().unwrap() - 1);
+            prop_assert!(line.is_some_and(|line| line.contains(text)), "{row:?}: {line:?}");
+        }
+        Ok(())
+    }
+
+    fn has_notes(&mut self) -> bool {
+        self.above(|session| {
+            session.press("C-x b");
+            session.write("notes.tx");
+            let has_notes = session.editor.screen(30, 80).hint.is_some_and(|hint| hint.count > 0);
+            session.press("C-g");
+            has_notes
+        })
+    }
+}
+
+proptest! {
+    #[test]
+    fn the_results_always_have_the_lines_of_the_files(
+        steps in prop::collection::vec((0usize..10, 0usize..2, 0usize..8, 0usize..20), 1..25),
+    ) {
+        let mut window = Window { session: results() };
+        let original = window.session.text();
+        for (step, place, line, column) in steps {
+            let work = |session: &mut Session| {
+                if step > 3 {
+                    session.press("M-<");
+                    for _ in 0..line {
+                        session.press("C-n");
+                    }
+                    for _ in 0..column {
+                        session.press("C-f");
+                    }
+                }
+                match step {
+                    0 | 1 => session.press("C-/"),
+                    2 => session.press("C-S-z"),
+                    3 => session.write("z"),
+                    4 | 5 => session.write("ab"),
+                    6 => session.press("DEL"),
+                    7 => session.press("C-d C-d"),
+                    // In the results, RET opens the file.
+                    8 => {
+                        let effects = session.editor.paste("c\nd");
+                        session.take(effects);
+                    }
+                    _ => session.press("C-SPC C-n C-w"),
+                }
+            };
+            if place == 0 { work(&mut window.session) } else { window.above(work) }
+            window.answer_opens();
+            window.fits()?;
+        }
+        // The original files have the original results.
+        window.above(|session| session.press(&["C-/"; 100].join(" ")));
+        prop_assert_eq!(window.text_of("lib.rs"), LIB);
+        if window.has_notes() {
+            window.above(|session| {
+                session.press("C-x b");
+                session.write("notes.txt");
+                session.press("RET");
+                session.press(&["C-/"; 100].join(" "));
+            });
+            prop_assert_eq!(window.text_of("notes.txt"), NOTES);
+        }
+        window.fits()?;
+        prop_assert_eq!(window.session.text(), original);
+    }
+}

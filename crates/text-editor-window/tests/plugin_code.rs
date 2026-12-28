@@ -1118,10 +1118,11 @@ fn an_early_return_waits_for_the_choices() {
 #[test]
 fn a_plugin_with_two_equal_choices_stops() {
     let choices = vec![choice("one", "a"), choice("two", ""), choice("one", "b")];
-    let mut plugins = [asked(Form::Choice { choices }), asked(Form::Search)];
-    plugins[1].session.write("o");
-    plugins[1].tell(&found_for("o", &["one", "one"], ""));
-    for plugin in plugins {
+    let mut choice = asked(Form::Choice { choices });
+    let mut search = asked(Form::Search);
+    search.session.write("o");
+    search.tell(&found_for("o", &["one", "one"], ""));
+    for plugin in [&mut choice, &mut search] {
         let stop = Call::StopPlugin { plugin: "chat".into() };
         assert_eq!(plugin.session.calls.last().unwrap().call, stop);
         assert!(plugin.session.editor.prompt().is_none());
