@@ -1,7 +1,9 @@
 //! The views with the list of the references, the problems of the library, and one reference.
 
 use text_editor_interface::text::{cut, length, plain, plain_name, wrap};
-use text_editor_interface::{FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys};
+use text_editor_interface::{
+    FromPlugin, Line, Mirror, Piece, Tone, View, ViewId, cell, keys, skeleton,
+};
 
 use crate::check::Duplicates;
 use crate::collection::{Collection, Order, Problems, authors, line};
@@ -62,12 +64,13 @@ pub struct List {
 }
 
 impl Views {
-    /// Returns the messages that bring all views to the state of a library. Without one, the views tell
-    /// that the plugin is reading it.
+    /// Returns the messages that bring all views to the state of a library. Without one, the views show
+    /// bars, because the plugin is still reading it.
     pub fn draw(&mut self, own: Option<&Collection>) -> Vec<FromPlugin> {
         let mut messages = self.draw_list(own);
         if let Some(mirror) = &mut self.problems {
-            let (status, mut lines) = own.map_or_else(reading, problems);
+            let (status, mut lines) =
+                own.map_or_else(|| (String::new(), unread_problems(self.width)), problems);
             let mut all = head(&PROBLEM_KEYS, own, self.width);
             all.append(&mut lines);
             messages.extend(update(mirror, view(PROBLEMS, "endnote-check", status, all)));
@@ -78,7 +81,10 @@ impl Views {
     pub fn draw_list(&mut self, own: Option<&Collection>) -> Vec<FromPlugin> {
         let width = self.width;
         let Some(List { filter, order, mirror }) = &mut self.list else { return Vec::new() };
-        let (status, mut lines) = own.map_or_else(reading, |own| rows(own, filter, *order, width));
+        let (status, mut lines) = own.map_or_else(
+            || (String::new(), unread_rows(*order, width)),
+            |own| rows(own, filter, *order, width),
+        );
         let mut all = head(&LIST_KEYS, own, width);
         all.append(&mut lines);
         update(mirror, view(LIST, "endnote", status, all))
@@ -145,9 +151,23 @@ fn update(mirror: &mut Mirror, view: View) -> Vec<FromPlugin> {
     messages
 }
 
-fn reading() -> (String, Vec<Line>) {
-    let pieces = vec![Piece::new(INDENT, "Reading the library\u{2026}", Tone::Quiet)];
-    ("reading".into(), vec![Line { pieces, ..Line::default() }])
+/// Returns the names of the columns and the bars of a list whose library is not read yet.
+fn unread_rows(order: Order, width: usize) -> Vec<Line> {
+    let columns = columns(width);
+    let mut lines = vec![heads(&columns, order)];
+    lines.extend(skeleton::lines(&columns, skeleton::ROWS));
+    lines
+}
+
+/// The same for the problems of a library.
+fn unread_problems(width: usize) -> Vec<Line> {
+    let year = INDENT + AUTHOR + GAP;
+    let title = year + 2 * (YEAR + GAP);
+    let space = width.saturating_sub(title + 1).min(WIDEST);
+    let columns = [(INDENT, AUTHOR), (year, YEAR), (year + YEAR + GAP, YEAR), (title, space)];
+    let mut lines = vec![text(INDENT, "Duplicates", Tone::Head)];
+    lines.extend(skeleton::lines(&columns, skeleton::ROWS));
+    lines
 }
 
 /// Returns the lines with the keys, and a note about the library.
@@ -169,24 +189,35 @@ fn count(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-/// Returns the text for the mode line and the rows of the references.
-fn rows(own: &Collection, filter: &str, order: Order, width: usize) -> (String, Vec<Line>) {
-    let found = own.find(filter, order);
+/// Returns the first cells and the widths of the author, the year, the title and the journal.
+fn columns(width: usize) -> [(usize, usize); 4] {
     let journal = if width >= 100 { 28 } else { 18 };
     let year = INDENT + AUTHOR + GAP;
     let title = year + YEAR + GAP;
     let space = width.saturating_sub(title + GAP + journal + 1).max(20);
-    let last = title + space + GAP;
-    let columns = [
-        (INDENT, "Author", Order::Author),
-        (year, "Year", Order::Year),
-        (title, "Title", Order::Title),
-        (last, "Journal or book", Order::Journal),
+    [(INDENT, AUTHOR), (year, YEAR), (title, space), (title + space + GAP, journal)]
+}
+
+/// Returns the line with the names of the columns.
+fn heads(columns: &[(usize, usize); 4], order: Order) -> Line {
+    let names = [
+        ("Author", Order::Author),
+        ("Year", Order::Year),
+        ("Title", Order::Title),
+        ("Journal or book", Order::Journal),
     ];
-    let heads = columns.map(|(cell, name, own)| {
-        Piece::new(cell, name, if own == order { Tone::Head } else { Tone::Quiet })
-    });
-    let mut lines = vec![Line { pieces: heads.into(), ..Line::default() }];
+    let head = |((cell, _), (name, own)): (&(usize, usize), (&str, Order))| {
+        Piece::new(*cell, name, if own == order { Tone::Head } else { Tone::Quiet })
+    };
+    Line { pieces: columns.iter().zip(names).map(head).collect(), ..Line::default() }
+}
+
+/// Returns the text for the mode line and the rows of the references.
+fn rows(own: &Collection, filter: &str, order: Order, width: usize) -> (String, Vec<Line>) {
+    let found = own.find(filter, order);
+    let columns = columns(width);
+    let [_, (year, _), (title, space), (last, journal)] = columns;
+    let mut lines = vec![heads(&columns, order)];
     for index in found.iter().take(MOST_ROWS) {
         let reference = &own.library.references[*index];
         let pieces = [

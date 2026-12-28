@@ -317,8 +317,11 @@ fn a_slow_request_stops() {
     let (server, _project, mut window) = open("GET {{host}}/slow\n");
     window.press("down");
     window.send_first();
-    window.wait_for(&["Waiting for the response"]);
-    window.wait(|screen| labels(screen) == ["Stop"]);
+    // Four gray bars stand for the response.
+    window.wait(|screen| {
+        let block = block(screen);
+        labels(screen) == ["Stop"] && block.len() == 4 && block.iter().all(|line| line.trim() == "")
+    });
     assert!(server.next().starts_with("GET /slow HTTP/1.1\r\n"));
     window.press("C-c C-i");
     window.wait_for(&["Stopped  "]);

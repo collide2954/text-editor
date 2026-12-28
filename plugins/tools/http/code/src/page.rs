@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use text_editor_interface::http::Response;
 use text_editor_interface::{
-    Block, BlockId, BlockMirror, Button, ButtonIcon, ButtonMirror, DocumentId, FromPlugin, Tone,
+    Block, BlockId, BlockMirror, Button, ButtonIcon, ButtonMirror, DocumentId, FromPlugin, skeleton,
 };
 use tokio::sync::oneshot;
 
 use crate::compose::outline;
-use crate::shown::{Arrived, End, line};
+use crate::shown::{Arrived, End};
 use crate::source::{Request, Source};
 use crate::variables::Scope;
 
@@ -231,7 +231,8 @@ impl Page {
             let Some(entry) = entry else { continue };
             let lines = match &entry.arrived {
                 Some(arrived) => arrived.block(width),
-                None => vec![line("Waiting for the response", Tone::Quiet)],
+                // The state and the first lines of a short response.
+                None => skeleton::lines(&[(0, width.min(WAITING))], 4),
             };
             blocks.push(Block {
                 id: Self::block(*key),
@@ -252,6 +253,9 @@ impl Page {
         messages
     }
 }
+
+/// The usual width of a line in a response that has not arrived.
+const WAITING: usize = 48;
 
 /// Returns the button after the first line of a request.
 fn button(position: u32, is_running: bool) -> Button {

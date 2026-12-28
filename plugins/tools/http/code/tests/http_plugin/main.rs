@@ -5,7 +5,9 @@ mod editor;
 
 use std::time::Duration;
 
-use text_editor_interface::{Document, DocumentEvent, DocumentId, Form, ToPlugin, ViewId};
+use text_editor_interface::{
+    Document, DocumentEvent, DocumentId, Form, ToPlugin, ViewId, skeleton,
+};
 use text_editor_plugin::Manifest;
 use tokio::time::advance;
 
@@ -30,7 +32,8 @@ async fn a_request_runs_from_its_button_to_the_response_below_it() {
         assert!(sent.starts_with("POST /two HTTP/1.1\r\nHost: localhost:8080\r\n"), "{sent}");
         assert!(sent.ends_with("\r\nContent-Length: 8\r\n\r\n{\"a\": 1}"), "{sent}");
         assert_eq!((editor.labels(), &*editor.state), (vec!["Send", "Stop"], "run"));
-        assert_eq!(editor.block(0), ["Waiting for the response"]);
+        let lines = editor.blocks[0].lines.as_deref().unwrap();
+        assert!(lines.iter().all(skeleton::is_pending), "bars stand for the response: {lines:?}");
 
         advance(Duration::from_millis(1500)).await;
         editor
