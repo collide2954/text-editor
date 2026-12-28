@@ -52,7 +52,7 @@ pub use link::Link;
 pub use listing::{Icon, Piece, RowIcon, Tone};
 pub use mode::{FileState, ModeLine, ServerMark};
 pub use moves::Moves;
-pub use picture::{Picture, PictureRow};
+pub use picture::{Gap, Picture, PictureRow};
 pub use plugins::{
     Active, Code, Contents, Download, ModeLinePlugin, PluginFile, PluginJob, PluginNews, Plugins,
     Theme,

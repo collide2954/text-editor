@@ -79,6 +79,8 @@ pub enum Tone {
     Head,
     /// A value that differs from the one that it is compared with.
     Differs,
+    /// A gray bar in place of a text that is still loading. The text is spaces.
+    Pending,
 }
 
 /// A row of a picture. The picture covers the same cells in several lines. It also covers the pieces

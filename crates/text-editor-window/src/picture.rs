@@ -88,6 +88,17 @@ pub struct PictureRow {
     pub row: usize,
 }
 
+/// The part in one row of the area for a picture that is still loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// The first cell of the area.
+    pub cell: usize,
+    /// The width of the area in cells.
+    pub width: usize,
+    /// Whether this is the first row of the area, and whether it is the last one.
+    pub ends: [bool; 2],
+}
+
 impl PictureRow {
     /// Returns all rows of a picture.
     pub fn all(picture: &Picture, cell: usize, area: [usize; 2]) -> impl Iterator<Item = Self> {

@@ -11,7 +11,7 @@ use text_editor_text::{Document, Text};
 use crate::colors::Colors;
 use crate::differences::Differences;
 use crate::listing::{Piece, Tone};
-use crate::picture::{PictureRow, Shades};
+use crate::picture::{Gap, PictureRow, Shades};
 use crate::screen::{Row, View, cut, joined, length, visible};
 use crate::wrapping::{UNLIMITED, Wrap};
 
@@ -287,6 +287,7 @@ const fn tone(tone: PluginTone) -> Tone {
         PluginTone::Wrong => Tone::Danger,
         PluginTone::Head => Tone::Head,
         PluginTone::Differs => Tone::Differs,
+        PluginTone::Pending => Tone::Pending,
     }
 }
 
@@ -303,7 +304,8 @@ fn text(line: &Line) -> String {
 }
 
 /// Writes the pieces and the pictures of a line into a row. A picture hides the pieces that start in
-/// its cells. `shown` returns the visible part of a piece and its cell in the row.
+/// its cells, and the row also gets the area of a picture that is still loading. `shown` returns the
+/// visible part of a piece and its cell in the row.
 fn draw(
     row: &mut Row,
     line: &Line,
@@ -320,7 +322,15 @@ fn draw(
             row: strip.row.into(),
         })
     };
-    row.pictures = line.strip.iter().chain(beside).filter_map(picture).collect();
+    let strips = || line.strip.iter().chain(beside);
+    row.pictures = strips().filter_map(picture).collect();
+    let is_missing = |strip: &&Strip| pictures.is_none_or(|own| !own.contains_key(&strip.picture));
+    let gap = |strip: &Strip| Gap {
+        cell: strip.cell.into(),
+        width: strip.width.into(),
+        ends: [strip.row == 0, strip.row + 1 == strip.height],
+    };
+    row.gaps = strips().filter(is_missing).map(gap).collect();
     let is_hidden = |cell: usize| {
         let covers = |own: &PictureRow| (own.cell..own.cell + own.area[0]).contains(&cell);
         row.pictures.iter().any(covers)
@@ -441,15 +451,18 @@ mod tests {
             let mut row = Row::default();
             fill(&mut row, &line, &[], Some(pictures), &(0..12), is_old);
             let texts: Vec<_> = row.pieces.iter().map(|piece| piece.text.clone()).collect();
-            (texts, row.pictures)
+            (texts, row.pictures, row.gaps)
         };
-        assert_eq!(filled(&pictures, false), (vec!["Anna".into(), "[Pic".into()], Vec::new()));
+        // The area does not change its size when the picture arrives.
+        let gap = Gap { cell: 8, width: 4, ends: [false, true] };
+        let texts = vec!["Anna".into(), "[Pic".into()];
+        assert_eq!(filled(&pictures, false), (texts, Vec::new(), vec![gap]));
         let picture = Picture::new(1, 1, vec![9; 4]).unwrap();
         pictures.insert(PictureId(7), Shades::new(picture.clone()));
-        let (texts, rows) = filled(&pictures, false);
-        assert_eq!(texts, ["Anna"]);
+        let (texts, rows, gaps) = filled(&pictures, false);
+        assert_eq!((texts, gaps), (vec!["Anna".into()], Vec::new()));
         assert_eq!(rows, [PictureRow { picture, cell: 8, area: [4, 2], row: 1 }]);
-        let (_, old) = filled(&pictures, true);
+        let (_, old, _) = filled(&pictures, true);
         assert_eq!(old[0].picture.pixels()[..], [9, 9, 9, 3]);
         let outside = Strip { row: 2, ..strip };
         assert_eq!(clean(Line { strip: Some(outside), ..line }).strip, None);

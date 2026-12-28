@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use text_editor_interface::chat::{Reaction, Talk};
+use text_editor_interface::chat::{Reaction, Talk, list_skeleton, talk_skeleton};
 use text_editor_interface::{
     Block, BlockId, Choice, DocumentId, Form, FromPlugin, Input, Line, PictureId, Piece,
     QuestionId, Strip, Tone, View, ViewId, encode,
@@ -118,12 +118,12 @@ fn dinner() -> View {
     ]));
     talk.add(1, "18:02", Some(("Mira Holt", Quiet)), plan);
 
-    let mut guest = vec![talk.quote(&format!("Mira Holt: {PLAN}"))];
+    let mut guest = vec![talk.quote(Some(&format!("Mira Holt: {PLAN}")))];
     guest.extend(talk.text(GUEST, Plain));
     talk.note(&mut guest, "(edited)");
     talk.add(2, "18:04", Some(("Jonas", Quiet)), guest);
 
-    let mut answer = vec![talk.quote(&format!("Jonas: {GUEST}"))];
+    let mut answer = vec![talk.quote(Some(&format!("Jonas: {GUEST}")))];
     answer.extend(talk.text("Of course \u{1f600}\u{1f468}\u{200d}\u{1f373} See you then.", Plain));
     answer.extend(talk.reactions(&[reaction("\u{1f525}", 12, false)]));
     talk.add(3, "18:05", Some(("You", Quiet)), answer);
@@ -247,6 +247,27 @@ fn the_views_of_a_plugin_look_as_they_did() {
                           so the names have more space.",
     );
     assert_picture("view-input", &session.editor.screen(22, WIDTH), size, None);
+}
+
+/// While data loads, each view has the same bars in the places of its texts and pictures.
+#[test]
+fn the_views_that_load_look_as_they_did() {
+    let mut session = Session::new(22);
+    session.start("chat");
+    session.tell(&FromPlugin::Open(View { lines: list_skeleton(WIDTH), ..list() }));
+    session.tell(&FromPlugin::Show { view: LIST });
+    let size = (720.0, 488.0);
+    assert_picture("view-loading-list", &session.editor.screen(22, WIDTH), size, None);
+
+    let mut lines = talk_skeleton(WIDTH);
+    lines.truncate(8);
+    lines.extend(room().lines);
+    session.tell(&FromPlugin::Open(View { lines: lines.clone(), ..room() }));
+    session.tell(&FromPlugin::Show { view: ROOM });
+    // The light of the current line is behind the area of the picture.
+    let picture = lines.iter().position(|line| line.strip.is_some()).unwrap();
+    session.press(&vec!["C-p"; lines.len() - picture].join(" "));
+    assert_picture("view-loading-chat", &session.editor.screen(22, WIDTH), size, None);
 }
 
 #[test]

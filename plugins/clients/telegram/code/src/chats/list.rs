@@ -1,6 +1,6 @@
 //! The list of chats.
 
-use text_editor_interface::chat::{Entry, list, notice};
+use text_editor_interface::chat::{Entry, list, list_skeleton, notice};
 use text_editor_interface::{Line, Tone};
 
 use super::label::{sender, summary, words};
@@ -14,10 +14,11 @@ pub const fn chat_of(item: u64) -> ChatId {
     ChatId(item.cast_signed())
 }
 
-/// Returns the lines for a window with `width` cells. Without chats, they contain the notice.
-pub fn lines(chats: &[Chat], text: &str, width: usize) -> Vec<Line> {
+/// Returns the lines for a window with `width` cells. Without chats, they contain the notice, or bars
+/// if there is none because the list is still loading.
+pub fn lines(chats: &[Chat], text: Option<&str>, width: usize) -> Vec<Line> {
     if chats.is_empty() {
-        return notice(text, width);
+        return text.map_or_else(|| list_skeleton(width), |text| notice(text, width));
     }
     let entry = |chat: &Chat| {
         let (name_tone, count_tone) =
@@ -59,7 +60,7 @@ mod tests {
 
     #[test]
     fn a_long_notice_is_wrapped() {
-        let lines = lines(&[], "There is no connection.\n\nthe cable is out", 16);
+        let lines = lines(&[], Some("There is no connection.\n\nthe cable is out"), 16);
         let texts: Vec<_> = lines.iter().map(|line| line.pieces[0].text.as_str()).collect();
         assert_eq!(texts, ["There is no", "connection.", "", "the cable is out"]);
     }

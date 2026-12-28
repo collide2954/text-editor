@@ -935,10 +935,16 @@ The host compiles the code at the first start of a new version, which can take f
 plugin. It keeps the result, so each later start takes less than a second.
 
 The crate `text-editor-interface` has the messages of the interface. The editor draws the buffers and
-handles their keys, the cursor and the undo steps, so a plugin sends only text and pictures. `cargo xtask
-plugin pack telegram out` builds the crate in `plugins/clients/telegram/code`, and adds the licenses of its
-dependencies. The package does not contain the source. This requires `cargo install cargo-about --features
-cli`.
+handles their keys, the cursor and the undo steps, so a plugin sends only text and pictures.
+
+While its data loads, a view shows gray bars in the places of the texts, as in the lists of Telegram.
+`skeleton::lines` returns these bars for the columns of a list. They need `interface = "^1.24"`. The editor
+reserves the area of a picture that has not arrived. If the data does not arrive, the plugin replaces the
+bars with the reason.
+
+`cargo xtask plugin pack telegram out` builds the crate in `plugins/clients/telegram/code`, and adds the
+licenses of its dependencies. The package does not contain the source. This requires `cargo install
+cargo-about --features cli`.
 
 A tag such as `rust-v1.0.0` tests, packs and releases one plugin. CI tests each change to the editor with
 the newest compatible release of each plugin. `tests/released.rs` in the host needs a sample for each file

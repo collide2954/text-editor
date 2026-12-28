@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
-use text_editor_interface::chat::{Talk, items_before, line};
+use text_editor_interface::chat::{Talk, items_before, line, talk_skeleton};
 use text_editor_interface::picture::area;
 use text_editor_interface::text::{cut, plain, plain_name};
 use text_editor_interface::{Line, Mirror, PictureId, SelectedFile, Strip, Tone, ViewId, cell};
@@ -164,7 +164,10 @@ enum Found {
 /// The state of the messages of a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loaded {
+    /// The first messages are still loading.
     Nothing,
+    /// The first messages did not load, or there is no session.
+    Failed,
     /// Messages can be missing after the loaded ones, until the newest are loaded again.
     Outdated,
     /// The newest messages are loaded, and there is no gap between the messages.
@@ -207,6 +210,13 @@ pub struct Room {
     /// The line before the first new message.
     border: Option<usize>,
     width: usize,
+}
+
+impl Loaded {
+    /// Whether the messages of the chat have arrived.
+    pub const fn has_messages(self) -> bool {
+        matches!(self, Self::Outdated | Self::Newest)
+    }
 }
 
 impl Room {
@@ -254,6 +264,22 @@ impl Room {
         }
     }
 
+    /// Records that the first messages are loading.
+    pub fn start_loading(&mut self) {
+        if self.loaded == Loaded::Failed {
+            self.loaded = Loaded::Nothing;
+            self.arrange();
+        }
+    }
+
+    /// Records that the request for the first messages has failed.
+    pub fn stop_loading(&mut self) {
+        if self.loaded == Loaded::Nothing {
+            self.loaded = Loaded::Failed;
+            self.arrange();
+        }
+    }
+
     /// Adds the messages before the first one.
     pub fn receive_earlier(&mut self, messages: Vec<Message>, is_start: bool) {
         self.is_start = is_start;
@@ -269,7 +295,7 @@ impl Room {
         }
         let first = self.first();
         // An edited message before the loaded ones would leave a gap.
-        if self.loaded != Loaded::Nothing
+        if self.loaded.has_messages()
             && !self.is_start
             && first.is_some_and(|first| message.id < first)
         {
@@ -447,7 +473,7 @@ impl Room {
         self.target = None;
         self.forget_pictures();
         self.first_new = None;
-        (self.loaded, self.is_start) = (Loaded::Nothing, false);
+        (self.loaded, self.is_start) = (Loaded::Failed, false);
         self.forget_requests();
     }
 
@@ -664,19 +690,19 @@ impl Room {
         self.lines.clone()
     }
 
-    /// Returns the text of the line that quotes the original of a reply.
-    fn quote(&self, original: &Original) -> String {
+    /// Returns the text of the line that quotes the original of a reply, or `None` while it is loading.
+    fn quote(&self, original: &Original) -> Option<String> {
         let found = self.originals.get(&original.id);
         let message = self.messages.get(&original.id).or(match found {
             Some(Found::Message(message)) => Some(message),
             _ => None,
         });
         match message {
-            Some(message) if original.quote.is_empty() => summary(message),
-            Some(message) => format!("{}: {}", sender(message), original.quote),
-            None if !original.quote.is_empty() => original.quote.clone(),
-            None if matches!(found, Some(Found::Deleted)) => "Deleted message".into(),
-            None => "Loading the original message".into(),
+            Some(message) if original.quote.is_empty() => Some(summary(message)),
+            Some(message) => Some(format!("{}: {}", sender(message), original.quote)),
+            None if !original.quote.is_empty() => Some(original.quote.clone()),
+            None if matches!(found, Some(Found::Deleted)) => Some("Deleted message".into()),
+            None => None,
         }
     }
 
@@ -689,7 +715,7 @@ impl Room {
         lines.extend(talk.reactions(&message.reactions));
         if let Some(original) = &message.original {
             let item = Some(Item::Quote(message.id).number());
-            lines.insert(0, Line { item, ..talk.quote(&self.quote(original)) });
+            lines.insert(0, Line { item, ..talk.quote(self.quote(original).as_deref()) });
         }
         lines
     }
@@ -744,8 +770,8 @@ impl Room {
             let parts = label.iter().chain(Some(text).filter(|text| !text.is_empty()));
             let parts = parts.flat_map(|text| talk.text(text, Tone::Quiet));
             let original = target.and_then(Target::original);
-            let quote =
-                original.map(|original| talk.quote(&self.quote(&Original::whole(original))));
+            let quote = original
+                .map(|original| talk.quote(self.quote(&Original::whole(original)).as_deref()));
             let mut content = quote.into_iter().chain(parts).collect();
             if matches!(target, Some(Target::Edit(_))) {
                 talk.note(&mut content, "(edit)");
@@ -754,16 +780,19 @@ impl Room {
         }
         let mut lines = talk.into_lines();
         if lines.is_empty() {
-            let text = match self.loaded {
-                Loaded::Nothing => "Loading messages",
-                _ => "No messages yet",
-            };
-            lines.push(line(0, text, Tone::Quiet));
+            match self.loaded {
+                Loaded::Nothing => lines = talk_skeleton(self.width),
+                Loaded::Failed => lines.push(line(0, "The messages are not loaded", Tone::Quiet)),
+                _ => lines.push(line(0, "No messages yet", Tone::Quiet)),
+            }
         }
         if let Some(target) = self.target {
             let text = match target {
                 Target::Reply(message) => {
-                    format!("Reply to {}", self.quote(&Original::whole(message)))
+                    format!(
+                        "Reply to {}",
+                        self.quote(&Original::whole(message)).unwrap_or_default()
+                    )
                 }
                 Target::Edit(message) => {
                     let old = self.messages.get(&message).map(words);
@@ -913,17 +942,17 @@ Friday, 25 December 2026
 Friday, 25 December 2026
 18:02  Anna  Are you
              coming?
-18:02  Ben   \u{2502} Anna: Are you \u{2026}
+18:02  Ben   > Anna: Are you \u{2026}
              Yes
-18:02        \u{2502} Anna: coming
+18:02        > Anna: coming
              Yes (edited)
-18:02        \u{2502} Loading the or\u{2026}
+18:02        [bar]
              Yes
-18:02        \u{2502} Loading the or\u{2026}
+18:02        [bar]
              [Picture]
              Yes
 ";
-        assert_eq!(text(&room), wanted);
+        assert_eq!(text(&room), wanted.replace("[bar]", &" ".repeat(17)));
         assert_eq!(room.lines[10].strip.unwrap().cell, 13);
         // Only the originals that are not loaded are requested, and only once.
         assert_eq!(room.request_originals(0..9), [MessageId(1)]);
@@ -933,13 +962,13 @@ Friday, 25 December 2026
         assert_eq!(room.request_originals(0..99), [MessageId(1)], "there was no connection");
         room.receive_originals(&[MessageId(1), MessageId(2)], Some(vec![message(1, "", "Hi")]));
         let quotes = |room: &Room| [7, 9].map(|line| room.lines[line].pieces[1].text.clone());
-        assert_eq!(quotes(&room), ["\u{2502} You: Hi", "\u{2502} Deleted message"]);
+        assert_eq!(quotes(&room), ["> You: Hi", "> Deleted message"]);
         room.hear(message(1, "", "Hello"));
-        assert_eq!(quotes(&room)[0], "\u{2502} You: Hello");
+        assert_eq!(quotes(&room)[0], "> You: Hello");
         room.delete(&[MessageId(3)]);
         let words = text(&room);
         let quote = words.lines().nth(1).unwrap();
-        assert_eq!(quote, "18:02  Ben  \u{2502} Deleted message");
+        assert_eq!(quote, "18:02  Ben  > Deleted message");
         assert_eq!(room.place(MessageId(6)), Some((5, 12)));
         assert_eq!(room.place(MessageId(3)), None);
     }

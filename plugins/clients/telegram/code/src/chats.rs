@@ -354,10 +354,10 @@ impl Chats {
         .into()
     }
 
-    /// Returns the text of an empty list.
-    fn notice(&self) -> String {
-        match &self.state {
-            State::Connecting => "Connecting to Telegram".into(),
+    /// Returns the text of an empty list, or `None` while it is loading.
+    fn notice(&self) -> Option<String> {
+        Some(match &self.state {
+            State::Connecting => return None,
             State::Online => "There are no chats".into(),
             State::Offline(reason) => format!(
                 "There is no connection to Telegram.\nThe next attempt is automatic.\n\n{reason}"
@@ -367,7 +367,7 @@ impl Chats {
                 None => "You are not signed in to Telegram.\nM-x telegram signs in.".into(),
             },
             State::Failed(reason) => format!("{reason}\nM-x telegram connects again"),
-        }
+        })
     }
 
     /// Returns the warning for the quit prompt about messages on their way. They continue without a
@@ -434,7 +434,7 @@ impl Chats {
     }
 
     fn show_list(&mut self, status: String) {
-        let lines = list::lines(&self.all, &self.notice(), self.width);
+        let lines = list::lines(&self.all, self.notice().as_deref(), self.width);
         let Some(List { mirror, is_current }) = &mut self.list else { return };
         *is_current = true;
         let had_chats = mirror.view().is_some_and(|view| view.lines.iter().any(has_chat));
@@ -468,7 +468,7 @@ impl Chats {
         let Some(room) = self.rooms.iter_mut().find(|room| room.view == view) else { return };
         // The lines have other numbers now, and the editor sends the new ones.
         if !is_online
-            || room.loaded == Loaded::Nothing
+            || !room.loaded.has_messages()
             || !room.mirror.is_current(changes)
             || lines.is_empty()
         {
@@ -691,6 +691,10 @@ impl Chats {
                 | Asked::Until { chat, .. },
                 Err(Problem::Offline),
             ) => self.change_room(chat, Room::outdate),
+            (Asked::Newest { chat, .. }, Err(problem)) => {
+                self.say(problem.to_string());
+                self.change_room(chat, Room::stop_loading);
+            }
             (_, Ok(_)) => {}
             (_, Err(problem)) => self.say(problem.to_string()),
         }
@@ -704,6 +708,7 @@ impl Chats {
         if is_missing && !self.waiting.values().any(is_newest) {
             let asked = Asked::Newest { chat, new: self.unread(chat) };
             self.call(Call::Read { chat, before: None }, Some(asked));
+            self.change_room(chat, Room::start_loading);
         }
     }
 

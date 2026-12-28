@@ -20,10 +20,10 @@ use iced::{
     Theme, Vector, color, keyboard, window,
 };
 use text_editor_window::{
-    Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Hint, Hue, Icon, Key, Kind, ListPane,
-    ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row, RowIcon,
-    Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeEdge,
-    ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
+    Cursor, DiffKind, DiffLine, DocumentationPane, Fringe, Gap, Hint, Hue, Icon, Key, Kind,
+    ListPane, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Pane, Picture, PictureRow, Rgb, Row,
+    RowIcon, Screen, Scrollback, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors,
+    ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start, rest,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -316,6 +316,7 @@ impl Grays {
         match tone {
             Tone::Plain | Tone::Folder | Tone::Head => self.text,
             Tone::Quiet => self.quiet,
+            Tone::Pending => self.divider,
             Tone::New => self.string,
             Tone::Changed | Tone::Differs => self.kind,
             Tone::Danger => self.error,
@@ -1373,6 +1374,57 @@ impl Page<'_> {
         }
     }
 
+    /// Draws a row of the area for a picture that is still loading, in the color of the bars for a text.
+    fn draw_gap<Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        gap: &Gap,
+        start: f32,
+        y: f32,
+    ) {
+        let line = self.look.space.line;
+        let x = start + float(gap.cell) * brush.advance;
+        let width = float(gap.width) * brush.advance;
+        let color = self.look.grays.tone(Tone::Pending);
+        // Only the ends of the area are round.
+        let [above, below] =
+            gap.ends.map(|is_end| if is_end { self.look.space.round } else { 0.0 });
+        let radius = Radius::default().top(above).bottom(below);
+        brush.fill_round(Rectangle { x, y, width, height: line }, radius, color);
+    }
+
+    /// Draws what is behind the text of a row and its selections: the light of the current line, the areas
+    /// of pictures that are still loading, and the color of a version in a conflict.
+    fn draw_ground<Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        row: &Row,
+        start: f32,
+        y: f32,
+    ) {
+        let line = self.look.space.line;
+        if row.is_current {
+            let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
+            brush.fill_round(area, self.look.space.round, self.look.grays.line);
+            if brush.pulse > 0.0 {
+                let light = self.look.grays.selection.scale_alpha(brush.pulse);
+                brush.fill_round(area, self.look.space.round, light);
+            }
+        }
+        for gap in &row.gaps {
+            self.draw_gap(brush, gap, start, y);
+        }
+        if let Some(version) = row.version {
+            // The colors of a match and of a selection, but weaker, so that both stand out here.
+            let color = match version {
+                Version::Upper => self.look.grays.found,
+                Version::Lower => self.look.grays.selection,
+            };
+            let x = start - EDGE;
+            brush.fill(x, y, brush.area.width - x, line, color.scale_alpha(VERSION));
+        }
+    }
+
     /// Draws a row of a file or of a read-only document, with its cursors and selections. The text
     /// starts at `start`.
     fn draw_text<Renderer>(
@@ -1389,23 +1441,7 @@ impl Page<'_> {
         let line = self.look.space.line;
         let has_keys = is_active && self.screen.bottom_cursor.is_none();
         let cursor_color = if has_keys { grays.text } else { grays.quiet };
-        if row.is_current {
-            let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
-            brush.fill_round(area, self.look.space.round, grays.line);
-            if brush.pulse > 0.0 {
-                let light = grays.selection.scale_alpha(brush.pulse);
-                brush.fill_round(area, self.look.space.round, light);
-            }
-        }
-        if let Some(version) = row.version {
-            // The colors of a match and of a selection, but weaker, so that both stand out here.
-            let color = match version {
-                Version::Upper => grays.found,
-                Version::Lower => grays.selection,
-            };
-            let x = start - EDGE;
-            brush.fill(x, y, brush.area.width - x, line, color.scale_alpha(VERSION));
-        }
+        self.draw_ground(brush, row, start, y);
         let covered = || row.selected.iter().chain(row.found.iter().map(|found| &found.cells));
         let swatches: Vec<&Swatch> = row
             .swatches
@@ -1445,9 +1481,15 @@ impl Page<'_> {
             brush.write_in(ICONS, glyph(icon), x, y, color);
         }
         for piece in &row.pieces {
+            let x = start + float(piece.cell) * advance;
+            if piece.tone == Tone::Pending {
+                let width = float(cells(&piece.text)) * advance;
+                let area = Rectangle { x, y: y + 0.3 * line, width, height: 0.4 * line };
+                brush.fill_round(area, self.look.space.round / 2.0, grays.tone(piece.tone));
+                continue;
+            }
             let is_bold = matches!(piece.tone, Tone::Folder | Tone::Head | Tone::Differs);
             let font = if is_bold { BOLD } else { FONT };
-            let x = start + float(piece.cell) * advance;
             let color = if row.is_dimmed { grays.quiet } else { grays.tone(piece.tone) };
             brush.write_in(font, &piece.text, x, y, color);
         }

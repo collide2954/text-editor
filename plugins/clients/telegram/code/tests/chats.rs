@@ -431,7 +431,7 @@ fn a_reply_quotes_its_original_above_the_input() {
         "18:02        three",
         "             lines",
         "18:02  You   mine",
-        "...          \u{2502} You: mine",
+        "...          > You: mine",
         "             hi",
         "> ",
     ];
@@ -947,9 +947,9 @@ fn enter_goes_to_the_original_of_a_reply() {
     assert_eq!(
         lines[7..11],
         [
-            "18:02  Ben   \u{2502} Anna: number 61",
+            "18:02  Ben   > Anna: number 61",
             "             Yes",
-            "18:02        \u{2502} Anna: number 5",
+            "18:02        > Anna: number 5",
             "             Yes",
         ]
     );
@@ -986,7 +986,7 @@ fn a_reply_to_a_deleted_message_has_no_original_to_go_to() {
     let find = telegram.requests.iter().find(|request| request.call == find).unwrap().id;
     telegram.requests.clear();
     telegram.reply(find, Ok(Answer::Found(Vec::new())));
-    assert_eq!(telegram.lines()[2], "18:02  Ben   \u{2502} Deleted message");
+    assert_eq!(telegram.lines()[2], "18:02  Ben   > Deleted message");
     telegram.press("up RET");
     assert_eq!(telegram.message(), "The original message was deleted");
 }
@@ -1147,7 +1147,7 @@ fn a_sign_out_keeps_an_unsent_message() {
     telegram.press("h i");
     telegram.tell(Event::State(State::SignedOut));
     assert_eq!(telegram.name(), "Anna");
-    assert_eq!(telegram.lines(), ["Loading messages", "> hi"]);
+    assert_eq!(telegram.lines(), ["The messages are not loaded", "> hi"]);
     assert_eq!(telegram.message(), "You are signed out of Telegram");
     telegram.tell(Event::State(State::Connecting));
     telegram.requests.clear();
@@ -1158,7 +1158,7 @@ fn a_sign_out_keeps_an_unsent_message() {
     let mut telegram = Telegram::with(0, 1..=1);
     telegram.press("h i RET");
     telegram.tell(Event::State(State::SignedOut));
-    assert_eq!(telegram.lines(), ["Loading messages", "> hi"]);
+    assert_eq!(telegram.lines(), ["The messages are not loaded", "> hi"]);
     assert!(telegram.message().starts_with("Telegram did not respond"));
 
     let mut telegram = Telegram::with(0, 1..=1);
@@ -1204,7 +1204,7 @@ fn a_chat_that_did_not_load_loads_when_it_is_opened_again() {
     let mut telegram = Telegram::new(0);
     telegram.press("RET");
     telegram.answer(Err(Problem::Refused("Telegram requires a pause of 9 seconds".into())));
-    assert_eq!(telegram.lines(), ["Loading messages", "> "]);
+    assert_eq!(telegram.lines(), ["The messages are not loaded", "> "]);
     telegram.press("M-x t e l e g r a m RET RET");
     assert_eq!(telegram.calls(), [Call::Read { chat: ANNA, before: None }]);
     telegram.press("M-x t e l e g r a m RET RET");
@@ -1294,7 +1294,10 @@ fn a_draft_with_a_file_remains_open_after_a_sign_out() {
     let mut telegram = Telegram::with(0, 1..=1);
     telegram.attach("C-c C-a", "plan.pdf");
     telegram.tell(Event::State(State::SignedOut));
-    assert_eq!(telegram.lines(), ["Loading messages", "Attachment: [File plan.pdf, 47k]", "> "]);
+    assert_eq!(
+        telegram.lines(),
+        ["The messages are not loaded", "Attachment: [File plan.pdf, 47k]", "> "]
+    );
     let text = "You are signed out of Telegram. Unsent messages remain open";
     assert_eq!(telegram.message(), text);
     let close = interface::Call::Finish { file: FileId(7), is_complete: false };

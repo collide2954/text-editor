@@ -1,7 +1,7 @@
 //! The common look of the plugins for chats, with a list of the chats and the messages of a chat.
 
 use crate::text::{cut, length, plain, plain_name, wrap};
-use crate::{Line, Piece, Tone};
+use crate::{Line, Piece, Tone, skeleton};
 
 /// The number of cells between two columns.
 const GAP: usize = 2;
@@ -17,6 +17,13 @@ const TIME: usize = 5;
 const LONGEST_SENDER: usize = 16;
 /// The smallest width for the text of a message. In a smaller window, the end is not visible.
 const SMALLEST_TEXT: usize = 8;
+/// The usual widths of a name in the list, of a sender and of a text, for chats that are not loaded.
+const USUAL_NAME: usize = 16;
+const USUAL_SENDER: usize = 8;
+const USUAL_TEXT: usize = 56;
+/// The number of lines of a chat that is not loaded. They fill the window, so that the input is
+/// already at its end.
+const UNLOADED: usize = 80;
 
 /// Returns a line with one text, which starts at the cell `start`.
 pub fn line(start: usize, text: impl Into<String>, tone: Tone) -> Line {
@@ -74,6 +81,35 @@ pub fn list(entries: &[Entry], width: usize) -> Vec<Line> {
     entries.iter().map(line).collect()
 }
 
+/// Returns the bars in place of a list of chats that is still loading.
+pub fn list_skeleton(width: usize) -> Vec<Line> {
+    let when = NAME + USUAL_NAME + GAP;
+    let last = when + TIME + GAP;
+    let columns = [(NAME, USUAL_NAME), (when, TIME), (last, USUAL_TEXT)];
+    skeleton::lines(
+        &columns.map(|(start, own)| (start, fitting(start, own, width))),
+        skeleton::ROWS,
+    )
+}
+
+/// Returns the bars in place of the messages of a chat that is still loading. Every third line
+/// continues a message.
+pub fn talk_skeleton(width: usize) -> Vec<Line> {
+    let start = TIME + GAP + USUAL_SENDER + GAP;
+    let columns = [(0, TIME), (TIME + GAP, USUAL_SENDER), (start, USUAL_TEXT)];
+    let columns = columns.map(|(start, own)| (start, fitting(start, own, width)));
+    let mut lines = skeleton::lines(&columns, UNLOADED);
+    for line in lines.iter_mut().skip(1).step_by(3) {
+        line.pieces.retain(|piece| usize::from(piece.cell) >= start);
+    }
+    lines
+}
+
+/// Returns the part of a width that fits into the window.
+fn fitting(start: usize, own: usize, width: usize) -> usize {
+    own.min(width.saturating_sub(start))
+}
+
 /// The reactions to a message with the same emoji.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reaction {
@@ -120,10 +156,15 @@ impl Talk {
         lines.map(|text| line(self.start, text, tone)).collect()
     }
 
-    /// Returns the line above a reply that quotes the start of the original message.
-    pub fn quote(&self, text: &str) -> Line {
+    /// Returns the line above a reply that quotes the start of the original message, or a bar while the
+    /// original is loading.
+    pub fn quote(&self, text: Option<&str>) -> Line {
+        let Some(text) = text else {
+            let bar = skeleton::piece(self.start, self.cells().min(USUAL_TEXT / 2));
+            return Line { pieces: vec![bar], ..Line::default() };
+        };
         let words = plain(text).split_whitespace().collect::<Vec<_>>().join(" ");
-        line(self.start, cut(&format!("\u{2502} {words}"), self.cells()), Tone::Quiet)
+        line(self.start, cut(&format!("> {words}"), self.cells()), Tone::Quiet)
     }
 
     /// Returns the lines with the reactions below a message. Only the ones that include the user are
@@ -260,7 +301,7 @@ mod tests {
     #[test]
     fn a_reply_has_a_quote_and_reactions() {
         let mut talk = Talk::new(["Ben"], 26);
-        let quote = Line { item: Some(7), ..talk.quote("Anna: Are you\n coming tonight?") };
+        let quote = Line { item: Some(7), ..talk.quote(Some("Anna: Are you\n coming tonight?")) };
         let mut content = vec![quote];
         content.extend(talk.text("Yes", Tone::Plain));
         talk.note(&mut content, "(edited)");
@@ -270,7 +311,7 @@ mod tests {
         talk.add(1, "18:02", Some(("Ben", Tone::Quiet)), content);
         let lines = talk.into_lines();
         let wanted = [
-            "18:02  Ben  \u{2502} Anna: Are y\u{2026}",
+            "18:02  Ben  > Anna: Are y\u{2026}",
             "            Yes (edited)",
             "            a 1  b 12",
             "            c 100",
@@ -280,6 +321,27 @@ mod tests {
         assert_eq!(items_before(&lines, 4).collect::<Vec<_>>(), [1, 7]);
         let tones = lines[2].pieces.iter().map(|piece| piece.tone).collect::<Vec<_>>();
         assert_eq!(tones, [Tone::Quiet, Tone::Plain]);
+    }
+
+    #[test]
+    fn the_bars_are_in_the_columns_of_the_messages() {
+        let mut talk = Talk::new(["Benjamin"], 60);
+        talk.add(1, "18:02", Some(("Benjamin", Tone::Quiet)), talk.text("Yes", Tone::Plain));
+        let cells = |line: &Line| line.pieces.iter().map(|piece| piece.cell).collect::<Vec<_>>();
+        let bars = talk_skeleton(60);
+        assert_eq!(cells(&bars[0]), cells(&talk.into_lines()[0]));
+        assert_eq!(cells(&bars[1]).len(), 1);
+        let entry = Entry {
+            name: "a name with 16 c".into(),
+            when: "18:02".into(),
+            last: "Yes".into(),
+            ..Entry::default()
+        };
+        assert_eq!(cells(&list_skeleton(60)[0]), cells(&list(&[entry], 60)[0]));
+        for lines in [bars, list_skeleton(60)] {
+            let ends = lines.iter().flat_map(|line| &line.pieces);
+            assert!(ends.into_iter().all(|own| usize::from(own.cell) + own.text.len() <= 60));
+        }
     }
 
     #[test]
@@ -293,7 +355,10 @@ mod tests {
         assert_eq!(empty.len(), 1);
         for width in 0..20 {
             let talk = Talk::new(["Ben"], width);
-            talk.quote("a long text");
+            talk.quote(Some("a long text"));
+            talk.quote(None);
+            talk_skeleton(width);
+            list_skeleton(width);
             talk.reactions(&[Reaction { emoji: "a long name".into(), count: 1, is_own: true }]);
             talk.note(&mut Vec::new(), "(edited)");
         }

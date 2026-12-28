@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use text_editor_interface::chat::{Talk, items_before, line};
+use text_editor_interface::chat::{Talk, items_before, line, talk_skeleton};
 use text_editor_interface::clock::Clock;
 use text_editor_interface::{Line, Mirror, Tone, ViewId};
 
@@ -124,8 +124,11 @@ impl Room {
         }
         self.lines = talk.into_lines();
         if self.lines.is_empty() {
-            let text = if chat.is_loading() { "Loading messages" } else { "No messages yet" };
-            self.lines.push(line(0, text, Tone::Quiet));
+            if chat.is_loading() {
+                self.lines = talk_skeleton(width);
+            } else {
+                self.lines.push(line(0, "No messages yet", Tone::Quiet));
+            }
         }
         self.is_current = true;
         self.is_changed = false;

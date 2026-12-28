@@ -20,7 +20,7 @@ use crate::heights::{Heights, Spot};
 use crate::listing::{Piece, RowIcon};
 use crate::mode::{self, ModeLine};
 use crate::moves::Moves;
-use crate::picture::{Picture, PictureRow};
+use crate::picture::{Gap, Picture, PictureRow};
 use crate::plugin_view::AllPictures;
 use crate::swatch::{Swatch, swatches};
 use crate::terminal::TerminalPane;
@@ -110,6 +110,8 @@ pub struct Row {
     pub icon: Option<RowIcon>,
     /// The parts of pictures in this row, beside each other.
     pub pictures: Vec<PictureRow>,
+    /// The areas of the pictures that are still loading.
+    pub gaps: Vec<Gap>,
     /// The button of a plugin after the end of the line.
     pub button: Option<RowButton>,
 }

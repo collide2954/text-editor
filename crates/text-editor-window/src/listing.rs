@@ -29,6 +29,8 @@ pub enum Tone {
     Head,
     /// A value that differs from the one beside it.
     Differs,
+    /// A gray bar in place of a text that is still loading.
+    Pending,
 }
 
 /// A piece of a line in a listing, with one style.

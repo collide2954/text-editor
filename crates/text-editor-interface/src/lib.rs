@@ -32,6 +32,7 @@ pub mod picture;
 mod questions;
 mod secret;
 mod service;
+pub mod skeleton;
 pub mod text;
 mod view;
 
