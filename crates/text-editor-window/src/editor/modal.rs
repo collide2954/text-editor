@@ -175,12 +175,14 @@ impl Editor {
     }
 
     /// Returns the place with the keyboard focus and its first mode. The terminal, a search,
-    /// `go-to-letters` and a question do not have modes.
+    /// `replace`, `go-to-letters` and a question do not have modes.
     fn spot(&self) -> Option<(Spot, usize)> {
         let start = self.table()?.start;
         if let Some(prompt) = &self.prompt {
-            let has_modes =
-                !prompt.is_question() && !self.is_searching() && !self.asks_for_letters();
+            let has_modes = !prompt.is_question()
+                && !self.is_searching()
+                && !self.is_replacing()
+                && !self.asks_for_letters();
             return has_modes.then(|| (Spot::Prompt(discriminant(&prompt.purpose)), start.prompt));
         }
         if self.in_pane {

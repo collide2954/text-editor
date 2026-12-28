@@ -1646,6 +1646,7 @@ impl Page<'_> {
             let x = (start + float(cell) * advance).round();
             brush.write_in(ICONS, glyph(icon), x, y, color);
         }
+        let is_struck = |cell| row.struck.iter().any(|cells| cells.contains(&cell));
         for piece in &row.pieces {
             let x = start + float(piece.cell) * advance;
             if piece.tone == Tone::Pending {
@@ -1656,19 +1657,25 @@ impl Page<'_> {
             }
             let is_bold = matches!(piece.tone, Tone::Folder | Tone::Head | Tone::Differs);
             let font = if is_bold { BOLD } else { FONT };
-            let color = if row.is_dimmed { grays.quiet } else { grays.tone(piece.tone) };
+            let color = match piece.tone {
+                _ if is_struck(piece.cell) => grays.error,
+                _ if row.is_dimmed => grays.quiet,
+                tone => grays.tone(tone),
+            };
             brush.write_in(font, &piece.text, x, y, color);
         }
         for part in &row.parts {
             let x = start + float(part.cell) * advance;
             let swatch = swatches.iter().find(|swatch| swatch.cells.contains(&part.cell));
             let color = match swatch {
+                _ if is_struck(part.cell) => grays.error,
                 Some(swatch) => ink(swatch.color),
                 None if row.is_dimmed => grays.quiet,
                 None => grays.code(part.kind),
             };
             brush.write(&part.text, x, y, color);
         }
+        self.draw_replaced(brush, row, start, y);
         for label in &row.labels {
             let x = start + float(label.cell) * advance;
             let width = float(cells(&label.text)) * advance;
@@ -1691,6 +1698,25 @@ impl Page<'_> {
         let shape = if has_keys { self.screen.cursor } else { Cursor::Bar };
         for cell in &row.cursors {
             self.draw_cursor(brush, &texts, (start, *cell, y), shape, cursor_color);
+        }
+    }
+
+    /// Draws the new texts of a replacement, and the lines through the old ones.
+    fn draw_replaced<Renderer: Draw>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        row: &Row,
+        start: f32,
+        y: f32,
+    ) {
+        let (grays, advance) = (&self.look.grays, brush.advance);
+        for part in &row.added {
+            brush.write(&part.text, start + float(part.cell) * advance, y, grays.string);
+        }
+        let middle = y + (self.look.space.line / 2.0).round();
+        for cells in &row.struck {
+            let x = start + float(cells.start) * advance;
+            brush.fill(x, middle, float(cells.len()) * advance, 1.0, grays.error);
         }
     }
 
@@ -2025,7 +2051,8 @@ impl Page<'_> {
         }
         brush.write_right(&self.note(room), EDGE, y, grays.quiet);
         brush.alpha = motion.list();
-        for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, room - cell.min(room))) {
+        let left = self.bottom_room(room).saturating_sub(cell);
+        for (at, part) in screen.hint.iter().flat_map(|hint| in_line(hint, left)) {
             brush.write(&part, EDGE + float(cell + at) * advance, y, grays.quiet);
         }
         brush.alpha = 1.0;
@@ -2811,6 +2838,30 @@ pub mod tests {
         Screen { bottom_cursor: Some(bottom.len()), bottom, note, hint: None, ..screen }
     }
 
+    /// A replacement of `u8`, with the new text after each match.
+    fn with_replacement() -> Screen {
+        let mut screen = with_matches();
+        for row in &mut screen.rows {
+            row.selected.clear();
+            row.cursors.clear();
+            row.found.truncate(1);
+        }
+        screen.rows[1].found[0].is_current = true;
+        for (row, new) in screen.rows.iter_mut().zip(["pub fn", "count"]) {
+            row.show_replaced(60, |_| Some(new.to_owned()));
+        }
+        let hint = Hint {
+            about: "RET replace, C-RET all, C-s skip".into(),
+            place: 1,
+            count: 1,
+            has_pane: true,
+            ..Hint::default()
+        };
+        let bottom = "Replace let with: count".to_owned();
+        let (bottom_cursor, note) = (Some(bottom.len()), "1 of 2".into());
+        Screen { bottom, bottom_cursor, note, hint: Some(hint), ..screen }
+    }
+
     /// A merge conflict with the names of the branches, a selection and a match in it.
     fn with_conflict() -> Screen {
         let row = |line, text: &str, kind, version| Row {
@@ -3008,6 +3059,7 @@ pub mod tests {
             ("no-match", without_match(), 480.0, 200.0),
             ("dired", with_listing(), 480.0, 200.0),
             ("search", with_matches(), 480.0, 200.0),
+            ("replace", with_replacement(), 600.0, 200.0),
             ("labels", with_labels(), 480.0, 200.0),
             ("conflict", with_conflict(), 600.0, 200.0),
             ("swatches", with_swatches(), 480.0, 200.0),

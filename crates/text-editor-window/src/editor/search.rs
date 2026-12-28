@@ -22,6 +22,18 @@ pub struct Position {
 }
 
 impl Position {
+    /// Returns the position of the main cursor.
+    pub(super) fn head(&self) -> usize {
+        self.selections.primary().head
+    }
+
+    /// Updates the position after a change of the document from `old` to `new`, which `now` shows.
+    pub(super) fn follow(&mut self, change: &Change, old: &Text, new: &Text, now: &View) {
+        let Self { selections, view } = self;
+        view.keep_row(selections.primary().head, change, [old, new], now);
+        *selections = with_their_lines(selections, old, change);
+    }
+
     fn of(document: &Document, view: &View) -> Self {
         Self { selections: document.selections().clone(), view: view.clone() }
     }
@@ -51,6 +63,9 @@ pub struct Search {
     current: Option<usize>,
     /// The reason why the input cannot be searched, such as an error in a regular expression.
     problem: Option<String>,
+    /// The ranges to which a replacement is limited, or none for the whole document. In a plain search,
+    /// this is `None`.
+    pub(super) within: Option<Vec<Range<usize>>>,
 }
 
 /// The input of the last search, for the next one with an empty input.
@@ -87,10 +102,32 @@ impl Search {
             matches: Vec::new(),
             current: None,
             problem: None,
+            within: None,
         }
     }
 
-    const fn label(&self) -> &'static str {
+    /// Changes the search into the first prompt of a replacement.
+    pub(super) fn replace_within(&mut self, within: Vec<Range<usize>>) {
+        if let Some(first) = within.first() {
+            self.from = first.start..first.start;
+        }
+        (self.is_forward, self.within) = (true, Some(within));
+    }
+
+    /// Returns the ranges of a replacement and the position before the search.
+    pub(super) fn into_parts(self) -> (Vec<Range<usize>>, Position) {
+        (self.within.unwrap_or_default(), self.start)
+    }
+
+    fn label(&self) -> &'static str {
+        if let Some(within) = &self.within {
+            return match (self.is_regex, within.is_empty()) {
+                (false, true) => "Replace: ",
+                (true, true) => "Replace regex: ",
+                (false, false) => "Replace in selection: ",
+                (true, false) => "Replace regex in selection: ",
+            };
+        }
         match (self.is_regex, self.is_forward) {
             (false, true) => "Search: ",
             (false, false) => "Search backward: ",
@@ -113,7 +150,7 @@ impl Search {
     }
 
     /// Returns the query for the input, unless the input is empty or not valid.
-    fn query(&mut self, input: &str) -> Option<Query> {
+    pub(super) fn query(&mut self, input: &str) -> Option<Query> {
         self.problem = None;
         if input.is_empty() {
             return None;
@@ -142,7 +179,7 @@ impl Search {
         }
     }
 
-    fn current_range(&self) -> Option<Range<usize>> {
+    pub(super) fn current_range(&self) -> Option<Range<usize>> {
         self.matches.get(self.current?).cloned()
     }
 
@@ -157,12 +194,12 @@ impl Search {
     /// Updates the saved positions and the current match after a change of the document from `old` to
     /// `new`, which `now` shows. The other matches are updated later by [`Editor::refresh_search`].
     fn follow(&mut self, change: &Change, old: &Text, new: &Text, now: &View) {
-        for Position { selections, view } in [&mut self.start, &mut self.origin] {
-            view.keep_row(selections.primary().head, change, [old, new], now);
-            *selections = with_their_lines(selections, old, change);
+        for position in [&mut self.start, &mut self.origin] {
+            position.follow(change, old, new, now);
         }
         let current = self.current.and_then(|current| self.matches.get_mut(current));
-        for range in current.into_iter().chain([&mut self.from]) {
+        let within = self.within.iter_mut().flatten();
+        for range in current.into_iter().chain([&mut self.from]).chain(within) {
             let start = change.map(range.start, Side::After);
             *range = start..change.map(range.end, Side::Before).max(start);
         }
@@ -218,7 +255,9 @@ impl Editor {
         let command = self.keys.get([key].as_slice()).copied();
         match (key.name, key.typed(), command) {
             _ if key == CANCEL || key.name == Name::Escape => self.cancel_search(),
+            (Name::Enter, _, _) if self.is_for_replacement() => self.replace_found(),
             (Name::Enter, _, _) => return self.finish_search(),
+            (_, _, Some(Command::Replace)) if !self.in_pane => self.replace_in_search(),
             (_, _, Some(Command::Search)) => self.step_search(true),
             (_, _, Some(Command::SearchBackward)) => self.step_search(false),
             (_, _, Some(Command::Paste)) => return vec![Effect::Paste],
@@ -263,17 +302,13 @@ impl Editor {
     /// replaced by the last search.
     fn step_search(&mut self, is_forward: bool) {
         self.refresh_search();
-        let last = self.last_search.clone();
-        let Some((search, input)) = self.search() else { return };
-        search.is_forward = is_forward;
-        if input.is_empty() {
-            if let Some(last) = last {
-                (*input, search.is_regex) = (last.input, last.is_regex);
-                self.search_again();
-                return;
-            }
-            search.problem = Some(NO_SEARCH.into());
+        if let Some((search, _)) = self.search() {
+            search.is_forward = is_forward;
         }
+        if self.repeat_last_search() {
+            return;
+        }
+        let Some((search, _)) = self.search() else { return };
         search.step();
         if let Some(found) = search.current_match() {
             search.from = found.range();
@@ -285,6 +320,22 @@ impl Editor {
             }
         }
         self.update_label();
+    }
+
+    /// Replaces an empty input with the last search, and returns whether there was one.
+    pub(super) fn repeat_last_search(&mut self) -> bool {
+        let last = self.last_search.clone();
+        let Some((search, input)) = self.search() else { return false };
+        if !input.is_empty() {
+            return false;
+        }
+        let Some(last) = last else {
+            search.problem = Some(NO_SEARCH.into());
+            return false;
+        };
+        (*input, search.is_regex) = (last.input, last.is_regex);
+        self.search_again();
+        true
     }
 
     fn toggle_regex(&mut self) {
@@ -355,8 +406,12 @@ impl Editor {
         let Some(Focused { document, .. }) = self.searched() else { return };
         let text = document.text().clone();
         let Some((search, input)) = self.search() else { return };
+        let within = search.within.clone();
         let query = search.query(&input.clone());
-        let matches = query.map_or_default(|query| self.matches(&query));
+        let mut matches = query.map_or_default(|query| self.matches(&query));
+        if let Some(within) = within {
+            matches.retain(|range| self.can_replace(range, &within));
+        }
         if let Some((search, _)) = self.search() {
             (search.text, search.matches) = (text, matches);
         }
@@ -379,10 +434,15 @@ impl Editor {
         {
             search.follow(change, old, &new, &view);
         }
+        self.follow_in_replacement(change, old);
     }
 
-    /// Returns the number of matches or the problem of the search, for the minibuffer.
+    /// Returns the number of matches or the problem of the search or the replacement, for the
+    /// minibuffer.
     pub(super) fn search_note(&mut self) -> String {
+        if let Some(note) = self.note_of_replacement() {
+            return note;
+        }
         self.search().map_or_default(|(search, input)| search.note(input))
     }
 
@@ -405,11 +465,12 @@ impl Editor {
     }
 
     /// Ends the search with the cursor at the match, and saves the start for `go-back`. Also closes
-    /// the prompt of `go-to-letters`.
+    /// the prompts of `replace` and `go-to-letters`.
     pub(super) fn end_search(&mut self) {
         if let Some(search) = self.close_search() {
-            self.save_jump(search.start.selections.primary().head);
+            self.save_jump(search.start.head());
         }
+        self.end_replacement();
         self.close_letters();
     }
 

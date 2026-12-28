@@ -94,6 +94,10 @@ pub struct Row {
     pub links: Vec<Range<usize>>,
     /// The matches of a search.
     pub found: Vec<Found>,
+    /// The cells of the old texts in a replacement.
+    pub struck: Vec<Range<usize>>,
+    /// The new texts of a replacement, each after its old text.
+    pub added: Vec<Part>,
     pub labels: Vec<Label>,
     /// The color values, which no part crosses.
     pub swatches: Vec<Swatch>,
@@ -143,24 +147,116 @@ impl Row {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
 
-    /// Divides the part around a cell, so that another part starts there.
+    /// Divides the part or the piece around a cell, so that another one starts there.
     fn divide(&mut self, cell: usize) {
-        let around = self
-            .parts
-            .iter()
-            .position(|part| part.cell < cell && cell < part.cell + length(&part.text));
-        let Some(index) = around else { return };
-        let part = &mut self.parts[index];
-        let mut at = part.cell;
-        let start = part.text.char_indices().find(|(_, character)| {
-            let is_there = at >= cell;
-            at += width(*character, at);
-            is_there
-        });
-        if let Some((start, _)) = start {
-            let text = part.text.split_off(start);
-            let kind = part.kind;
+        let parts = self.parts.iter_mut().enumerate();
+        let mut parts = parts.map(|(index, part)| (index, split(part.cell, &mut part.text, cell)));
+        if let Some((index, Some(text))) = parts.find(|(_, rest)| rest.is_some()) {
+            let kind = self.parts[index].kind;
             self.parts.insert(index + 1, Part { cell, text, kind });
+        }
+        let pieces = self.pieces.iter_mut().enumerate();
+        let mut pieces =
+            pieces.map(|(index, piece)| (index, split(piece.cell, &mut piece.text, cell)));
+        if let Some((index, Some(text))) = pieces.find(|(_, rest)| rest.is_some()) {
+            let tone = self.pieces[index].tone;
+            self.pieces.insert(index + 1, Piece { cell, text, tone });
+        }
+    }
+
+    /// Returns the first cell of each part, piece and cursor in the row.
+    fn starts(&mut self) -> impl Iterator<Item = &mut usize> {
+        let parts = self.parts.iter_mut().chain(&mut self.added).map(|part| &mut part.cell);
+        let pieces = self.pieces.iter_mut().map(|piece| &mut piece.cell);
+        let button = self.button.iter_mut().map(|button| &mut button.cell);
+        let icon = self.icon.iter_mut().map(|icon| &mut icon.cell);
+        parts.chain(pieces).chain(button).chain(icon).chain(&mut self.cursors)
+    }
+
+    /// Returns the cells of all marks in the row.
+    fn marks(&mut self) -> impl Iterator<Item = &mut Range<usize>> {
+        let found = self.found.iter_mut().map(|found| &mut found.cells);
+        let faults = self.faults.iter_mut().map(|mark| &mut mark.cells);
+        let swatches = self.swatches.iter_mut().map(|swatch| &mut swatch.cells);
+        let others = self.selected.iter_mut().chain(&mut self.links).chain(&mut self.brackets);
+        found.chain(faults).chain(swatches).chain(others).chain(&mut self.struck)
+    }
+
+    /// Strikes out the matches of a replacement, and inserts the new text of each one after it. `new`
+    /// returns the text for the index of a match, unless the match ends in another row. The row then has
+    /// at most `room` cells, and the current match stays visible.
+    pub fn show_replaced(&mut self, room: usize, new: impl Fn(usize) -> Option<String>) {
+        for index in 0..self.found.len() {
+            let Range { start, end } = self.found[index].cells;
+            self.divide(start);
+            self.divide(end);
+            self.struck.push(start..end);
+            let text = new(self.found[index].index).unwrap_or_default();
+            let width = length(&text);
+            let moved = end..self.column_after(end, width);
+            self.starts().filter(|cell| moved.contains(cell)).for_each(|cell| *cell += width);
+            for cells in self.marks().filter(|cells| cells.end > end) {
+                cells.start += if cells.start >= end { width } else { 0 };
+                cells.end += width;
+            }
+            self.found[index].cells.end += width;
+            if width > 0 {
+                self.added.push(Part { cell: end, text, kind: None });
+            }
+        }
+        let current = self.found.iter().find(|found| found.is_current);
+        let hidden =
+            current.map_or(0, |found| found.cells.end.saturating_sub(room).min(found.cells.start));
+        self.keep(hidden..hidden + room);
+    }
+
+    /// Returns the start of the first column of a listing that can stay at its place when a string of
+    /// this width is inserted at a cell.
+    fn column_after(&self, cell: usize, width: usize) -> usize {
+        let mut end = cell;
+        for piece in &self.pieces {
+            if piece.cell > end + width {
+                return piece.cell;
+            }
+            end = end.max(piece.cell + length(&piece.text));
+        }
+        usize::MAX
+    }
+
+    /// Keeps only these cells of the row, and moves them to its start.
+    fn keep(&mut self, cells: Range<usize>) {
+        let Range { start, end } = cells;
+        let texts = self.parts.iter().chain(&self.added).map(|part| (part.cell, &part.text));
+        let is_cut = texts.fold([false; 2], |[left, right], (cell, text)| {
+            [left || cell < start, right || cell + length(text) > end]
+        });
+        for (own, new) in self.fringe.is_cut.iter_mut().zip(is_cut) {
+            *own |= new;
+        }
+        for cell in [start, end] {
+            self.divide(cell);
+            let added = self.added.iter_mut().enumerate();
+            let mut added =
+                added.map(|(index, part)| (index, split(part.cell, &mut part.text, cell)));
+            if let Some((index, Some(text))) = added.find(|(_, rest)| rest.is_some()) {
+                self.added.insert(index + 1, Part { cell, text, kind: None });
+            }
+        }
+        self.parts.retain(|part| cells.contains(&part.cell));
+        self.added.retain(|part| cells.contains(&part.cell));
+        self.pieces.retain(|piece| cells.contains(&piece.cell));
+        self.cursors.retain(|cell| (start..=end).contains(cell));
+        self.icon = self.icon.filter(|icon| cells.contains(&icon.cell));
+        self.button = self.button.take().filter(|button| cells.contains(&button.cell));
+        self.starts().for_each(|cell| *cell -= start);
+        for own in self.marks() {
+            *own = own.start.clamp(start, end) - start..own.end.clamp(start, end) - start;
+        }
+        self.found.retain(|found| !found.cells.is_empty());
+        self.faults.retain(|mark| !mark.cells.is_empty());
+        self.swatches.retain(|swatch| !swatch.cells.is_empty());
+        for marks in [&mut self.selected, &mut self.links, &mut self.brackets, &mut self.struck] {
+            marks.retain(|cells| !cells.is_empty());
         }
     }
 
@@ -1046,6 +1142,21 @@ pub fn joined(pieces: &[Piece]) -> String {
 pub fn visible(text: &str, shown: &Range<usize>) -> Option<(usize, String)> {
     let (parts, _) = parts(text, 0, shown, &[]);
     parts.into_iter().next().map(|part| (part.cell, part.text))
+}
+
+/// Divides a string that starts at a cell, and returns its part from another cell on, if that is inside
+/// the text.
+fn split(start: usize, text: &mut String, cell: usize) -> Option<String> {
+    if cell <= start {
+        return None;
+    }
+    let mut at = start;
+    let (byte, _) = text.char_indices().find(|(_, character)| {
+        let is_there = at >= cell;
+        at += width(*character, at);
+        is_there
+    })?;
+    Some(text.split_off(byte))
 }
 
 /// Returns the matches that start in one of the rows, in which they are marked.

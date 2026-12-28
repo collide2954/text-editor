@@ -598,15 +598,20 @@ impl Document {
     }
 
     fn refuses(&self, change: &Change) -> bool {
+        self.lock == Lock::All || !change.edits().iter().all(|edit| self.accepts(edit))
+    }
+
+    /// Whether the document accepts a change with this edit.
+    pub fn accepts(&self, edit: &Edit) -> bool {
         let line = |position| self.text.place(position).line;
         match self.lock {
-            Lock::Open => false,
-            Lock::Lines { from } => change.edits().iter().any(|edit| {
+            Lock::Open => true,
+            Lock::Lines { from } => {
                 let first = line(edit.range.start);
-                edit.text.contains('\n') || first != line(edit.range.end) || first < from
-            }),
-            Lock::Before(end) => change.edits().iter().any(|edit| edit.range.start < end),
-            Lock::All => true,
+                !edit.text.contains('\n') && first == line(edit.range.end) && first >= from
+            }
+            Lock::Before(end) => edit.range.start >= end,
+            Lock::All => false,
         }
     }
 

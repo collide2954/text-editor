@@ -57,6 +57,7 @@ commands! {
     GoToLetters "go-to-letters" "Labels every place on the screen with the two letters that you type. A label jumps there."
     Search "search" "Searches forward while you type. In the prompt, it moves to the next match."
     SearchBackward "search-backward" "Searches backward while you type. In the prompt, it moves to the previous match."
+    Replace "replace" "Replaces matches in the file or the selection. Each one shows its new text first."
     Define "go-to-definition" "Jumps to the definition of the name at the cursor."
     References "find-references" "Lists every use of the name at the cursor, and jumps to one."
     Fix "apply-fix" "Applies the fix for the error at the cursor. If there are several, it lists them."
@@ -226,6 +227,8 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("package-install", Command::InstallPlugin),
     ("package-list-packages", Command::ListPlugins),
     ("previous-line", Command::Up),
+    ("query-replace", Command::Replace),
+    ("replace-string", Command::Replace),
     ("revert-buffer", Command::Revert),
     ("save-buffer", Command::Save),
     ("save-buffers-kill-terminal", Command::Quit),
@@ -604,6 +607,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-g c", Command::GoToLetters),
     ("C-s", Command::Search),
     ("C-r", Command::SearchBackward),
+    ("M-%", Command::Replace),
     ("M-.", Command::Define),
     ("M-,", Command::GoBack),
     ("M-?", Command::References),

@@ -9,6 +9,32 @@ use crate::Text;
 #[derive(Clone, Debug)]
 pub struct Query {
     regex: Regex,
+    input: String,
+    is_regex: bool,
+}
+
+impl PartialEq for Query {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.input, self.is_regex) == (&other.input, other.is_regex)
+    }
+}
+
+impl Eq for Query {}
+
+/// A match with the text of its groups, for a replacement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    pub range: Range<usize>,
+    /// The text of the whole match and of each group.
+    groups: Vec<String>,
+}
+
+impl Match {
+    /// Returns the text of a group, or of the whole match for 0. A group that is not in the match is
+    /// empty.
+    pub fn group(&self, group: usize) -> &str {
+        self.groups.get(group).map_or("", String::as_str)
+    }
 }
 
 impl Query {
@@ -17,7 +43,29 @@ impl Query {
         let pattern = if is_regex { input } else { &regex::escape(input) };
         let mut builder = RegexBuilder::new(pattern);
         builder.multi_line(true).case_insensitive(!Self::is_case_sensitive(input, is_regex));
-        Ok(Self { regex: builder.build().map_err(|error| explain(&error))? })
+        let regex = builder.build().map_err(|error| explain(&error))?;
+        Ok(Self { regex, input: input.to_owned(), is_regex })
+    }
+
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    pub const fn is_regex(&self) -> bool {
+        self.is_regex
+    }
+
+    /// Whether the search is case-sensitive.
+    pub fn is_exact(&self) -> bool {
+        Self::is_case_sensitive(&self.input, self.is_regex)
+    }
+
+    /// Returns the number of a group from its number or its name, if the query has it.
+    pub fn group(&self, name: &str) -> Option<usize> {
+        match name.parse() {
+            Ok(number) => Some(number).filter(|number| *number < self.regex.captures_len()),
+            Err(_) => self.regex.capture_names().position(|own| own == Some(name)),
+        }
     }
 
     /// Whether the input has an uppercase letter. In a regular expression, a letter after a backslash
@@ -43,15 +91,37 @@ impl Query {
     /// matches.
     pub fn find(&self, text: &Text) -> Vec<Range<usize>> {
         let text = text.to_string();
-        let (mut byte, mut position) = (0, 0);
-        // Counts the characters since the last call, because the regex reports bytes.
-        let mut position_of = |next: usize| {
-            position += text[byte..next].chars().count();
-            byte = next;
-            position
-        };
+        let mut position_of = positions(&text);
         let found = self.regex.find_iter(&text).filter(|found| !found.is_empty());
         found.map(|found| position_of(found.start())..position_of(found.end())).collect()
+    }
+
+    /// Returns the same matches as [`Query::find`] with the text of their groups.
+    pub fn matches(&self, text: &Text) -> Vec<Match> {
+        let text = text.to_string();
+        let mut position_of = positions(&text);
+        let found = self.regex.captures_iter(&text).filter(|groups| !groups[0].is_empty());
+        let found = found.map(|groups| Match {
+            range: groups.get(0).map_or(0..0, |all| {
+                let start = position_of(all.start());
+                start..position_of(all.end())
+            }),
+            groups: groups
+                .iter()
+                .map(|group| group.map_or_default(|group| group.as_str().to_owned()))
+                .collect(),
+        });
+        found.collect()
+    }
+}
+
+/// Returns a function that converts ascending positions in bytes to positions in characters.
+fn positions(text: &str) -> impl FnMut(usize) -> usize {
+    let (mut byte, mut position) = (0, 0);
+    move |next| {
+        position += text[byte..next].chars().count();
+        byte = next;
+        position
     }
 }
 

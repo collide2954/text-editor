@@ -120,6 +120,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-x s` | Save every changed file |
 | `C-x C-w` | Save under another name, and continue in the new file. In `*scratch*`, `C-x C-s` does the same |
 | `C-s`, `C-r` | Search forward or backward |
+| `M-%` | [Replace](#replace) a text in the file or the selection |
 | `M-g g` | Go to a line such as `120`, or to a line and a column such as `120:8` |
 | `C-'`, `M-g c` | Type two letters. Each place on the screen with them has a label, and the letters of the label jump there |
 | `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
@@ -246,6 +247,23 @@ in the minibuffer. An uppercase letter in the input makes it case-sensitive. The
 The key of any other command, such as `C-n`, ends the search at the match and then runs the command. After
 `C-SPC`, a search extends the selection. It works in files, folders and the read-only panes, and finds words
 that a pane splits at its edge.
+
+### Replace
+
+`M-%` replaces a text in the file, or in the selection if there is one. It asks for the old text like a search.
+After `RET`, it asks for the new text, and each match shows both texts while you type. The file changes only with
+these keys:
+
+| Key | Action |
+|:--|:--|
+| `RET` | Replace the match at the cursor, and go to the next one |
+| `C-RET` | Replace all matches that are left. One `C-/` undoes this |
+| `C-s`, `C-r` | Go to the next or the previous match without a change |
+| `C-g`, `ESC` | End, and return to the start. The replaced matches stay replaced |
+
+During a search, `M-%` replaces its matches. If both texts are lowercase, the new text takes over the capital
+letters of each match, so `Foo` becomes `Bar`. In a regular expression, `$1` or `\1` in the new text is the first
+group, and `\n` is a line break. In a folder, `C-x C-q` makes the file names editable first.
 
 ## Folders
 

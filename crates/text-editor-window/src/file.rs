@@ -509,6 +509,11 @@ impl File {
         }
     }
 
+    /// Returns the number of cells for the text of a row. A listing has its columns there too.
+    pub fn room(&self) -> usize {
+        if self.is_listing() { self.width } else { self.view.cells }
+    }
+
     /// Sets the size of the view. `width` is the full width of the pane, and `cells` is the width
     /// without the line numbers. A listing is drawn without line numbers and uses `width`.
     pub fn fit(&mut self, rows: usize, cells: usize, width: usize, has_icons: bool) {

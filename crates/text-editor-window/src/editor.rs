@@ -39,6 +39,7 @@ mod quit;
 mod reading;
 mod references;
 mod rename;
+mod replace;
 mod save;
 mod save_as;
 mod search;
@@ -720,6 +721,7 @@ impl Editor {
     fn marked_rows(&self, shown: Range<usize>) -> Vec<Row> {
         let mut rows = self.file().rows(shown, &self.code.pictures);
         self.mark_matches(&mut rows);
+        self.mark_replaced(&mut rows);
         self.label_rows(&mut rows);
         self.show_conflicts(self.file(), &mut rows);
         self.add_buttons(self.file(), &mut rows);
@@ -763,6 +765,7 @@ impl Editor {
             covering.cover(own.rows - own.shown);
         }
         self.refresh_search();
+        self.refresh_replacement();
         self.renew_labels_in(true);
         let Some(own) = own else { return (layout, None, None) };
         let documentation = completions.or_else(|| {
@@ -1730,6 +1733,7 @@ impl Editor {
             Command::GoToLine => self.ask_for_line(),
             Command::GoToLetters => self.ask_for_letters(),
             Command::Search => self.ask_for_search(true),
+            Command::Replace => self.ask_for_replacement(),
             Command::SearchBackward => self.ask_for_search(false),
             Command::Define => return self.define(),
             Command::Describe => return self.ask_for_documentation(),

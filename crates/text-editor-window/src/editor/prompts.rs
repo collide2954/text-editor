@@ -13,6 +13,7 @@ use super::names::Names;
 use super::options::{Options, Pick};
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
+use super::replace::Replacing;
 use super::search::Search;
 use super::symbols::Query;
 use super::themes::PLAIN;
@@ -106,6 +107,8 @@ pub enum Purpose {
         file: Option<FileId>,
     },
     Search(Box<Search>),
+    /// The new text for the matches of a search.
+    Replace(Box<Replacing>),
     Letters(Targets),
     /// `task` is `None` until the host sends the plan, and until then `y` is ignored.
     Work {
@@ -666,6 +669,9 @@ impl Editor {
     /// prompt with completions, the count is 0. While a search waits for its first result, there is
     /// no hint.
     pub(super) fn hint(&self) -> Option<Hint> {
+        if self.is_replacing() {
+            return self.hint_of_replacement();
+        }
         let prompt = self.prompt.as_ref()?;
         let has_pane = prompt.has_pane();
         // The label of a question names all options. After the name of a branch, which can come from the
@@ -994,6 +1000,9 @@ impl Editor {
         if self.asks_for_letters() {
             return self.press_in_letters(key);
         }
+        if self.is_replacing() {
+            return self.press_in_replacement(key);
+        }
         let mut effects = self.ask_for_names();
         if let Some(names) = self.prompt.as_mut().and_then(|prompt| prompt.names.as_mut()) {
             names.cancel_delay();
@@ -1019,7 +1028,7 @@ impl Editor {
         effects
     }
 
-    fn press_in_line(&mut self, key: Key) -> Vec<Effect> {
+    pub(super) fn press_in_line(&mut self, key: Key) -> Vec<Effect> {
         self.pending.push(key);
         if let Some(effects) = self.press_in_mode(true).or_else(|| self.press_in_mode(false)) {
             return effects;
@@ -1103,6 +1112,7 @@ impl Editor {
             prompt.insert(text.lines().next().unwrap_or_default());
         }
         self.search_again();
+        self.read_new_text();
         true
     }
 

@@ -134,6 +134,7 @@ impl Editor {
         if !self.in_pane {
             // The search belongs to the previous file, which has closed after a save.
             self.close_search();
+            self.close_replacement();
             self.close_letters();
         }
         let old = self.current;
