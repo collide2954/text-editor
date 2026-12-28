@@ -823,8 +823,7 @@ impl Editor {
         })
     }
 
-    /// Selects the next or the previous completion, and wraps around at the ends. In a path, the
-    /// selected name replaces the typed one.
+    /// Selects the next or the previous completion, and wraps around at the ends.
     fn choose(&mut self, forward: bool) {
         let choices = self.offered();
         let count = choices.len().max(1);
@@ -835,6 +834,27 @@ impl Editor {
             (false, true) => 0,
             (false, false) => count - 1,
         };
+        self.choose_among(&choices, chosen);
+    }
+
+    /// Selects the completion in a clicked row of the pane. If it is already selected, a click is the
+    /// same as `RET`. Returns `None` if the pane does not show completions.
+    pub(super) fn click_completion(&mut self, at: Option<(usize, usize)>) -> Option<Vec<Effect>> {
+        let prompt = self.prompt.as_ref()?;
+        let choices = self.offered();
+        let height = self.list_height(self.pane_height());
+        let top = prompt.top?.min(choices.len().saturating_sub(height));
+        let row = at.map(|(row, _)| row).filter(|row| *row < height.min(choices.len()));
+        let Some(chosen) = row.map(|row| top + row) else { return Some(Vec::new()) };
+        if prompt.has_selection() && prompt.chosen == chosen {
+            return Some(self.finish_prompt());
+        }
+        self.choose_among(&choices, chosen);
+        Some(Vec::new())
+    }
+
+    /// Selects a completion. In a path, its name replaces the typed one.
+    fn choose_among(&mut self, choices: &[Choice], chosen: usize) {
         self.choose_at(chosen);
         if let Some(Choice { name, goal: Goal::Name, .. }) = choices.get(chosen)
             && let Some(prompt) = &mut self.prompt

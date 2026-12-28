@@ -17,8 +17,12 @@ impl Editor {
 
     /// Moves the keyboard focus to the pane below the file. In a read-only document, this moves the
     /// cursor to the clicked cell, and [`Editor::release`] then opens a link there. In the
-    /// terminal, this opens the link at the cell.
+    /// terminal, this opens the link at the cell. In the completions of a prompt, this selects the one
+    /// in the clicked row.
     pub fn click_pane(&mut self, at: Option<(usize, usize)>) -> Vec<Effect> {
+        if let Some(effects) = self.click_completion(at) {
+            return effects;
+        }
         self.message.clear();
         self.enter_pane();
         let mut effects = Vec::new();

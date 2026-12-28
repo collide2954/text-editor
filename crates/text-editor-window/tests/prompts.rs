@@ -70,6 +70,52 @@ fn the_choices_stand_behind_the_text_with_their_keys() {
     assert_eq!(screen.documentation, None);
 }
 
+/// A second question never covers the first one. Only a search ends if another command starts.
+#[test]
+fn no_prompt_opens_in_another_one() {
+    for open in ["M-x", "M-x TAB", "C-x C-f", "C-x b", "C-x C-w", "M-g g"] {
+        for second in ["M-x", "C-x C-f", "C-x b", "C-x k", "C-x C-c", "M-g g", "C-h t"] {
+            let mut session = session();
+            session.open(FileId(1), "/b.rs", "");
+            session.press(open);
+            let before = session.editor.prompt().unwrap().label.clone();
+            session.press(second);
+            if let Some(prompt) = session.editor.prompt() {
+                assert_eq!(prompt.label, before, "{open}, then {second}");
+            }
+            session.press("C-g");
+            assert!(session.editor.prompt().is_none(), "{open}, then {second}");
+        }
+    }
+}
+
+/// The complete row of a completion selects it, also below a long name.
+#[test]
+fn a_click_selects_a_completion_and_a_second_one_accepts_it() {
+    let mut session = session();
+    session.press("M-x TAB");
+    session.write("git-s");
+    let chosen = |session: &mut Session| screen(session).documentation.unwrap().chosen;
+    let click = |session: &mut Session, at| {
+        let effects = session.editor.click_pane(at);
+        session.take(effects);
+    };
+    assert_eq!(chosen(&mut session), Some(0));
+    for cell in [0, 79] {
+        click(&mut session, Some((1, cell)));
+        assert_eq!(chosen(&mut session), Some(1), "cell {cell}");
+        session.press("C-p");
+    }
+    // Below the last completion and on the mode line, a click does nothing.
+    click(&mut session, Some((40, 3)));
+    click(&mut session, None);
+    assert_eq!(chosen(&mut session), Some(0));
+    assert_eq!(session.editor.prompt().unwrap().input, "git-s");
+    click(&mut session, Some((1, 79)));
+    click(&mut session, Some((1, 79)));
+    assert_eq!(session.editor.prompt().map(|prompt| prompt.input.clone()), None);
+}
+
 #[test]
 fn the_line_has_the_rest_of_the_choice_and_its_description() {
     let mut session = session();

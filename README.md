@@ -474,7 +474,7 @@ M-x git-commit   C-x v c   Commits the staged changes.          1 of 2, TAB show
 
 `RET` runs the match. `C-n`, `C-p` and the arrow keys select the next or the previous one. `TAB` completes
 the common prefix. When there is nothing to complete, it opens `*Completions*`, which lists every match
-with its keys and its description.
+with its keys and its description. A click selects a row there, and a second click runs it.
 
 In a prompt for a path, such as `C-x C-f` or `C-x d`, `TAB` completes the name of a file or a folder, and
 continues in the folder. Here `RET` uses exactly the path in the minibuffer, so `main` can be a new file
