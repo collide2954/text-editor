@@ -723,11 +723,8 @@ impl<'a> Page<'a> {
             (file, self.row_start(advance) + float(cell) * advance, float(row) * space.line)
         };
         let (x, y) = (bounds.x + area.x + x, bounds.y + area.y + y);
-        // iced sends the cursor area only when it changes, so an input method that opens later does
-        // not receive it. The other width counts as a change, and rounds to the same value.
-        let width = if state.has_reopened { 2.25 } else { 2.0 };
         InputMethod::Enabled {
-            cursor: Rectangle { x, y, width, height: space.line },
+            cursor: Rectangle { x, y, width: 2.0, height: space.line },
             purpose: if terminal.is_some() { Purpose::Terminal } else { Purpose::Normal },
             preedit: state.preedit.clone(),
         }
@@ -759,8 +756,6 @@ struct State {
     motion: Motion,
     /// The uncommitted text of an input method.
     preedit: Option<Preedit>,
-    /// Toggled each time an input method opens.
-    has_reopened: bool,
     /// The pictures on the screen. The renderer loads a picture once for each handle.
     pictures: Vec<(Picture, Handle)>,
 }
@@ -814,7 +809,6 @@ impl State {
 
     /// Updates `preedit` from an input method event, and returns the committed text.
     fn compose<'a>(&mut self, event: &'a input_method::Event) -> &'a str {
-        self.has_reopened ^= matches!(event, input_method::Event::Opened);
         self.preedit = match event {
             input_method::Event::Preedit(content, selection) => Some(Preedit {
                 content: content.clone(),
@@ -1197,7 +1191,7 @@ impl<Renderer: Draw> Brush<'_, Renderer> {
         let bounds = self.place(at.x, at.y, width * scale, height * scale);
         let clip = self.place(0.0, shown.start, self.area.width, shown.end - shown.start);
         let image = Image::new(handle.clone()).opacity(self.alpha).snap(true);
-        self.renderer.with_layer(clip, |renderer| renderer.draw_image(image, bounds, clip));
+        self.renderer.draw_image(image, bounds, clip);
     }
 
     /// Writes a string that ends at a distance from the right edge.
@@ -1229,8 +1223,7 @@ fn is_emoji(piece: &str) -> bool {
 
 /// Splits a string into pieces, each with its first cell. A character that does not take exactly
 /// one cell is a separate piece, because the glyphs of its fallback font are not as wide as the
-/// cells. A character that ends a paragraph is a separate piece too, because `cosmic-text` panics if
-/// the paragraphs of a line have different directions.
+/// cells.
 fn pieces(text: &str) -> Vec<(usize, &str)> {
     if text.is_ascii() {
         return vec![(0, text)];
@@ -1239,7 +1232,7 @@ fn pieces(text: &str) -> Vec<(usize, &str)> {
     let (mut cell, mut start, mut start_cell) = (0, 0, 0);
     for (at, letter) in text.grapheme_indices(true) {
         let width = cells(letter);
-        if width != 1 || letter.contains(|end: char| end.is_control() || end == '\u{2029}') {
+        if width != 1 {
             pieces.extend([(start_cell, &text[start..at]), (cell, letter)]);
             (start, start_cell) = (at + letter.len(), cell + width);
         }
@@ -3414,21 +3407,6 @@ pub mod tests {
         assert_at(&in_text, gutter(advance) + 8.0 * advance, LINE, Purpose::Normal);
         let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
         assert_at(&with_terminal(), EDGE, top + 2.0 * LINE, Purpose::Terminal);
-    }
-
-    #[test]
-    fn an_input_method_learns_the_place_again_when_it_opens() {
-        let mut window = Window::new();
-        let area = |window: &mut Window| match window.show(&screen(), 0).1 {
-            InputMethod::Enabled { cursor, .. } => cursor,
-            InputMethod::Disabled => panic!("there is no input method"),
-        };
-        let first = area(&mut window);
-        assert_eq!(area(&mut window), first);
-        window.send(&screen(), Event::InputMethod(input_method::Event::Opened));
-        let second = area(&mut window);
-        assert_ne!(second, first);
-        assert_eq!(Rectangle { width: second.width.round(), ..second }, first);
     }
 
     #[test]

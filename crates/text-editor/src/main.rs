@@ -23,7 +23,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
-#[cfg(windows)]
 use iced::system;
 use iced::theme::Mode;
 use iced::{Element, Event, Subscription, Task, Theme, clipboard, event, theme, window};
@@ -200,10 +199,10 @@ impl App {
         let (recent, commands) = Recent::start(data);
         let (sender, alarms) = unbounded();
         let desktop = sender.clone();
-        let mode = desktop::watch(move |setting| {
+        desktop::watch(move |setting| {
             let _ = desktop.unbounded_send(Message::Desktop(setting));
         });
-        let mode = mode.unwrap_or(Mode::Dark);
+        let mode = desktop::first_mode();
         let mut app = Self {
             editor: Editor::default(),
             connection,
@@ -241,7 +240,6 @@ impl App {
             Task::stream(news),
             Task::run(plugin_news, Message::Plugins),
             Task::stream(alarms),
-            #[cfg(windows)]
             system::theme().map(Setting::Mode).map(Message::Desktop),
         ];
         (app, Task::batch(tasks))
@@ -257,7 +255,6 @@ impl App {
     #[expect(clippy::unused_self, reason = "iced requires this signature")]
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            #[cfg(windows)]
             system::theme_changes().map(Setting::Mode).map(Message::Desktop),
             window::close_requests().map(|_| Message::CloseRequested),
             window::open_events().map(Message::Opened),
@@ -323,7 +320,7 @@ impl App {
             Message::PastedAt(place, text) => {
                 effects = text.map_or_default(|text| self.editor.paste_at(place, &text));
             }
-            Message::Desktop(Setting::Mode(mode)) => self.mode = mode,
+            Message::Desktop(Setting::Mode(mode)) => self.mode = desktop::known(mode),
             Message::Desktop(Setting::Animations(is_on)) => self.editor.set_motion(is_on),
             Message::Opened(window) => return window::scale_factor(window).map(Message::Scale),
             Message::Scale(scale) => self.scale = scale,
