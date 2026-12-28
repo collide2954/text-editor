@@ -30,6 +30,7 @@ cap-std.workspace = true
 dunce.workspace = true
 fs4.workspace = true
 getrandom.workspace = true
+ignore.workspace = true
 interprocess.workspace = true
 keyring-core.workspace = true
 portable-pty.workspace = true

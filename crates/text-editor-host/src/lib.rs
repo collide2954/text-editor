@@ -21,6 +21,7 @@ mod packages;
 mod painter;
 mod plugin;
 mod plugins;
+mod project;
 mod server;
 mod shell;
 mod terminal;
@@ -221,17 +222,14 @@ impl Host {
             _ if !self.greeted => return Err(Problem::NoHello),
             Call::NumberFrom { first } => self.number_from(*first),
             Call::Open { path } if !from_home(path).is_dir() => self.files.open(path)?,
-            Call::Open { path } | Call::List { path } => {
-                let path = from_home(path);
-                self.beside(id, move || list(&path));
+            Call::Open { .. }
+            | Call::List { .. }
+            | Call::ProjectFiles { .. }
+            | Call::Read { .. } => {
+                self.look_up(id, call);
                 return Ok(None);
             }
             Call::Reopen { file, path } => self.files.reopen(*file, path)?,
-            Call::Read { path } => {
-                let path = from_home(path);
-                self.beside(id, move || preview(&path));
-                return Ok(None);
-            }
             Call::Color { path, code } => {
                 let later = Later::new(id, self.sender.clone());
                 self.plugins.color_code(&from_home(path), code.clone(), later);
@@ -311,6 +309,28 @@ impl Host {
             }
         };
         Ok(Some(answer))
+    }
+
+    /// Reads a folder or a file on another thread, which sends the answer.
+    fn look_up(&self, id: u64, call: &Call) {
+        match call {
+            Call::Open { path } | Call::List { path } => {
+                let path = from_home(path);
+                self.beside(id, move || list(&path));
+            }
+            Call::ProjectFiles { folder, all } => {
+                let (folder, names, all) = (from_home(folder), self.plugins.root_names(), *all);
+                self.beside(id, move || {
+                    let root = project::root(&folder, &names).map_err(files::system)?;
+                    Ok(project::files(&root, all))
+                });
+            }
+            Call::Read { path } => {
+                let path = from_home(path);
+                self.beside(id, move || preview(&path));
+            }
+            _ => {}
+        }
     }
 
     const fn number_from(&mut self, first: u32) -> Answer {

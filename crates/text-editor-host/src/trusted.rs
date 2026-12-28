@@ -86,7 +86,8 @@ pub fn has_inner_projects(folder: &Path, names: &[String]) -> bool {
     !has_any(folder, names) && folders.into_iter().any(|inner| has_any(&inner.path(), names))
 }
 
-fn has_any(folder: &Path, names: &[String]) -> bool {
+/// Whether the folder has a file or folder with one of these names.
+pub fn has_any(folder: &Path, names: &[String]) -> bool {
     names.iter().any(|name| folder.join(name).exists())
 }
 

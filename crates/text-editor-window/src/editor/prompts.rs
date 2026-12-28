@@ -13,6 +13,7 @@ use super::names::Names;
 use super::options::{Options, Pick};
 use super::outcomes::Outcome;
 use super::places::{Place, Places};
+use super::project_files::Finder;
 use super::replace::Replacing;
 use super::search::Search;
 use super::symbols::Query;
@@ -35,6 +36,7 @@ use crate::screen::{Hint, Pane, Row, cut, length};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     OpenFile,
+    OpenInProject(Box<Finder>),
     ListFolder,
     SwitchFile,
     RunCommand,
@@ -381,9 +383,18 @@ impl Prompt {
         }
     }
 
-    /// Returns the completions of a question of the Git view.
-    fn offered_in_git(&self) -> Vec<Choice> {
+    /// Returns the completions that the prompt has by itself.
+    fn own_offers(&self) -> Vec<Choice> {
         match &self.purpose {
+            Purpose::OpenInProject(finder) => {
+                let choice = |(index, path)| Choice {
+                    name: path::name(path).into(),
+                    detail: String::new(),
+                    help: path::folder(path).unwrap_or_default().into(),
+                    goal: Goal::Choice(index),
+                };
+                finder.found().map(choice).collect()
+            }
             Purpose::Options(options) => {
                 let choice = |(index, own): (usize, &Pick)| Choice {
                     name: own.letter.into(),
@@ -429,6 +440,7 @@ impl Prompt {
     fn needs_choice(&self) -> bool {
         match self.purpose {
             Purpose::RunCommand
+            | Purpose::OpenInProject(_)
             | Purpose::SwitchFile
             | Purpose::RestorePlugin
             | Purpose::RemovePlugin
@@ -451,6 +463,7 @@ impl Prompt {
         self.chosen = 0;
         self.top = self.top.map(|_| 0);
         self.typed = None;
+        self.find_files();
     }
 }
 
@@ -650,7 +663,7 @@ impl Editor {
                 };
                 choices.filter(fits).collect()
             }
-            _ => prompt.offered_in_git(),
+            _ => prompt.own_offers(),
         }
     }
 
@@ -682,8 +695,13 @@ impl Editor {
         let choices = self.offered();
         let Some(choice) = choices.get(prompt.chosen) else {
             let query = prompt.query();
-            let is_done = query.is_none_or(Query::is_done);
-            let about = query.map_or_default(|query| query.problem.clone());
+            let (is_done, about) = match &prompt.purpose {
+                Purpose::OpenInProject(finder) => (finder.is_done(), finder.about_missing()),
+                _ => (
+                    query.is_none_or(Query::is_done),
+                    query.map_or_default(|query| query.problem.clone()),
+                ),
+            };
             let hint = || Hint { about, has_pane, ..Hint::default() };
             return (prompt.needs_choice() && is_done).then(hint);
         };
@@ -697,7 +715,11 @@ impl Editor {
         } else {
             choice.name.strip_prefix(end).map(str::to_owned)
         };
-        let is_path = matches!(choice.goal, Goal::Buffer(_));
+        let finder = match &prompt.purpose {
+            Purpose::OpenInProject(finder) => Some(finder),
+            _ => None,
+        };
+        let is_path = finder.is_some() || matches!(choice.goal, Goal::Buffer(_));
         let parts = [choice.detail.as_str(), choice.help.as_str()];
         // The detail of a file repeats the path in `help`.
         let parts = parts.into_iter().skip(usize::from(is_path)).filter(|part| !part.is_empty());
@@ -706,7 +728,7 @@ impl Editor {
             about: parts.collect::<Vec<_>>().join("   "),
             is_path,
             place: prompt.chosen + 1,
-            count: choices.len(),
+            count: finder.map_or(choices.len(), |finder| finder.count()),
             has_pane,
         })
     }
@@ -764,6 +786,7 @@ impl Editor {
             Some(Purpose::SelectModeLine) => self.mode_lines.fitting("").len(),
             Some(Purpose::SelectKeys) => self.key_tables.fitting("").len(),
             Some(Purpose::SwitchFile) => self.buffers("").len(),
+            Some(Purpose::OpenInProject(finder)) => finder.len(),
             _ => height,
         };
         count.clamp(1, height)
@@ -901,6 +924,9 @@ impl Editor {
                 return;
             }
         }
+        if self.waits_for_files(false) {
+            return;
+        }
         let choices = self.offered();
         if let [only] = choices.as_slice() {
             self.complete_to(only);
@@ -1036,6 +1062,13 @@ impl Editor {
         self.pending.clear();
         self.drop_command();
         let types = self.types();
+        if key.alt
+            && !key.control
+            && key.name == Name::Character('i')
+            && let Some(effects) = self.toggle_ignored()
+        {
+            return effects;
+        }
         let Some(prompt) = &mut self.prompt else { return Vec::new() };
         if key == CANCEL || key.name == Name::Escape {
             return self.cancel_prompt();
@@ -1192,7 +1225,7 @@ impl Editor {
     }
 
     pub(super) fn finish_prompt(&mut self) -> Vec<Effect> {
-        if self.waits_for_matches() {
+        if self.waits_for_matches() || self.waits_for_files(true) {
             return Vec::new();
         }
         let chosen = self.prompt.as_ref().map_or(0, |prompt| prompt.chosen);
@@ -1232,6 +1265,9 @@ impl Editor {
             }
             (Purpose::Branch(own), Some(Goal::Choice(index))) => self.choose_branch(own, index),
             (Purpose::Stash(own), Some(Goal::Choice(index))) => self.choose_stash(own, index),
+            (Purpose::OpenInProject(finder), Some(Goal::Choice(index))) => {
+                self.open_in_project(&finder, index)
+            }
             // Git has a title of its own for an empty message.
             (Purpose::Stash(own), None) if !own.needs_choice() => self.save_in_stash(own, &input),
             (purpose, Some(Goal::Place(index))) => self.visit(purpose, index),
@@ -1270,6 +1306,7 @@ impl Editor {
             (purpose, None | Some(Goal::Name | Goal::Remote)) => {
                 let kind = match purpose {
                     Purpose::RunCommand => "command",
+                    Purpose::OpenInProject(_) => "file",
                     Purpose::SwitchFile => "open file",
                     Purpose::SelectTheme => "theme",
                     Purpose::SelectModeLine => "mode line",

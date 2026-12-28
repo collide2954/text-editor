@@ -25,7 +25,7 @@ pub use repository::{
 pub use stash::{Stash, StashStep, Stashed};
 pub use stopped::{Resumed, StepKind, StopAct, Stopped};
 
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;
@@ -382,6 +382,12 @@ pub enum Call {
     /// `Problem::Stopped`. This call does not get an answer of its own.
     StopGit {
         call: u64,
+    },
+    /// Requests the files of the project that a folder is in. With `all`, the answer includes those that
+    /// Git ignores.
+    ProjectFiles {
+        folder: String,
+        all: bool,
     },
 }
 
@@ -987,6 +993,14 @@ pub enum Answer {
         done: Resumed,
         /// The copy of the changes that an abort or a skip has discarded, if there were any.
         kept: Option<Discard>,
+    },
+    ProjectFiles {
+        /// The top folder of the project.
+        root: String,
+        /// The paths relative to it, with `/` as the separator, in alphabetical order.
+        paths: Vec<String>,
+        /// Whether the project has more files than the list.
+        is_cut: bool,
     },
 }
 

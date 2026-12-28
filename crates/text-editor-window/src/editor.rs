@@ -33,6 +33,7 @@ mod plugin_list;
 mod plugin_view;
 mod plugins;
 mod preview;
+mod project_files;
 mod prompts;
 mod questions;
 mod quit;
@@ -279,6 +280,11 @@ enum Waiting {
     /// The names in a folder, for the completion of a path.
     Names {
         folder: String,
+    },
+    /// The files of the project around a folder, for the prompt that finds one.
+    ProjectFiles {
+        folder: String,
+        all: bool,
     },
     /// The content of a file on the disk.
     Reload {
@@ -1231,6 +1237,9 @@ impl Editor {
             (Some(Waiting::Names { folder }), result) => {
                 return self.receive_names(&folder, result);
             }
+            (Some(Waiting::ProjectFiles { folder, all }), result) => {
+                return self.receive_files(&folder, all, result);
+            }
             (Some(Waiting::Reload { file, revision, reverts }), result) => {
                 return self.receive_reload(file, revision, reverts, result);
             }
@@ -1662,6 +1671,7 @@ impl Editor {
     fn run_other(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::OpenFile => return self.ask_in_folder("Open file: ", Purpose::OpenFile),
+            Command::OpenInProject => return self.ask_for_project_file(),
             Command::Dired => return self.ask_in_folder("Dired: ", Purpose::ListFolder),
             Command::DiredJump => return self.list_around(),
             command if command.needs_listing() => return self.run_in_listing(command),

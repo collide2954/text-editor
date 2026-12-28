@@ -436,6 +436,12 @@ impl Plugins {
         Scope { root, project, interpreter: None }
     }
 
+    /// Returns the names of the files that mark the root folder of a project, for all languages.
+    pub fn root_names(&self) -> Vec<String> {
+        let names = self.all.values().flat_map(|plugin| plugin.roots().iter().cloned());
+        names.chain(environment::MARKS.map(str::to_owned)).collect()
+    }
+
     /// Returns the project of a file or folder for the code of a plugin. The user must trust it first,
     /// because the plugin can then read all of its files and run programs in it.
     pub fn project_for(&self, plugin: &str, path: &str) -> Result<Answer, Problem> {

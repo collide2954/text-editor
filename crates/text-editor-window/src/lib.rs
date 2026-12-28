@@ -13,6 +13,7 @@ mod differences;
 mod documentation;
 mod editor;
 mod file;
+mod fuzzy;
 mod git_view;
 mod heights;
 mod indent;

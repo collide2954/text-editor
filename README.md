@@ -115,6 +115,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-/`, `C-S-z` | Undo or redo one word, one line break or one command |
 | `C-k` | Cut to the end of the line, or of the row of a wrapped line. Repeated cuts go to the clipboard together |
 | `C-x d`, `C-x C-j` | List a folder, or the folder of the file |
+| `C-x p f` | [Find a file of the project](#find-a-file) from some letters of its path |
 | `C-x b` | Switch to another open file, `*terminal*`, `*help*`, `*Completions*` or `*trust*` |
 | `C-x k` | Close the file or the pane with the cursor. It asks first if there are unsaved changes or a running program |
 | `C-x s` | Save every changed file |
@@ -264,6 +265,19 @@ these keys:
 During a search, `M-%` replaces its matches. If both texts are lowercase, the new text takes over the capital
 letters of each match, so `Foo` becomes `Bar`. In a regular expression, `$1` or `\1` in the new text is the first
 group, and `\n` is a line break. In a folder, `C-x C-q` makes the file names editable first.
+
+### Find a file
+
+`C-x p f` finds a file of the project from some letters of its path, in their order. For
+`window/src/editor.rs`, `winedi` is enough. A space starts a new word, and the words can have any order, as
+in `editor win`. An uppercase letter fits only itself.
+
+The minibuffer shows the best match, and `RET` opens it. `TAB` completes the name or lists the matches.
+Without an input, the files that were open last come first.
+
+The project is the nearest folder with a `.git`, or else the nearest one with a build file such as
+`Cargo.toml`. Without either, it is the folder of the file. The list leaves out the files that Git ignores,
+and `M-i` adds them.
 
 ## Folders
 
@@ -1454,7 +1468,7 @@ the list for `C-x`:
 
 ```text
 +  balance-panes        b  switch-file    o  other-pane       C-c  quit
-0  close-pane           d  dired          p  1 key            C-f  open-file
+0  close-pane           d  dired          p  2 keys           C-f  open-file
 1  close-other-panes    g  git-status     s  save-all         C-j  dired-jump
 2  split-below          h  select-all     t  open-terminal    C-s  save
 3  split-right          k  close-file     v  2 keys           C-w  save-as

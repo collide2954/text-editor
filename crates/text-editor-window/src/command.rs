@@ -27,6 +27,7 @@ macro_rules! commands {
 
 commands! {
     OpenFile "open-file" "Opens a file by its path."
+    OpenInProject "open-file-in-project" "Finds a file of the project from some letters of its path, and opens it."
     Dired "dired" "Lists a folder. Its keys open, mark, copy and rename files."
     DiredJump "dired-jump" "Lists the folder of the file, with the cursor on the file."
     SwitchFile "switch-file" "Switches to another open file or pane by its name."
@@ -227,6 +228,7 @@ pub const ALIASES: &[(&str, Command)] = &[
     ("package-install", Command::InstallPlugin),
     ("package-list-packages", Command::ListPlugins),
     ("previous-line", Command::Up),
+    ("project-find-file", Command::OpenInProject),
     ("query-replace", Command::Replace),
     ("replace-string", Command::Replace),
     ("revert-buffer", Command::Revert),
@@ -612,6 +614,7 @@ pub const DEFAULT_KEYS: &[(&str, Command)] = &[
     ("M-,", Command::GoBack),
     ("M-?", Command::References),
     ("M-g i", Command::GoToSymbol),
+    ("C-x p f", Command::OpenInProject),
     ("C-x p s", Command::SearchSymbols),
     ("C-h .", Command::Describe),
     ("C-c r", Command::Rename),
