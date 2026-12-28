@@ -39,16 +39,16 @@ pub fn shown_name(file: &ChangedFile) -> String {
     plain_name(&file.path) + end
 }
 
-/// Returns the line with the state and the name of a file.
+/// Returns the line with the state and the name of a file. Only an unusual state has a color.
 pub fn of_file(file: &ChangedFile) -> Words {
     let name = shown_name(file);
     let (state, tone) = match &file.state {
         ChangeState::New | ChangeState::NewFolder => ("new file", Tone::New),
-        ChangeState::Modified => ("modified", Tone::Changed),
+        ChangeState::Modified => ("modified", Tone::Quiet),
         ChangeState::Deleted => ("deleted", Tone::Danger),
-        ChangeState::Renamed { .. } => ("renamed", Tone::Changed),
-        ChangeState::Retyped => ("new type", Tone::Changed),
-        ChangeState::Submodule => ("submodule", Tone::Changed),
+        ChangeState::Renamed { .. } => ("renamed", Tone::Quiet),
+        ChangeState::Retyped => ("new type", Tone::Quiet),
+        ChangeState::Submodule => ("submodule", Tone::Quiet),
         ChangeState::Conflict { .. } => ("conflict", Tone::Danger),
     };
     let name = match &file.state {
