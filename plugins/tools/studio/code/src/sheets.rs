@@ -3,19 +3,25 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use text_editor_interface::text::{length, plain_name};
-use text_editor_interface::{Line, PictureId, Piece, Tone, View, ViewId};
+use text_editor_interface::{Line, PictureId, Piece, Tone, View, ViewId, skeleton};
 
 use crate::cells::Format;
 use crate::comparison::{Page, lay_out_comparison};
 use crate::contents::Part;
-use crate::desk::{CellResult, Desk, Entry, Loaded, Variable};
+use crate::desk::{CellResult, Desk, Entry, Loaded, Reading, Variable};
 use crate::kernel::{Picture, Table};
-use crate::layout::{lay_out, lay_out_table, line};
+use crate::layout::{GAP, lay_out, lay_out_columns, lay_out_table, line};
 
 /// The item of the line for the rows of a table that are not loaded yet.
 pub const MORE: u64 = 1;
 /// The item of the last line of an output.
 const END: u64 = 1;
+
+/// The heads of the variables with the smallest widths of their columns. The columns then stay in their
+/// places when the first variables arrive, and usually also after a run.
+const VARIABLE: [(&str, usize); 4] = [("Name", 16), ("Type", 12), ("Size", 10), ("Value", 0)];
+/// The width of a value that the kernel has not sent yet.
+const VALUE: usize = 24;
 
 /// The kind of a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,7 +109,7 @@ impl Sheet {
             Self::Results => {
                 result_lines(&desk.results(), |own, is_old| area(own, room, is_old)).into()
             }
-            Self::Variables => variable_lines(desk.variables(), desk.others()).into(),
+            Self::Variables => variable_lines(desk, room).into(),
             Self::Table => table_lines(desk.table()).into(),
             Self::Console => console_lines(desk.entries(), |own| area(own, room, false)).into(),
             Self::Comparison => desk.comparison().map_or_default(|comparison| {
@@ -164,15 +170,33 @@ fn result_lines(
     lines
 }
 
-fn variable_lines(variables: &[Variable], others: usize) -> Vec<Line> {
-    if variables.is_empty() {
-        return vec![line("No variables", Tone::Quiet)];
+fn variable_lines(desk: &Desk, room: usize) -> Vec<Line> {
+    let (variables, others) = (desk.variables(), desk.others());
+    let widths = VARIABLE.map(|(_, width)| width);
+    let heads = vec![VARIABLE.map(|(head, _)| head.to_owned()).into()];
+    match desk.reading() {
+        Reading::Pending => {
+            let mut lines = lay_out_columns(&Table { heads, ..Table::default() }, &widths);
+            let mut start = 0;
+            let columns = widths.map(|width| {
+                let own =
+                    (start, if width > 0 { width } else { VALUE.min(room.saturating_sub(start)) });
+                start += width + GAP;
+                own
+            });
+            lines.extend(skeleton::lines(&columns, skeleton::ROWS));
+            return lines;
+        }
+        Reading::Failed => {
+            return vec![line("The variables are unknown until the next run", Tone::Quiet)];
+        }
+        Reading::Done if variables.is_empty() => return vec![line("No variables", Tone::Quiet)],
+        Reading::Done => {}
     }
     let row =
         |own: &Variable| [&own.name, &own.kind, &own.size, &own.value].map(Clone::clone).into();
-    let heads = vec![["Name", "Type", "Size", "Value"].map(str::to_owned).into()];
     let rows = variables.iter().map(row).collect();
-    let mut lines = lay_out_table(&Table { heads, rows, ..Table::default() });
+    let mut lines = lay_out_columns(&Table { heads, rows, ..Table::default() }, &widths);
     for (line, variable) in lines.iter_mut().skip(1).zip(variables) {
         line.item = Some(item_of(&variable.name));
     }

@@ -117,6 +117,17 @@ pub enum Source {
     Console(u64),
 }
 
+/// How far the kernel is with its variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The list has them, or no kernel runs.
+    Done,
+    /// The kernel sends them after the current code.
+    Pending,
+    /// The kernel needed too much time.
+    Failed,
+}
+
 /// Something that the user has asked for and that the kernel has sent now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrival {
@@ -198,7 +209,8 @@ pub struct Desk {
     is_behind: bool,
     /// The time until which the kernel can answer the current question.
     limit: Option<Instant>,
-    variables: Vec<Variable>,
+    /// The variables of the kernel, or `None` if it has not sent them.
+    variables: Option<Vec<Variable>>,
     /// The number of variables that are not in the list.
     others: usize,
     table: Option<Loaded>,
@@ -272,7 +284,7 @@ impl Desk {
             is_watched: false,
             is_behind: false,
             limit: None,
-            variables: Vec::new(),
+            variables: None,
             others: 0,
             table: None,
             renders: Renders::default(),
@@ -835,9 +847,11 @@ impl Desk {
     fn answer(&mut self, question: Question, answer: Result<Value, String>) -> Option<Arrival> {
         match question {
             Question::Variables => {
-                let is_known = answer.is_ok();
-                let variables = answer.map(|value| probe::read_variables(&value));
-                (self.variables, self.others) = variables.unwrap_or_default();
+                (self.variables, self.others) = answer.map_or((None, 0), |value| {
+                    let (variables, others) = probe::read_variables(&value);
+                    (Some(variables), others)
+                });
+                let is_known = self.variables.is_some();
                 // The run can have changed the table. After a run in the queue, this happens again.
                 let is_last = self.purposes().next().is_none();
                 let table = self.table.as_mut()?;
@@ -905,7 +919,7 @@ impl Desk {
         self.drop_runs(|_| true);
         self.queue.clear();
         self.book.restart();
-        (self.variables, self.others, self.table) = (Vec::new(), 0, None);
+        (self.variables, self.others, self.table) = (None, 0, None);
     }
 
     fn finish(&mut self, purpose: Purpose, end: End) {
@@ -1051,8 +1065,21 @@ impl Desk {
         })
     }
 
+    /// Returns whether the list of variables is up to date.
+    pub fn reading(&self) -> Reading {
+        let is_asked = matches!(&self.current, Some(Current::Ask(Question::Variables)))
+            || self.queue.iter().any(|step| matches!(step, Step::Ask(Question::Variables, _)));
+        if self.variables.is_some() || self.runner.is_none() {
+            Reading::Done
+        } else if self.is_behind || is_asked {
+            Reading::Pending
+        } else {
+            Reading::Failed
+        }
+    }
+
     pub fn variables(&self) -> &[Variable] {
-        &self.variables
+        self.variables.as_deref().unwrap_or_default()
     }
 
     /// Returns the number of variables that are not in the list.

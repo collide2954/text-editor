@@ -292,7 +292,7 @@ fn the_console_and_the_variables_are_below_the_file() {
     assert_eq!(window.wait(|_| true).bottom, "Python: value 2");
     window.press("C-g C-c C-w");
     let list = window.wait(|screen| pane(screen).0 == "*variables*" && pane(screen).1.len() == 4);
-    assert_eq!(pane(&list).1[1], "d     DataFrame  4 x 1  a");
+    assert_eq!(pane(&list).1[1], "d                 DataFrame     4 x 1       a");
     window.press("down RET");
     let table = window.wait(|screen| pane(screen).0 == "*table*");
     assert_eq!(pane(&table).1[0], "d  4 rows");

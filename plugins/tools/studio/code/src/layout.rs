@@ -7,7 +7,7 @@ use crate::contents::Part;
 use crate::kernel::{Picture, Table};
 
 /// Number of cells between two columns.
-const GAP: usize = 2;
+pub const GAP: usize = 2;
 /// Maximum width of a column of a table in cells.
 pub const WIDEST: usize = 48;
 /// Number of cells between two tab stops.
@@ -64,7 +64,14 @@ fn rows(picture: PictureId, area: [usize; 2]) -> impl Iterator<Item = Line> {
 
 /// Lays out a table, with the numbers at the right of their columns. The first line of the header is
 /// bold.
-pub fn lay_out_table(Table { heads, rows, labels, note }: &Table) -> Vec<Line> {
+pub fn lay_out_table(table: &Table) -> Vec<Line> {
+    lay_out_columns(table, &[])
+}
+
+/// Returns the lines of a table whose first columns have at least the widths `least`. Their texts start
+/// at the same cell, also if they are numbers.
+pub fn lay_out_columns(table: &Table, least: &[usize]) -> Vec<Line> {
+    let Table { heads, rows, labels, note } = table;
     let count = heads.iter().chain(rows).map(Vec::len).max().unwrap_or_default();
     let columns: Vec<_> = (0..count)
         .map(|column| {
@@ -74,7 +81,11 @@ pub fn lay_out_table(Table { heads, rows, labels, note }: &Table) -> Vec<Line> {
             };
             let mut own = rows.iter().filter_map(|row| row.get(column)).peekable();
             let is_right = own.peek().is_some() && own.all(|word| is_number(word));
-            (words(heads).max(words(rows)), is_right)
+            let width = words(heads).max(words(rows));
+            match least.get(column) {
+                Some(least) => (width.max(*least), false),
+                None => (width, is_right),
+            }
         })
         .collect();
     let row = |row: &Vec<String>, tone: Tone, is_head: bool| {

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use text_editor_interface::Tone;
+use text_editor_interface::{Line, Tone, skeleton};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
@@ -529,6 +529,31 @@ fn slow_variables_stay_unknown_until_the_next_run() {
     assert_eq!(desk.log(), [format!("4 {ONE}")]);
     desk.hear(Told::Answered(4, Err(INTERRUPT.into())));
     assert_eq!((desk.log(), desk.desk.limit()), (vec![], None));
+}
+
+#[test]
+fn bars_stand_for_the_variables_until_the_kernel_sends_them() {
+    let lines = |desk: &mut Try| Sheet::Variables.lines(&mut desk.desk, 80, |_, _, _| None).lines;
+    let cells = |line: &Line| line.pieces.iter().map(|piece| piece.cell).collect::<Vec<_>>();
+    let mut desk = Try::new();
+    desk.desk.watch(true);
+    assert_eq!(lines(&mut desk)[0].pieces[0].text, "No variables");
+    desk.run(PLACES[0]);
+    let waiting = lines(&mut desk);
+    assert_eq!(waiting.iter().filter(|line| skeleton::is_pending(line)).count(), skeleton::ROWS);
+    desk.done(1, End::Finished);
+    assert_eq!(lines(&mut desk), waiting);
+    desk.answer(2, json!({"ok": {"variables": [["a", "int", "1", "1", false]], "others": 0}}));
+    let known = lines(&mut desk);
+    assert_eq!(known[0], waiting[0]);
+    assert_eq!(cells(&known[1]), cells(&waiting[1]));
+    // The list stays while other code runs.
+    desk.run(PLACES[1]);
+    assert_eq!(lines(&mut desk), known);
+    desk.done(3, End::Finished);
+    desk.hear(Told::Answered(4, Err(INTERRUPT.into())));
+    let unknown = "The variables are unknown until the next run";
+    assert_eq!(lines(&mut desk)[0].pieces[0].text, unknown);
 }
 
 /// Returns the request for the rows of the table `d` from `first`.
