@@ -1,6 +1,6 @@
 id = "pixi"
 name = "Pixi"
-version = "1.0.0"
+version = "1.1.0"
 interface = "^1.7"
 
 [code]

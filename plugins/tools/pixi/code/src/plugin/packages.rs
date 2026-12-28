@@ -45,8 +45,9 @@ impl Packages {
         width: usize,
     ) -> Vec<FromPlugin> {
         let Contents { packages, state } = contents;
-        let mut status =
-            format!("{} of {}, {} packages", environment.name, project.name(), packages.len());
+        let count = packages.len();
+        let noun = if count == 1 { "package" } else { "packages" };
+        let mut status = format!("{} of {}, {count} {noun}", environment.name, project.name());
         if *state != State::Installed {
             status = format!("{status}, {}", describe(*state));
         }
@@ -57,7 +58,7 @@ impl Packages {
             kind: "pixi-packages".into(),
             status,
             is_unfinished: false,
-            lines: self.lines(packages),
+            lines: self.lines(contents),
             input: None,
         });
         self.draw(width)
@@ -90,8 +91,9 @@ impl Packages {
         self.known.get(usize::try_from(item).ok()?)
     }
 
-    /// Returns the head of the list and a line for each package. Those of the manifest are first.
-    fn lines(&mut self, packages: &[Package]) -> Vec<Line> {
+    /// Returns the head of the list and a line for each package. Those of the manifest are first. If only
+    /// some packages are not installed, their lines say so.
+    fn lines(&mut self, Contents { packages, state }: &Contents) -> Vec<Line> {
         let widest = |head: &str, width: fn(&Package) -> usize| {
             packages.iter().map(width).max().unwrap_or(0).max(length(head)) + GAP
         };
@@ -99,24 +101,32 @@ impl Packages {
         let source = version
             + widest("Version", |package| package.version.as_ref().map_or(0, |own| length(own)));
         let place = source + widest("Source", |_| 0);
-        let heads =
-            [(INDENT, "Package"), (version, "Version"), (source, "Source"), (place, "State")];
-        let pieces = heads.map(|(cell, text)| Piece::new(cell, text, Tone::Quiet)).to_vec();
-        let mut lines = vec![Line { pieces, ..Line::default() }];
+        let head = |heads: &[(usize, &str)]| {
+            let piece = |(cell, text): &(usize, &str)| Piece::new(*cell, *text, Tone::Quiet);
+            Line { pieces: heads.iter().map(piece).collect(), ..Line::default() }
+        };
+        let is_missing = |package: &&Package| *state == State::Different && !package.is_installed;
+        let mut heads = vec![(INDENT, "Package"), (version, "Version"), (source, "Source")];
+        if packages.iter().any(|package| is_missing(&package)) {
+            heads.push((place, "State"));
+        }
+        let mut lines = vec![head(&heads)];
         let (direct, others): (Vec<_>, Vec<_>) =
             packages.iter().partition(|package| package.is_direct);
-        for package in direct.into_iter().chain(others) {
-            let tone = if package.is_direct { Tone::Plain } else { Tone::Quiet };
-            let mut state = if package.is_direct { "in the manifest" } else { "dependency" }.into();
-            if !package.is_installed {
-                state = format!("{state}, not installed");
+        let count = direct.len();
+        for (index, package) in direct.into_iter().chain(others).enumerate() {
+            if index == count {
+                lines.extend([Line::default(), head(&[(INDENT, "Dependencies")])]);
             }
-            let pieces = vec![
+            let tone = if package.is_direct { Tone::Plain } else { Tone::Quiet };
+            let mut pieces = vec![
                 Piece::new(INDENT, &package.name, tone),
                 Piece::new(version, package.version.as_deref().unwrap_or_default(), tone),
                 Piece::new(source, package.source.name(), Tone::Quiet),
-                Piece::new(place, state, Tone::Quiet),
             ];
+            if is_missing(&package) {
+                pieces.push(Piece::new(place, "not installed", Tone::Plain));
+            }
             lines.push(Line { pieces, item: Some(self.item(package)), strip: None });
         }
         lines
@@ -137,7 +147,48 @@ impl Packages {
 
 #[cfg(test)]
 mod tests {
-    use super::KEYS;
+    use super::{At, KEYS, Packages};
+    use crate::{Contents, Package, Source, State};
+
+    #[test]
+    fn only_a_package_that_is_missing_among_others_has_a_state() {
+        let package = |name: &str, is_direct, is_installed| Package {
+            name: name.into(),
+            version: Some("1.0".into()),
+            source: Source::Conda,
+            is_direct,
+            is_installed,
+        };
+        let packages =
+            vec![package("b", false, false), package("a", true, true), package("c", false, true)];
+        let lines = |packages: &[Package], state| {
+            let contents = Contents { packages: packages.to_vec(), state };
+            let lines =
+                Packages::new(At { folder: "/p".into(), path: "/p".into(), environment: None })
+                    .lines(&contents);
+            let text = |line: &text_editor_interface::Line| {
+                line.pieces.iter().map(|piece| piece.text.clone()).collect::<Vec<_>>().join(" ")
+            };
+            lines.iter().map(text).collect::<Vec<_>>()
+        };
+        let head = "Package Version Source";
+        assert_eq!(
+            lines(&packages, State::Different),
+            [
+                "Package Version Source State",
+                "a 1.0 Conda",
+                "",
+                "Dependencies",
+                "b 1.0 Conda not installed",
+                "c 1.0 Conda",
+            ]
+        );
+        // The mode line says that the whole environment is missing.
+        let missing = lines(&packages, State::Missing);
+        assert_eq!((&*missing[0], &*missing[4]), (head, "b 1.0 Conda"));
+        assert_eq!(lines(&packages[1..2], State::Installed), [head, "a 1.0 Conda"]);
+        assert_eq!(lines(&[], State::Installed), [head]);
+    }
 
     #[test]
     fn the_list_explains_each_of_its_keys() {

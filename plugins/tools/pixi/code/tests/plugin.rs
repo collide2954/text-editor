@@ -244,10 +244,14 @@ async fn the_packages_of_the_manifest_are_the_first_in_the_list() {
             "u | update the package | g | read the packages again",
             "d | remove the package | q | close this list",
         ];
-        let head = "Package | Version | Source | State";
-        let packages =
-            ["jq | 1.8.2 | Conda | in the manifest", "libjq | 1.8.2 | Conda | dependency"];
-        assert_eq!(window.lines(), [&keys, &["", head], &packages[..]].concat());
+        let packages = [
+            "Package | Version | Source",
+            "jq | 1.8.2 | Conda",
+            "",
+            "Dependencies",
+            "libjq | 1.8.2 | Conda",
+        ];
+        assert_eq!(window.lines(), [&keys[..], &[""], &packages].concat());
         assert_eq!(window.cursor, (4, 2));
         let view = &window.views[&ViewId(1)];
         assert_eq!((&*view.name, &*view.kind), ("*packages*", "pixi-packages"));
@@ -258,9 +262,9 @@ async fn the_packages_of_the_manifest_are_the_first_in_the_list() {
         window.choices("List packages of environment: ").await;
         window.choose("lint");
         window.settle().await;
-        let expected = "ruff | 0.14 | PyPI | in the manifest, not installed";
+        let expected = "ruff | 0.14 | PyPI";
         assert_eq!(window.lines()[4..], [expected]);
-        assert_eq!(window.views[&ViewId(1)].status, "lint of p, 1 packages, not installed");
+        assert_eq!(window.views[&ViewId(1)].status, "lint of p, 1 package, not installed");
         window.views.clear();
         window.tell(ToPlugin::Attached { zone: "UTC".into(), width: 80 });
         window.settle().await;
