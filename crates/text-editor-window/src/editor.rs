@@ -412,6 +412,8 @@ pub struct Editor {
     /// The key bindings in a view of a plugin with an input, which take precedence over `keys`.
     input_keys: HashMap<Vec<Key>, Command>,
     pending: Vec<Key>,
+    /// The start of a key sequence that will leave the open prompt.
+    chord: Vec<Key>,
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
     formats: bool,
@@ -543,6 +545,7 @@ impl Default for Editor {
             plugin_list_keys: bindings(&[VIEW_KEYS, PLUGIN_LIST_KEYS].concat()),
             input_keys: bindings(INPUT_KEYS),
             pending: Vec::new(),
+            chord: Vec::new(),
             waiting: HashMap::new(),
             next_call: 1,
             formats: true,
@@ -1036,6 +1039,7 @@ impl Editor {
         if self.prompt.is_some() {
             return self.press_in_prompt(key);
         }
+        self.pending.append(&mut self.chord);
         self.code.note_key();
         let reads = self.in_documentation() && self.pending.is_empty();
         if reads && key == Key::character('q') {
@@ -1891,7 +1895,7 @@ impl Editor {
         effects
     }
 
-    /// Returns the effect that copies the text of each cursor, or `None` without a text.
+    /// Returns the effect that copies the text of each cursor, or `None` without any text.
     fn copy_pieces(&mut self, pieces: Vec<String>) -> Option<Effect> {
         let text = joined(&pieces);
         if pieces.iter().all(String::is_empty) {

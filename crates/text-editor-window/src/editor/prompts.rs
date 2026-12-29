@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use text_editor_interface::text::plain_name;
 use text_editor_interface::{Answer, Form, QuestionId};
 use text_editor_plugin::{CodeCommand, is_id};
@@ -20,7 +22,7 @@ use super::search::Search;
 use super::symbols::Query;
 use super::themes::PLAIN;
 use super::work::{Kind, Task};
-use super::{CANCEL, Editor, Effect, Here};
+use super::{CANCEL, Editor, Effect, Here, shown};
 use crate::command::{
     Command, DEFAULT_KEYS, GIT_MESSAGE_KEYS, GIT_STATUS_KEYS, LISTING_KEYS, PLUGIN_LIST_KEYS,
     RESULT_KEYS, TERMINAL_KEYS,
@@ -1031,6 +1033,9 @@ impl Editor {
         if self.asks_for_letters() {
             return self.press_in_letters(key);
         }
+        if !self.chord.is_empty() || self.leaves_prompt(key) {
+            return self.press_to_leave(key);
+        }
         if self.is_replacing() {
             return self.press_in_replacement(key);
         }
@@ -1046,6 +1051,51 @@ impl Editor {
         effects.extend(self.ask_for_matches());
         effects.extend(self.ask_for_outcome());
         effects
+    }
+
+    /// Whether a key starts the sequence of a command outside the prompt, such as `C-x o`. The keys of
+    /// a mode, such as those of Vim, have their own meaning.
+    fn leaves_prompt(&self, key: Key) -> bool {
+        key.typed().is_none()
+            && self.mode().is_none()
+            && !self.keys.contains_key([key].as_slice())
+            && self.sequences().any(|keys| keys.len() > 1 && keys[0] == key)
+    }
+
+    /// Returns the key sequences of all commands for the current file.
+    fn sequences(&self) -> impl Iterator<Item = &Vec<Key>> {
+        let own = self.own_keys().into_iter().flat_map(HashMap::keys);
+        let plugin = self.plugin_keys().into_iter().flat_map(HashMap::keys);
+        let document = self.document_keys().map(|(keys, _)| keys);
+        self.keys.keys().chain(own).chain(plugin).chain(document)
+    }
+
+    /// Continues the sequence of a command outside the prompt. The complete sequence closes the prompt
+    /// without its action, and then runs the command.
+    fn press_to_leave(&mut self, key: Key) -> Vec<Effect> {
+        if key == CANCEL || key.name == Name::Escape {
+            self.chord.clear();
+            return Vec::new();
+        }
+        self.chord.push(key);
+        if !self.sequences().any(|keys| *keys == self.chord) {
+            if !self.sequences().any(|keys| keys.starts_with(&self.chord)) {
+                self.message = format!("{} is undefined", shown(&self.chord));
+                self.chord.clear();
+            }
+            return Vec::new();
+        }
+        let keys = std::mem::take(&mut self.chord);
+        let mut effects = self.leave_prompt();
+        if self.prompt.is_none() {
+            effects.extend(keys.into_iter().flat_map(|key| self.press_one(key)));
+        }
+        effects
+    }
+
+    /// Closes the prompt without its action. The results of a search in the project stay.
+    fn leave_prompt(&mut self) -> Vec<Effect> {
+        if self.keep_results() { Vec::new() } else { self.press_in_prompt(CANCEL) }
     }
 
     /// Runs an action that can close the prompt, and then closes the `*Completions*` pane too.

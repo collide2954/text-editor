@@ -345,6 +345,18 @@ impl Editor {
         }
     }
 
+    /// Closes the prompt of a search with matches, and leaves them in their pane. Returns `false` for any
+    /// other prompt.
+    pub(super) fn keep_results(&mut self) -> bool {
+        let is_done =
+            |probe: &Probe| !probe.replaces && probe.wait == Wait::No && probe.current.is_some();
+        let is_kept = self.probe().is_some_and(|(probe, _)| is_done(probe));
+        if is_kept {
+            self.finish_project_search();
+        }
+        is_kept
+    }
+
     /// Closes the prompt with the cursor at the current match. For a replacement, the next prompt opens
     /// then, and without a match this one stays.
     fn finish_project_search(&mut self) -> Vec<Effect> {

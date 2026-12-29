@@ -152,7 +152,8 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 
 A prompt in the minibuffer has the same keys for movement and editing as a file, such as `C-a`, `C-k` and
 `M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,
-or a path from `~`, replaces the folder.
+or a path from `~`, replaces the folder. A key sequence such as `C-x o` closes the prompt like `C-g`, and then
+runs its command.
 
 A long line of code scrolls to the side, and a long line of prose is wrapped at its words, without a change
 of the text. Prose is a file such as `.md`, `.txt` or `README`, or the message of a commit. As in the

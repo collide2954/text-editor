@@ -70,7 +70,8 @@ fn the_choices_stand_behind_the_text_with_their_keys() {
     assert_eq!(screen.documentation, None);
 }
 
-/// A second question never covers the first one. Only a search ends if another command starts.
+/// A second prompt never covers the first one. A key sequence closes the first one before its command
+/// opens another, and a single key such as `M-x` does nothing.
 #[test]
 fn no_prompt_opens_in_another_one() {
     for open in ["M-x", "M-x TAB", "C-x C-f", "C-x b", "C-x C-w", "M-g g"] {
@@ -80,8 +81,8 @@ fn no_prompt_opens_in_another_one() {
             session.press(open);
             let before = session.editor.prompt().unwrap().label.clone();
             session.press(second);
-            if let Some(prompt) = session.editor.prompt() {
-                assert_eq!(prompt.label, before, "{open}, then {second}");
+            if second == "M-x" {
+                assert_eq!(session.editor.prompt().unwrap().label, before, "{open}, then {second}");
             }
             session.press("C-g");
             assert!(session.editor.prompt().is_none(), "{open}, then {second}");
@@ -478,6 +479,31 @@ fn the_input_of_a_prompt_has_the_editing_keys_of_a_file() {
     ] {
         assert_eq!(edited(keys), (input.to_owned(), cursor), "{keys}");
     }
+}
+
+#[test]
+fn a_key_sequence_closes_the_prompt_and_runs_its_command() {
+    let asked = |session: &mut Session| screen(session).bottom;
+    let mut session = Session::new();
+    session.open(FileId(1), "/a.rs", "one");
+    session.open(FileId(2), "/b.rs", "two");
+    session.press("M-x a b C-x");
+    assert_eq!(asked(&mut session), "M-x ab");
+    session.press("b");
+    assert!(asked(&mut session).starts_with("Switch"));
+    session.press("a . r s RET");
+    assert_eq!(session.text(), "one");
+    // An unknown sequence does nothing, and C-g ends an incomplete one.
+    session.press("M-x a C-x y");
+    assert_eq!(session.editor.message(), "C-x y is undefined");
+    session.press("b C-x C-g c");
+    assert_eq!(asked(&mut session), "M-x abc");
+    session.press("C-g");
+    // The letter of a sequence is no answer to a question.
+    session.press("x C-x k C-x d");
+    assert!(asked(&mut session).starts_with("Dired: "));
+    session.press("C-g");
+    assert_eq!(session.text(), "xone");
 }
 
 #[test]
