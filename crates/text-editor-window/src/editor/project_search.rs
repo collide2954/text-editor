@@ -194,8 +194,25 @@ impl Editor {
             return Vec::new();
         }
         probe.wait = Wait::Results;
+        if self.ended.is_some() {
+            // The new host then gets the request again.
+            return self.start_host();
+        }
+        self.send_for_results().into_iter().collect()
+    }
+
+    /// Sends the search of the open prompt, if that waits for results.
+    pub(super) fn send_for_results(&mut self) -> Option<Effect> {
+        let (probe, _) = self.probe().filter(|(probe, _)| probe.wait != Wait::No)?;
         let search = probe.search.clone();
-        vec![self.request_search(search)]
+        Some(self.request_search(search))
+    }
+
+    /// Shows in the open prompt why it does not get results.
+    pub(super) fn stop_results(&mut self, reason: &str) {
+        if let Some((probe, _)) = self.probe().filter(|(probe, _)| probe.wait != Wait::No) {
+            (probe.problem, probe.wait) = (Some(reason.to_owned()), Wait::No);
+        }
     }
 
     fn request_search(&mut self, search: Search) -> Effect {
@@ -207,7 +224,11 @@ impl Editor {
     pub(super) fn renew_results(&mut self) -> Vec<Effect> {
         let search = self.results().map(|results| results.search.clone());
         match search.filter(|search| !search.input.is_empty()) {
-            Some(search) if !self.is_bringing() => vec![self.request_search(search)],
+            Some(search) if !self.is_bringing() => {
+                let mut effects = self.ensure_host();
+                effects.push(self.request_search(search));
+                effects
+            }
             _ => Vec::new(),
         }
     }

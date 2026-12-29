@@ -33,7 +33,9 @@ impl Editor {
             }
         }
         self.ended = Some(reason.to_owned());
-        self.refuse_waiting();
+        if !is_stable {
+            self.refuse_waiting(reason);
+        }
         self.lost.clear();
         self.waiting.retain(|_, waiting| !waiting.is_work() && !waiting.shows_file());
         self.journaling.restoring = None;
@@ -42,6 +44,7 @@ impl Editor {
         self.prompt.take_if(|prompt| prompt.purpose.waits());
         self.lose_all_plugins(reason);
         if !is_stable {
+            self.stop_searches(reason);
             return Vec::new();
         }
         let has_terminal = self.terminal.is_some();
@@ -49,6 +52,11 @@ impl Editor {
         let rest = if has_terminal { ". The terminal is closed" } else { "" };
         self.message = format!("{reason}, and a new one starts{rest}");
         effects
+    }
+
+    /// Starts a new host if the last one has ended, for a command that needs one.
+    pub(super) fn ensure_host(&mut self) -> Vec<Effect> {
+        if self.ended.is_some() { self.start_host() } else { Vec::new() }
     }
 
     /// Starts a new host, which gets the plugins and opens the files again.
@@ -71,6 +79,8 @@ impl Editor {
         let others = self.files.iter().filter_map(File::id);
         let others: Vec<_> = others.filter(|file| Some(*file) != visible).collect();
         effects.extend(visible.into_iter().chain(others).filter_map(|file| self.open_again(file)));
+        effects.extend(self.open_waiting());
+        effects.extend(self.repeat_searches());
         effects
     }
 

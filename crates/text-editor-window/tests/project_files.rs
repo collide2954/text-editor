@@ -2,8 +2,11 @@
 
 mod session;
 
+use std::time::Duration;
+
 use session::Session;
 use text_editor_protocol::{Answer, Call, FileId, Problem};
+use text_editor_window::Effect;
 
 const FILES: [&str; 6] = [
     "Cargo.toml",
@@ -115,6 +118,29 @@ fn a_key_before_the_list_waits_for_it() {
     session.write("e");
     session.answer(Ok(files(&FILES)));
     assert!(session.editor.prompt().is_some());
+}
+
+#[test]
+fn a_new_host_sends_the_list_after_the_end_of_the_first_one() {
+    const REASON: &str = "The host process exited";
+    let mut session = session();
+    session.write("ed");
+    // A host that ends at once does not start again without a key.
+    let effects = session.editor.disconnect(REASON, Duration::ZERO);
+    assert_eq!(effects, []);
+    assert_eq!(hint(&mut session), Some((" The host process exited".into(), 0)));
+    session.press("C-g");
+    session.effects.clear();
+    session.press("C-x p f");
+    assert_eq!(session.effects, [Effect::StartHost]);
+    session.press("e d RET");
+    session.calls.clear();
+    let effects = session.editor.disconnect(REASON, Duration::from_mins(1));
+    session.take(effects);
+    assert_eq!(calls(&session).len(), 1);
+    session.write("i");
+    session.answer(Ok(files(&FILES)));
+    assert_eq!(hint(&mut session), Some(("tor.rs window/src".into(), 2)));
 }
 
 #[test]

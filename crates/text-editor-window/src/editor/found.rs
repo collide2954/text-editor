@@ -134,15 +134,11 @@ impl Editor {
             return Vec::new();
         };
         let Some(index) = self.with_path(&path) else {
-            if let Some(reason) = self.ended.clone() {
-                self.refuse_found(entry, reason);
-                return Vec::new();
+            let mut effects = self.ensure_host();
+            if self.results_mut().is_some_and(|results| results.start_opening(entry)) {
+                effects.push(self.open_found(path));
             }
-            if !self.results_mut().is_some_and(|results| results.start_opening(entry)) {
-                return Vec::new();
-            }
-            let waiting = Waiting::Open(Opening::Found { path: path.clone() });
-            return vec![self.send(Call::Open { path }, waiting)];
+            return effects;
         };
         if self.files[index].found != Some(entry) && !self.bind(index) {
             let name = self.files[index].name();
@@ -183,6 +179,20 @@ impl Editor {
             self.message = format!("{name} has changed since that edit. Undo it there");
         }
         effects
+    }
+
+    fn open_found(&mut self, path: String) -> Effect {
+        let waiting = Waiting::Open(Opening::Found { path: path.clone() });
+        self.send(Call::Open { path }, waiting)
+    }
+
+    /// Requests the files with waiting changes from a new host.
+    pub(super) fn open_waiting(&mut self) -> Vec<Effect> {
+        let path = |results: &Results| {
+            results.waiting().map(|entry| results.path(entry).to_owned()).collect()
+        };
+        let paths: Vec<_> = self.results().map_or_default(path);
+        paths.into_iter().map(|path| self.open_found(path)).collect()
     }
 
     /// Moves a file to another undo step, one step at a time, so that the results can follow.
@@ -246,10 +256,10 @@ impl Editor {
     }
 
     /// Takes back all changes whose files are not open yet, because their host has ended.
-    pub(super) fn refuse_waiting(&mut self) {
+    pub(super) fn refuse_waiting(&mut self, reason: &str) {
         let waiting: Vec<_> = self.results().map_or_default(|results| results.waiting().collect());
         for entry in waiting {
-            self.refuse_found(entry, String::new());
+            self.refuse_found(entry, reason.to_owned());
         }
     }
 

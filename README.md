@@ -226,7 +226,8 @@ later. This also works for `*scratch*`. If the computer itself crashes, the chan
 can be missing.
 
 If only the host crashes, a new one starts and opens your files again, with their unsaved changes. The
-terminal and the running plugins close. If a host ends within ten seconds, the next save starts a new one.
+terminal and the running plugins close. If a host ends within ten seconds, the next save, opened file or
+search in the project starts a new one.
 
 The undo steps of a file are in the journal too, so `C-/` continues to work after a restart. If you close a
 file and discard its unsaved changes, a redo brings them back the next time.

@@ -31,6 +31,8 @@ pub struct Finder {
     /// The indexes of the best ones, with the best one first.
     found: Vec<usize>,
     is_waiting: bool,
+    /// The reason why there is no list.
+    problem: Option<String>,
     /// The key that waits for the response.
     next: Option<Next>,
 }
@@ -57,6 +59,7 @@ impl Finder {
             fitting: Vec::new(),
             found: Vec::new(),
             is_waiting: true,
+            problem: None,
             next: None,
         }
     }
@@ -122,6 +125,9 @@ impl Finder {
 
     /// Returns the reason why a file can be missing in the list.
     pub fn about_missing(&self) -> String {
+        if let Some(problem) = &self.problem {
+            return problem.clone();
+        }
         match (self.is_cut, self.with_ignored) {
             (true, _) => format!("The list ends after {} files", self.paths.len()),
             (_, false) => "M-i adds the ignored files".into(),
@@ -142,12 +148,39 @@ impl Editor {
         let folder = self.folder().unwrap_or(".").to_owned();
         let purpose = Purpose::OpenInProject(Box::new(Finder::new(folder.clone())));
         self.ask(label(false).into(), purpose);
-        vec![self.request_files(folder, false)]
+        self.request_files()
     }
 
-    fn request_files(&mut self, folder: String, all: bool) -> Effect {
+    /// Requests the list for the prompt.
+    fn request_files(&mut self) -> Vec<Effect> {
+        let Some(finder) = self.finder() else { return Vec::new() };
+        (finder.is_waiting, finder.problem) = (true, None);
+        if self.ended.is_some() {
+            // The new host then gets the request again.
+            return self.start_host();
+        }
+        self.send_for_files().into_iter().collect()
+    }
+
+    fn send_for_files(&mut self) -> Option<Effect> {
+        let finder = self.finder().filter(|finder| finder.is_waiting)?;
+        let (folder, all) = (finder.folder.clone(), finder.with_ignored);
         let waiting = Waiting::ProjectFiles { folder: folder.clone(), all };
-        self.send(Call::ProjectFiles { folder, all }, waiting)
+        Some(self.send(Call::ProjectFiles { folder, all }, waiting))
+    }
+
+    /// Sends the request of the open prompt to a new host.
+    pub(super) fn repeat_searches(&mut self) -> Vec<Effect> {
+        self.send_for_files().into_iter().chain(self.send_for_results()).collect()
+    }
+
+    /// Shows in the open prompt why it does not get a response.
+    pub(super) fn stop_searches(&mut self, reason: &str) {
+        self.stop_results(reason);
+        if let Some(finder) = self.finder().filter(|finder| finder.is_waiting) {
+            (finder.is_waiting, finder.next) = (false, None);
+            finder.problem = Some(reason.to_owned());
+        }
     }
 
     fn finder(&mut self) -> Option<&mut Finder> {
@@ -161,12 +194,12 @@ impl Editor {
     pub(super) fn toggle_ignored(&mut self) -> Option<Vec<Effect>> {
         let finder = self.finder()?;
         finder.with_ignored = !finder.with_ignored;
-        (finder.is_waiting, finder.next) = (true, None);
-        let (folder, all) = (finder.folder.clone(), finder.with_ignored);
+        finder.next = None;
+        let label = label(finder.with_ignored);
         if let Some(prompt) = &mut self.prompt {
-            prompt.label = label(all).into();
+            prompt.label = label.into();
         }
-        Some(vec![self.request_files(folder, all)])
+        Some(self.request_files())
     }
 
     /// Returns the place of each open file in the list, with the last visible one first. The

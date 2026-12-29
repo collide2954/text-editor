@@ -2,10 +2,12 @@
 
 mod session;
 
+use std::time::Duration;
+
 use proptest::prelude::*;
 use session::{Session, line};
 use text_editor_protocol::{Answer, Call, FileId, FoundFile, FoundPart, Problem};
-use text_editor_window::{Number, Slot};
+use text_editor_window::{Effect, Number, Slot};
 
 const LIB: &str = "mod a;\n\nfn main() {\n    let one = 1;\n    let one = one;\n}\n";
 const NOTES: &str = "one\ntwo\nthree\nsomeone\n";
@@ -872,4 +874,89 @@ proptest! {
         window.fits()?;
         prop_assert_eq!(window.session.text(), original);
     }
+}
+
+const REASON: &str = "The host process exited";
+
+/// Ends the host. A new one starts at once only after a long run.
+fn end_host(session: &mut Session, is_long: bool) {
+    session.calls.clear();
+    session.effects.clear();
+    let ran = if is_long { Duration::from_mins(1) } else { Duration::ZERO };
+    let effects = session.editor.disconnect(REASON, ran);
+    session.take(effects);
+}
+
+fn opens<'a>(session: &'a Session) -> Vec<&'a str> {
+    let path = |call: &'a Call| match call {
+        Call::Open { path } => Some(path.as_str()),
+        _ => None,
+    };
+    session.calls.iter().filter_map(|request| path(&request.call)).collect()
+}
+
+#[test]
+fn a_new_host_continues_the_search() {
+    let notes = || Ok(found("one", &[("notes.txt", NOTES)]));
+    let mut session = session();
+    session.write("one");
+    session.press("RET");
+    end_host(&mut session, true);
+    assert_eq!(searches(&session).len(), 1);
+    session.answer(notes());
+    assert!(session.editor.prompt().is_none());
+    assert_eq!(name(&mut session), "*search*");
+
+    // If the host ended soon after its start, the next key starts a new one.
+    session.press("C-x p g o n RET");
+    end_host(&mut session, false);
+    assert_eq!(session.effects, []);
+    assert_eq!(note(&mut session), REASON);
+    session.press("RET");
+    assert_eq!(note(&mut session), REASON);
+    session.press("e");
+    assert_eq!(session.effects, [Effect::StartHost]);
+    assert_eq!(note(&mut session), "Searching");
+    session.answer(notes());
+    assert_eq!(note(&mut session), "1 of 2 in 1 file");
+}
+
+#[test]
+fn a_new_host_opens_the_files_for_a_replacement() {
+    let replace = || {
+        let mut session = session();
+        session.press("C-g C-x p r");
+        session.write("one");
+        session.answer(Ok(found("one", &[("notes.txt", NOTES), ("src/lib.rs", LIB)])));
+        session.press("RET");
+        session.write("two");
+        session
+    };
+    let is_replaced = |session: &mut Session| {
+        assert!(session.editor.prompt().is_none());
+        assert_eq!(opens(session).last(), Some(&"/work/notes.txt"));
+        open_notes(session, NOTES);
+        assert_eq!(session.text(), RESULTS.replace("one", "two"));
+        session.press("C-x b");
+        session.write("notes.txt");
+        session.press("RET");
+        assert_eq!(session.text(), NOTES.replace("one", "two"));
+    };
+    // The host ends before the replacement.
+    let mut session = replace();
+    end_host(&mut session, false);
+    session.press("C-RET");
+    assert_eq!(session.editor.message(), "Replaced 5 matches in 2 files");
+    is_replaced(&mut session);
+    // It ends while the file opens.
+    let mut session = replace();
+    session.press("C-RET");
+    end_host(&mut session, true);
+    is_replaced(&mut session);
+    // Without a new host, the file does not change.
+    let mut session = replace();
+    session.press("C-RET");
+    end_host(&mut session, false);
+    assert_eq!(session.editor.message(), REASON);
+    assert!(session.text().starts_with("notes.txt\none\nsomeone\nsrc/lib.rs\n    let two"));
 }

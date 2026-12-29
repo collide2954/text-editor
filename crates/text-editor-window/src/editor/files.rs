@@ -50,7 +50,7 @@ impl Editor {
             self.show(index);
             return self.refresh();
         }
-        let mut effects = if self.ended.is_some() { self.start_host() } else { Vec::new() };
+        let mut effects = self.ensure_host();
         let call = Call::Open { path: path.to_owned() };
         effects.push(self.send(call, Waiting::Open(Opening::Show)));
         effects
