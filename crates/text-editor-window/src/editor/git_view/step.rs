@@ -1,7 +1,7 @@
 //! The steps in a repository that need no server, and the question about unsaved text before them.
 
 use text_editor_interface::text::plain_name;
-use text_editor_protocol::{Answer, Call, FileId, GitStep, Problem};
+use text_editor_protocol::{Answer, Call, FileId, GitStep, Problem, StashStep, StopAct};
 
 use super::{GitAct, GitCall, GitQuestion, named, offer};
 use crate::editor::{Editor, Effect, Waiting};
@@ -17,11 +17,26 @@ pub struct LocalStep {
     pub(super) about: String,
 }
 
+impl LocalStep {
+    /// Returns the start of the question about unsaved text, if the step changes files.
+    fn verb(&self) -> Option<String> {
+        match &self.step {
+            GitStep::Switch(_) => Some("Switch".into()),
+            GitStep::Stash(StashStep::Save { .. }) => Some("Stash the changes".into()),
+            GitStep::Stash(StashStep::Apply { .. }) => Some("Apply the stash".into()),
+            GitStep::Resume { stopped, act: StopAct::Continue } => {
+                Some(format!("Continue the {}", stopped.kind.name()))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Editor {
-    /// Runs a step that changes files. If a file in the repository has unsaved text, a question comes
-    /// first. `verb` starts it, such as `Switch`.
-    pub(super) fn start_when_saved(&mut self, verb: &str, step: LocalStep) -> Vec<Effect> {
-        let Some(unsaved) = self.about_unsaved(&step.folder) else {
+    /// Runs a step. If it changes files and one in the repository has unsaved text, a question comes
+    /// first.
+    pub(super) fn start_when_saved(&mut self, step: LocalStep) -> Vec<Effect> {
+        let Some((verb, unsaved)) = step.verb().zip(self.about_unsaved(&step.folder)) else {
             return self.start_local_step(step);
         };
         let start = format!("{unsaved}. {verb}");

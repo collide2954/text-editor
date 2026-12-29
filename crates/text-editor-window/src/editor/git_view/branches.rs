@@ -207,11 +207,7 @@ impl Editor {
         match own.deal {
             BranchDeal::Switch => {
                 let step = own.switch(listed);
-                if is_same {
-                    self.start_local_step(step)
-                } else {
-                    self.start_when_saved("Switch", step)
-                }
+                if is_same { self.start_local_step(step) } else { self.start_when_saved(step) }
             }
             BranchDeal::Delete => {
                 let Listed { name, commit, .. } = listed;
@@ -255,11 +251,7 @@ impl Editor {
                 let about = format!("Created {name} and switched to it");
                 let switch = Switch { to: name, start: Some(listed.start), stashes: false };
                 let step = own.step(GitStep::Switch(switch), about);
-                if is_same {
-                    self.start_local_step(step)
-                } else {
-                    self.start_when_saved("Switch", step)
-                }
+                if is_same { self.start_local_step(step) } else { self.start_when_saved(step) }
             }
         }
     }

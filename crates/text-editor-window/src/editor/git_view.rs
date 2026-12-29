@@ -499,7 +499,8 @@ impl Editor {
             GitAct::Undo(own) => self.take_back_in_git(own),
             GitAct::Server(own) => self.start_step(own),
             GitAct::Join(own) => self.join(own),
-            GitAct::Local(own) => self.start_local_step(own),
+            // The user can have written something since the question about the trust.
+            GitAct::Local(own) => self.start_when_saved(own),
         }
     }
 

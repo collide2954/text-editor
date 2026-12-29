@@ -142,7 +142,7 @@ impl Editor {
             self.ask(label, Purpose::Git(GitQuestion::Local(step)));
             return Vec::new();
         }
-        self.start_when_saved("Apply the stash", step)
+        self.start_when_saved(step)
     }
 
     /// Moves the changes into the stash with the message from the prompt.
@@ -151,7 +151,7 @@ impl Editor {
         let step = StashStep::Save { message: input.trim().into(), with_untracked };
         let about = "The changes are in the stash. z p brings them back".into();
         let step = LocalStep { folder, step: GitStep::Stash(step), about };
-        self.start_when_saved("Stash the changes", step)
+        self.start_when_saved(step)
     }
 
     pub(super) fn finish_stash_step(&mut self, own: LocalStep, done: Stashed) {

@@ -71,7 +71,7 @@ impl Editor {
         let step = LocalStep { folder, step: GitStep::Resume { stopped, act }, about };
         let label = match act {
             StopAct::Continue => {
-                return self.start_when_saved(&format!("Continue the {}", kind.name()), step);
+                return self.start_when_saved(step);
             }
             StopAct::Skip if at_risk.is_empty() => {
                 format!("Skip {id}{title}? The branch then lacks its changes. (y/n) ")

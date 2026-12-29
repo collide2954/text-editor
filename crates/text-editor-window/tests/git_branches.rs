@@ -366,3 +366,23 @@ fn a_step_with_a_branch_waits_for_the_trust() {
     session.press("C-c y");
     assert_eq!(last(&session), GitStep::Switch(switch("topic")));
 }
+
+#[test]
+fn a_step_that_waited_for_the_trust_asks_about_later_text() {
+    let mut session = status();
+    ask(&mut session, "b b", branches());
+    session.press("RET");
+    let project = Project { folder: "/work".into(), has_subfolders: true };
+    answer(&mut session, Err(Problem::NotTrusted { project, program: "Git".into() }));
+    refresh(&mut session);
+    session.press("C-x b a RET");
+    session.write("new ");
+    assert!(session.editor.screen(40, 80).has_question);
+    let count = session.calls.len();
+    session.press("C-c y");
+    let is_step = |call: &Call| matches!(call, Call::Git { step: GitStep::Switch(_), .. });
+    assert!(!session.calls[count..].iter().any(|own| is_step(&own.call)));
+    assert!(session.editor.prompt().unwrap().label.starts_with("a.txt has unsaved text. Switch"));
+    session.press("w");
+    assert_eq!(last(&session), GitStep::Switch(switch("topic")));
+}
