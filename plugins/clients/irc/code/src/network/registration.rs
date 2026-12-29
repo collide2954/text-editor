@@ -196,6 +196,7 @@ impl Network {
             self.urgent("PASS", [format!("{login}:{password}").as_str()]);
             if !self.caps.is_znc() {
                 self.note(
+                    self.last_heard,
                     "The server does not support SASL. The login was sent as the server password.",
                 );
             }

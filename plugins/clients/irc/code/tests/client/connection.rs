@@ -29,6 +29,15 @@ fn a_lost_connection_is_opened_again_with_growing_delays() {
 }
 
 #[test]
+fn a_failure_without_an_earlier_connection_has_its_own_time() {
+    let mut world = World::new(settings());
+    world.wait(5 * SECOND);
+    world.lose();
+    let last = world.chat("").history.messages().last().unwrap();
+    assert_eq!((last.text.as_str(), last.time), ("The connection was reset", NOW + 5 * SECOND));
+}
+
+#[test]
 fn a_new_window_does_not_wait_for_the_next_attempt() {
     let mut world = World::online("");
     world.client.handle(Input::Watched(false), world.now);

@@ -506,8 +506,7 @@ impl Network {
     }
 
     /// Adds a row about the connection to the messages of the server.
-    pub(crate) fn note(&mut self, text: &str) {
-        let time = self.last_heard;
+    pub(crate) fn note(&mut self, time: i64, text: &str) {
         self.event(0, time, text);
     }
 

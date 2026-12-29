@@ -641,7 +641,7 @@ impl Client {
         | Link::Untrusted { reason, .. } = &entry.link
         {
             let reason = reason.clone();
-            entry.network.note(&reason);
+            entry.network.note(now, &reason);
         }
         // The keyring can have another password by the next attempt.
         if matches!(entry.link, Link::Failed(_)) {
