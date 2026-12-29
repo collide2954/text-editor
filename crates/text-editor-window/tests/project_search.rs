@@ -58,6 +58,18 @@ fn results() -> Session {
     session
 }
 
+/// Searches for `input` in a project with one file, which is open and has this text.
+fn results_of(input: &str, text: &str) -> Session {
+    let mut session = Session::new();
+    session.open(FileId(1), "/work/src/lib.rs", text);
+    session.editor.set_size(30, 80);
+    session.press("C-x p g");
+    session.write(input);
+    session.answer(Ok(found(input, &[("src/lib.rs", text)])));
+    session.press("RET");
+    session
+}
+
 fn searches(session: &Session) -> Vec<(String, String, bool, bool)> {
     let own = |call: &Call| match call {
         Call::Search { folder, input, is_regex, all } => {
@@ -662,21 +674,23 @@ impl Window {
         }
     }
 
-    /// Whether each line of the results is in the line of the file with its number.
+    /// Whether each line of the results is the line of the file with its number, and each one that the file
+    /// no longer has is empty.
     fn fits(&mut self) -> Result<(), TestCaseError> {
         let has_notes = self.has_notes();
         let notes = if has_notes { self.text_of("notes.txt") } else { NOTES.to_owned() };
         let files = [notes, self.text_of("lib.rs")];
         let mut file = 0;
         self.session.editor.scroll(-1000);
-        for row in rows_in(&mut self.session, 1000) {
-            if row == "notes.txt" || row == "src/lib.rs" {
-                file = usize::from(row == "src/lib.rs");
-                continue;
+        let screen = self.session.editor.screen(1000, 1000);
+        for row in &screen.rows {
+            let text = line(row);
+            if let Number::Other(number) = row.number {
+                prop_assert_eq!(files[file].split('\n').nth(number - 1), Some(text.as_str()));
+            } else if !text.is_empty() {
+                file = usize::from(text == "src/lib.rs");
+                prop_assert_eq!(text, ["notes.txt", "src/lib.rs"][file]);
             }
-            let (number, text) = row.split_once(' ').unwrap();
-            let line = files[file].split('\n').nth(number.parse::<usize>().unwrap() - 1);
-            prop_assert!(line.is_some_and(|line| line.contains(text)), "{row:?}: {line:?}");
         }
         Ok(())
     }
@@ -692,10 +706,108 @@ impl Window {
     }
 }
 
+#[test]
+fn a_line_that_the_file_no_longer_has_cannot_be_changed() {
+    let text = "apple\nfour\nfive\napple\n";
+    let mut session = results_of("apple", text);
+    session.press("C-x o M-< C-k C-k C-x o");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "", "3 apple"]);
+    session.press("M-< C-n");
+    session.write("X");
+    assert_eq!(session.editor.message(), "The file no longer has this line");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "", "3 apple"]);
+    assert_eq!(other(&mut session), "four\nfive\napple\n");
+    session.press("RET");
+    assert_eq!(session.editor.message(), "The file no longer has this line");
+    // Only the file itself can bring the line back.
+    session.press("C-/");
+    let message = "lib.rs has changed since that edit. Undo it there";
+    assert_eq!(session.editor.message(), message);
+    assert_eq!(rows(&mut session), ["src/lib.rs", "", "3 apple"]);
+    session.press("C-x o C-/ C-/ C-x o");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "1 apple", "4 apple"]);
+    assert_eq!(other(&mut session), text);
+}
+
+#[test]
+fn an_undo_in_the_results_always_goes_on_to_older_changes() {
+    let text = "one needle\ntwo\nthree needle\nfour\n";
+    let mut session = results_of("needle", text);
+    session.press("M-< C-n C-e");
+    session.write("s");
+    // The file joins the two lines, and then changes in a different one.
+    session.press("C-x o M-< M-f C-SPC C-n C-n C-w");
+    session.press("M-< C-n");
+    session.write("new");
+    session.press("C-x o");
+    let mut texts = vec![session.text()];
+    for _ in 0..10 {
+        session.press("C-/");
+        texts.push(session.text());
+    }
+    let last = texts.last().cloned().unwrap();
+    texts.dedup();
+    assert!(texts.len() < 5, "{texts:?}");
+    session.press("C-x o C-/ C-/ C-/ C-/ C-/ C-/");
+    assert_eq!(session.text(), text);
+    session.press("C-x o");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "1 one needle", "3 three needle"], "{last}");
+}
+
+#[test]
+fn an_undo_in_one_file_leaves_the_rest_to_the_results() {
+    let mut session = results();
+    session.press("M-< M-%");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET");
+    open_notes(&mut session, NOTES);
+    let replaced = LIB.replace("one", "two");
+    assert_eq!(other(&mut session), replaced);
+    session.press("C-x o C-/ C-x o");
+    assert_eq!(other(&mut session), LIB);
+    assert_eq!(rows(&mut session)[..3], ["notes.txt", "1 two", "4 sometwo"]);
+    // This undoes the rest of the replacement.
+    session.press("C-/");
+    assert_eq!(other(&mut session), LIB);
+    let old = results().text();
+    assert_eq!(session.text(), old);
+    session.press("C-S-z");
+    assert_eq!(other(&mut session), replaced);
+    assert_eq!(session.text(), old.replace("one", "two"));
+}
+
+#[test]
+fn a_file_closed_without_a_save_has_its_old_lines_in_the_results() {
+    let mut session = results();
+    session.press("M-> C-b");
+    session.write("ab");
+    assert_eq!(rows(&mut session)[5], "5     let one = oneab;");
+    session.press("C-x o C-x k d");
+    assert_eq!(name(&mut session), "*search*");
+    assert_eq!(rows(&mut session)[5], "5     let one = one;");
+}
+
+#[test]
+fn a_refused_edit_in_the_results_tells_the_reason() {
+    let mut session = results();
+    let all = session.text();
+    let reason = "Paths and line ends cannot be changed in *search*";
+    session.press("M-<");
+    session.write("x");
+    assert_eq!(session.editor.message(), reason);
+    session.press("C-n");
+    assert_eq!(session.editor.message(), "");
+    session.press("C-SPC C-n C-n C-w");
+    assert_eq!(session.editor.message(), reason);
+    assert_eq!(session.text(), all);
+}
+
 proptest! {
     #[test]
     fn the_results_always_have_the_lines_of_the_files(
-        steps in prop::collection::vec((0usize..10, 0usize..2, 0usize..8, 0usize..20), 1..25),
+        steps in prop::collection::vec((0usize..12, 0usize..2, 0usize..8, 0usize..20), 1..25),
     ) {
         let mut window = Window { session: results() };
         let original = window.session.text();
@@ -722,13 +834,29 @@ proptest! {
                         let effects = session.editor.paste("c\nd");
                         session.take(effects);
                     }
-                    _ => session.press("C-SPC C-n C-w"),
+                    9 => session.press("C-SPC C-n C-w"),
+                    10 => session.press("C-k C-k"),
+                    // In the results, this changes several files.
+                    _ => {
+                        session.press("M-%");
+                        session.write("e");
+                        session.press("RET");
+                        session.write("E");
+                        session.press("C-RET C-g");
+                    }
                 }
             };
             if place == 0 { work(&mut window.session) } else { window.above(work) }
             window.answer_opens();
             window.fits()?;
         }
+        // An undo in the results always comes to an end.
+        window.session.press(&["C-/"; 60].join(" "));
+        window.answer_opens();
+        let end = window.session.text();
+        window.session.press("C-/");
+        prop_assert_eq!(window.session.text(), end);
+        window.fits()?;
         // The original files have the original results.
         window.above(|session| session.press(&["C-/"; 100].join(" ")));
         prop_assert_eq!(window.text_of("lib.rs"), LIB);

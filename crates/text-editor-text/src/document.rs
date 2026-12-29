@@ -56,6 +56,7 @@ pub struct Document {
     history: History,
     columns: Vec<usize>,
     lock: Lock,
+    has_refused: bool,
     run: Run,
 }
 
@@ -137,6 +138,7 @@ impl Document {
         self.end_step();
         let Ok(change) = Change::new(edits) else { return Change::default() };
         if self.refuses(&change) {
+            self.has_refused = true;
             return Change::default();
         }
         let mut new = self.text.clone();
@@ -426,6 +428,11 @@ impl Document {
         changes
     }
 
+    /// Returns the next undo step on the way from the current one to another, or `None` at its end.
+    pub fn step_towards(&self, step: usize) -> Option<usize> {
+        self.history.step_towards(step)
+    }
+
     /// Returns the text of an undo step.
     pub fn text_of(&self, step: usize) -> Text {
         let mut other = self.clone();
@@ -593,7 +600,11 @@ impl Document {
     }
 
     fn apply_with(&mut self, change: Change, after: Selections) -> Change {
-        if change.is_empty() || self.refuses(&change) {
+        if change.is_empty() {
+            return Change::default();
+        }
+        if self.refuses(&change) {
+            self.has_refused = true;
             return Change::default();
         }
         let Ok(inverse) = change.apply(&mut self.text) else { return Change::default() };
@@ -618,6 +629,11 @@ impl Document {
 
     fn refuses(&self, change: &Change) -> bool {
         self.lock == Lock::All || !change.edits().iter().all(|edit| self.accepts(edit))
+    }
+
+    /// Whether the lock has refused a change since the last call.
+    pub fn take_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.has_refused)
     }
 
     /// Whether the document accepts a change with this edit.

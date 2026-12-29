@@ -187,7 +187,7 @@ impl Editor {
         let file = self.file();
         match &file.results {
             _ if !within.is_empty() => within.to_vec(),
-            Some(results) => results.ranges().to_vec(),
+            Some(results) => results.ranges(),
             None => std::iter::once(0..file.document.text().len()).collect(),
         }
     }

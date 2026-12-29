@@ -271,8 +271,7 @@ group, and `\n` is a line break. In a folder, `C-x C-q` makes the file names edi
 
 `C-x p r` does the same in the files of the project. It [searches the project](#search-a-project) first, and
 `*search*` then shows both texts of each match. During `C-x p g`, `M-%` continues with this. One `C-/` in
-`*search*` undoes the replacement in all files, and `C-x C-s` there saves them. A new text for this cannot have
-a line break.
+`*search*` undoes the replacement in all files, and `C-x C-s` there saves them.
 
 ### Find a file
 
@@ -300,8 +299,9 @@ are those of the file. `RET` closes the prompt, and `C-g` also closes the pane.
 | `M-i` | Add the files that Git ignores |
 
 You can edit the lines in `*search*`. The edit also changes the file, which stays unsaved, and an edit in
-the file changes the line in `*search*`. One `C-/` undoes the edit in both. If the file has changed on the
-disk since the search, the editor undoes the edit and tells you.
+the file changes the line in `*search*`. One `C-/` undoes the edit in both. If you delete a line in the file,
+its line in `*search*` is empty until you undo this in the file. If the file has changed on the disk since the
+search, the editor undoes the edit and tells you.
 
 In `*search*`, `RET` opens the file at the line of the cursor, `C-x C-s` saves all its files, and
 `M-x revert-file` searches again. A search ends after 5,000 lines, and the number of matches then has a `+`.

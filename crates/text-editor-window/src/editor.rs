@@ -902,6 +902,7 @@ impl Editor {
     fn look_after_panes(&mut self) -> Vec<Effect> {
         self.follow_trust();
         self.show_waiting();
+        self.tell_refused();
         self.settle_panes();
         let mut effects = self.show_late_status();
         effects.extend(self.show_session());
@@ -1821,7 +1822,13 @@ impl Editor {
             Command::CutToEndOfLine => return self.kill_line(),
             Command::Undo | Command::Redo => {
                 let is_undo = command == Command::Undo;
-                let changes = if is_undo { document.undo() } else { document.redo() };
+                let changes = if self.in_results() {
+                    self.undo_in_results(is_undo)
+                } else if is_undo {
+                    self.file_mut().document.undo()
+                } else {
+                    self.file_mut().document.redo()
+                };
                 self.places = None;
                 self.note_place(&changes);
                 let is_changed = !changes.is_empty();

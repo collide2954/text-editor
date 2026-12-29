@@ -148,6 +148,20 @@ impl History {
         Some((changes, after))
     }
 
+    /// Returns the next step on the way to another one, or `None` if there is none.
+    pub fn step_towards(&self, step: usize) -> Option<usize> {
+        if step == self.current || step >= self.steps.len() {
+            return None;
+        }
+        // A parent always has a smaller number than its children.
+        let mut child = step;
+        while self.steps[child].parent > self.current {
+            child = self.steps[child].parent;
+        }
+        let is_below = child > self.current && self.steps[child].parent == self.current;
+        Some(if is_below { child } else { self.steps[self.current].parent })
+    }
+
     /// Moves to any step, with undo up to the last common step and redo from there.
     pub fn go(&mut self, step: usize) -> Option<(Vec<Change>, Selections)> {
         if step >= self.steps.len() {

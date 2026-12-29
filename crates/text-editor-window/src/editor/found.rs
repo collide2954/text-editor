@@ -4,13 +4,15 @@
 use std::collections::BTreeSet;
 
 use text_editor_protocol::{Call, Problem};
-use text_editor_text::{Change, Document, Place, Selection, Selections};
+use text_editor_text::{Change, Document, Lock, Place, Selection, Selections};
 
 use super::{Editor, Effect, Opening, Waiting, explain};
 use crate::file::File;
 use crate::panes::PaneId;
-use crate::results::{Gathered, Results, Typed};
+use crate::results::{Gathered, Results, Seen, Typed};
 use crate::screen::View;
+
+const GONE: &str = "The file no longer has this line";
 
 /// The results of an earlier search, for a search that is canceled.
 #[derive(Debug)]
@@ -148,17 +150,17 @@ impl Editor {
             return Vec::new();
         }
         let typed = self.results_mut().map_or_default(|results| results.take(entry));
-        let mut effects = Vec::new();
-        for Typed { changes, steps } in typed {
+        let (mut effects, mut is_blocked) = (Vec::new(), false);
+        for Typed { changes, steps, is_blocked: is_own_blocked } in typed {
             let now = self.files[index].document.step();
             let results = self.results();
             let goal = results.and_then(|results| results.step_for(entry, steps, now));
             let mut joins = results.and_then(|results| results.joined(entry, steps[1]));
             if let Some(goal) = goal {
-                let changes = self.files[index].document.follow_to(goal);
-                effects.extend(self.changed_in(index, changes));
+                effects.extend(self.go_to_step(index, goal));
                 continue;
             }
+            is_blocked |= is_own_blocked;
             if let Some(edit) = changes.first().and_then(|change| change.edits().first())
                 && !self.files[index].is_visible()
             {
@@ -172,20 +174,66 @@ impl Editor {
             }
             let file_steps = [now, self.files[index].document.step()];
             if let Some(results) = self.results_mut() {
-                results.link(entry, steps[1], file_steps);
+                results.link(entry, steps[1], file_steps, false);
             }
         }
-        let held = self.results_mut().map_or_default(Results::release);
-        self.gather(index, &held);
+        self.correct(index);
+        if is_blocked {
+            let name = self.files[index].name();
+            self.message = format!("{name} has changed since that edit. Undo it there");
+        }
         effects
+    }
+
+    /// Moves a file to another undo step, one step at a time, so that the results can follow.
+    fn go_to_step(&mut self, index: usize, goal: usize) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        while let Some(next) = self.files[index].document.step_towards(goal) {
+            let changes = self.files[index].document.follow_to(next);
+            effects.extend(self.changed_in(index, changes));
+        }
+        effects
+    }
+
+    /// Returns the results to the lines of a file after a change that came from them.
+    fn correct(&mut self, index: usize) {
+        let held = self.results_mut().map_or_default(Results::release);
+        let Some((entry, own)) = self.files[index].found.zip(self.results_index()) else { return };
+        let Some(results) = &mut self.files[own].results else { return };
+        let change = results.gather(entry, held, true).map_or_default(|own| own.change);
+        self.correct_results(own, entry, &change);
+    }
+
+    /// Corrects the results for a file, as a part of the last step there if possible.
+    fn correct_results(&mut self, own: usize, entry: usize, change: &Change) {
+        let Some(step) = self.results().map(Results::step) else { return };
+        self.change_results(own, |editor| {
+            if !change.is_empty() {
+                drop(editor.change(own, change, Some(step)));
+            }
+        });
+        if let Some(results) = self.results_mut() {
+            results.note_correction(entry, step);
+        }
+    }
+
+    /// Shows the saved text of a file in the results, because the file closes without its later changes.
+    pub(super) fn show_saved(&mut self, index: usize) {
+        let Some(saved) = self.files[index].document.saved() else { return };
+        while self.files[index].found.is_some()
+            && let Some(next) = self.files[index].document.step_towards(saved)
+        {
+            let changes = self.files[index].document.follow_to(next);
+            self.follow_file(index, &changes);
+        }
     }
 
     /// Takes back the changes for a file, which cannot get them.
     fn refuse_found(&mut self, entry: usize, message: String) {
         let Some(own) = self.results_index() else { return };
         let Some(results) = &mut self.files[own].results else { return };
-        let (change, step) = (results.refuse(entry), results.step());
-        self.change_results(own, |editor| drop(editor.change(own, &change, Some(step))));
+        let change = results.refuse(entry);
+        self.correct_results(own, entry, &change);
         if message.is_empty() {
             return;
         }
@@ -233,34 +281,36 @@ impl Editor {
 
     /// Brings the changes of a file to the results.
     pub(super) fn follow_file(&mut self, index: usize, changes: &[Change]) {
-        if self.files[index].found.is_some()
-            && self.results_mut().is_some_and(|results| !results.hold(changes))
-        {
-            self.gather(index, changes);
-        }
-    }
-
-    fn gather(&mut self, index: usize, changes: &[Change]) {
         let file = &self.files[index];
         let Some((entry, own)) = file.found.zip(self.results_index()) else { return };
         let (text, step) = (file.document.text().clone(), file.document.step());
+        let seen = Seen { changes: changes.to_vec(), text, step };
         let Some(results) = &mut self.files[own].results else { return };
-        let Some(gathered) = results.gather(entry, changes, &text, step) else { return };
-        let Gathered { change, goes_to, joins, steps } = gathered;
-        self.change_results(own, |editor| {
-            if let Some(goal) = goes_to {
+        if results.hold(&seen) {
+            return;
+        }
+        let Some(gathered) = results.gather(entry, vec![seen], false) else {
+            // The file can lose an empty line.
+            let lock = results.lock();
+            return self.files[own].document.set_lock(lock);
+        };
+        let Gathered { change, goes_to, is_undone, joins, steps, has_cut } = gathered;
+        if let Some(goal) = goes_to {
+            self.change_results(own, |editor| {
                 let changes = editor.files[own].document.follow_to(goal);
-                editor.changed_in(own, changes);
-                let results = editor.results();
-                let rest = results.map_or_default(|own| own.whole_difference(entry, &text));
-                editor.change(own, &rest, None);
-                return;
+                drop(editor.changed_in(own, changes));
+            });
+            let rest = self.results().map_or_default(|results| results.whole_difference(entry));
+            self.correct_results(own, entry, &rest);
+            return;
+        }
+        self.change_results(own, |editor| drop(editor.change(own, &change, joins)));
+        if let Some(results) = self.results_mut() {
+            results.link(entry, results.step(), steps, has_cut);
+            if is_undone {
+                results.note_undone();
             }
-            editor.change(own, &change, joins);
-            if let Some(results) = editor.results_mut() {
-                results.link(entry, results.step(), steps);
-            }
-        });
+        }
     }
 
     /// Changes the results for a file, so that the change does not go back to it.
@@ -270,9 +320,36 @@ impl Editor {
                 results.is_following = is_following;
             }
         };
+        self.files[index].document.set_lock(Lock::Open);
         follow(self, true);
         change(self);
         follow(self, false);
+        if let Some(lock) = self.results().map(Results::lock) {
+            self.files[index].document.set_lock(lock);
+        }
+    }
+
+    /// Shows why the results do not accept an edit at the cursors.
+    pub(super) fn tell_refused(&mut self) {
+        let file = self.file_mut();
+        if !file.document.take_refusal() || !self.message.is_empty() {
+            return;
+        }
+        let file = self.file();
+        let Some(results) = &file.results else { return };
+        let is_gone = |own: Selection| matches!(results.place_of(own.head), Some((_, None)));
+        self.message = if file.document.selections().iter().any(is_gone) {
+            GONE.into()
+        } else {
+            "Paths and line ends cannot be changed in *search*".into()
+        };
+    }
+
+    /// Undoes or redoes a step of the results.
+    pub(super) fn undo_in_results(&mut self, is_undo: bool) -> Vec<Change> {
+        let results = self.file().results.as_deref();
+        let step = results.and_then(|own| if is_undo { own.undo_step() } else { own.redo_step() });
+        step.map_or_default(|step| self.file_mut().document.go_to(step))
     }
 
     /// Opens the file of the line at the cursor in the results, in the last used pane beside them.
@@ -280,6 +357,10 @@ impl Editor {
         let cursor = self.file().cursor();
         let Some(results) = self.file().results.as_deref() else { return Vec::new() };
         let Some((entry, position)) = results.place_of(cursor) else { return Vec::new() };
+        let Some(position) = position else {
+            self.message = GONE.into();
+            return Vec::new();
+        };
         let path = results.path(entry).to_owned();
         let last = |pane: &PaneId| self.file_in(*pane).map(|index| self.files[index].shown);
         if let Some(pane) = self.panes.others().max_by_key(last) {

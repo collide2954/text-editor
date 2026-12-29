@@ -305,6 +305,9 @@ impl Editor {
             return Vec::new();
         };
         let waiting = file.filter(|_| self.files[old].waits_to_be_written());
+        if waiting.is_none() {
+            self.show_saved(old);
+        }
         let mut effects = waiting.map_or_default(|id| self.write(id, false));
         effects.extend(self.tell_closed(old));
         self.remove(old);
