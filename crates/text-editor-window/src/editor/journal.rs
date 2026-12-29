@@ -119,6 +119,19 @@ impl Editor {
         Some(self.send(Call::Edit { file: id, change }, Waiting::Nothing))
     }
 
+    /// Reports that a file does not exist any more, and also that its text is from the journal.
+    pub(super) fn tell_deleted(&mut self, index: usize) {
+        let file = &self.files[index];
+        self.message = match &self.journaling.recovered[..] {
+            [name] if name == file.name() => format!(
+                "Recovered the unsaved changes of {name}. The file was deleted on disk, and C-x C-s \
+                 creates it again"
+            ),
+            names if names.iter().any(|name| name == file.name()) => return,
+            _ => file.deleted(),
+        };
+    }
+
     /// Removes a buffer from the question about unsaved text.
     fn answer_for(&mut self, owner: &Owner) {
         self.asking.retain_mut(|question| {

@@ -149,7 +149,7 @@ fn a_shell_runs_beside_the_file_and_ends() {
     let path = folder.path().join("seen.txt");
     fs::write(&path, "").unwrap();
     let mut session = Session::open(&path);
-    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     assert_eq!(session.ask(start), Ok(Answer::Terminal { terminal }));
     let mut type_in = |text: &str| {
@@ -173,7 +173,7 @@ fn a_shell_runs_beside_the_file_and_ends() {
 fn a_tab_in_a_terminal_is_a_gap() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     session.ask(start).unwrap();
     session.send(Call::Type { terminal, bytes: "printf 'a\\tb%s\\n' c\r".into() });
@@ -189,7 +189,7 @@ fn a_tab_in_a_terminal_is_a_gap() {
 fn a_picture_that_is_never_whole_comes_anyway() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     session.ask(start).unwrap();
     session.send(Call::Type { terminal, bytes: "printf '\\033[?2026hs%s\\n' een\r".into() });
@@ -202,7 +202,7 @@ fn a_picture_that_is_never_whole_comes_anyway() {
 fn a_flood_of_output_is_shown() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     session.ask(start).unwrap();
     session.send(Call::Type { terminal, bytes: "yes flood\r".into() });
@@ -217,7 +217,9 @@ fn the_text_of_a_terminal_has_the_lines_above_the_screen() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 5, cells: 40 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 5, cells: 40 })
+        .unwrap();
     for number in 10..30 {
         let line = format!("echo a$(({number}+0))b\r");
         session.send(Call::Type { terminal, bytes: line.into() });
@@ -257,7 +259,9 @@ fn a_new_terminal_has_the_environment_of_a_trusted_project() {
     add_greeting(&programs);
     let mut session = Session::open(&folder.path().join("a.txt"));
     session.ask(trust(folder.path())).unwrap();
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 })
+        .unwrap();
     session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
     session.wait_for("a42b");
 }
@@ -273,7 +277,9 @@ fn a_new_terminal_has_the_programs_of_the_selected_environment() {
     }
     session.ask(trust(folder.path())).unwrap();
     session.ask(Call::UseEnvironment { file: FILE, folder: Some("own".into()) }).unwrap();
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 })
+        .unwrap();
     session.send(Call::Type { terminal: TerminalId(0), bytes: "greet\r".into() });
     session.wait_for("a42b");
 }
@@ -375,7 +381,9 @@ fn run_code(plugin: &[u8], variables: &[(&str, &str)]) {
     assert!(matches!(code(9, 9), Err(Problem::NotTrusted { .. })));
     session.ask(trust(folder.path())).unwrap();
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 40, cells: 100 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 40, cells: 100 })
+        .unwrap();
     for (start, end) in [(9, 9), (end + 5, end + 9)] {
         let answer = session.ask(Call::Code { file: FILE, start, end });
         let Ok(Answer::Code(code)) = answer else { panic!("{answer:?}") };
@@ -406,7 +414,7 @@ fn code_runs_in_the_basic_prompt_of_python() {
 fn a_program_in_the_terminal_is_named_and_ends_with_it() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    let start = Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 };
     let terminal = TerminalId(0);
     session.ask(start).unwrap();
     session.send(Call::Type { terminal, bytes: "echo a$((40+2))b\r".into() });
@@ -450,7 +458,7 @@ fn a_command_runs_in_its_folder() {
     let open = Call::Open { path: second.join("d e.txt").to_str().unwrap().into() };
     session.ask(open).unwrap();
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: None, rows: 20, cells: 100 }).unwrap();
+    session.ask(Call::StartTerminal { file: None, folder: None, rows: 20, cells: 100 }).unwrap();
     let run = |folder: &Path| run(folder, &["git", "hash-object", "d e.txt"]);
     assert_eq!(session.ask(run(&first)), Ok(Answer::Done));
     session.wait_for(&hash(&first));
@@ -458,6 +466,20 @@ fn a_command_runs_in_its_folder() {
     session.send(Call::Type { terminal, bytes: "not complete".into() });
     assert_eq!(session.ask(run(&second)), Ok(Answer::Done));
     session.wait_for(&hash(&second));
+}
+
+#[test]
+fn a_terminal_starts_in_the_folder_of_a_view() {
+    let folder = tempfile::tempdir().unwrap();
+    let shown = folder.path().join("shown");
+    fs::create_dir(&shown).unwrap();
+    fs::write(shown.join("only-here.txt"), "").unwrap();
+    let mut session = Session::open(&folder.path().join("a.txt"));
+    let path = Some(shown.to_str().unwrap().into());
+    session.ask(Call::StartTerminal { file: None, folder: path, rows: 20, cells: 100 }).unwrap();
+    let list = if cfg!(windows) { "dir\r" } else { "ls\r" };
+    session.send(Call::Type { terminal: TerminalId(0), bytes: list.into() });
+    session.wait_for("only-here.txt");
 }
 
 #[test]
@@ -491,7 +513,9 @@ fn a_slow_or_a_simple_shell_shows_its_first_command_once() {
 }
 
 fn shows_its_first_command_once(folder: &Path, mut session: Session) {
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 20, cells: 200 })
+        .unwrap();
     assert_eq!(session.ask(run(folder, &["git", "--exec-path"])), Ok(Answer::Done));
     session.wait_for("git-core");
     assert_eq!(shown(&session.shown).matches("--exec-path").count(), 1);
@@ -501,7 +525,9 @@ fn shows_its_first_command_once(folder: &Path, mut session: Session) {
 #[cfg(unix)]
 fn with_slow_shell(folder: &Path) -> Session {
     let mut session = Session::with_shell(&folder.join("new.txt"), &slow_shell(folder, 1));
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 20, cells: 200 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 20, cells: 200 })
+        .unwrap();
     session
 }
 
@@ -540,7 +566,9 @@ fn a_command_waits_for_no_other_program() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 })
+        .unwrap();
     let (line, name) =
         if cfg!(windows) { ("ping -n 100 127.0.0.1\r", "ping") } else { ("sleep 100\r", "sleep") };
     session.send(Call::Type { terminal, bytes: line.into() });
@@ -560,7 +588,9 @@ fn a_named_file_is_found_from_the_folder_of_the_shell() {
     }
     let mut session = Session::open(&inner.join("c.go"));
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 })
+        .unwrap();
     let path = |name: &str| {
         let path = dunce::canonicalize(folder.path().join(name)).unwrap();
         Ok(Answer::Path(path.to_str().unwrap().into()))
@@ -604,7 +634,9 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
         panic!("there is no test")
     };
     let terminal = TerminalId(0);
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 30, cells: 120 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 30, cells: 120 })
+        .unwrap();
     let own = folder.path().to_str().unwrap().to_owned();
     assert_eq!(session.ask(Call::Run { terminal, folder: own, words }), Ok(Answer::Done));
     session.wait_for("a_test.go:8:");
@@ -618,7 +650,9 @@ fn go_runs_the_test_at_the_cursor_and_names_its_line() {
 fn a_command_cannot_type_keys() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::open(&folder.path().join("new.txt"));
-    session.ask(Call::StartTerminal { file: Some(FILE), rows: 10, cells: 60 }).unwrap();
+    session
+        .ask(Call::StartTerminal { file: Some(FILE), folder: None, rows: 10, cells: 60 })
+        .unwrap();
     let expected = Problem::System("Could not run the command: \"a\\rb\" cannot be quoted".into());
     assert_eq!(session.ask(run(folder.path(), &["git", "a\rb"])), Err(expected));
 }

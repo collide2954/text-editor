@@ -128,7 +128,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `C-'`, `M-g c` | Type two letters. Each place on the screen with them has a label, and the letters of the label jump there |
 | `C-x C-c` | Quit. It asks first if there are unsaved changes or a running program |
 | `C-RET` | Run the selection in the Python prompt of the terminal, or else the cell or the line at the cursor |
-| `C-x t` | Open a terminal, or go to it |
+| `C-x t` | Open a terminal in the folder of the file or of the listing, or go to it |
 | `C-x 2`, `C-x 3`, `C-x o` | Divide the [pane](#panes), or go to the next one |
 | `C-x C-j` in the terminal | Show the terminal output as text, or return to the shell |
 | `C-c t`, `C-c T` | Run the test at the cursor, or every test in the folder of the file, in the terminal |

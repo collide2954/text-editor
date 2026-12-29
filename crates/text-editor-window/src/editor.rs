@@ -1607,7 +1607,9 @@ impl Editor {
         self.terminal = Some(Terminal { rows, cells, ..Terminal::default() });
         self.leaving = None;
         let file = self.file().id();
-        vec![self.send(Call::StartTerminal { file, rows, cells }, Waiting::Terminal)]
+        // The host only has the folders of files, and not the one that a listing or the Git view shows.
+        let folder = if file.is_none() { self.folder().map(str::to_owned) } else { None };
+        vec![self.send(Call::StartTerminal { file, folder, rows, cells }, Waiting::Terminal)]
     }
 
     /// Requests the name of the program that runs in the terminal. The prompt opens before the

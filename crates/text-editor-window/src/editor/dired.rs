@@ -127,7 +127,11 @@ impl Editor {
                 });
                 Vec::new()
             }
-            (_, Err(problem)) => {
+            (Reading::Renew { folder, .. }, Err(problem)) => {
+                self.message = format!("Could not read {folder} again: {}", explain(&problem));
+                Vec::new()
+            }
+            (Reading::Show { .. }, Err(problem)) => {
                 self.message = explain(&problem);
                 Vec::new()
             }

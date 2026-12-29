@@ -514,3 +514,18 @@ fn a_preview_reads_the_file_again_with_the_folder() {
     session.reply(id, Ok(Answer::Text("new".into())));
     assert_eq!(preview(&mut session).unwrap().1, "new");
 }
+
+#[test]
+fn a_folder_that_is_gone_is_named_and_a_terminal_starts_in_the_shown_one() {
+    let mut session = listing();
+    session.press("g");
+    let read = session.last(|call| matches!(call, Call::List { .. }));
+    session.reply(read, Err(Problem::System("No such file or directory".into())));
+    let message = "Could not read /home/work again: No such file or directory";
+    assert_eq!(session.editor.message(), message);
+
+    session.press("C-x t");
+    let folder = Some("/home/work".into());
+    let is_start = |call: &Call| matches!(call, Call::StartTerminal { file: None, folder: own, .. } if *own == folder);
+    assert!(session.calls.iter().any(|request| is_start(&request.call)), "{:?}", session.calls);
+}

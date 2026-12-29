@@ -282,8 +282,9 @@ impl Host {
             Call::Stage { file } | Call::Commit { file, .. } => {
                 return self.start_git(id, *file, call);
             }
-            Call::StartTerminal { file, rows, cells } => {
-                self.start_terminal(*file, Size { rows: *rows, cells: *cells })?
+            Call::StartTerminal { file, folder, rows, cells } => {
+                let size = Size { rows: *rows, cells: *cells };
+                self.start_terminal(*file, folder.as_deref(), size)?
             }
             Call::Type { terminal, .. }
             | Call::Resize { terminal, .. }
@@ -354,10 +355,15 @@ impl Host {
         Answer::Done
     }
 
-    fn start_terminal(&mut self, file: Option<FileId>, size: Size) -> Result<Answer, Problem> {
+    fn start_terminal(
+        &mut self,
+        file: Option<FileId>,
+        folder: Option<&str>,
+        size: Size,
+    ) -> Result<Answer, Problem> {
         let path = file.map(|file| self.files.path(file)).transpose()?;
         let environment = file.and_then(|file| self.plugins.environment_for_terminal(file));
-        let folder = path.as_deref().and_then(Path::parent);
+        let folder = folder.map(Path::new).or_else(|| path.as_deref().and_then(Path::parent));
         self.terminals.start(folder, environment.as_ref(), size)
     }
 

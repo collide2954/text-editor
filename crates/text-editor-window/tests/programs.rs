@@ -88,7 +88,7 @@ fn a_commit_asks_for_its_message() {
 fn a_terminal_opens_below_the_file_and_takes_the_keys() {
     let mut session = Session::new("text");
     assert_eq!(session.editor.screen(20, 70).terminal, None);
-    let start = Call::StartTerminal { file: Some(FILE), rows: 8, cells: 80 };
+    let start = Call::StartTerminal { file: Some(FILE), folder: None, rows: 8, cells: 80 };
     assert_eq!(session.press("C-x t"), [start]);
     session.answer(Ok(Answer::Terminal { terminal: TERMINAL }));
     assert_eq!(session.typed("l s RET C-c M-b DEL"), "ls\r\u{3}\u{1b}b\u{7f}");

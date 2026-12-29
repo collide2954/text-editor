@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, FileId, Problem, Reply};
+use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply};
 use text_editor_window::{Effect, News};
 use window::{ID, Window, data};
 
@@ -217,6 +217,20 @@ fn a_save_asks_if_the_file_changed_on_the_disk_since_the_crash() {
     assert_eq!(window.message(), message);
     window.press("C-x C-s");
     assert_eq!(window.message(), "a.rs changed on disk. Overwrite it? (y/n) ");
+}
+
+#[test]
+fn a_deleted_file_is_recovered_and_the_message_says_both() {
+    let data = data();
+    let mut window = Window::with(&data, "/a.rs", "one\n");
+    window.write("two ");
+    drop(window);
+    let mut window = Window::with(&data, "/a.rs", "");
+    window.session.editor.hear(Event::New { file: ID, folder: None });
+    assert_eq!(window.text(), "two one\n");
+    let message = "Recovered the unsaved changes of a.rs. The file was deleted on disk, and C-x C-s \
+                   creates it again";
+    assert_eq!(window.message(), message);
 }
 
 /// The host has written the file, but the window has not heard of it.

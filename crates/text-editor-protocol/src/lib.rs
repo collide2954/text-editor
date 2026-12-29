@@ -144,9 +144,11 @@ pub enum Call {
         file: FileId,
         message: String,
     },
-    /// Starts a shell in the folder of a file, or in the home folder.
+    /// Starts a shell in a folder. Without one, it starts in the folder of the file or in the home
+    /// folder.
     StartTerminal {
         file: Option<FileId>,
+        folder: Option<String>,
         rows: u16,
         cells: u16,
     },
