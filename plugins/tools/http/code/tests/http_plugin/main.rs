@@ -319,6 +319,13 @@ async fn a_slow_server_ends_after_the_time_of_the_request() {
             editor.block(0)
         );
         assert!(!editor.connections[0].is_open);
+
+        editor.run("http-send", "GET").await;
+        editor.receive(&OK[..OK.len() - 1]).await;
+        advance(Duration::from_secs(4)).await;
+        editor.settle().await;
+        let first = &editor.block(0)[0];
+        assert!(first.starts_with("The response did not end in time"), "{first:?}");
     })
     .await;
 }

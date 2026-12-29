@@ -144,14 +144,17 @@ pub struct Limits {
 /// caller drops the future, the connection closes. The error is a reason for the user.
 pub async fn send(calls: &Calls, request: &Request, limits: Limits) -> Result<Response, String> {
     let bytes = request.write()?;
-    let reader = Reader::new(&request.method, limits.body);
+    let mut reader = Reader::new(&request.method, limits.body);
     let exchange = async {
         let mut connection = connect(calls, &request.url).await?;
-        exchange(&mut connection, bytes, reader).await
+        exchange(&mut connection, bytes, &mut reader).await
     };
-    timeout(limits.time, exchange)
-        .await
-        .unwrap_or_else(|_| Err("The server did not respond".into()))
+    let result = timeout(limits.time, exchange).await;
+    match result {
+        Ok(result) => result.map(|()| reader.response),
+        Err(_) if reader.has_data => Err("The response did not end in time".into()),
+        Err(_) => Err("The server did not respond".into()),
+    }
 }
 
 async fn connect<'a>(calls: &'a Calls, url: &Url) -> Result<Connection<'a>, String> {
@@ -169,8 +172,8 @@ async fn connect<'a>(calls: &'a Calls, url: &Url) -> Result<Connection<'a>, Stri
 async fn exchange(
     connection: &mut Connection<'_>,
     bytes: Vec<u8>,
-    mut reader: Reader,
-) -> Result<Response, String> {
+    reader: &mut Reader,
+) -> Result<(), String> {
     let mut sent = Ok(());
     for part in bytes.chunks(PART) {
         sent = connection.send(part.to_vec()).await;
@@ -183,12 +186,12 @@ async fn exchange(
         match connection.receive().await {
             Ok(Some(data)) => {
                 if reader.read(&data)? {
-                    return Ok(reader.response);
+                    return Ok(());
                 }
             }
-            Ok(None) => return sent.and_then(|()| reader.end()),
+            Ok(None) => return sent.and_then(|()| reader.check_end()),
             // Some servers close the connection without the end of the encryption.
-            Err(reason) => return sent.and_then(|()| reader.end().map_err(|_| reason)),
+            Err(reason) => return sent.and_then(|()| reader.check_end().map_err(|_| reason)),
         }
     }
 }
@@ -217,6 +220,8 @@ pub struct Reader {
     /// The data that is not a part of the response yet.
     waiting: Vec<u8>,
     next: Next,
+    /// Whether any data has arrived.
+    has_data: bool,
     response: Response,
 }
 
@@ -225,11 +230,19 @@ impl Reader {
     /// of the body in bytes.
     pub fn new(method: &str, limit: usize) -> Self {
         let (waiting, response) = (Vec::new(), Response::default());
-        Self { is_head: method == "HEAD", limit, waiting, next: Next::Head, response }
+        Self {
+            is_head: method == "HEAD",
+            limit,
+            waiting,
+            next: Next::Head,
+            has_data: false,
+            response,
+        }
     }
 
     /// Adds data from the server. Returns whether the response is complete.
     pub fn read(&mut self, data: &[u8]) -> Result<bool, String> {
+        self.has_data |= !data.is_empty();
         self.waiting.extend_from_slice(data);
         let mut start = 0;
         while let Some(length) = self.step(start)? {
@@ -249,10 +262,13 @@ impl Reader {
 
     /// Returns the response after the end of the connection.
     pub fn end(self) -> Result<Response, String> {
-        match self.next {
-            Next::Open | Next::Over => Ok(self.response),
-            _ => Err(SHORT.into()),
-        }
+        self.check_end().map(|()| self.response)
+    }
+
+    /// Checks that the response is complete if no more data follows.
+    fn check_end(&self) -> Result<(), String> {
+        let is_complete = matches!(self.next, Next::Open | Next::Over);
+        if is_complete { Ok(()) } else { Err(SHORT.into()) }
     }
 
     /// Reads the next part, and returns its length, or `None` if data is missing.
