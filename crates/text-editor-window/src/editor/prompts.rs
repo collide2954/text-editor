@@ -95,6 +95,10 @@ pub enum Purpose {
         program: Option<String>,
     },
     QuitAnyway,
+    /// Quits although a plugin has unfinished work.
+    QuitWithPlugins,
+    /// Closes the current file although a plugin runs its code.
+    StopCode,
     /// `program` is `None` until the host responds, as in `EndTerminal`.
     QuitWithProgram {
         program: Option<String>,
@@ -159,6 +163,8 @@ impl Purpose {
                 | Self::CloseChanged { .. }
                 | Self::EndTerminal { .. }
                 | Self::QuitAnyway
+                | Self::QuitWithPlugins
+                | Self::StopCode
                 | Self::QuitWithProgram { .. }
                 | Self::Work { .. }
                 | Self::TakeBack { .. }
@@ -1217,7 +1223,9 @@ impl Editor {
                 return self.save_as(*file, path.clone(), true);
             }
             (Some('y'), Purpose::Revert { file }) => return self.revert(*file),
-            (Some('y'), Purpose::QuitAnyway) => return self.ask_about_program(),
+            (Some('y'), Purpose::QuitAnyway) => return self.ask_about_plugins(),
+            (Some('y'), Purpose::QuitWithPlugins) => return self.ask_about_program(),
+            (Some('y'), Purpose::StopCode) => return self.close_current(),
             (Some('y'), Purpose::QuitWithProgram { program: Some(_) }) => return self.quit(),
             (Some('y'), Purpose::Plugin { plugin, question, .. }) => {
                 return self.answer_plugin(plugin, *question, Some(Answer::Confirmed(true)));

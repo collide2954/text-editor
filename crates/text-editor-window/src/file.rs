@@ -368,6 +368,11 @@ impl File {
         }
     }
 
+    /// Returns the start of a question if a plugin runs code of the file, which a close would stop.
+    pub fn running_code(&self) -> Option<String> {
+        self.standing(0).next().map(|_| format!("Code in {} is running", self.name()))
+    }
+
     /// Returns the message that another program has deleted the file.
     pub fn deleted(&self) -> String {
         format!("{} was deleted on disk", self.name())

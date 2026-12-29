@@ -263,7 +263,8 @@ pub enum FromPlugin {
         block: BlockId,
     },
     /// Replaces the texts in the mode line of a document. `state` follows the language, such as `run`
-    /// in `(Python:run)`, and `note` stands alone, such as `2 outdated`.
+    /// in `(Python:run)`, and `note` stands alone, such as `2 outdated`. While there is a `state`, the
+    /// editor asks before it closes the document or quits.
     DocumentStatus {
         document: DocumentId,
         state: String,

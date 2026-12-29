@@ -103,6 +103,10 @@ impl Notes {
         notes
     }
 
+    fn bottom(&mut self) -> String {
+        self.draw().bottom
+    }
+
     /// The plugin after its first command.
     fn with(text: &str) -> Self {
         let mut notes = Self::installed(text);
@@ -468,6 +472,32 @@ fn the_mode_line_has_the_texts_of_a_plugin() {
     let runs = mode("run", "2 outdated");
     assert!(runs.contains("(Text:run)") && runs.contains("2 outdated"), "{runs}");
     assert_eq!(mode("", ""), plain);
+}
+
+#[test]
+fn running_code_is_not_stopped_without_a_question() {
+    let mut notes = Notes::with("one");
+    let run = |state: &str| FromPlugin::DocumentStatus {
+        document: DOCUMENT,
+        state: state.into(),
+        note: String::new(),
+    };
+    notes.tell(&run("run"));
+    notes.press("C-x C-c");
+    assert_eq!(notes.bottom(), "Code in a.rs is running. Quit anyway? (y/n) ");
+    notes.press("n C-x k");
+    assert_eq!(notes.bottom(), "Code in a.rs is running. Stop it? (y/n) ");
+    notes.press("n");
+    assert_eq!(notes.session.editor.name(), "a.rs");
+    // The unsaved text has a question of its own.
+    notes.press("x C-x k y");
+    assert!(notes.bottom().starts_with("a.rs is not saved. "), "{}", notes.bottom());
+    notes.press("n C-x C-c y");
+    assert_eq!(notes.bottom(), "Code in a.rs is running. Quit anyway? (y/n) ");
+    notes.press("n C-/");
+    notes.tell(&run(""));
+    notes.press("C-x k");
+    assert_eq!(notes.session.editor.name(), "", "the file is closed");
 }
 
 #[test]

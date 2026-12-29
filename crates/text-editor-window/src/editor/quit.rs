@@ -4,22 +4,48 @@ use super::prompts::Purpose;
 use super::questions::Blocked;
 use super::{Editor, Effect, Waiting};
 use crate::command::Command;
+use crate::file::File;
 
 impl Editor {
-    /// Quits, but first asks about unsaved files and running file operations, and then about the
-    /// program in the terminal.
+    /// Quits, but first asks about unsaved files and running file operations, then about the work of
+    /// plugins, and then about the program in the terminal.
     pub(super) fn ask_to_quit(&mut self) -> Vec<Effect> {
         let running = || self.running_work().or_else(|| self.running_push());
-        let running = || running().or_else(|| self.code.unfinished());
         let Some(unsaved) = self.unsaved().or_else(running) else {
-            return self.ask_about_program();
+            return self.ask_about_plugins();
         };
         self.ask(format!("{unsaved}. Quit anyway? (y/n) "), Purpose::QuitAnyway);
         Vec::new()
     }
 
+    /// Asks about the work that a plugin has not finished, such as the running code of a file.
+    pub(super) fn ask_about_plugins(&mut self) -> Vec<Effect> {
+        let running = || self.files.iter().find_map(File::running_code);
+        let Some(unfinished) = self.code.unfinished().or_else(running) else {
+            return self.ask_about_program();
+        };
+        self.ask(format!("{unfinished}. Quit anyway? (y/n) "), Purpose::QuitWithPlugins);
+        Vec::new()
+    }
+
+    /// Closes the current buffer, but first asks about its running code and then about its unsaved
+    /// text.
+    pub(super) fn ask_about_code(&mut self) -> Vec<Effect> {
+        let Some(running) = self.file().running_code() else { return self.close_current() };
+        self.ask(format!("{running}. Stop it? (y/n) "), Purpose::StopCode);
+        Vec::new()
+    }
+
+    pub(super) fn close_current(&mut self) -> Vec<Effect> {
+        if !self.file().is_unsaved() {
+            return self.close(self.file().id());
+        }
+        self.ask_to_close();
+        Vec::new()
+    }
+
     /// Shows the question about the unsaved text of a buffer before it closes.
-    pub(super) fn ask_to_close(&mut self) {
+    fn ask_to_close(&mut self) {
         let (file, unsaved) = (self.file().id(), self.file().not_saved());
         let label = match file {
             Some(_) if !self.is_modified() => "Save it (s), close it (d) or cancel (n)?",
