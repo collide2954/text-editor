@@ -164,14 +164,18 @@ impl File {
         }
     }
 
-    /// Returns to a place in the file from the last session. The next frame scrolls there.
+    /// Returns to a place in the file from the last session. The next frame scrolls there. If another
+    /// program has removed the end of the file since then, it shows as much of the rest as fits.
     pub fn return_to(&mut self, sight: &StoredSight) {
-        let cursor = Selection::cursor(self.document.text().position(sight.cursor));
+        let text = self.document.text();
+        let is_shorter = sight.cursor.line > text.place(text.len()).line;
+        let cursor = Selection::cursor(text.position(sight.cursor));
         self.document.select(&Selections::new(vec![cursor]));
         if let Some(item) = &sight.item {
             self.go_to(item);
         }
-        self.start = Some(sight.start);
+        self.start = (!is_shorter).then_some(sight.start);
+        self.follows = true;
     }
 
     /// Fits the sight in front to the new version of the whole text, for example in a listing. The

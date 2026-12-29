@@ -148,6 +148,17 @@ fn files_without_a_pane_come_back_too() {
     assert_eq!(panes(&mut window), old);
 }
 
+#[test]
+fn a_shortened_file_shows_its_rest() {
+    let data = data();
+    let mut window = Window::with(&data, "/a.rs", &numbers());
+    go_to_line(&mut window, "80");
+    window.quit();
+    let mut window = restored(&data, &[("/a.rs", "one\ntwo\nthree\nfour")]);
+    let shown = panes(&mut window);
+    assert_eq!((shown[0].2, shown[0].3), (0, Place { line: 3, column: 4 }));
+}
+
 /// The rows of a long line belong to its text, so the first one can be in the middle of a line.
 #[test]
 fn prose_returns_to_the_same_row() {
