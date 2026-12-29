@@ -353,9 +353,7 @@ impl File {
     /// Returns what a close of the buffer would lose, as the start of a question.
     pub fn not_saved(&self) -> String {
         match self.host {
-            Some(_) if self.is_deleted() && !self.is_modified() => {
-                format!("{} was deleted on disk", self.name())
-            }
+            Some(_) if self.is_deleted() && !self.is_modified() => self.deleted(),
             Some(_) => format!("{} is not saved", self.name()),
             None if self.has_new_names() => {
                 format!("The new names in {} are not used", self.name())
@@ -368,6 +366,11 @@ impl File {
             None if self.has_text_of_user() => format!("The text in {} is not sent", self.name()),
             None => format!("{} has unfinished work", self.name()),
         }
+    }
+
+    /// Returns the message that another program has deleted the file.
+    pub fn deleted(&self) -> String {
+        format!("{} was deleted on disk", self.name())
     }
 
     /// Returns the end of the message that a file is not saved because the host has ended.

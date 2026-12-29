@@ -27,7 +27,7 @@ impl Editor {
         // The next save creates the file again, so it has nothing to overwrite.
         self.files[index].on_disk = if is_own { OnDisk::Same } else { OnDisk::Deleted };
         if !self.is_moving(id) {
-            self.tell_of_disk(format!("{} was deleted on disk", self.files[index].name()));
+            self.tell_of_disk(self.files[index].deleted());
         }
         Vec::new()
     }

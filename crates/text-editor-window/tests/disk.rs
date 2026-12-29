@@ -202,6 +202,9 @@ fn a_deleted_file_is_not_closed_without_a_question() {
     assert_eq!(session.editor.message(), "a.rs was deleted on disk");
     assert_eq!(calls(&mut session), [], "only a save of the file itself creates it again");
     assert_eq!(session.editor.screen(20, 80).mode.to_string().get(..5), Some("U:**-"));
+    session.press("x C-x s");
+    assert_eq!(session.editor.message(), "a.rs was deleted on disk");
+    assert!(!calls(&mut session).iter().any(|call| matches!(call, Call::Save { .. })));
     session.press("C-x k s");
     assert_eq!(calls(&mut session), [Call::Save { file: A, overwrite: false }]);
 }
@@ -256,6 +259,26 @@ fn a_file_that_cannot_be_loaded_is_not_overwritten_without_a_question() {
     assert_eq!(session.editor.message(), "Could not reload a.rs: The file is not UTF-8 text");
     session.press("C-x C-s");
     assert!(session.editor.prompt().unwrap().label.contains("Overwrite it?"));
+}
+
+#[test]
+fn each_save_asks_until_the_file_is_overwritten() {
+    let mut session = with("one");
+    session.press("x C-x C-s");
+    session.answer(Err(Problem::ChangedOnDisk));
+    let question = "a.rs changed on disk. Overwrite it? (y/n) ";
+    for refusal in ["n", "C-g", "C-x C-s n"] {
+        session.press("C-x C-s");
+        assert_eq!(bottom(&mut session), question);
+        session.press(refusal);
+        assert!(session.editor.prompt().is_none(), "{refusal}");
+    }
+    session.press("C-x C-s y");
+    assert_eq!(session.calls.last().unwrap().call, Call::Save { file: A, overwrite: true });
+    session.answer(Ok(Answer::Done));
+    assert!(!session.editor.is_modified());
+    session.press("y C-x C-s");
+    assert_eq!(session.calls.last().unwrap().call, Call::Save { file: A, overwrite: false });
 }
 
 #[test]

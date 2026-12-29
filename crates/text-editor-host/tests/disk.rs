@@ -321,8 +321,6 @@ fn a_window_follows_the_disk_and_saves_afterwards() {
     window.wait(|editor| editor.message().starts_with("a.txt changed on disk"));
     window.press("C-x C-s n");
     assert_eq!(window.on_disk("a.txt"), "theirs");
-    window.press("C-x C-s");
-    window.wait(|editor| editor.message().contains("Save it again"));
     window.press("C-x C-s y");
     window.wait(|editor| !editor.is_modified());
     assert_eq!(window.on_disk("a.txt"), "zero\nxmineone\ntwo\n");

@@ -187,7 +187,7 @@ impl Editor {
         let is_missing = self.files[index].is_changed_on_disk();
         if is_missing {
             self.files[index].on_disk = OnDisk::Deleted;
-            self.message = format!("{} was deleted on disk", self.files[index].name());
+            self.message = self.files[index].deleted();
         }
         is_missing
     }

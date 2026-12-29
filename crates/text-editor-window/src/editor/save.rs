@@ -97,11 +97,16 @@ impl Editor {
     fn save_now(&mut self, meant: Meant, lost: usize, lost_problem: String) -> Vec<Effect> {
         let is_meant = |file: &File| meant == Meant::All || file.found.is_some();
         let meant = || self.files.iter().filter(|file| is_meant(file));
-        let files: Vec<_> = meant().filter(|file| file.is_modified()).collect();
         // A deleted file can be missing for a reason, so only a save of its own creates it again.
-        let is_other =
-            |file: &&File| file.is_unsaved() && (file.id().is_none() || !file.is_modified());
-        let problem = meant().find(is_other).map(File::not_saved);
+        let files: Vec<_> =
+            meant().filter(|file| file.is_modified() && !file.is_deleted()).collect();
+        let is_other = |file: &&File| {
+            file.is_deleted() || file.is_unsaved() && (file.id().is_none() || !file.is_modified())
+        };
+        let problem = |file: &File| {
+            if file.is_deleted() { file.deleted() } else { file.not_saved() }
+        };
+        let problem = meant().find(is_other).map(problem);
         let others = lost + usize::from(problem.is_some());
         let problem = problem.unwrap_or(lost_problem);
         // A file that changed on disk is not counted, because it has its own prompt.
@@ -137,15 +142,11 @@ impl Editor {
             return self.save_on_new_host(id);
         }
         let formats = self.formats;
-        let file = &mut self.files[index];
-        if file.is_changed_on_disk() {
-            file.on_disk = OnDisk::Same;
-            let label = format!("{} changed on disk. Overwrite it? (y/n) ", file.name());
-            let purpose = Purpose::Overwrite { file: id };
-            self.questions.push_back(Prompt::new(label, String::new(), purpose));
-            self.ask_next();
+        if self.files[index].is_changed_on_disk() {
+            self.ask_to_overwrite(index, id);
             return Vec::new();
         }
+        let file = &mut self.files[index];
         match &mut file.saving {
             Some(Saving::Formatting | Saving::Reopening) => return Vec::new(),
             Some(Saving::Writing { again, .. }) => {
@@ -156,6 +157,18 @@ impl Editor {
             None => file.saving = Some(Saving::Formatting),
         }
         self.ask_for_form(index, id, true, None)
+    }
+
+    fn ask_to_overwrite(&mut self, index: usize, id: FileId) {
+        let is_same =
+            |prompt: &Prompt| matches!(prompt.purpose, Purpose::Overwrite { file } if file == id);
+        if !self.prompt.iter().chain(&self.questions).any(is_same) {
+            let name = self.files[index].name();
+            let label = format!("{name} changed on disk. Overwrite it? (y/n) ");
+            let purpose = Purpose::Overwrite { file: id };
+            self.questions.push_back(Prompt::new(label, String::new(), purpose));
+        }
+        self.ask_next();
     }
 
     fn ask_for_form(
@@ -235,6 +248,7 @@ impl Editor {
         if overwrite {
             // The user prefers this text to the one on the disk.
             self.stop_reload(id);
+            self.files[index].on_disk = OnDisk::Same;
         }
         if self.is_lost(id) {
             return self.save_on_new_host(id);
