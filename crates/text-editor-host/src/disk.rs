@@ -60,18 +60,35 @@ impl Stamp {
     }
 }
 
+/// The byte order mark that some programs write at the start of a text file.
+pub const MARK: char = '\u{feff}';
+
+/// The parts of a file on the disk that are not in its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Form {
+    pub has_windows_line_ends: bool,
+    /// Whether the file starts with [`MARK`].
+    pub has_mark: bool,
+}
+
 /// The decoded content of a text file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Content {
     pub text: Text,
-    pub has_windows_line_ends: bool,
+    pub form: Form,
 }
 
 impl Content {
     /// Returns the bytes for the disk, unless no file can have so many.
     fn bytes(&self) -> Result<Vec<u8>, Problem> {
-        let text = self.text.to_string();
-        let text = if self.has_windows_line_ends { text.replace('\n', "\r\n") } else { text };
+        let Form { has_windows_line_ends, has_mark } = self.form;
+        let mut text = self.text.to_string();
+        if has_windows_line_ends {
+            text = text.replace('\n', "\r\n");
+        }
+        if has_mark {
+            text.insert(0, MARK);
+        }
         if text.len() > LONGEST_FILE as usize {
             return Err(Problem::System("The text is too large for a file".into()));
         }

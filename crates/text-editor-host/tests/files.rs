@@ -70,6 +70,16 @@ fn windows_line_ends_stay_on_disk_and_never_reach_the_window() {
 }
 
 #[test]
+fn a_byte_order_mark_stays_on_disk_and_never_reaches_the_window() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("a.txt");
+    fs::write(&path, "\u{feff}one\r\n").unwrap();
+    let results = ask(vec![HELLO, open(&path), edit(0..0, "x"), SAVE]);
+    assert!(matches!(&results[1], Ok(Answer::Opened { text, .. }) if text == "one\n"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}xone\r\n");
+}
+
+#[test]
 fn a_file_with_mixed_line_ends_is_saved_as_it_was() {
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("a.txt");

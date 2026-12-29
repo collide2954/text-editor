@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use text_editor_protocol::{Answer, Event, FileId, LONGEST_FILE, Problem};
 use text_editor_text::{Change, Text};
 
-use crate::disk::{Content, Disk, Shared, Version, lock};
+use crate::disk::{Content, Disk, Form, MARK, Shared, Version, lock};
 
 type Result = std::result::Result<Answer, Problem>;
 
@@ -145,9 +145,8 @@ impl Files {
             return Err(Problem::System(format!("{name} is already open")));
         }
         let old = old.and_then(|old| self.open.get(&old));
-        let has_windows_line_ends =
-            old.is_some_and(|old| lock(&old.disk).content().has_windows_line_ends);
-        let content = Content { text: Text::from(text), has_windows_line_ends };
+        let form = old.map_or_default(|old| lock(&old.disk).content().form);
+        let content = Content { text: Text::from(text), form };
         let disk = Disk::create(path.clone(), content, overwrite)?;
         Ok(self.add(path, disk))
     }
@@ -165,7 +164,7 @@ impl Files {
         let File { path, disk, .. } = self.open.get(&id)?;
         Some(Event::Kept {
             file: id,
-            has_windows_line_ends: lock(disk).content().has_windows_line_ends,
+            has_windows_line_ends: lock(disk).content().form.has_windows_line_ends,
             is_read_only: is_read_only(path),
         })
     }
@@ -281,8 +280,8 @@ pub fn is_read_only(path: &Path) -> bool {
 
 /// Reads and decodes a text file.
 pub fn read(path: &Path) -> std::result::Result<Content, Problem> {
-    let (text, has_windows_line_ends) = decode(content(path)?)?;
-    Ok(Content { text: Text::from(text.as_str()), has_windows_line_ends })
+    let (text, form) = decode(content(path)?)?;
+    Ok(Content { text: Text::from(text.as_str()), form })
 }
 
 fn content(path: &Path) -> std::result::Result<Vec<u8>, Problem> {
@@ -324,13 +323,19 @@ pub fn start(path: &Path) -> std::result::Result<String, Problem> {
     decode(bytes).map(|(text, _)| text)
 }
 
-/// Decodes the UTF-8 content of a file. If all line breaks are `\r\n`, it converts them to `\n` and
-/// returns `true` with the text.
-pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, bool), Problem> {
-    let text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
-    let windows_line_ends = has_only_windows_line_ends(&text);
-    let text = if windows_line_ends { text.replace("\r\n", "\n") } else { text };
-    Ok((text, windows_line_ends))
+/// Decodes the UTF-8 content of a file, without its byte order mark. If all line breaks are `\r\n`, it
+/// converts them to `\n`.
+pub fn decode(bytes: Vec<u8>) -> std::result::Result<(String, Form), Problem> {
+    let mut text = String::from_utf8(bytes).map_err(|_| Problem::NotText)?;
+    let has_mark = text.starts_with(MARK);
+    if has_mark {
+        text.drain(..MARK.len_utf8());
+    }
+    let has_windows_line_ends = has_only_windows_line_ends(&text);
+    if has_windows_line_ends {
+        text = text.replace("\r\n", "\n");
+    }
+    Ok((text, Form { has_windows_line_ends, has_mark }))
 }
 
 fn has_only_windows_line_ends(text: &str) -> bool {
