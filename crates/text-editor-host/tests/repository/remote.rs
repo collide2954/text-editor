@@ -12,6 +12,8 @@ use text_editor_protocol::{
     Answer, Call, Combination, Combine, Combined, GitStep, Problem, Push, RemoteBranch, Remotes,
     Request, Target,
 };
+#[cfg(unix)]
+use text_editor_window::News;
 
 use super::{Session, run, shared, write_program};
 
@@ -700,6 +702,18 @@ fn start_endless_fetch(session: &mut Session) -> u64 {
         thread::sleep(Duration::from_millis(10));
     }
     id
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_ends_with_the_host() {
+    let mut session = Session::new(&[("a", "1\n")]);
+    start_endless_fetch(&mut session);
+    let Session { connection, news, folder: _folder, .. } = session;
+    drop(connection);
+    let start = Instant::now();
+    while !matches!(news.recv_timeout(Duration::from_secs(20)).unwrap(), News::Closed(_)) {}
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[cfg(unix)]

@@ -77,6 +77,13 @@ impl Network {
     }
 }
 
+impl Drop for Network {
+    /// Stops all steps, because the host ends only after their answers and a server can wait forever.
+    fn drop(&mut self) {
+        locked(&self.runs).values_mut().for_each(|run| *run = Run::Stopped);
+    }
+}
+
 /// The connection of one step to its Git commands.
 #[derive(Debug)]
 pub struct Line {
