@@ -384,6 +384,16 @@ fn a_file_that_has_changed_since_the_search_refuses_an_edit() {
     session.reply(open, Ok(opened("zero\none\n")));
     assert_eq!(session.text(), before);
     assert_eq!(session.editor.message(), "notes.txt has changed since the search");
+    session.last(|call| matches!(call, Call::Close { file: FileId(2) }));
+
+    // The host opens a deleted file as a new one.
+    session.write("X");
+    let open = session.last(|call| matches!(call, Call::Open { .. }));
+    session.reply(open, Ok(opened("")));
+    assert_eq!(session.text(), before);
+    assert_eq!(session.editor.message(), "notes.txt is empty or no longer exists");
+    session.press("C-x b");
+    assert!(session.editor.screen(20, 60).list.is_none(), "no other file is open");
 
     let mut session = results();
     session.press("M-< C-n");

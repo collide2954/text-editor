@@ -1418,7 +1418,9 @@ impl Editor {
         path: String,
         text: &str,
     ) -> Vec<Effect> {
+        let count = self.files.len();
         let (index, mut effects) = self.add(file, path, text);
+        let added = (self.files.len() > count).then_some(file);
         match opening {
             Opening::Show if self.prompt.is_some() => {
                 self.late = Some(self.files[index].path().to_owned());
@@ -1428,7 +1430,7 @@ impl Editor {
             Opening::Link(place) => self.go_to_place(index, place),
             Opening::Conflict => self.go_to_conflict(index),
             Opening::Match { position } => self.go_to_match_in(index, position),
-            Opening::Found { path } => effects.extend(self.found_opened(&path)),
+            Opening::Found { path } => effects.extend(self.found_opened(&path, added)),
             Opening::Rewrite { change, rewrite, .. } => {
                 effects.extend(self.rewrite_opened(index, &change, &rewrite));
             }

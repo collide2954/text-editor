@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use text_editor_protocol::{Call, Problem};
+use text_editor_protocol::{Call, FileId, Problem};
 use text_editor_text::{Change, Document, Lock, Place, Selection, Selections};
 
 use super::{Editor, Effect, Opening, Waiting, explain};
@@ -141,8 +141,15 @@ impl Editor {
             return effects;
         };
         if self.files[index].found != Some(entry) && !self.bind(index) {
-            let name = self.files[index].name();
-            self.refuse_found(entry, format!("{name} has changed since the search"));
+            let file = &self.files[index];
+            let has_text = !file.document.text().is_empty();
+            // The host opens a file that no longer exists as a new one.
+            let end = if has_text {
+                "has changed since the search"
+            } else {
+                "is empty or no longer exists"
+            };
+            self.refuse_found(entry, format!("{} {end}", file.name()));
             return Vec::new();
         }
         let typed = self.results_mut().map_or_default(|results| results.take(entry));
@@ -263,10 +270,18 @@ impl Editor {
         }
     }
 
-    /// Handles the file that the host has opened for a change of the results.
-    pub(super) fn found_opened(&mut self, path: &str) -> Vec<Effect> {
+    /// Handles the file that the host has opened for a change of the results. `added` is its ID if it was
+    /// not open before. Such a file closes again if it refuses the change.
+    pub(super) fn found_opened(&mut self, path: &str, added: Option<FileId>) -> Vec<Effect> {
         let entry = self.waiting_entry(path);
-        entry.map_or_default(|entry| self.write_opened(entry, path))
+        let mut effects = entry.map_or_default(|entry| self.write_opened(entry, path));
+        let is_unused =
+            |file: &File| file.found.is_none() && !file.is_visible() && !file.is_unsaved();
+        let index = added.and_then(|file| self.index(file));
+        if index.is_some_and(|index| is_unused(&self.files[index])) {
+            effects.extend(self.close(added));
+        }
+        effects
     }
 
     fn write_opened(&mut self, entry: usize, path: &str) -> Vec<Effect> {
