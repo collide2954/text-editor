@@ -218,6 +218,37 @@ fn a_run_of_kills_goes_to_the_clipboard_together() {
 }
 
 #[test]
+fn several_cursors_copy_and_paste_piece_by_piece() {
+    let last = |session: &Session| match session.effects.last() {
+        Some(Effect::Copy(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let paste = |session: &mut Session, text: &str| {
+        let effects = session.editor.paste(text);
+        session.take(effects);
+    };
+    let mut session = Session::with("a1\nb22\nc333\n");
+    session.editor.screen(5, 40);
+    session.press("C-S-down C-k C-k");
+    let lines = last(&session);
+    assert_eq!((lines.as_str(), session.text().as_str()), ("a1\nb22\n", "c333\n"));
+    paste(&mut session, &lines);
+    assert_eq!(session.text(), "a1\nb22\nc333\n");
+    // As many cursors as pieces get one each, and any other number gets all of them.
+    session.press("C-g M-< C-S-down C-SPC C-f M-w");
+    let letters = last(&session);
+    assert_eq!(letters, "a\nb");
+    session.press("C-e");
+    paste(&mut session, &letters);
+    assert_eq!(session.text(), "a1a\nb22b\nc333\n");
+    paste(&mut session, "-");
+    assert_eq!(session.text(), "a1a-\nb22b-\nc333\n");
+    session.press("C-g M->");
+    paste(&mut session, &letters);
+    assert_eq!(session.text(), "a1a-\nb22b-\nc333\na\nb");
+}
+
+#[test]
 fn a_copy_or_a_cut_of_nothing_keeps_the_clipboard() {
     let mut session = Session::with("one\n");
     session.press("M-> M-w C-w C-k");

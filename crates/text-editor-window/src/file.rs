@@ -618,7 +618,7 @@ impl File {
     }
 
     /// Cuts to the end of the line, or to the end of the row of a wrapped line in a file.
-    pub fn kill_line(&mut self) -> (String, Change) {
+    pub fn kill_line(&mut self) -> (Vec<String>, Change) {
         if self.plugin_view.is_some() {
             return self.document.kill_line();
         }

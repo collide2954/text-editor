@@ -63,7 +63,9 @@ use text_editor_protocol::{
     ActionId, Answer, Call, Event, FileId, LONGEST_FILE, PluginVersion, Problem, Reply, Request,
     ServerId, ServerState, Service, Signature, Step, TerminalId,
 };
-use text_editor_text::{Change, Document, Motion, Place, Selection, Selections, Side, Text};
+use text_editor_text::{
+    Change, Document, Motion, Place, Selection, Selections, Side, Text, joined,
+};
 
 use crate::command::{
     Command, DEFAULT_KEYS, INPUT_KEYS, LISTING_KEYS, NAME_KEYS, PLUGIN_LIST_KEYS, RESULT_KEYS,
@@ -378,8 +380,8 @@ enum Waiting {
 /// A run of `cut-to-end-of-line` commands, which any other command ends.
 #[derive(Debug, Default)]
 struct Kills {
-    /// The text of all commands, which the clipboard holds together.
-    text: String,
+    /// The text of all commands for each cursor, which the clipboard holds together.
+    pieces: Vec<String>,
     /// Whether the current key continued the run.
     has_continued: bool,
 }
@@ -419,6 +421,9 @@ pub struct Editor {
     /// The IDs of the save calls that must finish before the editor quits.
     last_saves: Vec<u64>,
     kills: Kills,
+    /// The text of each cursor in the last copy with several cursors. The same number of cursors gets
+    /// it back piece by piece.
+    pieces: Vec<String>,
     rewriting: Rewriting,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
@@ -546,6 +551,7 @@ impl Default for Editor {
             unchanged: Unchanged::default(),
             last_saves: Vec::new(),
             kills: Kills::default(),
+            pieces: Vec::new(),
             rewriting: Rewriting::default(),
             back: Vec::new(),
             forward: Vec::new(),
@@ -879,7 +885,7 @@ impl Editor {
         if !self.has_selection() {
             return pressed.map_or_default(|link| self.follow_link(link));
         }
-        vec![Effect::OfferSelection(self.copied())]
+        vec![Effect::OfferSelection(joined(&self.copied()))]
     }
 
     /// Pastes at a row and a cell of the text area, or if `place` is `None`, into the pane below
@@ -1203,9 +1209,14 @@ impl Editor {
         }
         self.close_list();
         self.file_mut().go_to_input();
-        let document = &mut self.file_mut().document;
+        let document = &mut self.files[self.current].document;
         document.end_step();
-        let change = document.insert(text);
+        let has_own = document.selections().iter().count() == self.pieces.len();
+        let change = if has_own && joined(&self.pieces) == text {
+            document.insert_each(&self.pieces)
+        } else {
+            document.insert(text)
+        };
         document.end_step();
         self.marking = false;
         self.changed([change])
@@ -1796,8 +1807,8 @@ impl Editor {
             Command::CursorAbove | Command::CursorBelow => self.add_cursor(command),
             Command::Copy => {
                 *self.focused().marking = false;
-                let text = self.copied();
-                return if text.is_empty() { Vec::new() } else { vec![Effect::Copy(text)] };
+                let pieces = self.copied();
+                return self.copy_pieces(pieces).into_iter().collect();
             }
             Command::Paste => return vec![Effect::Paste],
             Command::Comment => return self.toggle_comment(),
@@ -1812,11 +1823,9 @@ impl Editor {
         let document = &mut self.file_mut().document;
         let change = match command {
             Command::Cut => {
-                let (text, change) = document.cut();
+                let (pieces, change) = document.cut();
                 let mut effects = self.changed([change]);
-                if !text.is_empty() {
-                    effects.push(Effect::Copy(text));
-                }
+                effects.extend(self.copy_pieces(pieces));
                 return effects;
             }
             Command::CutToEndOfLine => return self.kill_line(),
@@ -1862,14 +1871,34 @@ impl Editor {
     /// Cuts to the end of the line, and copies it together with the text of the commands of the same
     /// kind directly before.
     fn kill_line(&mut self) -> Vec<Effect> {
-        let (text, change) = self.file_mut().kill_line();
+        let (pieces, change) = self.file_mut().kill_line();
         let mut effects = self.changed([change]);
         self.kills.has_continued = true;
-        self.kills.text.push_str(&text);
-        if !text.is_empty() {
-            effects.push(Effect::Copy(self.kills.text.clone()));
+        if pieces.iter().all(String::is_empty) {
+            return effects;
         }
+        let own = &mut self.kills.pieces;
+        if own.len() == pieces.len() {
+            own.iter_mut().zip(&pieces).for_each(|(own, piece)| own.push_str(piece));
+        } else if own.is_empty() {
+            *own = pieces;
+        } else {
+            // Some of the cursors have become one.
+            *own = vec![joined(own) + &joined(&pieces)];
+        }
+        let own = own.clone();
+        effects.extend(self.copy_pieces(own));
         effects
+    }
+
+    /// Returns the effect that copies the text of each cursor, or `None` without a text.
+    fn copy_pieces(&mut self, pieces: Vec<String>) -> Option<Effect> {
+        let text = joined(&pieces);
+        if pieces.iter().all(String::is_empty) {
+            return None;
+        }
+        self.pieces = if pieces.len() > 1 { pieces } else { Vec::new() };
+        Some(Effect::Copy(text))
     }
 
     /// Comments out the selected lines, or uncomments them.

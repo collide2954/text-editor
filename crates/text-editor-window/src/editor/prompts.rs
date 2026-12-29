@@ -2,7 +2,7 @@ use text_editor_interface::text::plain_name;
 use text_editor_interface::{Answer, Form, QuestionId};
 use text_editor_plugin::{CodeCommand, is_id};
 use text_editor_protocol::{Action, ActionId, ActionKind, FileId, Spot};
-use text_editor_text::{Document, Selection, Selections, Text};
+use text_editor_text::{Document, Selection, Selections, Text, joined};
 
 use super::choices::Choices;
 use super::environments::{Found, Offer};
@@ -337,7 +337,7 @@ impl Prompt {
             Command::DeleteRight => drop(document.delete_forward()),
             Command::DeleteWordLeft => drop(document.delete_word_backward()),
             Command::DeleteWordRight => drop(document.delete_word_forward()),
-            Command::CutToEndOfLine => (cut, _) = document.kill_line(),
+            Command::CutToEndOfLine => cut = joined(&document.kill_line().0),
             _ => {
                 if let Some(motion) = command.motion() {
                     document.move_to(motion, false);

@@ -20,7 +20,7 @@ pub use area::{Area, Piece, Shape};
 pub use arguments::{Arguments, arguments};
 pub use change::{Change, ChangeError, Edit, Side};
 pub use comment::Signs;
-pub use document::{Document, Entries, Lock, Motion};
+pub use document::{Document, Entries, Lock, Motion, joined};
 pub use entry::Entry;
 pub use indent::{Blocks, Starts, Syntax, indent_unit};
 pub use matches::{MOST_DIFFERENCES, matches};

@@ -112,8 +112,8 @@ impl Editor {
         }
     }
 
-    /// Returns the text that `copy` copies.
-    pub(super) fn copied(&self) -> String {
+    /// Returns the text that `copy` copies, for each cursor.
+    pub(super) fn copied(&self) -> Vec<String> {
         let reading = self.covering().filter(|_| self.in_documentation());
         reading.map_or_else(|| self.document().copy(), Documentation::copy)
     }

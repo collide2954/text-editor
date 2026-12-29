@@ -148,7 +148,7 @@ The key bindings are those of Emacs, and `M-x` lists every command. A plugin can
 | `M-g n` | Go to the next error or warning |
 | `M-g l` | Open the last file and line in the terminal output, and then the one above it. A click works too |
 | `M-;` | Comment or uncomment the line or the selected lines |
-| `C-S-up`, `C-S-down` | Add a cursor |
+| `C-S-up`, `C-S-down` | Add a cursor. If several cursors have copied a text, as many cursors each paste their own part |
 
 A prompt in the minibuffer has the same keys for movement and editing as a file, such as `C-a`, `C-k` and
 `M-DEL`. The input for a path starts with the folder of the current file. A second absolute path after it,

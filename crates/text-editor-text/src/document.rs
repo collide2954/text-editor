@@ -113,6 +113,17 @@ impl Document {
         self.replace(|_, selection| Edit::new(selection.range(), text))
     }
 
+    /// Inserts a separate string at each cursor, as a separate undo step.
+    pub fn insert_each(&mut self, pieces: &[String]) -> Change {
+        self.columns.clear();
+        self.end_step();
+        let edits = self.selections.iter().zip(pieces);
+        let edits = edits.map(|(own, piece)| Edit::new(own.range(), piece.as_str())).collect();
+        let change = self.apply(edits);
+        self.end_step();
+        change
+    }
+
     /// Applies a change that the user did not type, such as formatting. The selections move with
     /// their text. The change is added to the undo step `joins` if that is still the current step
     /// without later ones, and otherwise becomes a separate step.
@@ -225,15 +236,17 @@ impl Document {
         self.delete_alone(Text::next_word)
     }
 
-    pub fn copy(&self) -> String {
+    /// Returns the selected text of each cursor, or its line if nothing is selected.
+    pub fn copy(&self) -> Vec<String> {
         self.covered(&self.cut_edits())
     }
 
-    pub fn cut(&mut self) -> (String, Change) {
+    /// Cuts the same text as `copy` returns.
+    pub fn cut(&mut self) -> (Vec<String>, Change) {
         self.take(self.cut_edits())
     }
 
-    pub fn kill_line(&mut self) -> (String, Change) {
+    pub fn kill_line(&mut self) -> (Vec<String>, Change) {
         self.kill_to(|text, head| {
             let end = text.line_end(text.place(head).line);
             if end == head { (end + 1).min(text.len()) } else { end }
@@ -241,7 +254,7 @@ impl Document {
     }
 
     /// Cuts from each cursor to the end that `end` returns for its position.
-    pub fn kill_to(&mut self, end: impl Fn(&Text, usize) -> usize) -> (String, Change) {
+    pub fn kill_to(&mut self, end: impl Fn(&Text, usize) -> usize) -> (Vec<String>, Change) {
         let edits = self.selections.iter();
         let edits = edits.map(|own| Edit::new(own.head..end(&self.text, own.head), ""));
         self.take(without_overlap(edits.collect()))
@@ -574,17 +587,16 @@ impl Document {
         })
     }
 
-    /// Applies edits and returns the text that they remove, or an empty string if the change is
-    /// refused.
-    fn take(&mut self, edits: Vec<Edit>) -> (String, Change) {
+    /// Applies edits and returns the text that each one removes, or nothing if the change is refused.
+    fn take(&mut self, edits: Vec<Edit>) -> (Vec<String>, Change) {
         self.end_step();
-        let text = self.covered(&edits);
+        let pieces = self.covered(&edits);
         let change = self.apply(edits);
         self.end_step();
-        (if change.is_empty() { String::new() } else { text }, change)
+        (if change.is_empty() { Vec::new() } else { pieces }, change)
     }
 
-    fn covered(&self, edits: &[Edit]) -> String {
+    fn covered(&self, edits: &[Edit]) -> Vec<String> {
         edits.iter().map(|edit| self.text.slice(edit.range.clone())).collect()
     }
 
@@ -675,6 +687,18 @@ impl Document {
         self.columns.clear();
         changes
     }
+}
+
+/// Joins the text that several cursors have cut or copied, with each piece on its own lines.
+pub fn joined(pieces: &[String]) -> String {
+    let mut text = String::with_capacity(pieces.iter().map(|piece| piece.len() + 1).sum());
+    for piece in pieces.iter().filter(|piece| !piece.is_empty()) {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(piece);
+    }
+    text
 }
 
 /// Merges overlapping edits. For example, a cursor after a selection can delete a word that starts

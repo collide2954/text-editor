@@ -341,7 +341,7 @@ impl Documentation {
 
     /// Returns the selected text, or the lines of the cursors if nothing is selected. It does not
     /// have the line breaks of the wrapping.
-    pub fn copy(&self) -> String {
+    pub fn copy(&self) -> Vec<String> {
         self.source_document().copy()
     }
 

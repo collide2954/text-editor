@@ -7,7 +7,7 @@ use text_editor_plugin::keys::{Edge, Goal, Moves, Operator, Scroll, Step, Target
 use text_editor_protocol::LONGEST_FILE;
 use text_editor_text::{
     Area, Change, Document, Edit, Extent, Find, Movement, Object, Piece, Place, Reach, Selection,
-    Selections, Shape, Side, Text, Use,
+    Selections, Shape, Side, Text, Use, joined,
 };
 
 use super::registers::{CLIPBOARD, Origin};
@@ -825,7 +825,7 @@ impl Editor {
             return Vec::new();
         }
         let piece = match covering.map(Documentation::copy) {
-            Some(text) => Piece::new(text),
+            Some(pieces) => Piece::new(joined(&pieces)),
             None => self.with_document(|document| Piece::of(document.text(), areas)),
         };
         if piece.text.is_empty() {

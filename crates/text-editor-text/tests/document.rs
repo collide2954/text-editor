@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use text_editor_text::{Change, Document, Edit, Lock, Motion, Selection, Selections, Text};
+use text_editor_text::{Change, Document, Edit, Lock, Motion, Selection, Selections, Text, joined};
 
 fn document(text: &str, selections: &[(usize, usize)]) -> Document {
     let mut document = Document::new(Text::from(text));
@@ -220,15 +220,15 @@ fn the_start_of_a_line_is_its_first_letter_and_then_its_edge() {
 fn a_cut_without_a_selection_takes_the_line() {
     let mut document = document("one\ntwo\nthree", &[(5, 5)]);
     let (text, _) = document.cut();
-    assert_eq!(text, "two\n");
+    assert_eq!(text, ["two\n"]);
     assert_eq!(document.text().to_string(), "one\nthree");
 }
 
 #[test]
 fn a_kill_takes_the_rest_of_the_line_and_then_its_end() {
     let mut document = document("one\ntwo", &[(1, 1)]);
-    assert_eq!(document.kill_line().0, "ne");
-    assert_eq!(document.kill_line().0, "\n");
+    assert_eq!(document.kill_line().0, ["ne"]);
+    assert_eq!(document.kill_line().0, ["\n"]);
     assert_eq!(document.text().to_string(), "otwo");
 }
 
@@ -403,12 +403,28 @@ fn locked_lines_refuse_each_edit_of_a_line_break() {
 }
 
 #[test]
+fn each_cursor_gets_its_own_text_back() {
+    let mut document = document("a1\nb22\n\nc3", &[(0, 0), (3, 3), (8, 8)]);
+    let (pieces, _) = document.kill_line();
+    assert_eq!(pieces, ["a1", "b22", "c3"]);
+    assert_eq!(joined(&pieces), "a1\nb22\nc3");
+    assert_eq!(document.text().to_string(), "\n\n\n");
+    document.insert_each(&pieces);
+    assert_eq!(document.text().to_string(), "a1\nb22\n\nc3");
+    document.undo();
+    assert_eq!(document.text().to_string(), "\n\n\n");
+    // Complete lines have their own line ends, and a cursor without a text adds nothing.
+    let lines = ["one\n", "", "two\n"].map(str::to_owned);
+    assert_eq!(joined(&lines), "one\ntwo\n");
+}
+
+#[test]
 fn a_refused_cut_or_kill_returns_no_text() {
     for lock in [Lock::Lines { from: 0 }, Lock::All] {
         let mut document = document("one\ntwo", &[(3, 3)]);
         document.set_lock(lock);
-        assert_eq!(document.cut(), (String::new(), Change::default()));
-        assert_eq!(document.kill_line(), (String::new(), Change::default()));
+        assert_eq!(document.cut(), (Vec::new(), Change::default()));
+        assert_eq!(document.kill_line(), (Vec::new(), Change::default()));
     }
 }
 
@@ -431,7 +447,7 @@ fn a_locked_start_refuses_each_edit_before_its_end() {
     assert_eq!(document.text().to_string(), "one\na\nbtwo");
     while !document.undo().is_empty() {}
     assert_eq!(document.text().to_string(), "one\ntwo");
-    assert_eq!(document.cut().0, "two");
+    assert_eq!(document.cut().0, ["two"]);
 }
 
 #[test]
