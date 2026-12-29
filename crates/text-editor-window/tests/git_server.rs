@@ -322,8 +322,18 @@ fn a_pull_gets_the_commits_and_adds_them() {
         (Combined::Forward { commits: 1 }, "Pulled 1 commit from origin/topic"),
         (Combined::Merged { commits: 2 }, "Merged 2 commits from origin/topic"),
         (
-            Combined::Rebased { own: 1, commits: 2 },
+            Combined::Rebased { own: 1, left_out: 0, commits: 2 },
             "Pulled 2 commits from origin/topic, and moved your 1 commit after them",
+        ),
+        (
+            Combined::Rebased { own: 0, left_out: 1, commits: 2 },
+            "Pulled 2 commits from origin/topic, and left out your 1 commit, whose changes the \
+             server already has",
+        ),
+        (
+            Combined::Rebased { own: 2, left_out: 1, commits: 1 },
+            "Pulled 1 commit from origin/topic, moved your 2 commits after them and left out 1, \
+             whose changes the server already has",
         ),
         (
             Combined::Conflicts { how: Combine::Merge, paths: vec!["a.rs".into(), "b".into()] },

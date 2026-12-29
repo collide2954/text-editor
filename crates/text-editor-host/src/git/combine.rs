@@ -44,14 +44,25 @@ pub fn combine(look: &Look, own: &Combination) -> Result<Combined, Problem> {
         None => Ok(Combined::Undecided { own: ahead, commits: behind }),
         Some(Combine::Merge) => merge(look, own, commit, &entries, behind),
         Some(Combine::Rebase) => {
+            let count = |tip| own_changes(look, &own.other, tip);
+            let old = count(commit)?;
             let paths = rebase(look, own, base, commit, &entries)?;
-            if paths.is_empty() {
-                Ok(Combined::Rebased { own: ahead, commits: behind })
-            } else {
-                Ok(Combined::Conflicts { how: Combine::Rebase, paths })
+            if !paths.is_empty() {
+                return Ok(Combined::Conflicts { how: Combine::Rebase, paths });
             }
+            let left_out = old.saturating_sub(count("HEAD")?);
+            let ahead = look.distance("HEAD", &own.other).map_or(ahead, |(ahead, _)| ahead);
+            Ok(Combined::Rebased { own: ahead, left_out, commits: behind })
         }
     }
+}
+
+/// Counts the commits of a branch that another one does not have. A rebase can end a merge without a
+/// loss, so merges do not count.
+fn own_changes(look: &Look, other: &str, tip: &str) -> Result<u64, Problem> {
+    let range = format!("{other}..{tip}");
+    let count = look.git(&["rev-list", "--count", "--no-merges", &range, "--"]);
+    Ok(count.map_err(Problem::System)?.trim_end().parse().unwrap_or_default())
 }
 
 /// Returns the kind of a pull from the settings of Git.

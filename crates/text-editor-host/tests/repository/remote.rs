@@ -304,7 +304,7 @@ fn a_pull_asks_or_follows_the_setting_if_both_sides_have_commits() {
     let title = pair.session.git(&["log", "-1", "--format=%s"]);
     assert_eq!(title.trim(), "Merge remote-tracking branch 'origin/main'");
     assert_eq!(pair.session.id("HEAD^2"), pair.on_server("main"));
-    let rebased = Ok(Combined::Rebased { own: 1, commits: 1 });
+    let rebased = Ok(Combined::Rebased { own: 1, left_out: 0, commits: 1 });
     for (settings, expected) in [
         (vec![("pull.rebase", "true")], rebased.clone()),
         (vec![("pull.rebase", "merges")], rebased.clone()),
@@ -319,6 +319,23 @@ fn a_pull_asks_or_follows_the_setting_if_both_sides_have_commits() {
     }
     assert_eq!(pair.session.id("HEAD^"), pair.on_server("main"));
     assert_eq!((pair.session.read("a").as_str(), pair.session.read("b").as_str()), ("2\n", "2\n"));
+}
+
+#[test]
+fn a_rebase_tells_which_commits_it_has_left_out() {
+    let mut pair = Pair::new(&[("a", "1\n"), ("b", "1\n")]);
+    pair.other_pushes("a", "2\n", "main");
+    // The same change with another message, and then a change of its own.
+    pair.session.commit_file("a", "2\n");
+    let start = pair.session.id("HEAD");
+    let rebased = pair.session.pull("main", Some(Combine::Rebase));
+    assert_eq!(rebased, Ok(Combined::Rebased { own: 0, left_out: 1, commits: 1 }));
+    assert_eq!(pair.session.id("HEAD"), pair.on_server("main"));
+    pair.session.git(&["reset", "--hard", "--quiet", &start]);
+    pair.session.commit_file("b", "2\n");
+    let rebased = pair.session.pull("main", Some(Combine::Rebase));
+    assert_eq!(rebased, Ok(Combined::Rebased { own: 1, left_out: 1, commits: 1 }));
+    assert_eq!(pair.session.id("HEAD^"), pair.on_server("main"));
 }
 
 /// Git for Windows has such a file with the same setting.
@@ -435,7 +452,7 @@ fn a_pull_keeps_a_file_that_an_own_commit_has_taken_out_of_git() {
     pair.session.git(&["reset", "--hard", "--quiet", &start]);
     fs::remove_file(pair.session.path("settings")).unwrap();
     let rebased = pair.session.pull("main", Some(Combine::Rebase));
-    assert_eq!(rebased, Ok(Combined::Rebased { own: 3, commits: 1 }));
+    assert_eq!(rebased, Ok(Combined::Rebased { own: 3, left_out: 0, commits: 1 }));
 }
 
 /// Git puts a new file of the other side into the folder with the new name.
@@ -665,11 +682,9 @@ fn a_step_with_a_server_has_no_terminal() {
     assert_ne!(own[0], fields(fs::read_to_string("/proc/self/stat").unwrap())[0]);
 }
 
-/// A program in place of SSH, which never answers.
+/// Starts a fetch with a program in place of SSH that never answers. Returns the ID of the call.
 #[cfg(unix)]
-#[test]
-fn a_step_with_a_server_can_stop_and_the_view_works_until_then() {
-    let mut session = Session::new(&[("a", "1\n")]);
+fn start_endless_fetch(session: &mut Session) -> u64 {
     let ssh = "#!/bin/sh\n(sleep 60; touch late) &\ntouch started\nsleep 60\ntouch late\n";
     write_program(&session.path("ssh.sh"), ssh);
     session.git(&["remote", "add", "origin", "ssh://example.invalid/a.git"]);
@@ -684,6 +699,15 @@ fn a_step_with_a_server_can_stop_and_the_view_works_until_then() {
         assert!(start.elapsed() < Duration::from_secs(20));
         thread::sleep(Duration::from_millis(10));
     }
+    id
+}
+
+#[cfg(unix)]
+#[test]
+fn a_step_with_a_server_can_stop_and_the_view_works_until_then() {
+    let mut session = Session::new(&[("a", "1\n")]);
+    let start = Instant::now();
+    let id = start_endless_fetch(&mut session);
     assert_eq!(session.look(&[]).branch.as_deref(), Some("main"));
     session.connection.send(Request { id: session.next, call: Call::StopGit { call: id } });
     session.next += 1;

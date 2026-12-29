@@ -262,6 +262,17 @@ fn about_pull(target: &Target) -> String {
     }
 }
 
+/// Returns the message after a rebase. `start` is about the commits from the server.
+fn about_rebase(start: &str, own: u64, left_out: u64) -> String {
+    let moved = format!("moved your {} after them", many(own, "commit"));
+    let gone = "whose changes the server already has";
+    match (own, left_out) {
+        (_, 0) => format!("{start}, and {moved}"),
+        (0, _) => format!("{start}, and left out your {}, {gone}", many(left_out, "commit")),
+        _ => format!("{start}, {moved} and left out {left_out}, {gone}"),
+    }
+}
+
 impl Editor {
     /// Opens the question about the destination of a push, or the source of a fetch or a pull.
     pub(super) fn ask_for_server(&mut self, deal: Deal) -> Vec<Effect> {
@@ -460,11 +471,10 @@ impl Editor {
                     Combined::Merged { commits } => {
                         format!("Merged {} from {from}", many(commits, "commit"))
                     }
-                    Combined::Rebased { own, commits } => format!(
-                        "Pulled {} from {from}, and moved your {} after them",
-                        many(commits, "commit"),
-                        many(own, "commit")
-                    ),
+                    Combined::Rebased { own, left_out, commits } => {
+                        let start = format!("Pulled {} from {from}", many(commits, "commit"));
+                        about_rebase(&start, own, left_out)
+                    }
                     Combined::Conflicts { how, paths } => {
                         let kind = match how {
                             Combine::Merge => StepKind::Merge,

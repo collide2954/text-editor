@@ -322,7 +322,10 @@ pub enum Combined {
         commits: u64,
     },
     Rebased {
+        /// The number of own commits after the other ones.
         own: u64,
+        /// The number of own commits that Git left out, because the other branch has their changes.
+        left_out: u64,
         commits: u64,
     },
     /// Both branches have new commits, and the settings do not choose between a merge and a rebase.
