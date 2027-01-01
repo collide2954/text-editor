@@ -5,7 +5,7 @@ mod session;
 
 use session::{Session, line};
 use text_editor_protocol::{Answer, Call, Event, FileId, Grid, Hue, Run, Scrollback, TerminalId};
-use text_editor_window::{Extent, FilePane, PaneId, Screen, Slot};
+use text_editor_window::{Extent, FilePane, PaneId, Row, Screen, Slot};
 
 const B: FileId = FileId(1);
 const TERMINAL: TerminalId = TerminalId(0);
@@ -96,7 +96,7 @@ fn a_split_shows_the_file_twice_and_keeps_the_focus() {
 fn the_text_of_both_panes_follows_each_change() {
     let mut session = with("one\ntwo\nthree");
     session.press("C-x 2 C-n X");
-    let text = |rows: &[text_editor_window::Row]| rows.iter().map(line).collect::<Vec<_>>();
+    let text = |rows: &[Row]| rows.iter().map(line).collect::<Vec<_>>();
     let shown = screen(&mut session);
     assert_eq!(text(&shown.rows)[..3], ["one", "Xtwo", "three"]);
     assert_eq!(text(&shown.others[0].rows)[..3], ["one", "Xtwo", "three"]);
@@ -141,6 +141,25 @@ fn each_pane_scrolls_by_itself() {
     session.editor.scroll_file(0, -10);
     assert_eq!(line(only_other(&mut session).rows.last().unwrap()), "90");
     assert_eq!((current(&mut session), first_line(&mut session)), (1, "1".into()));
+}
+
+#[test]
+fn a_shorter_version_from_the_disk_leaves_the_cursor_of_each_pane_visible() {
+    let mut session = numbered();
+    session.press("C-x 3 M-> C-x o M->");
+    screen(&mut session);
+    let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+    session.take(effects);
+    session.answer(Ok(Answer::Text("1\n2\n3\n".into())));
+    let has_cursor = |rows: &[Row]| rows.iter().any(|row| !row.cursors.is_empty());
+    let shown = screen(&mut session);
+    assert_eq!((line(&shown.rows[0]), line(&shown.others[0].rows[0])), ("1".into(), "1".into()));
+    assert!(has_cursor(&shown.rows));
+    session.press("C-/");
+    assert_eq!(session.text().lines().count(), 100);
+    assert!(has_cursor(&screen(&mut session).rows));
+    session.press("C-x o");
+    assert!(has_cursor(&screen(&mut session).rows));
 }
 
 #[test]

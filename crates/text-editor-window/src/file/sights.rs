@@ -36,12 +36,17 @@ impl Sight {
         self.text = document.text().clone();
     }
 
-    /// Updates the sight after a change from `old` to `new`. The row of its cursor keeps its place.
+    /// Updates the sight after a change from `old` to `new`. The row of its cursor keeps its place. If the
+    /// change inserts many lines at the cursor, which stays before them, the view stays there too.
     pub fn follow(&mut self, change: &Change, [old, new]: [&Text; 2], document: &Document) {
+        let was_visible = self.view.shows(old, self.cursors.cursor());
         let mut heights = self.view.clone();
         heights.follow_change(change, old, new);
         self.view.keep_row(self.cursors.cursor(), change, [old, new], &heights);
         self.cursors = self.cursors.moved(change);
+        if was_visible && !self.view.shows(new, self.cursors.cursor()) {
+            self.view.reveal(new, self.cursors.cursor());
+        }
         self.text = document.text().clone();
     }
 }

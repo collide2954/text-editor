@@ -591,9 +591,9 @@ impl View {
 
     /// Returns the row of the cursor, or the first visible one if the cursor is not visible.
     fn anchor(&self, text: &Text, cursor: usize) -> Anchor {
-        let (first, row) = (self.first(), self.row_of(text, cursor));
-        if self.shown().contains(&row) {
-            return Anchor { position: cursor, skip: 0, above: row - first };
+        let first = self.first();
+        if self.shows(text, cursor) {
+            return Anchor { position: cursor, skip: 0, above: self.row_of(text, cursor) - first };
         }
         match self.heights.spot(first) {
             Spot::Text { line, row } => {
@@ -664,6 +664,11 @@ impl View {
     /// Returns the number of all rows.
     pub fn row_count(&self, text: &Text) -> usize {
         self.heights.row(text.line_count())
+    }
+
+    /// Whether the row of a position is visible.
+    pub fn shows(&self, text: &Text, position: usize) -> bool {
+        self.shown().contains(&self.row_of(text, position))
     }
 
     /// Scrolls by the smallest distance that makes the cursor visible.
