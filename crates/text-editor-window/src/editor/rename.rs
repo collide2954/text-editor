@@ -1,9 +1,10 @@
-use text_editor_protocol::{Answer, Call, FileChange, Problem};
+use text_editor_protocol::{Answer, Call, FileChange, FileId, Problem};
 use text_editor_text::{Change, Side};
 
 use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Here, Opening, Revisions, Waiting, explain};
 use crate::file::Meeting;
+use crate::question::list;
 
 /// A change to one or more files that the language server computes.
 #[derive(Clone, Debug)]
@@ -23,6 +24,15 @@ pub struct Rewriting {
     /// The number of files that the host has yet to open.
     opening: usize,
     missed: Vec<String>,
+    parts: Vec<Part>,
+}
+
+/// One file of a change across files, with its undo steps before and after the change.
+#[derive(Clone, Debug)]
+pub struct Part {
+    file: FileId,
+    name: String,
+    steps: [usize; 2],
 }
 
 impl Editor {
@@ -121,7 +131,53 @@ impl Editor {
         };
         self.rewriting.files += 1;
         self.rewriting.unsaved += usize::from(file.is_modified());
-        self.change(index, &change, None)
+        let before = self.files[index].document.seal_step();
+        let effects = self.change(index, &change, None);
+        let file = &mut self.files[index];
+        let steps = [before, file.document.seal_step()];
+        let name = file.name().to_owned();
+        self.rewriting.parts.extend(file.id().map(|file| Part { file, name, steps }));
+        effects
+    }
+
+    /// Undoes or redoes a change across files in its other files too, after the undo or the redo in the
+    /// current one. `old` is the undo step from before. A file with later changes stays as it is.
+    pub(super) fn follow_in_other_files(&mut self, old: usize) -> Vec<Effect> {
+        let Some(own) = self.file().id() else { return Vec::new() };
+        let new = self.file().document.step();
+        let has = |parts: &&Vec<Part>, steps: [usize; 2]| {
+            parts.iter().any(|part| part.file == own && part.steps == steps)
+        };
+        let mut all = self.rewritten.iter().rev();
+        let Some(parts) = all.find(|parts| has(parts, [new, old]) || has(parts, [old, new])) else {
+            return Vec::new();
+        };
+        let is_undo = has(&parts, [new, old]);
+        let others: Vec<_> = parts.iter().filter(|part| part.file != own).cloned().collect();
+        let (mut count, mut left, mut effects) = (1, Vec::new(), Vec::new());
+        for Part { file, name, steps: [before, after] } in others {
+            let (from, to) = if is_undo { (after, before) } else { (before, after) };
+            let Some(index) = self.index(file) else {
+                left.push(name);
+                continue;
+            };
+            let document = &mut self.files[index].document;
+            if document.step() == from {
+                let changes = document.follow_to(to);
+                effects.extend(self.changed_in(index, changes));
+                effects.extend(self.follow_disk_again(index));
+                count += 1;
+            } else if document.has_step(after) == is_undo {
+                left.push(name);
+            }
+        }
+        if count > 1 || !left.is_empty() {
+            let verb = if is_undo { "Undone" } else { "Redone" };
+            let files = if count == 1 { "1 file".into() } else { format!("{count} files") };
+            let but = if left.is_empty() { "" } else { ", but not in " };
+            self.message = format!("{verb} in {files}{but}{}", list(&left, "and"));
+        }
+        effects
     }
 
     /// Shows the result of a change after the host has opened every file.
@@ -129,7 +185,12 @@ impl Editor {
         if self.rewriting.opening > 0 {
             return;
         }
-        let Rewriting { files, unsaved, missed, .. } = std::mem::take(&mut self.rewriting);
+        let Rewriting { files, unsaved, missed, parts, .. } = std::mem::take(&mut self.rewriting);
+        let is_open = |part: &Part| self.files.iter().any(|file| file.id() == Some(part.file));
+        self.rewritten.retain(|parts| parts.iter().any(is_open));
+        if parts.len() > 1 {
+            self.rewritten.push(parts);
+        }
         let done = match (rewrite, files) {
             (Rewrite::Name(_), 0) => "Nothing was renamed".into(),
             (Rewrite::Name(_), 1) => "Renamed in 1 file".into(),

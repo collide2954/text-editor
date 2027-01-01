@@ -73,7 +73,7 @@ use crate::command::{
 };
 use crate::completion::{List, Places};
 use crate::documentation::DocumentationPane;
-use crate::file::{File, Kept, OnDisk};
+use crate::file::{File, Kept};
 use crate::journal::JournalJob;
 use crate::key::{Key, Name};
 use crate::link::Link;
@@ -427,6 +427,8 @@ pub struct Editor {
     /// it back piece by piece.
     pieces: Vec<String>,
     rewriting: Rewriting,
+    /// The changes across files that an undo undoes in all of them.
+    rewritten: Vec<Vec<rename::Part>>,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
     /// The positions that `go-back` has left.
@@ -556,6 +558,7 @@ impl Default for Editor {
             kills: Kills::default(),
             pieces: Vec::new(),
             rewriting: Rewriting::default(),
+            rewritten: Vec::new(),
             back: Vec::new(),
             forward: Vec::new(),
             questions: VecDeque::new(),
@@ -1853,6 +1856,7 @@ impl Editor {
             Command::CutToEndOfLine => return self.kill_line(),
             Command::Undo | Command::Redo => {
                 let is_undo = command == Command::Undo;
+                let step = self.file().document.step();
                 let changes = if self.in_results() {
                     self.undo_in_results(is_undo)
                 } else if is_undo {
@@ -1867,11 +1871,8 @@ impl Editor {
                 if is_changed {
                     self.leave_old_selection(is_undo);
                 }
-                // Without unsaved changes, the file follows the disk again.
-                if self.file().is_changed_on_disk() && !self.is_modified() {
-                    self.file_mut().on_disk = OnDisk::Same;
-                    effects.extend(self.follow_disk(self.current));
-                }
+                effects.extend(self.follow_disk_again(self.current));
+                effects.extend(self.follow_in_other_files(step));
                 return effects;
             }
             Command::DeleteLeft if replaces => return self.restore_replaced(),

@@ -43,10 +43,68 @@ fn a_new_name_reaches_each_file_and_nothing_is_saved() {
     session.press("C-x b RET");
     assert_eq!((session.editor.name(), session.text().as_str()), ("b.rs", "(two)"));
     assert!(session.editor.is_modified());
-    session.press("C-z");
-    assert_eq!(session.text(), "(one)");
+}
+
+/// The texts of the two files. The current one stays the same.
+fn texts(session: &mut Session) -> [String; 2] {
+    let text = session.text();
     session.press("C-x b RET");
-    assert_eq!(session.text(), "two two");
+    let other = session.text();
+    session.press("C-x b RET");
+    [text, other]
+}
+
+/// A name that was changed in both files, with `a.rs` in the pane.
+fn renamed() -> Session {
+    let mut session = Session::with("one one");
+    session.open(B, "/b.rs", "(one)");
+    session.press("C-x b RET");
+    let call = rename(&mut session);
+    session.reply(call, Ok(Answer::Changes(vec![change("/a.rs", &[0, 4]), change("/b.rs", &[1])])));
+    assert_eq!(texts(&mut session), ["two two", "(two)"]);
+    session.calls.clear();
+    session
+}
+
+#[test]
+fn an_undo_of_a_rename_changes_each_file() {
+    let mut session = renamed();
+    session.press("C-z");
+    assert_eq!(session.editor.message(), "Undone in 2 files");
+    let edited = |session: &Session| {
+        let file =
+            |call: &Call| if let Call::Edit { file, .. } = call { Some(*file) } else { None };
+        session.calls.iter().filter_map(|request| file(&request.call)).collect::<Vec<_>>()
+    };
+    assert_eq!(edited(&session), [A, B]);
+    assert_eq!(texts(&mut session), ["one one", "(one)"]);
+    session.press("C-S-z");
+    assert_eq!(session.editor.message(), "Redone in 2 files");
+    assert_eq!(texts(&mut session), ["two two", "(two)"]);
+    session.press("C-x b RET C-z");
+    assert_eq!(texts(&mut session), ["(one)", "one one"]);
+}
+
+#[test]
+fn a_file_with_later_changes_keeps_the_new_name() {
+    let mut session = renamed();
+    session.press("C-x b RET end x C-x b RET C-z");
+    assert_eq!(session.editor.message(), "Undone in 1 file, but not in b.rs");
+    assert_eq!(texts(&mut session), ["one one", "(two)x"]);
+    // The later change is undone first, and then the rename. The other file already has the old name.
+    session.press("C-x b RET C-z");
+    assert_eq!((session.editor.message(), session.text().as_str()), ("", "(two)"));
+    session.press("C-z");
+    assert_eq!(session.editor.message(), "");
+    assert_eq!(texts(&mut session), ["(one)", "one one"]);
+}
+
+#[test]
+fn a_closed_file_keeps_the_new_name() {
+    let mut session = renamed();
+    session.press("C-x b RET C-x k d C-z");
+    assert_eq!((session.editor.name(), session.text().as_str()), ("a.rs", "one one"));
+    assert_eq!(session.editor.message(), "Undone in 1 file, but not in b.rs");
 }
 
 #[test]

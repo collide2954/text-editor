@@ -66,6 +66,16 @@ impl Editor {
         Vec::new()
     }
 
+    /// Loads the version on the disk after an undo or a redo that leaves no unsaved changes.
+    pub(super) fn follow_disk_again(&mut self, index: usize) -> Vec<Effect> {
+        let file = &mut self.files[index];
+        if !file.is_changed_on_disk() || file.is_modified() {
+            return Vec::new();
+        }
+        file.on_disk = OnDisk::Same;
+        self.follow_disk(index)
+    }
+
     /// Requests the content of a file on the disk. With `reverts`, it also replaces unsaved changes.
     fn reload(&mut self, index: usize, mut reverts: bool) -> Vec<Effect> {
         let file = &self.files[index];
