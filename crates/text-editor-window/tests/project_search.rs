@@ -620,6 +620,37 @@ fn a_save_in_the_results_waits_for_files_that_open() {
     assert_eq!(session.editor.message(), message);
 }
 
+/// The highlighted parts of the rows in the current pane.
+fn marks(session: &mut Session) -> Vec<String> {
+    let screen = session.editor.screen(30, 80);
+    let marked = |row: &text_editor_window::Row| -> Vec<String> {
+        let text: Vec<char> = line(row).chars().collect();
+        row.found.iter().map(|found| text[found.cells.clone()].iter().collect()).collect()
+    };
+    screen.rows.iter().flat_map(marked).collect()
+}
+
+#[test]
+fn a_refused_replacement_keeps_the_marks_of_the_matches() {
+    let mut session = session();
+    session.press("C-g C-x p r");
+    session.write("one");
+    let notes = "one\none\n\na one b\none one\n";
+    session.answer(Ok(found("one", &[("notes.txt", notes), ("src/lib.rs", LIB)])));
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET");
+    assert_eq!(marks(&mut session), ["two"; 8]);
+    open_notes(&mut session, "changed\n");
+    assert_eq!(
+        session.editor.message().split(". ").last(),
+        Some("notes.txt has changed since the search")
+    );
+    assert_eq!(marks(&mut session), [["one"; 5].as_slice(), &["two"; 3]].concat());
+    session.press("C-/");
+    assert_eq!(marks(&mut session), ["one"; 8]);
+}
+
 #[test]
 fn a_replacement_tells_which_file_did_not_change() {
     let mut session = session();

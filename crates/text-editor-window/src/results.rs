@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use text_editor_interface::text::plain_name;
 use text_editor_protocol::FoundFile;
-use text_editor_text::{Change, Edit, Lock, Parts, Side, Text};
+use text_editor_text::{Change, Edit, Lock, Parts, Side, Text, is_in_word, matches};
 
 use self::rows::Rows;
 use crate::listing::{Piece, Tone};
@@ -484,11 +484,11 @@ impl Results {
         let Some(pending) = self.pending.remove(&entry) else { return Change::default() };
         self.entries[entry].own = pending.own;
         let parts = self.parts_of(entry);
-        let edits = parts.map(|part| {
-            let range = self.shown.parts.ranges()[part].clone();
-            replacement(range, &self.shown.part(part), &pending.before.part(part))
+        let edits = parts.flat_map(|part| {
+            let start = self.shown.parts.ranges()[part].start;
+            replacements(start, &self.shown.part(part), &pending.before.part(part))
         });
-        Change::new(edits.flatten().collect()).unwrap_or_default()
+        Change::new(edits.collect()).unwrap_or_default()
     }
 
     fn parts_of(&self, entry: usize) -> Range<usize> {
@@ -603,11 +603,11 @@ impl Results {
     /// longer has is empty.
     fn difference(&self, entry: usize, numbers: impl IntoIterator<Item = usize>) -> Change {
         let own = &self.entries[entry];
-        let edits = numbers.into_iter().filter_map(|number| {
-            let range = self.shown.parts.ranges()[own.first + number].clone();
+        let edits = numbers.into_iter().flat_map(|number| {
+            let start = self.shown.parts.ranges()[own.first + number].start;
             let old = self.shown.part(own.first + number);
             let new = own.own.get(number).map_or_default(|range| own.text.slice(range));
-            replacement(range, &old, &new)
+            replacements(start, &old, &new)
         });
         Change::new(edits.collect()).unwrap_or_default()
     }
@@ -638,8 +638,56 @@ pub struct Gathered {
     pub has_cut: bool,
 }
 
-/// Returns the edit that changes a part from `old` to `new`, without the equal text at both ends.
-fn replacement(range: Range<usize>, old: &str, new: &str) -> Option<Edit> {
+/// Returns the edits that change a part at this position from `old` to `new`. Each one replaces few
+/// words, because a larger edit would remove the marks of the matches in it.
+fn replacements(start: usize, old: &str, new: &str) -> Vec<Edit> {
+    if old == new {
+        return Vec::new();
+    }
+    let (olds, news): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let (olds, news) = if olds.len() == news.len() { (olds, news) } else { (vec![old], vec![new]) };
+    let mut edits = Vec::new();
+    let mut at = start;
+    for (old, new) in olds.into_iter().zip(news) {
+        if old != new {
+            edits.extend(replaced_words(at, old, new));
+        }
+        at += old.chars().count() + 1;
+    }
+    edits
+}
+
+/// Returns the edits between the words that two strings have in common.
+fn replaced_words(mut at: usize, old: &str, new: &str) -> Vec<Edit> {
+    let (olds, news) = (words(old), words(new));
+    let mut edits = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let end = (olds.len(), news.len());
+    for (next_i, next_j) in matches(&olds, &news).into_iter().chain([end]) {
+        let (old, new) = (olds[i..next_i].concat(), news[j..next_j].concat());
+        edits.extend(replacement(at, &old, &new));
+        let common = olds.get(next_i).map_or(0, |word| word.chars().count());
+        at += old.chars().count() + common;
+        (i, j) = (next_i + 1, next_j + 1);
+    }
+    edits
+}
+
+/// Splits a string into words and the characters between them.
+fn words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let length = rest.find(|own| !is_in_word(own)).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(length.max(first.len_utf8()));
+        words.push(word);
+        rest = after;
+    }
+    words
+}
+
+/// Returns the edit that changes `old` to `new`, without the equal text at both ends.
+fn replacement(at: usize, old: &str, new: &str) -> Option<Edit> {
     if old == new {
         return None;
     }
@@ -649,7 +697,7 @@ fn replacement(range: Range<usize>, old: &str, new: &str) -> Option<Edit> {
     let end = old.chars().rev().zip(new.chars().rev()).take(rest);
     let end = end.take_while(|(old, new)| old == new).count();
     let text: String = new.chars().skip(start).take(new_count - start - end).collect();
-    Some(Edit::new(range.start + start..range.end - end, text))
+    Some(Edit::new(at + start..at + old_count - end, text))
 }
 
 /// Moves the matches with the text of a change.
