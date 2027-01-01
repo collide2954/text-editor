@@ -94,6 +94,32 @@ fn brackets_in_comments_and_texts_are_ignored() {
     assert_eq!(session.text(), "  a {\n  \"{\" // {\n  \n    ");
 }
 
+/// The host sends the colors of an older version while the user types.
+#[test]
+fn a_bracket_at_the_end_of_a_comment_is_ignored_before_its_colors_arrive() {
+    let mut session = code("", None);
+    session.press("/ /");
+    paint(&mut session, 1, &[(0, 0, 2, Kind::Comment)]);
+    session.press("SPC a SPC { RET b");
+    assert_eq!(session.text(), "// a {\nb");
+
+    let mut session = code("", None);
+    session.press("/ /");
+    let old = session.calls.clone();
+    session.press("SPC a SPC {");
+    let new = std::mem::replace(&mut session.calls, old);
+    paint(&mut session, 1, &[(0, 0, 2, Kind::Comment)]);
+    session.calls = new;
+    session.press("RET b");
+    assert_eq!(session.text(), "// a {\nb");
+
+    // The code after a comment with an end does not belong to it.
+    let mut session = code("/* a */", None);
+    paint(&mut session, 1, &[(0, 0, 7, Kind::Comment)]);
+    session.press("end SPC { RET b");
+    assert_eq!(session.text(), "/* a */ {\n    b");
+}
+
 #[test]
 fn a_closing_bracket_in_a_text_of_several_lines_stays() {
     let mut session = code("  a \"{\n", None);
