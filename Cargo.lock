@@ -5717,7 +5717,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "iced",
  "iced_test",
@@ -5737,7 +5737,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-fixture"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "text-editor-interface",
  "tokio",
@@ -5745,7 +5745,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-host"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -5788,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-interface"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "httparse",
  "jiff 1.1.1",
@@ -5806,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-plugin"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "flate2",
  "proptest",
@@ -5823,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-protocol"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "postcard",
  "proptest",
@@ -5833,7 +5833,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-text"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "postcard",
  "proptest",
@@ -5845,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-vim"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -5857,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "text-editor-window"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "bytes",
  "jiff 1.1.1",
@@ -6469,7 +6469,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-bittorrent"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "bytes",
  "fastrand",
@@ -6490,7 +6490,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-endnote"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "proptest",
  "quick-xml",
@@ -6507,7 +6507,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-github"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "jiff 1.1.1",
  "proptest",
@@ -6519,7 +6519,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-http"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -6537,7 +6537,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-irc"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "base64 0.22.1",
  "jiff 1.1.1",
@@ -6555,7 +6555,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-pixi"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "proptest",
  "serde",
@@ -6569,7 +6569,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-spotify"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -6590,7 +6590,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-studio"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -6614,7 +6614,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-telegram"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "futures-util",
  "grammers-client",
@@ -6632,7 +6632,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-plugin-which-key"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "proptest",
  "text-editor-interface",
@@ -7880,7 +7880,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "flate2",
  "kurbo 0.13.2",
