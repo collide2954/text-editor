@@ -74,6 +74,23 @@ fn the_other_keys_work() {
     }
 }
 
+#[test]
+fn a_block_goes_below_the_last_line_or_takes_the_place_of_lines() {
+    for (text, keys, expected) in [
+        ("aa\nbb\ncc\n", "<C-v>jjyGp", "aa\nbb\nc|ac\n b\n c\n"),
+        ("aa\nbb\ncc\n", "<C-v>jjyGP", "aa\nbb\n|acc\nb\nc\n"),
+        ("aa\nbb\ncc", "<C-v>jjyGp", "aa\nbb\nc|ac\n b\n c"),
+        ("aa\nbb\ncc\n", "<C-v>jjyGpu", "aa\nbb\n|cc\n"),
+        ("aa\nbb\ncc\n", "<C-v>jjyjVp", "aa\n|a\nb\nc\ncc\n"),
+        ("aa\nbb\ncc\n", "<C-v>jjyjV2p", "aa\n|a\nb\nc\na\nb\nc\ncc\n"),
+        ("aa\nbb\ncc", "<C-v>jyGVp", "aa\nbb\n|a\nb"),
+        ("aa\nbb\ncc\n", "<C-v>jjyjVpu", "aa\n|bb\ncc\n"),
+        ("aa\nbb\ncc\n", "<C-v>jjyjVpGp", "aa\na\nb\nc\ncc\n|bb\n"),
+    ] {
+        assert_eq!(run(text, keys), expected, "{text:?} {keys}");
+    }
+}
+
 /// The first emoji has three characters, and the second one has two.
 #[test]
 fn an_emoji_of_several_characters_counts_once() {

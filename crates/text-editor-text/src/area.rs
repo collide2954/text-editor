@@ -157,6 +157,15 @@ impl Piece {
         Self { text: parts.join("\n") + end, shape }
     }
 
+    /// Changes the rows of a block to lines.
+    #[must_use]
+    pub fn into_lines(self) -> Self {
+        if self.shape != Shape::Block {
+            return self;
+        }
+        Self { text: self.text + "\n", shape: Shape::Lines }
+    }
+
     /// Returns the maximum number of bytes that the piece adds beside a column, if it is repeated. The
     /// rows of a block get the same width, and start at the same column.
     pub fn size(&self, times: usize, column: usize) -> usize {
@@ -415,9 +424,12 @@ fn block_edits(
     let rows: Vec<_> = piece.text.split('\n').collect();
     let count = |row: &str| row.graphemes(true).count();
     let width = rows.iter().map(|row| count(row)).max().unwrap_or(0);
+    let last = text.line_count() - 1;
+    // The empty line after the last line break is no line below the block, but the cursor can be in it.
+    let ends_with_break = top < last && text.last_line() < last;
     let mut edits: Vec<Edit> = Vec::new();
     for (line, row) in (top..).zip(&rows) {
-        let is_new = line > text.last_line();
+        let is_new = line > last - usize::from(ends_with_break);
         let length = if is_new { 0 } else { text.cluster(text.line_end(line)) };
         let at = if is_new { text.len() } else { text.cluster_start(line, column) };
         let own = count(row);
@@ -429,7 +441,7 @@ fn block_edits(
             }
         }
         if is_new {
-            new.insert(0, '\n');
+            new.insert(if ends_with_break { new.len() } else { 0 }, '\n');
         }
         match edits.last_mut().filter(|last| last.range.start == at && is_new) {
             Some(last) => last.text.push_str(&new),

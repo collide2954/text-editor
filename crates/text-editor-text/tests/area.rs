@@ -169,6 +169,9 @@ fn a_piece_goes_beside_the_cursor() {
         ("a|bc\nd\n", &block, true, 1, "ab|xyc\nd z\n"),
         ("a|bc\ndef", &block, false, 2, "a|xyxybc\ndz z ef"),
         ("ab|c", &block, false, 1, "ab|xyc\n  z"),
+        // The line break at the end stays at the end.
+        ("ab|c\n", &block, false, 1, "ab|xyc\n  z\n"),
+        ("ab\n|", &block, false, 2, "ab\n|xyxy\nz z"),
     ] {
         let (text, at) = marked(before);
         let put = changed(&text, |own| {

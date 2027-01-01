@@ -870,6 +870,9 @@ impl Editor {
         let is_single = is_block || self.moves() == Moves::Block && piece.text.contains('\n');
         let (places, column) = self.with_document(|document| {
             let (text, own) = (document.text(), document.selections());
+        if piece.shape == Shape::Block && self.moves() == Moves::Lines {
+            piece = piece.into_lines();
+        }
             let columns = own.iter().map(|own| text.place(own.head).column);
             (if is_single { 1 } else { own.iter().count() }, columns.max().unwrap_or(0))
         });
