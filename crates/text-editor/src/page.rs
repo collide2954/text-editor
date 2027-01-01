@@ -2551,7 +2551,14 @@ pub mod tests {
     #[test]
     fn only_wide_symbols_are_emoji() {
         let family = "\u{1f468}\u{200d}\u{1f4bb}";
-        for emoji in ["\u{1f44d}", "\u{1f44d}\u{1f3fd}", "\u{1f1e9}\u{1f1ea}", "\u{26a1}", family] {
+        for emoji in [
+            "\u{1f44d}",
+            "\u{1f44d}\u{1f3fd}",
+            "\u{1f1e9}\u{1f1ea}",
+            "\u{26a1}",
+            family,
+            "\u{2764}\u{fe0f}",
+        ] {
             assert!(is_emoji(emoji), "{emoji}");
         }
         for other in [
@@ -3550,8 +3557,8 @@ pub mod tests {
             (2, "\u{65e5}"),
             (4, "\u{672c}"),
             (6, "\u{1f44d}\u{1f3fd}"),
-            (10, "ce\u{301}"),
-            (12, "\u{1f980}"),
+            (8, "ce\u{301}"),
+            (10, "\u{1f980}"),
         ];
         assert_eq!(pieces(text), expected);
         assert_eq!(pieces("let a = 1;"), [(0, "let a = 1;")]);

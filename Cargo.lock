@@ -5797,6 +5797,7 @@ dependencies = [
  "proptest",
  "serde",
  "tokio",
+ "unicode-segmentation",
  "unicode-width",
  "url",
  "wasip2",

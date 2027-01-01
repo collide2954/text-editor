@@ -25,6 +25,7 @@ png = { workspace = true, optional = true }
 postcard.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
+unicode-segmentation.workspace = true
 unicode-width.workspace = true
 url = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }

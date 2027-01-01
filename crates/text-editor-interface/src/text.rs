@@ -1,16 +1,60 @@
 //! Text in cells. The editor counts the cells in the same way, so the pieces of a line fit together.
 
-use unicode_width::UnicodeWidthChar;
+use std::mem;
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Returns the width of a character in cells. A character that is not visible has the width of its
 /// replacement.
-pub fn width(character: char) -> usize {
+fn width(character: char) -> usize {
     character.width().unwrap_or(1)
+}
+
+/// The characters of a string without tabs, each with its width in cells. An emoji of several
+/// characters, such as a family or a hand with a skin color, is as wide as any other emoji. Its first
+/// character has the whole width.
+#[derive(Clone, Debug)]
+pub struct Widths<'a> {
+    rest: &'a str,
+    /// The number of characters at the start of `rest` that belong to the emoji before them.
+    joined: usize,
+}
+
+/// Returns the characters of a string without tabs, each with its width in cells.
+pub const fn widths(text: &str) -> Widths<'_> {
+    Widths { rest: text, joined: 0 }
+}
+
+impl Iterator for Widths<'_> {
+    type Item = (char, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut characters = self.rest.chars();
+        let character = characters.next()?;
+        let whole = mem::replace(&mut self.rest, characters.as_str());
+        if let Some(joined) = self.joined.checked_sub(1) {
+            self.joined = joined;
+            return Some((character, 0));
+        }
+        if !characters.next().is_some_and(joins) {
+            return Some((character, width(character)));
+        }
+        let letter = whole.graphemes(true).next().unwrap_or_default();
+        self.joined = letter.chars().count().saturating_sub(1);
+        Some((character, letter.width()))
+    }
+}
+
+/// Whether a character can change the width of the one before it. This is a joiner, a skin color, or
+/// the choice between an emoji and a plain sign.
+const fn joins(character: char) -> bool {
+    matches!(character, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}')
 }
 
 /// Returns the width of a string without tabs, in cells.
 pub fn length(text: &str) -> usize {
-    text.chars().map(width).sum()
+    widths(text).map(|(_, cells)| cells).sum()
 }
 
 /// Truncates the end of a string that is wider than `cells`, and adds an ellipsis.
@@ -19,11 +63,11 @@ pub fn cut(text: &str, cells: usize) -> String {
         return text.to_owned();
     }
     let mut used = 1;
-    let fitting = text.chars().take_while(|character| {
-        used += width(*character);
+    let fitting = widths(text).take_while(|(_, own)| {
+        used += own;
         used <= cells
     });
-    let mut start: String = fitting.collect();
+    let mut start: String = fitting.map(|(character, _)| character).collect();
     if cells > 0 {
         start.push('\u{2026}');
     }
@@ -49,10 +93,12 @@ pub fn wrap(text: &str, cells: usize) -> Vec<String> {
 
 /// Returns the end of the first line of a string, and the start of the next one.
 fn first_line(text: &str, cells: usize) -> (usize, usize) {
-    let mut used = 0;
+    let (mut used, mut next) = (0, 0);
     let mut space = None;
-    for (at, character) in text.char_indices() {
-        used += width(character);
+    for (character, own) in widths(text) {
+        let at = next;
+        next += character.len_utf8();
+        used += own;
         if used > cells && at > 0 {
             return match space {
                 _ if character == ' ' => (at, at + 1),
@@ -144,6 +190,7 @@ mod tests {
             ("one\n\ntwo", 9, &["one", "", "two"]),
             ("  indented text", 8, &["  indent", "ed text"]),
             ("\u{6f22}\u{5b57}\u{6f22}", 4, &["\u{6f22}\u{5b57}", "\u{6f22}"]),
+            ("ab\u{1f469}\u{200d}\u{1f680}c", 3, &["ab", "\u{1f469}\u{200d}\u{1f680}c"]),
             ("", 4, &[""]),
         ];
         for (text, cells, lines) in cases {
@@ -152,11 +199,45 @@ mod tests {
     }
 
     #[test]
+    fn an_emoji_of_several_characters_is_as_wide_as_one() {
+        for (emoji, cells) in [
+            // A family, a hand with a skin color, an astronaut with one and a bear with snow.
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 2),
+            ("\u{1f44d}\u{1f3fd}", 2),
+            ("\u{1f469}\u{1f3fd}\u{200d}\u{1f680}", 2),
+            ("\u{1f43b}\u{200d}\u{2744}\u{fe0f}", 2),
+            // Flags and a key.
+            ("\u{1f1e9}\u{1f1ea}", 2),
+            ("\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}", 2),
+            ("1\u{fe0f}\u{20e3}", 2),
+            // A heart as an emoji and as a sign.
+            ("\u{2764}\u{fe0f}", 2),
+            ("\u{2764}", 1),
+            // A joiner between two letters, and one without a character before it.
+            ("\u{915}\u{94d}\u{200d}\u{937}", 2),
+            ("\u{200d}", 0),
+        ] {
+            assert_eq!(length(emoji), cells, "{emoji:?}");
+            let text = format!("a{emoji}b");
+            let all: Vec<_> = widths(&text).collect();
+            assert_eq!(
+                (all.len(), all[0], all[all.len() - 1]),
+                (text.chars().count(), ('a', 1), ('b', 1))
+            );
+            assert_eq!(all.iter().map(|(_, cells)| cells).sum::<usize>(), cells + 2, "{emoji:?}");
+        }
+        let [woman, rocket] = ['\u{1f469}', '\u{1f680}'];
+        let all: Vec<_> = widths("\u{1f469}\u{200d}\u{1f680}\u{1f680}").collect();
+        assert_eq!(all, [(woman, 2), ('\u{200d}', 0), (rocket, 0), (rocket, 2)]);
+    }
+
+    #[test]
     fn a_long_text_ends_with_an_ellipsis() {
         for (text, cells, short) in [
             ("abc", 3, "abc"),
             ("abcd", 3, "ab\u{2026}"),
             ("\u{6f22}\u{5b57}\u{6f22}", 4, "\u{6f22}\u{2026}"),
+            ("\u{1f469}\u{200d}\u{1f680}abc", 3, "\u{1f469}\u{200d}\u{1f680}\u{2026}"),
             ("ab", 1, "\u{2026}"),
             ("ab", 0, ""),
         ] {

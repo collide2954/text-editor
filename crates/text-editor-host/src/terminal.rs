@@ -500,19 +500,37 @@ fn line(term: &Term<Answers>, row: usize) -> Vec<Run> {
             continue;
         }
         let is_bold = cell.flags.contains(Flags::BOLD);
-        let is_next =
-            |run: &Run| end == at && run.fore == fore && run.back == back && run.is_bold == is_bold;
+        let is_next = |run: &Run| {
+            let is_same = run.fore == fore && run.back == back && run.is_bold == is_bold;
+            end == at && is_same && !has_joined(&run.text, shown)
+        };
         if !runs.last().is_some_and(is_next) {
             runs.push(Run { cell: at, text: String::new(), width: 0, fore, back, is_bold });
         }
         if let Some(run) = runs.last_mut() {
             run.text.push(shown);
-            run.text.extend(cell.zerowidth().into_iter().flatten());
+            // In the emulator, a sign such as the heart has one cell, also if it is an emoji.
+            let marks = cell.zerowidth().into_iter().flatten();
+            run.text.extend(marks.filter(|mark| width == 2 || **mark != '\u{fe0f}'));
             run.width += width;
         }
         end = at + width;
     }
     runs
+}
+
+/// Whether the last characters of a run belong to the emoji before them, and `next` does not. In the
+/// emulator, each of them has its own cells, but the window draws them in the cells of one emoji.
+fn has_joined(run: &str, next: char) -> bool {
+    const JOINER: char = '\u{200d}';
+    let is_color = |character| matches!(character, '\u{1f3fb}'..='\u{1f3ff}');
+    let mut before = run.chars().rev().filter(|character| *character != '\u{fe0f}');
+    let is_joined = match (before.next(), before.next()) {
+        (Some(JOINER), _) => return false,
+        (Some(last), other) => is_color(last) || other == Some(JOINER),
+        (None, _) => false,
+    };
+    is_joined && !is_color(next)
 }
 
 /// Returns the text of the scrollback and the screen. The rows of a wrapped line are joined, and
@@ -607,6 +625,22 @@ mod tests {
         ] {
             assert_eq!(text(&after(small, output)), expected, "{output:?}");
         }
+    }
+
+    #[test]
+    fn a_letter_after_an_emoji_of_several_characters_stays_in_its_cell() {
+        let runs = |output: &str| -> Vec<(u16, String)> {
+            let runs = line(&after(size(1, 20), output), 0);
+            runs.into_iter().map(|run| (run.cell, run.text)).collect()
+        };
+        let hand = "\u{1f44d}\u{1f3fd}";
+        assert_eq!(runs(&format!("a{hand}bc")), [(0, format!("a{hand}")), (5, "bc".into())]);
+        let pilot = "\u{1f469}\u{1f3fd}\u{200d}\u{1f680}";
+        assert_eq!(runs(&format!("{pilot}b")), [(0, pilot.into()), (6, "b".into())]);
+        // The heart has one cell, and the smile has two.
+        assert_eq!(runs("\u{2764}\u{fe0f}b"), [(0, "\u{2764}b".into())]);
+        assert_eq!(runs("\u{1f600}\u{fe0f}b"), [(0, "\u{1f600}\u{fe0f}b".into())]);
+        assert_eq!(runs("\u{65e5}e\u{301}b"), [(0, "\u{65e5}e\u{301}b".into())]);
     }
 
     #[test]

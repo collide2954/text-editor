@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use text_editor_text::{Change, Edit, Text};
 
-use crate::screen::width;
+use crate::screen::with_cells;
 
 /// The width of a view that never scrolls sideways, although a row can be wider than the window.
 pub const UNLIMITED: usize = usize::MAX / 2;
@@ -66,16 +66,16 @@ impl Wrap {
 
     /// Does the same for a row with any characters.
     fn first_row_of_any(self, text: &str, room: usize) -> Option<(usize, usize)> {
-        // The width in cells, and the start of the last word.
-        let (mut used, mut word) = (0, (0, 0));
-        for (column, (byte, character)) in text.char_indices().enumerate() {
-            let cells = width(character, used);
+        // The first byte after a character, and the start of the last word.
+        let (mut next, mut word) = (0, (0, 0));
+        for (column, (character, cells)) in with_cells(text, 0).enumerate() {
+            let byte = next;
+            next += character.len_utf8();
             if self.by_words && matches!(character, ' ' | '\t') {
-                word = (byte + 1, column + 1);
-            } else if used + cells > room && used > 0 {
+                word = (next, column + 1);
+            } else if cells.end > room && cells.start > 0 {
                 return Some(if word.1 > 0 { word } else { (byte, column) });
             }
-            used += cells;
         }
         None
     }
@@ -281,32 +281,32 @@ mod tests {
         assert_eq!(starts("日本", 1, true), [1]);
         // An accent stays with its letter, also after a row of simple letters.
         assert_eq!(starts("abe\u{301}cd", 3, false), [4]);
+        // All characters of an emoji stay together.
+        assert_eq!(starts("ab\u{1f469}\u{200d}\u{1f680}cd", 3, false), [2, 6]);
     }
 
     /// Finds the rows one character after the other.
     fn slowly(line: &str, room: usize, by_words: bool) -> Vec<usize> {
-        let characters: Vec<char> = line.chars().collect();
-        let is_space = |at: usize| by_words && matches!(characters[at], ' ' | '\t');
         let mut starts = Vec::new();
-        let (mut start, mut used, mut at) = (0, 0, 0);
-        while at < characters.len() {
-            let cells = width(characters[at], used);
-            if !is_space(at) && used > 0 && used + cells > room {
-                let word = (start..at).rev().find(|at| is_space(*at));
-                start = word.map_or(at, |space| space + 1);
-                starts.push(start);
-                (at, used) = (start, 0);
-            } else {
-                used += cells;
-                at += 1;
-            }
+        let (mut start, mut rest) = (0, line);
+        let count = |text: &str| text.chars().count();
+        while let Some(at) = with_cells(rest, 0).position(|(character, cells)| {
+            let is_space = by_words && matches!(character, ' ' | '\t');
+            !is_space && cells.start > 0 && cells.end > room
+        }) {
+            let byte = rest.char_indices().nth(at).map_or(0, |(byte, _)| byte);
+            let space = rest[..byte].rfind([' ', '\t']).filter(|_| by_words);
+            let (_, next) = rest.split_at(space.map_or(byte, |space| space + 1));
+            start += count(rest) - count(next);
+            starts.push(start);
+            rest = next;
         }
         starts
     }
 
     /// Lines of short and long words with some characters that do not have one cell.
     fn text() -> impl Strategy<Value = String> {
-        "([a-c]{1,9}| |  |\t|日本|\u{e9}|e\u{301}|\n){0,60}"
+        "([a-c]{1,9}| |  |\t|日本|\u{e9}|e\u{301}|\u{1f469}\u{1f3fd}\u{200d}\u{1f680}|1\u{fe0f}\u{20e3}|\n){0,60}"
     }
 
     proptest! {

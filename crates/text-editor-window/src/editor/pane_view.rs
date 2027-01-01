@@ -1,6 +1,6 @@
 //! The views of plugins in the pane below the file.
 
-use text_editor_interface::text::width;
+use text_editor_interface::text::widths;
 use text_editor_interface::{ToPlugin, View, ViewId};
 use text_editor_text::Place;
 
@@ -50,8 +50,8 @@ impl PaneView {
 /// Returns the column of a cell in a line.
 pub(super) fn column(line: &str, cell: usize) -> usize {
     let mut end = 0;
-    let before = line.chars().take_while(|character| {
-        end += width(*character);
+    let before = widths(line).take_while(|(_, cells)| {
+        end += cells;
         end <= cell
     });
     before.count()

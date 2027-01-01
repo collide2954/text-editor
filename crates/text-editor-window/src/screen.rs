@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use text_editor_interface::text::widths;
 pub use text_editor_interface::text::{cut, moves_text};
 use text_editor_plugin::Rgb;
 use text_editor_plugin::keys::{Cursor, Edge, Scroll};
 use text_editor_protocol::{Fault, Kind, Span};
 use text_editor_text::{Change, Document, Motion, Place, Selection, Side, Text};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
 
 use crate::blocks::Blocks;
 use crate::buttons::RowButton;
@@ -279,10 +279,8 @@ impl Row {
     pub fn clear(&mut self, cells: &Range<usize>) {
         let pieces = self.pieces.iter_mut().map(|piece| (piece.cell, &mut piece.text));
         let parts = self.parts.iter_mut().map(|part| (part.cell, &mut part.text));
-        for (mut at, text) in pieces.chain(parts) {
-            *text = text.chars().fold(String::new(), |mut text, character| {
-                let own = at..at + width(character, at);
-                at = own.end;
+        for (at, text) in pieces.chain(parts) {
+            *text = with_cells(text, at).fold(String::new(), |mut text, (character, own)| {
                 if own.start < cells.end && cells.start < own.end {
                     text.extend(own.map(|_| ' '));
                 } else {
@@ -841,13 +839,9 @@ impl View {
         };
         let own = self.text_row(text, line, row);
         let wanted = self.left + cell;
-        let mut at = 0;
         let content = text.slice(own.start..own.end);
-        let column = content.chars().take_while(|&character| {
-            let next = at + width(character, at);
-            let before = wanted >= next || wanted > at && wanted - at > next - wanted;
-            at = next;
-            before
+        let column = with_cells(&content, 0).take_while(|(_, Range { start, end })| {
+            wanted >= *end || wanted > *start && wanted - start > end - wanted
         });
         own.within(text, own.start + column.count())
     }
@@ -931,7 +925,7 @@ impl View {
         let row = self.text_row(text, line, index);
         let (mut at, mut position) = (0, row.start);
         for letter in text.slice(row.start..row.end).graphemes(true) {
-            at = letter.chars().fold(at, |at, character| at + width(character, at));
+            at = with_cells(letter, at).last().map_or(at, |(_, cells)| cells.end);
             if at > wanted {
                 break;
             }
@@ -1054,14 +1048,16 @@ impl View {
         if matches.get(index).is_none_or(|range| range.start > end) {
             return Vec::new();
         }
-        let content = text.slice(start..end);
         let shown = self.left..self.left + self.cells;
         let mut found: Vec<Found> = Vec::new();
-        let mut at = 0;
-        // The line ending counts as one cell, as in a selection.
-        let line_end = row.next.is_none().then_some('\n');
-        for (position, character) in (start..).zip(content.chars().chain(line_end)) {
-            let next = at + width(character, at);
+        let mut content: String = text.slice(start..end);
+        if row.next.is_none() {
+            // The line ending counts as one cell, as in a selection.
+            content.push('\n');
+        }
+        for (position, (_, Range { start: at, end: next })) in
+            (start..).zip(with_cells(&content, 0))
+        {
             while matches.get(index).is_some_and(|range| range.end <= position) {
                 index += 1;
             }
@@ -1073,7 +1069,6 @@ impl View {
                     None => found.push(Found { cells, index, is_current: current == Some(index) }),
                 }
             }
-            at = next;
         }
         found
     }
@@ -1170,13 +1165,10 @@ fn split(start: usize, text: &mut String, cell: usize) -> Option<String> {
     if cell <= start {
         return None;
     }
-    let mut at = start;
-    let (byte, _) = text.char_indices().find(|(_, character)| {
-        let is_there = at >= cell;
-        at += width(*character, at);
-        is_there
-    })?;
-    Some(text.split_off(byte))
+    let before =
+        with_cells(text, start).take_while(|(_, cells)| cells.is_empty() || cells.start < cell);
+    let byte = before.map(|(character, _)| character.len_utf8()).sum();
+    (byte < text.len()).then(|| text.split_off(byte))
 }
 
 /// Returns the matches that start in one of the rows, in which they are marked.
@@ -1187,29 +1179,35 @@ pub fn found_in(rows: &[Row], matches: &[Range<usize>]) -> Vec<Range<usize>> {
     indexes.into_iter().filter_map(|index| matches.get(index).cloned()).collect()
 }
 
-/// Returns the width of a character that starts at the cell `at` of its line.
-pub fn width(character: char, at: usize) -> usize {
-    if character == '\t' { TAB - at % TAB } else { character.width().unwrap_or(1) }
+/// Returns the characters of a string that starts at the cell `start` of its line, each with its
+/// cells. The characters of one emoji have all their cells at the first one.
+pub fn with_cells(text: &str, start: usize) -> impl Iterator<Item = (char, Range<usize>)> {
+    widths(text).scan(start, |at, (character, width)| {
+        let cells = *at..*at + if character == '\t' { TAB - *at % TAB } else { width };
+        *at = cells.end;
+        Some((character, cells))
+    })
 }
 
 /// Returns the cell where a column of a line starts.
 fn cell(line: &str, column: usize) -> usize {
-    line.chars().take(column).fold(0, |at, character| at + width(character, at))
+    with_cells(line, 0).take(column).last().map_or(0, |(_, cells)| cells.end)
 }
 
 /// Returns the visible parts of a row that starts at a column of its line, and whether the row is cut
 /// off on the right.
 fn parts(row: &str, start: usize, shown: &Range<usize>, spans: &[Span]) -> (Vec<Part>, bool) {
     let mut parts: Vec<Part> = Vec::new();
-    let mut at = 0;
-    for (column, character) in (start..).zip(row.chars()) {
-        if at >= shown.end {
+    let (mut last, mut is_cut) = (0, false);
+    for (column, (character, Range { start: at, end: next })) in (start..).zip(with_cells(row, 0)) {
+        // An accent and the end of an emoji belong to the character before them.
+        let is_joined = at == next;
+        if at >= shown.end && !is_joined {
             return (parts, true);
         }
-        let next = at + width(character, at);
-        if next > shown.start {
+        if next > shown.start && !(is_joined && is_cut) {
             let kind = colors::at(spans, column);
-            let is_cut = at < shown.start;
+            is_cut = at < shown.start;
             let cell = at.max(shown.start) - shown.start;
             if parts.last().is_none_or(|part| part.kind != kind) {
                 parts.push(Part { cell, text: String::new(), kind });
@@ -1224,9 +1222,9 @@ fn parts(row: &str, start: usize, shown: &Range<usize>, spans: &[Span]) -> (Vec<
                 }
             }
         }
-        at = next;
+        last = next;
     }
-    (parts, at > shown.end)
+    (parts, last > shown.end)
 }
 
 /// Returns the width of a string without tabs, in cells.
@@ -1248,6 +1246,20 @@ pub fn cut_start(text: &str, cells: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoji_at_an_edge_is_drawn_whole_or_not_at_all() {
+        let text = "ab\u{1f469}\u{200d}\u{1f680}cd\u{e9}e\u{301}";
+        let shown = |cells: Range<usize>| visible(text, &cells).unwrap();
+        assert_eq!(shown(0..4), (0, "ab\u{1f469}\u{200d}\u{1f680}".into()));
+        assert_eq!(shown(0..3), (0, "ab\u{1f469}\u{200d}\u{1f680}".into()));
+        assert_eq!(shown(2..5), (0, "\u{1f469}\u{200d}\u{1f680}c".into()));
+        // Its second half is a space.
+        assert_eq!(shown(3..6), (0, " cd".into()));
+        // An accent in the last cell stays with its letter, and nothing is cut off.
+        assert_eq!(shown(6..8), (0, "\u{e9}e\u{301}".into()));
+        assert!(!parts(text, 0, &(0..8), &[]).1);
+    }
 
     #[test]
     fn a_path_loses_its_start_and_fits() {
