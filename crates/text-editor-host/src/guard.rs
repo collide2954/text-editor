@@ -148,16 +148,7 @@ impl Group {
     /// Ends the processes. Windows cannot ask a process without a window to end.
     fn end(self, _: bool) {
         let system = processes(sysinfo::ProcessesToUpdate::All);
-        let all: Vec<_> = system
-            .processes()
-            .values()
-            .map(|own| Listed {
-                id: own.pid().as_u32(),
-                parent: own.parent().map(sysinfo::Pid::as_u32),
-                start: own.start_time(),
-            })
-            .collect();
-        for id in family(self.program, self.start, &all) {
+        for id in family(self.program, self.start, &list(&system)) {
             if let Some(process) = system.process(sysinfo::Pid::from_u32(id)) {
                 process.kill();
             }
@@ -170,6 +161,34 @@ fn processes(which: sysinfo::ProcessesToUpdate<'_>) -> sysinfo::System {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(which, true, sysinfo::ProcessRefreshKind::nothing());
     system
+}
+
+#[cfg(windows)]
+fn list(system: &sysinfo::System) -> Vec<Listed> {
+    let row = |own: &sysinfo::Process| Listed {
+        id: own.pid().as_u32(),
+        parent: own.parent().map(sysinfo::Pid::as_u32),
+        start: own.start_time(),
+    };
+    system.processes().values().map(row).collect()
+}
+
+/// Returns the name of the newest running process that a program has started.
+#[cfg(windows)]
+pub(crate) fn name_of_child(program: u32) -> Option<String> {
+    let system = processes(sysinfo::ProcessesToUpdate::All);
+    let child = newest_child(program, &list(&system))?;
+    let name = system.process(sysinfo::Pid::from_u32(child))?.name();
+    Some(std::path::Path::new(name).file_stem()?.to_string_lossy().into_owned())
+}
+
+/// Returns the ID of the newest process that a running program has started. An older process with this
+/// parent belongs to an earlier program with the same ID.
+#[cfg(any(windows, test))]
+fn newest_child(program: u32, all: &[Listed]) -> Option<u32> {
+    let start = all.iter().find(|one| one.id == program)?.start;
+    let children = all.iter().filter(|one| one.parent == Some(program) && one.start >= start);
+    children.max_by_key(|child| child.start).map(|child| child.id)
 }
 
 /// A process in the list of the system.
@@ -216,6 +235,16 @@ mod tests {
         let all = list(&[(1, 0, 5), (7, 1, 10), (8, 7, 10), (9, 8, 12), (20, 1, 11), (21, 20, 12)]);
         assert_eq!(family(7, 10, &all), [7, 8, 9]);
         assert_eq!(family(9, 12, &all), [9]);
+    }
+
+    #[test]
+    fn a_shell_runs_only_the_processes_that_are_not_older() {
+        // The shell has the ID of the program that started the process 50 with the system.
+        let mut all = list(&[(7, 1, 100), (50, 7, 20)]);
+        assert_eq!(newest_child(7, &all), None);
+        all.extend(list(&[(8, 7, 100), (9, 7, 120), (10, 9, 130)]));
+        assert_eq!(newest_child(7, &all), Some(9));
+        assert_eq!(newest_child(6, &all), None);
     }
 
     #[test]

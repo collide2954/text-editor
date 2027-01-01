@@ -265,15 +265,7 @@ impl Shell<'_> {
     /// Returns the name of the newest child process of the shell that is still running.
     #[cfg(windows)]
     fn program(&self) -> Option<String> {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut system = System::new();
-        let kind = ProcessRefreshKind::nothing();
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        let shell = Pid::from_u32(self.number?);
-        let children = system.processes().values().filter(|other| other.parent() == Some(shell));
-        let newest = children.max_by_key(|child| child.start_time())?;
-        let name = Path::new(newest.name()).file_stem()?;
-        Some(name.to_string_lossy().into_owned())
+        crate::guard::name_of_child(self.number?)
     }
 }
 
