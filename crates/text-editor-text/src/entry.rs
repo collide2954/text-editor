@@ -16,4 +16,20 @@ pub enum Entry {
     Go { step: usize },
     /// The step whose text was saved, or `None` if no step has the saved text.
     Saved { step: Option<usize> },
+    /// The step is a part of a change of more than one document.
+    Shared { step: usize, shared: Shared },
+}
+
+/// A change of more than one document, from the view of one of them. An undo or a redo in one document can
+/// then follow in the others, also after they come back from a journal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    /// A random number, which is the same in all documents of the change.
+    pub change: u64,
+    /// The number of documents of the change.
+    pub count: usize,
+    /// The number of this document, from 0.
+    pub own: usize,
+    /// The names of all documents of the change, or nothing if it has too many.
+    pub names: Vec<String>,
 }

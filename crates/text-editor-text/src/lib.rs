@@ -21,7 +21,7 @@ pub use arguments::{Arguments, arguments};
 pub use change::{Change, ChangeError, Edit, Side};
 pub use comment::Signs;
 pub use document::{Document, Entries, Lock, Motion, joined};
-pub use entry::Entry;
+pub use entry::{Entry, Shared};
 pub use indent::{Blocks, Starts, Syntax, indent_unit};
 pub use matches::{MOST_DIFFERENCES, matches};
 pub use movement::{Extent, Find, Movement, Reach, Size, Use, brackets_at, is_in_word, word_at};

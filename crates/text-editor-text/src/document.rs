@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::history::History;
 use crate::{
-    Blocks, Change, ChangeError, Edit, Entry, Parts, Place, Selection, Selections, Side, Signs,
-    Syntax, Text, comment, indent,
+    Blocks, Change, ChangeError, Edit, Entry, Parts, Place, Selection, Selections, Shared, Side,
+    Signs, Syntax, Text, comment, indent,
 };
 
 /// The entries of a document for its journal.
@@ -441,6 +441,22 @@ impl Document {
         changes
     }
 
+    /// Notes that an undo step is a part of a change of more than one document.
+    pub fn share_step(&mut self, step: usize, shared: Shared) {
+        self.history.share(step, shared);
+    }
+
+    /// Returns the change of more than one document that an undo or a redo from `old` to the current step has
+    /// undone or redone.
+    pub fn shared_from(&self, old: usize) -> Option<&Shared> {
+        self.history.shared_from(old)
+    }
+
+    /// Returns the undo steps before and after the part of a shared change in this document.
+    pub fn steps_of(&self, change: u64) -> Option<([usize; 2], &Shared)> {
+        self.history.steps_of(change)
+    }
+
     /// Returns the next undo step on the way from the current one to another, or `None` at its end.
     pub fn step_towards(&self, step: usize) -> Option<usize> {
         self.history.step_towards(step)
@@ -489,6 +505,7 @@ impl Document {
                 self.go_to(step);
             }
             Entry::Saved { step } => self.history.set_saved(step),
+            Entry::Shared { step, shared } => self.history.share(step, shared),
         }
         Ok(())
     }

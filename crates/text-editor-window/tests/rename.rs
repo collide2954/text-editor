@@ -107,6 +107,43 @@ fn a_closed_file_keeps_the_new_name() {
     assert_eq!(session.editor.message(), "Undone in 1 file, but not in b.rs");
 }
 
+/// The message about a change of many files has the number of the closed ones in place of their names.
+#[test]
+fn a_rename_in_many_files_is_undone_in_all_of_them() {
+    for (count, closed, but) in [
+        (5, 2, ", but not in b2.rs and b3.rs"),
+        (5, 4, ", but not in 4 other files"),
+        (101, 0, ""),
+        (101, 1, ", but not in 1 other file"),
+        (101, 2, ", but not in 2 other files"),
+    ] {
+        let mut session = Session::with("one one");
+        let mut changes = vec![change("/a.rs", &[0])];
+        for number in 2..=count {
+            session.open(FileId(number), &format!("/b{number}.rs"), "one");
+            changes.push(change(&format!("/b{number}.rs"), &[0]));
+        }
+        session.open(A, "/a.rs", "one one");
+        let call = rename(&mut session);
+        session.reply(call, Ok(Answer::Changes(changes)));
+        for number in 2..2 + closed {
+            session.press("C-x b");
+            session.write(&format!("b{number}.rs"));
+            session.press("RET C-x k d");
+        }
+        if session.editor.name() != "a.rs" {
+            session.press("C-x b");
+            session.write("a.rs");
+            session.press("RET");
+        }
+        session.press("C-/");
+        assert_eq!(session.editor.name(), "a.rs");
+        let undone = count - closed;
+        let files = if undone == 1 { "1 file".into() } else { format!("{undone} files") };
+        assert_eq!(session.editor.message(), format!("Undone in {files}{but}"));
+    }
+}
+
 #[test]
 fn files_with_other_changes_are_counted() {
     let mut session = Session::with("one");

@@ -427,8 +427,6 @@ pub struct Editor {
     /// it back piece by piece.
     pieces: Vec<String>,
     rewriting: Rewriting,
-    /// The changes across files that an undo undoes in all of them.
-    rewritten: Vec<Vec<rename::Part>>,
     /// The position before each jump, with the latest at the end.
     back: Vec<(FileId, usize)>,
     /// The positions that `go-back` has left.
@@ -558,7 +556,6 @@ impl Default for Editor {
             kills: Kills::default(),
             pieces: Vec::new(),
             rewriting: Rewriting::default(),
-            rewritten: Vec::new(),
             back: Vec::new(),
             forward: Vec::new(),
             questions: VecDeque::new(),

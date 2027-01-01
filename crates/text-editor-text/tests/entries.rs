@@ -2,7 +2,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails with a panic")]
 
 use proptest::prelude::*;
-use text_editor_text::{Document, Entries, Entry, Motion, Selection, Selections, Text};
+use text_editor_text::{Document, Entries, Entry, Motion, Selection, Selections, Shared, Text};
 
 /// A journal as its writer stores it.
 #[derive(Clone, Default)]
@@ -139,6 +139,28 @@ fn any_step_can_be_reached() {
 }
 
 #[test]
+fn a_shared_change_is_found_again_after_old_steps_are_forgotten() {
+    let mut document = Document::new(Text::from(""));
+    let insert = |document: &mut Document| {
+        document.insert("line\n");
+        document.end_step();
+    };
+    (0..10).for_each(|_| insert(&mut document));
+    let shared = Shared { change: 7, count: 2, own: 0, names: vec!["a".into(), "b".into()] };
+    document.share_step(10, shared.clone());
+    insert(&mut document);
+    document.forget_old_steps(90);
+    assert_eq!(document.steps_of(7), Some(([0, 1], &shared)));
+    assert_eq!(document.shared_from(1), None);
+    document.undo();
+    assert_eq!(document.shared_from(2), None);
+    assert_eq!(document.shared_from(0), Some(&shared));
+    document.undo();
+    assert_eq!(document.shared_from(1), Some(&shared));
+    assert_eq!(document.steps_of(8), None);
+}
+
+#[test]
 fn old_steps_are_forgotten() {
     let mut document = Document::new(Text::from(""));
     for number in 0..100 {
@@ -195,6 +217,7 @@ enum Act {
     Redo,
     Branch(usize),
     Save,
+    Share(u64),
     Follow,
     Restart,
 }
@@ -208,6 +231,7 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
         2 => Just(Act::Redo),
         1 => (0..3_usize).prop_map(Act::Branch),
         1 => Just(Act::Save),
+        1 => (0..3_u64).prop_map(Act::Share),
         3 => Just(Act::Follow),
         1 => Just(Act::Restart),
     ];
@@ -222,6 +246,12 @@ fn texts(document: &Document) -> Vec<String> {
         steps.push(text(&other));
     }
     steps
+}
+
+/// Returns the undo steps of each shared change.
+fn shared(document: &Document) -> Vec<Option<([usize; 2], Shared)>> {
+    let of = |change| document.steps_of(change).map(|(steps, shared)| (steps, shared.clone()));
+    (0..3).map(of).collect()
 }
 
 proptest! {
@@ -245,6 +275,11 @@ proptest! {
                     let step = document.seal_step();
                     document.set_saved(Some(step));
                 }
+                Act::Share(change) => {
+                    let names = vec!["a".into(), "b".into()];
+                    let step = document.seal_step();
+                    document.share_step(step, Shared { change, count: 2, own: 1, names });
+                }
                 Act::Follow => journal.follow(&mut document),
                 Act::Restart => {
                     journal.follow(&mut document);
@@ -261,12 +296,14 @@ proptest! {
             prop_assert_eq!(text(&again), text(&document));
             prop_assert_eq!((again.step(), again.saved()), (document.step(), document.saved()));
             prop_assert_eq!(texts(&again), texts(&document));
+            prop_assert_eq!(shared(&again), shared(&document));
             // The whole tree is the same as its parts.
             document.stop_entries();
             journal.follow(&mut document);
             again = journal.document();
             prop_assert_eq!((again.step(), again.saved()), (document.step(), document.saved()));
             prop_assert_eq!(texts(&again), texts(&document));
+            prop_assert_eq!(shared(&again), shared(&document));
         }
     }
 }

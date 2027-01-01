@@ -1,4 +1,4 @@
-use crate::{Change, Entry, Selection, Selections, Text};
+use crate::{Change, Entry, Selection, Selections, Shared, Text};
 
 /// The estimated size of an entry without its text, in bytes.
 const ENTRY: usize = 40;
@@ -13,6 +13,7 @@ struct Step {
     after: Selections,
     /// Whether no later change can join the step.
     is_sealed: bool,
+    shared: Option<Shared>,
 }
 
 /// The undo tree. Its root is a step without changes, and only `forget_old` removes steps.
@@ -109,6 +110,32 @@ impl History {
     /// Returns the number of the current step. Undo returns to its parent.
     pub const fn step(&self) -> usize {
         self.current
+    }
+
+    /// Notes that a step is a part of a change of more than one document.
+    pub fn share(&mut self, step: usize, shared: Shared) {
+        // The root is only the first text, without a change.
+        let is_valid = step != 0 && shared.own < shared.count;
+        if let Some(own) = self.steps.get_mut(step).filter(|_| is_valid) {
+            own.shared = Some(shared.clone());
+            self.note(Entry::Shared { step, shared });
+        }
+    }
+
+    /// Returns the change of more than one document that lies between the current step and `old`, if one of
+    /// these steps comes directly after the other.
+    pub fn shared_from(&self, old: usize) -> Option<&Shared> {
+        let (before, after) = (old.min(self.current), old.max(self.current));
+        let after = self.steps.get(after).filter(|step| step.parent == before)?;
+        after.shared.as_ref()
+    }
+
+    /// Returns the steps before and after the part of a shared change in this document.
+    pub fn steps_of(&self, change: u64) -> Option<([usize; 2], &Shared)> {
+        self.steps.iter().enumerate().rev().find_map(|(number, step)| {
+            let shared = step.shared.as_ref().filter(|shared| shared.change == change)?;
+            Some(([step.parent, number], shared))
+        })
     }
 
     /// Whether the step is the current one or an ancestor of it.
@@ -241,6 +268,8 @@ impl History {
                 let before = (index == 0).then(|| step.before.clone());
                 Entry::Change { change: change.clone(), before, after: step.after.clone() }
             }));
+            let shared = step.shared.clone().map(|shared| Entry::Shared { step: number, shared });
+            entries.extend(shared);
             at = number;
         }
         if at != self.current {

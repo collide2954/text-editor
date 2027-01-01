@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
-use text_editor_protocol::{Answer, Call, Event, FileId, Problem, Reply};
+use text_editor_protocol::{Answer, Call, Event, FileChange, FileId, Problem, Reply};
+use text_editor_text::{Change, Edit};
 use text_editor_window::{Effect, News};
 use window::{ID, Window, data};
 
@@ -48,6 +49,41 @@ fn unsaved_text_is_back_after_a_crash() {
     assert_eq!(window.text(), "one\n");
     window.press("C-S-z");
     assert_eq!(window.text(), "two one\n");
+}
+
+/// The journal of each file has the other files of a rename.
+#[test]
+fn an_undo_of_a_rename_after_a_crash_changes_each_file() {
+    let data = data();
+    let other = FileId(8);
+    let mut window = Window::with(&data, "/a.rs", "one");
+    window.open(other, "/b.rs", "one");
+    window.press("C-c r DEL DEL DEL t w o RET");
+    let change = |path: &str| {
+        let change = Change::new(vec![Edit::new(0..3, "two")]).unwrap();
+        FileChange { path: path.into(), change }
+    };
+    let id = window.session.last(|call| matches!(call, Call::Rename { .. }));
+    window.reply(id, Ok(Answer::Changes(vec![change("/a.rs"), change("/b.rs")])));
+    assert_eq!(window.message(), "Renamed in 2 files");
+    drop(window);
+
+    let mut window = Window::new(&data);
+    window.press("C-c n");
+    window.open(ID, "/a.rs", "one");
+    assert_eq!(window.text(), "two");
+    window.press("C-/");
+    assert_eq!(window.message(), "Undone in 1 file, but not in b.rs");
+    window.press("C-S-z");
+    window.open(other, "/b.rs", "one");
+    assert_eq!(window.text(), "two");
+    window.press("C-/");
+    assert_eq!(window.message(), "Undone in 2 files");
+    assert_eq!(window.text(), "one");
+    window.press("C-x b RET");
+    assert_eq!(window.text(), "one");
+    window.press("C-S-z");
+    assert_eq!(window.message(), "Redone in 2 files");
 }
 
 /// The rows of the long lines belong to the unsaved text, and the row of the cursor is visible.

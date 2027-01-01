@@ -1,10 +1,18 @@
+use std::hash::{BuildHasher, RandomState};
+
 use text_editor_protocol::{Answer, Call, FileChange, FileId, Problem};
-use text_editor_text::{Change, Side};
+use text_editor_text::{Change, Shared, Side};
 
 use super::prompts::{Prompt, Purpose};
 use super::{Editor, Effect, Here, Opening, Revisions, Waiting, explain};
 use crate::file::Meeting;
 use crate::question::list;
+
+/// The largest number of names in a message about the files that keep their text.
+const MOST_NAMES: usize = 3;
+
+/// The largest number of files that store the names of each other for the undo.
+const MOST_KNOWN: usize = 100;
 
 /// A change to one or more files that the language server computes.
 #[derive(Clone, Debug)]
@@ -27,12 +35,12 @@ pub struct Rewriting {
     parts: Vec<Part>,
 }
 
-/// One file of a change across files, with its undo steps before and after the change.
-#[derive(Clone, Debug)]
-pub struct Part {
+/// One file of a change across files, with its undo step.
+#[derive(Debug)]
+struct Part {
     file: FileId,
     name: String,
-    steps: [usize; 2],
+    step: usize,
 }
 
 impl Editor {
@@ -134,50 +142,73 @@ impl Editor {
         let before = self.files[index].document.seal_step();
         let effects = self.change(index, &change, None);
         let file = &mut self.files[index];
-        let steps = [before, file.document.seal_step()];
+        let step = file.document.seal_step();
         let name = file.name().to_owned();
-        self.rewriting.parts.extend(file.id().map(|file| Part { file, name, steps }));
+        let part = file.id().filter(|_| step != before).map(|file| Part { file, name, step });
+        self.rewriting.parts.extend(part);
         effects
     }
 
     /// Undoes or redoes a change across files in its other files too, after the undo or the redo in the
     /// current one. `old` is the undo step from before. A file with later changes stays as it is.
     pub(super) fn follow_in_other_files(&mut self, old: usize) -> Vec<Effect> {
-        let Some(own) = self.file().id() else { return Vec::new() };
-        let new = self.file().document.step();
-        let has = |parts: &&Vec<Part>, steps: [usize; 2]| {
-            parts.iter().any(|part| part.file == own && part.steps == steps)
-        };
-        let mut all = self.rewritten.iter().rev();
-        let Some(parts) = all.find(|parts| has(parts, [new, old]) || has(parts, [old, new])) else {
+        let document = &self.file().document;
+        let is_undo = document.step() < old;
+        let Some(Shared { change, count: all, own, names }) = document.shared_from(old).cloned()
+        else {
             return Vec::new();
         };
-        let is_undo = has(&parts, [new, old]);
-        let others: Vec<_> = parts.iter().filter(|part| part.file != own).cloned().collect();
         let (mut count, mut left, mut effects) = (1, Vec::new(), Vec::new());
-        for Part { file, name, steps: [before, after] } in others {
-            let (from, to) = if is_undo { (after, before) } else { (before, after) };
-            let Some(index) = self.index(file) else {
-                left.push(name);
-                continue;
-            };
+        // A file that is not open keeps its text.
+        let mut is_open = vec![false; all];
+        is_open[own] = true;
+        let current = self.current;
+        for index in (0..self.files.len()).filter(|index| *index != current) {
             let document = &mut self.files[index].document;
+            let Some(([before, after], shared)) = document.steps_of(change) else { continue };
+            let (from, to) = if is_undo { (after, before) } else { (before, after) };
+            let own = shared.own;
+            let Some(is_open) = is_open.get_mut(own) else { continue };
+            *is_open = true;
             if document.step() == from {
                 let changes = document.follow_to(to);
                 effects.extend(self.changed_in(index, changes));
                 effects.extend(self.follow_disk_again(index));
                 count += 1;
             } else if document.has_step(after) == is_undo {
-                left.push(name);
+                left.push(own);
             }
         }
+        left.extend((0..all).filter(|own| !is_open[*own]));
+        left.sort_unstable();
         if count > 1 || !left.is_empty() {
             let verb = if is_undo { "Undone" } else { "Redone" };
             let files = if count == 1 { "1 file".into() } else { format!("{count} files") };
-            let but = if left.is_empty() { "" } else { ", but not in " };
-            self.message = format!("{verb} in {files}{but}{}", list(&left, "and"));
+            let named: Vec<_> = left.iter().filter_map(|own| names.get(*own).cloned()).collect();
+            let but = match left.len() {
+                0 => String::new(),
+                1..=MOST_NAMES if named.len() == left.len() => {
+                    format!(", but not in {}", list(&named, "and"))
+                }
+                1 => ", but not in 1 other file".into(),
+                more => format!(", but not in {more} other files"),
+            };
+            self.message = format!("{verb} in {files}{but}");
         }
         effects
+    }
+
+    /// Notes in each file which other files belong to the change, for its undo.
+    fn share(&mut self, parts: &[Part]) {
+        let change = RandomState::new().hash_one(std::process::id());
+        let known = if parts.len() > MOST_KNOWN { &[] } else { parts };
+        let names: Vec<_> = known.iter().map(|part| part.name.clone()).collect();
+        for (own, part) in parts.iter().enumerate() {
+            if let Some(index) = self.index(part.file) {
+                let shared = Shared { change, count: parts.len(), own, names: names.clone() };
+                self.files[index].document.share_step(part.step, shared);
+            }
+        }
     }
 
     /// Shows the result of a change after the host has opened every file.
@@ -186,10 +217,8 @@ impl Editor {
             return;
         }
         let Rewriting { files, unsaved, missed, parts, .. } = std::mem::take(&mut self.rewriting);
-        let is_open = |part: &Part| self.files.iter().any(|file| file.id() == Some(part.file));
-        self.rewritten.retain(|parts| parts.iter().any(is_open));
         if parts.len() > 1 {
-            self.rewritten.push(parts);
+            self.share(&parts);
         }
         let done = match (rewrite, files) {
             (Rewrite::Name(_), 0) => "Nothing was renamed".into(),
