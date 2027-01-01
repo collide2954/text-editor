@@ -22,6 +22,7 @@ use crate::panes::PaneId;
 use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::prose;
+use crate::question::shown;
 use crate::results::Results;
 use crate::screen::{Covered, DIGITS, Row, View, found_in};
 use crate::wrapping::Wrap;
@@ -675,7 +676,7 @@ impl File {
             return ModeLine {
                 signs: mode::signs(false, !listing.is_typed(), is_changed),
                 state: FileState { is_changed, ..FileState::default() },
-                name: listing.name().to_owned(),
+                name: shown(listing.name()),
                 part: mode::part(self.view.top, self.view.rows, self.document.text().line_count()),
                 branch: listing.branch.clone(),
                 language: if listing.is_typed() {
@@ -710,7 +711,7 @@ impl File {
         let language: Vec<_> = iter::once(language).chain(self.standing(0)).collect();
         ModeLine {
             signs: mode::signs(has_windows_line_ends, is_read_only, is_changed),
-            name: self.label().to_owned(),
+            name: shown(self.label()),
             part: self.view.part(text),
             place: Some((place.line + 1, place.column + 1)),
             branch: self.branch.clone(),
@@ -718,7 +719,8 @@ impl File {
             notes: self.standing(1).map(str::to_owned).collect(),
             errors: self.faults.iter().filter(|fault| fault.is_error).count(),
             warnings: self.faults.iter().filter(|fault| !fault.is_error).count(),
-            folder: path::folder(self.path()).map_or_default(path::from_home),
+            folder: path::folder(self.path())
+                .map_or_default(|folder| shown(&path::from_home(folder))),
             state: FileState { is_changed, is_read_only, has_windows_line_ends },
             is_active,
             ..ModeLine::default()

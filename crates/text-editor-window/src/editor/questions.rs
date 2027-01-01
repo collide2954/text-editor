@@ -1,4 +1,4 @@
-use text_editor_interface::text::wrap;
+use text_editor_interface::text::{plain, wrap};
 use text_editor_protocol::{Call, FileId, Problem};
 
 use super::git_view::GitAct;
@@ -117,10 +117,11 @@ impl Editor {
             None if self.is_waiting() || self.is_delayed() => return None,
             None => (&self.message, self.size.1),
         };
+        let text = plain(text);
         if most == 0 || cells(text.trim_end()) <= width {
             return None;
         }
-        let mut lines = wrap(text, width);
+        let mut lines = wrap(&text, width);
         lines.truncate(most.min(lines.len() - 1));
         // The rest is a part of the text itself, because a long path is split without a space.
         let rest = lines.iter().fold(text.as_str(), |rest, line| {

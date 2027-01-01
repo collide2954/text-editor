@@ -9,11 +9,14 @@ use text_editor_protocol::{
 use text_editor_window::{Editor, Effect, Fringe, Novelty, Rgb, Row, Screen, Swatch};
 
 fn editor(text: &str) -> Editor {
+    editor_of("/work/a.rs", text)
+}
+
+fn editor_of(path: &str, text: &str) -> Editor {
     let mut editor = Editor::default();
-    let effects = editor.open("/work/a.rs");
+    let effects = editor.open(path);
     let [Effect::Send(request)] = effects.as_slice() else { panic!("{effects:?}") };
-    let answer =
-        Answer::Opened { file: FileId(0), path: "/work/a.rs".into(), text: text.to_owned() };
+    let answer = Answer::Opened { file: FileId(0), path: path.into(), text: text.to_owned() };
     editor.receive(Reply { id: request.id, result: Ok(answer) });
     editor
 }
@@ -409,6 +412,25 @@ fn long_line_numbers_have_more_cells_and_the_text_has_fewer() {
     assert_eq!(none, 0);
     assert_eq!(shown(&lines(100_000)), (1, cell - 1, 100_000));
     assert_eq!(shown(&lines(1_000_000)), (2, cell - 2, 1_000_000));
+}
+
+#[test]
+fn a_tab_in_a_message_or_a_name_is_shown() {
+    let mut editor = editor_of("/a\tfolder/a\tname.rs", "text");
+    let mut shown = |message: &str, cells| {
+        editor.report(message.into());
+        let screen = sized(&mut editor, 20, cells);
+        let above: Vec<_> = screen.guide.iter().map(Row::text).collect();
+        (above, screen.bottom, screen.mode)
+    };
+    let (above, bottom, mode) = shown("error:\tbad\tthing", 40);
+    assert_eq!((above.len(), bottom.as_str()), (0, "error: bad thing"));
+    assert_eq!(
+        (mode.name.as_str(), mode.folder.as_str()),
+        ("a\u{fffd}name.rs", "/a\u{fffd}folder")
+    );
+    let (above, bottom, _) = shown("error:\ta\tbad\tthing", 12);
+    assert_eq!((above, bottom.as_str()), (vec!["error: a bad".to_owned()], "thing"));
 }
 
 /// The message of a save moves the text up, because the cursor is in the last row. A click ends the message,

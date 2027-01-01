@@ -57,6 +57,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::time::Instant;
 
+use text_editor_interface::text::plain_name;
 use text_editor_interface::{PageFormat, RequestId};
 use text_editor_plugin::PositionFormat;
 use text_editor_protocol::{
@@ -837,8 +838,8 @@ impl Editor {
     /// line of a label that is too long for the minibuffer.
     fn ends_of_prompt(&self, line: Option<&str>) -> Option<(usize, usize)> {
         let prompt = self.prompt.as_ref()?;
-        let label = line.unwrap_or(&prompt.label);
-        Some((label.len(), length(label) + length(&spaced(&prompt.visible(prompt.before())))))
+        let label = line.map_or_else(|| plain_name(&prompt.label), str::to_owned);
+        Some((label.len(), length(&label) + length(&spaced(&prompt.visible(prompt.before())))))
     }
 
     /// Whether the keys wait for a file that is opening.
@@ -852,11 +853,12 @@ impl Editor {
         match (&self.prompt, line) {
             (_, Some(line)) if !self.is_delayed() => (line, 0..0),
             (Some(prompt), _) => {
-                (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
+                let input = spaced(&prompt.visible(&prompt.input));
+                (format!("{}{input}", plain_name(&prompt.label)), 0..0)
             }
             _ if self.is_waiting() => (format!("{}-", self.pending()), 0..0),
             _ if self.is_delayed() => ("Opening the file. C-g cancels".into(), 0..0),
-            _ if !self.message.is_empty() => (self.message.clone(), 0..0),
+            _ if !self.message.is_empty() => (plain_name(&self.message), 0..0),
             (None, _) => match self.macros.text() {
                 Some(text) => (text, 0..0),
                 None => self.idle_line(),
@@ -1714,12 +1716,12 @@ impl Editor {
         if let Some(effects) = self.run_in_documentation(command) {
             return effects;
         }
-        if let Some(effects) = self.run_in_list(command, extend) {
-            return effects;
         if self.in_terminal() && self.cover.is_none() && command.needs_cursor() {
             self.message = SWITCH.into();
             return Vec::new();
         }
+        if let Some(effects) = self.run_in_list(command, extend) {
+            return effects;
         }
         if !command.is_deletion() {
             self.close_list();
