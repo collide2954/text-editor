@@ -199,12 +199,14 @@ fn up_and_down_remember_the_column() {
 }
 
 #[test]
-fn up_and_down_stop_at_no_part_of_a_character() {
-    let mut document = document("abc\nx👩‍🚀y\nabc", &[(2, 2)]);
-    document.move_to(Motion::Down, false);
-    assert_eq!(heads(&document), [5]);
-    document.move_to(Motion::Down, false);
-    assert_eq!(heads(&document), [12]);
+fn up_and_down_count_an_emoji_of_several_characters_once() {
+    for (column, places) in [(0, [4, 10]), (1, [5, 11]), (2, [8, 12]), (3, [9, 13])] {
+        let mut document = document("abc\nx👩‍🚀y\nabc", &[(column, column)]);
+        for place in places {
+            document.move_to(Motion::Down, false);
+            assert_eq!(heads(&document), [place], "{column}");
+        }
+    }
 }
 
 #[test]

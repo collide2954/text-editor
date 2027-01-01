@@ -95,14 +95,16 @@ impl Editor {
         }
         let text = self.document().text();
         let range = ends.range();
-        let (first, last) = (text.place(range.start), text.place(range.end));
-        let columns = match last.line - first.line {
-            _ if self.modes.ends.is_open => usize::MAX,
-            0 => last.column - first.column,
-            _ if self.moves() == Moves::Block => last.column.abs_diff(first.column),
-            _ => last.column,
+        let (first, last) = (text.cluster(range.start), text.cluster(range.end));
+        let lines = text.place(range.end).line - text.place(range.start).line;
+        let columns = if self.modes.ends.is_open {
+            usize::MAX
+        } else if lines == 0 || self.moves() == Moves::Block {
+            last.abs_diff(first)
+        } else {
+            last
         };
-        self.repeat.parts = vec![Part::Selection { mode, lines: last.line - first.line, columns }];
+        self.repeat.parts = vec![Part::Selection { mode, lines, columns }];
         self.repeat.revision = Some(self.file().revision);
     }
 

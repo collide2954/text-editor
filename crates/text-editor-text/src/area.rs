@@ -2,6 +2,8 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{Change, Document, Edit, Extent, Reach, Selection, Selections, Side, Text};
 
 /// A part of a document.
@@ -21,14 +23,14 @@ impl Area {
     }
 
     /// Returns the area of the columns between two positions. With `to_ends`, it includes each line
-    /// up to its end.
+    /// up to its end. An emoji of several characters has one column.
     pub fn block(text: &Text, one: usize, other: usize, to_ends: bool) -> Self {
-        let (one, other) = (text.place(one), text.place(other));
-        let (left, right) = (one.column.min(other.column), one.column.max(other.column) + 1);
-        let ranges = (one.line.min(other.line)..=one.line.max(other.line)).map(|line| {
-            let (start, end) = (text.line_start(line), text.line_end(line));
-            let last = if to_ends { end } else { (start + right).min(end) };
-            (start + left).min(end)..last
+        let (top, bottom) = (text.place(one.min(other)).line, text.place(one.max(other)).line);
+        let (one, other) = (text.cluster(one), text.cluster(other));
+        let (left, right) = (one.min(other), one.max(other) + 1);
+        let ranges = (top..=bottom).map(|line| {
+            let end = || text.cluster_start(line, right);
+            text.cluster_start(line, left)..if to_ends { text.line_end(line) } else { end() }
         });
         Self::Block(ranges.collect())
     }
@@ -194,7 +196,7 @@ enum Goal {
 impl Goal {
     fn cursor(self, text: &Text) -> Selection {
         Selection::cursor(match self {
-            Self::At(position) => position.min(text.len()),
+            Self::At(position) => text.character_start(position.min(text.len())),
             Self::Line(position) => {
                 text.first_letter(text.place(position).line.min(text.last_line()))
             }
@@ -212,13 +214,14 @@ impl Document {
         self.edit_areas(areas, edits)
     }
 
-    /// Replaces each character of the areas, but no line break. Each cursor goes to the start of its
-    /// area.
-    pub fn map_areas(&mut self, areas: &[Area], map: impl Fn(char) -> String) -> Change {
+    /// Replaces each grapheme cluster of the areas, but no line break. Each cursor goes to the start of
+    /// its area.
+    pub fn map_areas(&mut self, areas: &[Area], map: impl Fn(&str) -> String) -> Change {
         let text = self.text();
         let edits = areas.iter().flat_map(|area| area.ranges(text)).map(|range| {
             let old = text.slice(range.clone());
-            let new = old.chars().map(|own| if own == '\n' { own.into() } else { map(own) });
+            let new =
+                old.graphemes(true).map(|own| if own == "\n" { own.into() } else { map(own) });
             Edit::new(range, new.collect::<String>())
         });
         let edits = edits.collect();
@@ -284,7 +287,7 @@ impl Document {
             };
             let is_one_line = !new.contains('\n');
             let ranges = area.ranges(text);
-            let column = |range: &Range<usize>| text.place(range.start).column;
+            let column = |range: &Range<usize>| text.cluster(range.start);
             let left = ranges.iter().map(column).max().unwrap_or(0);
             let edits = ranges.into_iter().enumerate().map(move |(row, range)| {
                 let gets_text = row == 0 || is_one_line && column(&range) == left;
@@ -407,22 +410,17 @@ fn block_edits(
     is_after: bool,
     times: usize,
 ) -> (Vec<Edit>, usize) {
-    let place = text.place(head);
-    let is_after = is_after && head < text.line_end(place.line);
-    let column = place.column + usize::from(is_after);
+    let top = text.place(head).line;
+    let column = text.cluster(head) + usize::from(is_after && head < text.line_end(top));
     let rows: Vec<_> = piece.text.split('\n').collect();
-    let width = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0);
+    let count = |row: &str| row.graphemes(true).count();
+    let width = rows.iter().map(|row| count(row)).max().unwrap_or(0);
     let mut edits: Vec<Edit> = Vec::new();
-    for (line, row) in (place.line..).zip(&rows) {
-        let (first, last) = if line <= text.last_line() {
-            (text.line_start(line), text.line_end(line))
-        } else {
-            (text.len(), text.len())
-        };
+    for (line, row) in (top..).zip(&rows) {
         let is_new = line > text.last_line();
-        let length = if is_new { 0 } else { last - first };
-        let at = first + column.min(length);
-        let own = row.chars().count();
+        let length = if is_new { 0 } else { text.cluster(text.line_end(line)) };
+        let at = if is_new { text.len() } else { text.cluster_start(line, column) };
+        let own = count(row);
         let mut new = " ".repeat(column - column.min(length));
         for turn in 1..=times {
             new.push_str(row);
@@ -438,5 +436,5 @@ fn block_edits(
             None => edits.push(Edit::new(at..at, new)),
         }
     }
-    (edits, text.line_start(place.line) + column)
+    (edits, text.cluster_start(top, column))
 }

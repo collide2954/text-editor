@@ -126,8 +126,32 @@ fn a_block_has_the_same_columns_in_each_line() {
     assert_eq!(changed(&text, |own| own.delete_areas(std::slice::from_ref(&area))), "a|d\ne\nfi");
     let to_ends = Area::block(&text, ends[0], ends[1], true);
     assert_eq!(Piece::of(&text, &[to_ends]).text, "bcd\n\nghi");
-    let upper = |own: char| own.to_uppercase().to_string();
+    let upper = |own: &str| own.to_uppercase();
     assert_eq!(changed(&text, |own| own.map_areas(&[area], upper)), "a|BCd\ne\nfGHi");
+}
+
+/// A woman with a laptop, a hand with a skin color, and a letter with an accent of its own.
+#[test]
+fn an_emoji_of_several_characters_is_one_column_of_a_block() {
+    let (text, ends) = marked("|\u{1f469}\u{200d}\u{1f4bb}ab\nplain\n\u{1f44d}\u{1f3fd}|e\u{301}d");
+    let area = Area::block(&text, ends[0], ends[1], false);
+    let deleted = changed(&text, |own| own.delete_areas(std::slice::from_ref(&area)));
+    assert_eq!(deleted, "|b\nain\nd");
+    let replaced = changed(&text, |own| own.map_areas(&[area], |_| "z".into()));
+    assert_eq!(replaced, "|zzb\nzzain\nzzd");
+    // The piece goes to the same column in each line, and its rows have the same width.
+    let piece = Piece { text: "\u{1f44d}\u{1f3fd}\nxy".into(), shape: Shape::Block };
+    let put = changed(&text, |own| {
+        own.select(&Selections::new(vec![Selection::cursor(0)]));
+        own.put(&piece, true, 1)
+    });
+    let after =
+        "\u{1f469}\u{200d}\u{1f4bb}|\u{1f44d}\u{1f3fd} ab\npxylain\n\u{1f44d}\u{1f3fd}e\u{301}d";
+    assert_eq!(put, after);
+    // The cursor is on the last emoji, and not inside it.
+    let piece = Piece::new("\u{1f44d}\u{1f3fd}".into());
+    let put = changed(&Text::from("ab"), |own| own.put(&piece, true, 1));
+    assert_eq!(put, "a|\u{1f44d}\u{1f3fd}b");
 }
 
 #[test]

@@ -1578,7 +1578,7 @@ These differences from Vim are intended or known:
 - `.` after a `p` over a selection puts the text again. Vim only deletes.
 - A text object with a count that is too large does nothing. Vim still moves the cursor.
 - `>` and `<` over a block shift whole lines.
-- A tab counts as one column.
+- A tab, a wide character and an emoji count as one column.
 - `C-d` with a count scrolls by as many lines once, and the next `C-d` by half a page again.
 - `r` does not take `RET`.
 - A count that would make a text larger than 256 MB, the largest file for the editor, inserts nothing.

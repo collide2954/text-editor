@@ -39,6 +39,26 @@ fn a_step_covers_what_a_reader_sees_as_one_character() {
 }
 
 #[test]
+fn each_position_in_an_emoji_belongs_to_its_start() {
+    let text = Text::from("x\n\u{1f469}\u{200d}\u{1f4bb}a\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}\n");
+    let starts: Vec<_> = (0..=text.len()).map(|at| text.character_start(at)).collect();
+    assert_eq!(starts, [0, 1, 2, 2, 2, 5, 6, 6, 8, 8, 10, 11]);
+}
+
+#[test]
+fn a_cluster_has_an_index_in_its_line() {
+    // A family of three characters, a letter with an accent of its own, and an empty line.
+    let text = Text::from("ab\n\u{1f469}\u{200d}\u{1f680}e\u{301}x\n\n");
+    assert_eq!(
+        [0, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|at| text.cluster(at)),
+        [0, 2, 0, 0, 0, 1, 1, 2, 3, 0]
+    );
+    assert_eq!([0, 1, 2, 3, 9].map(|index| text.cluster_start(1, index)), [3, 6, 8, 9, 9]);
+    assert_eq!([0, 1, 2, usize::MAX].map(|index| text.cluster_start(0, index)), [0, 1, 2, 2]);
+    assert_eq!([2, 3, 9].map(|line| text.cluster_start(line, 1)), [10, 11, 11]);
+}
+
+#[test]
 fn a_word_holds_the_underscore() {
     let text = Text::from("let my_name = 1;");
     assert_eq!(text.next_word(3), 11);

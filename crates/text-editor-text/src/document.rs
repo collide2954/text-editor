@@ -533,8 +533,7 @@ impl Document {
                 return;
             }
         };
-        let column = |text: &Text, head| text.place(head).column;
-        self.move_vertically(extend, column, |text, head, column| {
+        self.move_vertically(extend, Text::cluster, |text, head, column| {
             vertical_target(text, head, lines, up, column)
         });
     }
@@ -741,7 +740,7 @@ fn vertical_target(text: &Text, head: usize, lines: usize, up: bool, column: usi
         return text.len();
     }
     let line = if up { line.saturating_sub(lines) } else { line.saturating_add(lines) };
-    text.character_start(text.position(Place { line: line.min(text.line_count() - 1), column }))
+    text.cluster_start(line.min(text.line_count() - 1), column)
 }
 
 fn target(text: &Text, selection: Selection, motion: Motion, extend: bool) -> usize {

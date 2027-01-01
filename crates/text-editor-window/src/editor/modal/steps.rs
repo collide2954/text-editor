@@ -425,7 +425,7 @@ impl Editor {
         self.with_document(|document| {
             let text = document.text();
             let column = |head: &usize| {
-                if is_by_rows { view.cell_in_row(text, *head) } else { text.place(*head).column }
+                if is_by_rows { view.cell_in_row(text, *head) } else { text.cluster(*head) }
             };
             heads.iter().map(column).collect()
         })
@@ -714,28 +714,34 @@ impl Editor {
             Operator::Lower | Operator::Upper | Operator::SwapCase => {
                 let effects = self.map(areas, |own| {
                     let is_upper = match operator {
-                        Operator::SwapCase => !own.is_uppercase(),
+                        Operator::SwapCase => !own.starts_with(char::is_uppercase),
                         _ => operator == Operator::Upper,
                     };
-                    if is_upper {
-                        own.to_uppercase().collect()
-                    } else {
-                        own.to_lowercase().collect()
-                    }
+                    if is_upper { own.to_uppercase() } else { own.to_lowercase() }
                 });
                 self.set_cursors(starts.to_vec());
                 effects
             }
             Operator::Replace => {
+                // Without a selection, the cursor goes to the last one of the new characters.
                 let is_target = self.moves() == Moves::Cursor;
+                let after = |text: &Text, area: &Area| {
+                    let Range { start, end } = area.range(text);
+                    let count = text.cluster(end).saturating_sub(text.cluster(start));
+                    if is_target { count.saturating_sub(1) } else { 0 }
+                };
+                let steps: Vec<_> = self.with_document(|document| {
+                    areas.iter().map(|area| after(document.text(), area)).collect()
+                });
                 let effects = self.map(areas, |_| given.to_string());
                 let cursors = self.with_document(|document| {
-                    let text = document.text();
-                    let ends = areas.iter().map(|area| area.range(text)).map(|own| {
-                        let last = text.previous_character(own.end).max(own.start);
-                        if is_target { last } else { own.start }
+                    let (text, own) = (document.text(), document.selections());
+                    let places = areas.iter().zip(own.iter()).zip(steps);
+                    let places = places.map(|((area, own), steps)| match area {
+                        Area::Lines(lines) => text.line_start(*lines.start()),
+                        _ => own.head + steps,
                     });
-                    ends.collect()
+                    places.collect()
                 });
                 self.set_cursors(cursors);
                 effects
@@ -765,7 +771,7 @@ impl Editor {
         self.with_document(|document| document.select(&Selections::new(cursors)));
     }
 
-    fn map(&mut self, areas: &[Area], map: impl Fn(char) -> String) -> Vec<Effect> {
+    fn map(&mut self, areas: &[Area], map: impl Fn(&str) -> String) -> Vec<Effect> {
         self.edit_document(|document| document.map_areas(areas, map))
     }
 
@@ -988,8 +994,7 @@ impl Editor {
                     (range.start, text.previous_character(range.end).max(range.start));
                 if let Area::Lines(lines) = area {
                     if is_paragraph {
-                        let column = text.place(own.anchor).column;
-                        first = text.position(Place { line: *lines.start(), column });
+                        first = text.cluster_start(*lines.start(), text.cluster(own.anchor));
                         last = text.line_start(*lines.end());
                     } else {
                         last = range.end;
@@ -1024,17 +1029,18 @@ impl Editor {
         let ends = self.modes.ends.list.last().copied().unwrap_or_default();
         let (places, first) = self.with_document(|document| {
             let text = document.text();
-            let (one, other) = (text.place(ends.anchor), text.place(ends.head));
-            let left = one.column.min(other.column);
-            let column = if at_ends { one.column.max(other.column) + 1 } else { left };
+            let (one, other) = (text.cluster(ends.anchor), text.cluster(ends.head));
+            let column = if at_ends { one.max(other) + 1 } else { one.min(other) };
             let places = rows.iter().filter_map(|row| {
                 let line = text.place(row.start).line;
                 let end = text.line_end(line);
-                let length = end - text.line_start(line);
-                match length.checked_sub(column) {
-                    _ if at_ends && to_line_ends => Some((end, 0)),
-                    Some(rest) => Some((end - rest, 0)),
-                    None => at_ends.then(|| (end, column - length)),
+                let length = text.cluster(end);
+                if at_ends && to_line_ends {
+                    Some((end, 0))
+                } else if length >= column {
+                    Some((text.cluster_start(line, column), 0))
+                } else {
+                    at_ends.then(|| (end, column - length))
                 }
             });
             (places.collect::<Vec<_>>(), rows.first().map_or(0, |row| row.start))
@@ -1064,9 +1070,11 @@ impl Editor {
             for Selection { anchor, head } in &mut list {
                 std::mem::swap(anchor, head);
                 if is_block {
-                    let (one, other) = (text.place(*anchor), text.place(*head));
-                    *anchor = text.position(Place { line: other.line, ..one });
-                    *head = text.position(Place { line: one.line, ..other });
+                    let line = |at| text.place(at).line;
+                    (*anchor, *head) = (
+                        text.cluster_start(line(*head), text.cluster(*anchor)),
+                        text.cluster_start(line(*anchor), text.cluster(*head)),
+                    );
                 }
             }
         });
@@ -1172,14 +1180,10 @@ impl Editor {
         self.with_document(|document| {
             let text = document.text();
             for ends in &mut list {
-                let start = text.place(ends.head);
-                let column = if lines == 0 || is_block {
-                    start.column.saturating_add(columns)
-                } else {
-                    columns
-                };
-                let place = Place { line: start.line + lines, column };
-                ends.head = text.position(place).min(text.len());
+                let line = text.place(ends.head).line + lines;
+                let is_relative = lines == 0 || is_block;
+                let first = if is_relative { text.cluster(ends.head) } else { 0 };
+                ends.head = text.cluster_start(line, first.saturating_add(columns));
             }
         });
         self.modes.ends.list = list;
@@ -1224,7 +1228,7 @@ fn change_areas(document: &mut Document, areas: &[Area]) -> Change {
         _ => area.ranges(text).into_iter().map(|range| Edit::new(range, "")).collect(),
     });
     let edits: Vec<_> = edits.collect();
-    let column = |edit: &Edit| text.place(edit.range.start).column;
+    let column = |edit: &Edit| text.cluster(edit.range.start);
     let left = edits.iter().map(column).max().unwrap_or(0);
     // A line that ends before a block gets no cursor.
     let is_short = |edit: &Edit| matches!(areas, [Area::Block(_)]) && column(edit) < left;
@@ -1255,6 +1259,6 @@ fn vertical(
     } else {
         (line < last).then(|| line.saturating_add(lines).min(last))?
     };
-    let head = text.position(Place { line: wanted, column }).min(text.last_place(wanted, used));
-    Some(Reach { head: text.character_start(head), extent: Extent::Lines })
+    let head = text.cluster_start(wanted, column).min(text.last_place(wanted, used));
+    Some(Reach { head, extent: Extent::Lines })
 }

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// A zero-based line and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,18 +157,55 @@ impl Text {
             - before.graphemes(true).next_back().map_or(0, |character| character.chars().count())
     }
 
+    /// Returns the index of the grapheme cluster at a position in its line. An emoji of several
+    /// characters is one cluster.
+    pub fn cluster(&self, position: usize) -> usize {
+        let Place { line, column } = self.place(position);
+        let (start, end) = (self.line_start(line), self.line_end(line));
+        if self.is_ascii(start..end) {
+            return column;
+        }
+        let mut before = 0;
+        let content = self.slice(start..end);
+        let ends = content.graphemes(true).map(|cluster| {
+            before += cluster.chars().count();
+            before
+        });
+        ends.take_while(|end| *end <= column).count()
+    }
+
+    /// Returns the start of a grapheme cluster by its index in a line, or the end of a shorter line.
+    pub fn cluster_start(&self, line: usize, cluster: usize) -> usize {
+        let (start, end) = (self.line_start(line), self.line_end(line));
+        if self.is_ascii(start..end) {
+            return start.saturating_add(cluster).min(end);
+        }
+        let content = self.slice(start..end);
+        let before = content.graphemes(true).take(cluster);
+        start + before.map(|cluster| cluster.chars().count()).sum::<usize>()
+    }
+
+    /// Whether each character of a range has one byte.
+    fn is_ascii(&self, range: Range<usize>) -> bool {
+        self.byte(range.end) - self.byte(range.start) == range.end - range.start
+    }
+
     /// Returns the start of the grapheme cluster at a position.
     pub fn character_start(&self, position: usize) -> usize {
         let line = self.place(position).line;
-        let mut start = self.line_start(line);
-        for character in self.slice(start..self.line_end(line)).graphemes(true) {
-            let end = start + character.chars().count();
-            if end > position {
-                return start;
-            }
-            start = end;
+        let (start, end) = (self.line_start(line), self.line_end(line));
+        if self.is_ascii(start..end) {
+            return position;
         }
-        position
+        let content = self.slice(start..end);
+        let at = self.byte(position) - self.byte(start);
+        // The cursor reads only the characters around it, because a line can be long.
+        let mut cursor = GraphemeCursor::new(at, content.len(), true);
+        if cursor.is_boundary(&content, 0) != Ok(false) {
+            return position;
+        }
+        let first = cursor.prev_boundary(&content, 0).ok().flatten().unwrap_or(0);
+        position - content[first..at].chars().count()
     }
 
     pub fn next_word(&self, position: usize) -> usize {

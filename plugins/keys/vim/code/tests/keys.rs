@@ -74,6 +74,37 @@ fn the_other_keys_work() {
     }
 }
 
+/// The first emoji has three characters, and the second one has two.
+#[test]
+fn an_emoji_of_several_characters_counts_once() {
+    let text = "\u{1f469}\u{200d}\u{1f4bb}ab\nplain\n\u{1f44d}\u{1f3fd}cd\n";
+    for (keys, expected) in [
+        ("rz", "|zab\nplain\n\u{1f44d}\u{1f3fd}cd\n"),
+        ("3rz", "zz|z\nplain\n\u{1f44d}\u{1f3fd}cd\n"),
+        ("<C-v>jjd", "|ab\nlain\ncd\n"),
+        ("<C-v>jjld", "|b\nain\nd\n"),
+        // The keys go down and up in the same column.
+        ("lj", "\u{1f469}\u{200d}\u{1f4bb}ab\np|lain\n\u{1f44d}\u{1f3fd}cd\n"),
+        ("ljjx", "\u{1f469}\u{200d}\u{1f4bb}ab\nplain\n\u{1f44d}\u{1f3fd}|d\n"),
+        ("<C-v>jjI-<ESC>", "|-\u{1f469}\u{200d}\u{1f4bb}ab\n-plain\n-\u{1f44d}\u{1f3fd}cd\n"),
+        ("<C-v>jjA-<ESC>", "|\u{1f469}\u{200d}\u{1f4bb}-ab\np-lain\n\u{1f44d}\u{1f3fd}-cd\n"),
+        ("l<C-v>jcw<ESC>", "\u{1f469}\u{200d}\u{1f4bb}|wb\npwain\n\u{1f44d}\u{1f3fd}cd\n"),
+        (
+            "<C-v>jyP",
+            "|\u{1f469}\u{200d}\u{1f4bb}\u{1f469}\u{200d}\u{1f4bb}ab\npplain\n\u{1f44d}\u{1f3fd}cd\n",
+        ),
+        (
+            "ylp",
+            "\u{1f469}\u{200d}\u{1f4bb}|\u{1f469}\u{200d}\u{1f4bb}ab\nplain\n\u{1f44d}\u{1f3fd}cd\n",
+        ),
+        // A dot repeats the change for the same number of columns.
+        ("<C-v>jdG.", "ab\nlain\n|cd\n"),
+        ("vldjj.", "b\nplain\n|d\n"),
+    ] {
+        assert_eq!(run(text, keys), expected, "{keys}");
+    }
+}
+
 /// Returns the line of the cursor and the first visible line, counted from 1.
 fn lines(session: &mut Session) -> (usize, usize) {
     (session.place().0, session.editor.screen(24, 80).top + 1)
