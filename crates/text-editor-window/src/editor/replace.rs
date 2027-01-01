@@ -45,6 +45,8 @@ pub struct Replacing {
     files: BTreeMap<usize, usize>,
     /// Whether only the matches of the search in the project are replaced.
     is_in_project: bool,
+    /// Whether the replacement itself changes the file at the moment.
+    is_writing: bool,
 }
 
 impl Replacing {
@@ -68,6 +70,28 @@ impl Replacing {
             found.range = moved(&found.range);
         }
         self.current = self.current.checked_rem(self.left.len()).unwrap_or(0);
+    }
+
+    /// Adds the matches that a change from another source, such as another program, has brought. `all`
+    /// has each match in the present text, also the replaced ones and those that the user left out.
+    fn add(&mut self, all: Vec<Match>, change: &Change) {
+        let edits = change.edits().iter();
+        let changed: Vec<_> = edits
+            .map(|edit| {
+                change.map(edit.range.start, Side::Before)..change.map(edit.range.end, Side::After)
+            })
+            .collect();
+        for found in all {
+            let Range { start, end } = found.range;
+            let next = changed.partition_point(|range| range.end < start);
+            let is_new = changed.get(next).is_some_and(|range| range.start <= end);
+            let place = self.left.partition_point(|own| own.range.end <= start);
+            let is_free = self.left.get(place).is_none_or(|own| end <= own.range.start);
+            if is_new && is_free {
+                self.current += usize::from(place <= self.current && !self.left.is_empty());
+                self.left.insert(place, found);
+            }
+        }
     }
 }
 
@@ -177,6 +201,7 @@ impl Editor {
             count: 0,
             files: BTreeMap::new(),
             is_in_project,
+            is_writing: false,
         };
         self.find_left(&mut own, position);
         self.ask(label, Purpose::Replace(Box::new(own)));
@@ -226,9 +251,16 @@ impl Editor {
     /// Updates the matches after a change of the file.
     pub(super) fn follow_in_replacement(&mut self, change: &Change, old: &Text) {
         let (new, view) = (self.document().text().clone(), self.file().view.clone());
+        let Some(own) = self.replacing() else { return };
+        own.start.follow(change, old, &new, &view);
+        own.follow(change, &new);
+        if own.is_writing {
+            return;
+        }
+        let mut all = own.clone();
+        self.find_left(&mut all, 0);
         if let Some(own) = self.replacing() {
-            own.start.follow(change, old, &new, &view);
-            own.follow(change, &new);
+            own.add(all.left, change);
         }
     }
 
@@ -296,7 +328,9 @@ impl Editor {
     /// Replaces the current match and moves to the next one, or replaces all that are left. The prompt
     /// closes after the last one.
     fn replace_matches(&mut self, is_for_all: bool) -> Vec<Effect> {
-        let Some(own) = self.replacing() else { return Vec::new() };
+        let Some(own) = self.replacing().filter(|own| !own.left.is_empty()) else {
+            return Vec::new();
+        };
         let Ok(new) = own.new.clone() else { return Vec::new() };
         let chosen = if is_for_all { 0..own.left.len() } else { own.current..own.current + 1 };
         let chosen = own.left.get(chosen).unwrap_or_default();
@@ -313,7 +347,9 @@ impl Editor {
             self.set_problem("A line break is not possible here");
             return Vec::new();
         }
+        self.set_writing(true);
         let effects = self.change(self.current, &change, None);
+        self.set_writing(false);
         let Some(own) = self.replacing() else { return effects };
         own.count += count;
         for file in files {
@@ -334,6 +370,12 @@ impl Editor {
         }
         self.end_replacement();
         effects
+    }
+
+    fn set_writing(&mut self, is_writing: bool) {
+        if let Some(own) = self.replacing() {
+            own.is_writing = is_writing;
+        }
     }
 
     fn set_problem(&mut self, problem: &str) {

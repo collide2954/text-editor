@@ -5,7 +5,7 @@ mod session;
 
 use session::Session;
 use session::listing::{lines, listing, names};
-use text_editor_protocol::Answer;
+use text_editor_protocol::{Answer, Event, FileId};
 use text_editor_text::{Change, Edit};
 use text_editor_window::{Row, Screen};
 
@@ -238,6 +238,44 @@ fn a_change_of_the_file_keeps_the_matches() {
     session.reply(format, Ok(Answer::Change(change)));
     assert_eq!(session.text(), "foo long foo b o");
     assert_eq!(rows(&mut session), ["[foo]{x} long *[foo]{x} b o"]);
+}
+
+#[test]
+fn a_new_version_from_the_disk_brings_its_matches() {
+    let mut session = session("foo a\nb\nfoo c\nfoo d\n");
+    session.press("M-% f o o RET x M-k C-s");
+    assert_eq!(count(&mut session), "2 of 2");
+    let reload = |session: &mut Session, new: &str| {
+        let effects = session.editor.hear(Event::DiskChanged { file: FileId(0), is_gone: false });
+        session.take(effects);
+        session.answer(Ok(Answer::Text(new.into())));
+        assert_eq!(session.text(), new);
+    };
+    reload(&mut session, "foo a\nfoo b foo\nfoo c\nfoo d\n");
+    let left = ["foo a", "[foo]{x} b [foo]{x}", "[foo]{x} c", "*[foo]{x} d"];
+    assert_eq!(rows(&mut session)[..4], left);
+    assert_eq!(count(&mut session), "4 of 4");
+    reload(&mut session, "nothing\n");
+    assert_eq!(count(&mut session), "No match");
+    session.press("RET C-RET");
+    assert_eq!((count(&mut session), session.text().as_str()), ("No match".into(), "nothing\n"));
+    reload(&mut session, "a foo\n");
+    session.press("RET");
+    assert_eq!(session.text(), "a x\n");
+    assert_eq!(session.editor.message(), "Replaced one match");
+}
+
+#[test]
+fn a_replaced_match_does_not_come_back_after_a_change_of_the_file() {
+    let mut session = session("foo\nfoo\nb\nfoo\n");
+    session.press("C-x C-s");
+    let format = session.calls.last().unwrap().id;
+    session.press("M-% f o o RET f o o f o o RET M-k");
+    // The change was made for the text before the replacement.
+    let change = Change::new(vec![Edit::new(8..9, "foo b")]).unwrap();
+    session.reply(format, Ok(Answer::Change(change)));
+    let all = ["foofoo", "foo", "[foo]{foofoo} b", "*[foo]{foofoo}"];
+    assert_eq!(rows(&mut session)[..4], all);
 }
 
 #[test]
