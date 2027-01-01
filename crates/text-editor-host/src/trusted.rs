@@ -39,9 +39,17 @@ impl Trusted {
 
     /// Adds a folder, and returns its full path.
     pub fn add(&self, project: &Project) -> io::Result<String> {
-        let folder = dunce::canonicalize(from_home(&project.folder))?;
+        let named = |error: io::Error| {
+            let name = &project.folder;
+            let text = match error.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory => format!("{name} is not a folder"),
+                _ => format!("{name}: {error}"),
+            };
+            io::Error::new(error.kind(), text)
+        };
+        let folder = dunce::canonicalize(from_home(&project.folder)).map_err(named)?;
         if !folder.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
+            return Err(named(ErrorKind::NotADirectory.into()));
         }
         let folder = folder.to_str().filter(|folder| !folder.contains(char::is_control));
         // A line break in the name could add another folder to the file.
@@ -172,7 +180,9 @@ mod tests {
         let (trusted, _place, top) = place(&[]);
         fs::write(top.join("file"), "").unwrap();
         for name in ["missing", "file"] {
-            trusted.add(&at(&top.join(name), true)).unwrap_err();
+            let folder = at(&top.join(name), true);
+            let error = trusted.add(&folder).unwrap_err().to_string();
+            assert_eq!(error, format!("{} is not a folder", folder.folder));
         }
         assert!(!top.join("data").exists());
     }
