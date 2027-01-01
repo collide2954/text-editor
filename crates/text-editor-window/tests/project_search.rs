@@ -652,6 +652,20 @@ fn a_refused_replacement_keeps_the_marks_of_the_matches() {
 }
 
 #[test]
+fn a_replacement_in_the_file_keeps_the_marks_of_the_matches() {
+    let mut session = results_of("one", "one one\n\na one b one c\none\n\nx\n\none one\n");
+    assert_eq!(marks(&mut session), ["one"; 7]);
+    session.press("C-x o M-< M-%");
+    session.write("one");
+    session.press("RET");
+    session.write("two");
+    session.press("C-RET C-x o");
+    assert_eq!(marks(&mut session), ["two"; 7]);
+    session.press("C-x o C-/ C-x o");
+    assert_eq!(marks(&mut session), ["one"; 7]);
+}
+
+#[test]
 fn a_replacement_tells_which_file_did_not_change() {
     let mut session = session();
     session.press("C-g");
@@ -1064,4 +1078,7 @@ fn a_match_far_below_has_room_for_its_line_number() {
     let mut session = results_of("one", &text);
     assert_eq!(session.editor.screen(30, 80).more_digits, 2);
     assert!(rows(&mut session).iter().any(|row| row.starts_with("1000000")));
+    // The second match is below the first one, and only its number has six digits.
+    let mut session = results_of("one", &("\n".repeat(99_998) + "one\none"));
+    assert_eq!(session.editor.screen(30, 80).more_digits, 1);
 }

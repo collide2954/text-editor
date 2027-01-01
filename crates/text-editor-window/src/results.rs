@@ -49,8 +49,8 @@ struct Entry {
     first: usize,
     /// The parts in the file.
     own: Rows,
-    /// The number of the first line of each part in the file, counted from 0.
-    lines: Vec<usize>,
+    /// The numbers of the first and the last line of each part in the file, counted from 0.
+    lines: Vec<[usize; 2]>,
     /// Whether the line of each part continues before and after it.
     is_piece: Vec<[bool; 2]>,
     /// The last known text of the open file.
@@ -158,7 +158,7 @@ impl Results {
                     |found: Range<usize>| range.start + found.start..range.start + found.end;
                 own.matches.extend(part.matches.into_iter().map(place));
                 ranges.push(part.start..part.start + range.len());
-                lines.push(part.line);
+                lines.push([part.line, part.line + part.text.matches('\n').count()]);
                 is_piece.push(part.is_piece);
                 parts.push(range);
                 own.owners.push(entry);
@@ -258,7 +258,7 @@ impl Results {
         self.place_in_file(part)?;
         let entry = &self.entries[self.owners[part]];
         let first = text.place(parts.ranges()[part].start).line;
-        Some(entry.lines[part - entry.first] + line - first + 1)
+        Some(entry.lines[part - entry.first][0] + line - first + 1)
     }
 
     /// Whether the line in the file continues before and after the text in this range.
@@ -269,10 +269,10 @@ impl Results {
         [before && range.start == own.start, after && range.end == own.end]
     }
 
-    /// Returns the largest line number of a match in its file. Lines that an edit has added count only
-    /// after the next search.
+    /// Returns the largest line number of a match in its file.
     pub fn last_number(&self) -> usize {
-        self.entries.iter().flat_map(|entry| &entry.lines).max().map_or(1, |line| line + 1)
+        let lasts = self.entries.iter().flat_map(|entry| &entry.lines).map(|[_, last]| last + 1);
+        lasts.max().unwrap_or(1)
     }
 
     /// Returns the file at a position of the results, and the position there. The line with a path
@@ -559,7 +559,7 @@ impl Results {
         }
         own.text = text;
         for (number, range) in own.own.iter() {
-            own.lines[number] = own.text.place(range.start).line;
+            own.lines[number] = [range.start, range.end].map(|end| own.text.place(end).line);
         }
         (touched, has_cut)
     }
