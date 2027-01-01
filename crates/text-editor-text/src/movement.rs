@@ -331,7 +331,42 @@ pub(crate) enum Class {
     /// A space, a tab or the end of a line.
     Space,
     Other,
-    Word,
+    /// A part of a word, which ends before another script as in Vim.
+    Word(Script),
+}
+
+/// The writing system of a character in a word. Chinese and Japanese are written without spaces
+/// between words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Script {
+    /// All scripts with spaces between their words, and the digits.
+    Spaced,
+    Chinese,
+    Hiragana,
+    Katakana,
+    Korean,
+}
+
+impl Script {
+    /// Returns the script of a character, or `None` if words do not contain it.
+    pub fn of(character: char) -> Option<Self> {
+        is_in_word(character).then_some(match character {
+            '\u{3040}'..='\u{309f}' => Self::Hiragana,
+            '\u{30a0}'..='\u{30ff}' => Self::Katakana,
+            '\u{ac00}'..='\u{d7a3}' => Self::Korean,
+            '\u{3005}'..='\u{3007}'
+            | '\u{3300}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}' => Self::Chinese,
+            _ => Self::Spaced,
+        })
+    }
+
+    /// Whether a word of Emacs continues from this script to the next one. In Japanese, the ending of a
+    /// word follows its Chinese characters.
+    pub fn continues(self, next: Self) -> bool {
+        self == next || self == Self::Chinese && matches!(next, Self::Hiragana | Self::Katakana)
+    }
 }
 
 /// Returns the word at a position or the next one in its line, or else the next other characters.
@@ -340,8 +375,10 @@ pub fn word_at(text: &Text, position: usize) -> Option<Range<usize>> {
     let line: Vec<char> = text.line(place.line)?.chars().collect();
     let find = |is_part: fn(&char) -> bool| {
         let first = place.column + line.get(place.column..)?.iter().position(is_part)?;
-        let before = line[..first].iter().rev().take_while(|own| is_part(own)).count();
-        let after = line[first..].iter().take_while(|own| is_part(own)).count();
+        let script = Script::of(line[first]);
+        let is_part = |own: &&char| is_part(own) && Script::of(**own) == script;
+        let before = line[..first].iter().rev().take_while(is_part).count();
+        let after = line[first..].iter().take_while(is_part).count();
         let start = text.line_start(place.line) + first;
         Some(start - before..start + after)
     };
@@ -351,6 +388,11 @@ pub fn word_at(text: &Text, position: usize) -> Option<Range<usize>> {
 /// Whether words contain a character.
 pub fn is_in_word(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
+}
+
+/// Whether the words with this character have spaces between them, unlike those of Chinese or Japanese.
+pub fn has_spaces(character: char) -> bool {
+    Script::of(character) == Some(Script::Spaced)
 }
 
 /// The result of one step of a [`Walk`].
@@ -425,8 +467,7 @@ impl<'a> Walk<'a> {
         match self.character() {
             None | Some(' ' | '\t' | '\u{a0}') => Class::Space,
             Some(_) if size == Size::Long => Class::Other,
-            Some(own) if is_in_word(own) => Class::Word,
-            Some(_) => Class::Other,
+            Some(own) => Script::of(own).map_or(Class::Other, Class::Word),
         }
     }
 

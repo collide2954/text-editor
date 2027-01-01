@@ -24,7 +24,9 @@ pub use document::{Document, Entries, Lock, Motion, joined};
 pub use entry::{Entry, Shared};
 pub use indent::{Blocks, Starts, Syntax, indent_unit};
 pub use matches::{MOST_DIFFERENCES, matches};
-pub use movement::{Extent, Find, Movement, Reach, Size, Use, brackets_at, is_in_word, word_at};
+pub use movement::{
+    Extent, Find, Movement, Reach, Size, Use, brackets_at, has_spaces, is_in_word, word_at,
+};
 pub use object::Object;
 pub use parts::Parts;
 pub use replacement::Replacement;

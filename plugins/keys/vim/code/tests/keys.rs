@@ -69,8 +69,26 @@ fn the_other_keys_work() {
         ("one two", "\"ayeA <C-r>a!<ESC>", "one two one|!"),
         ("one two", "yeA <C-r>\"<C-r>+<ESC>", "one two oneon|e"),
         ("1\n2\n3\n4\n", "qaA.<ESC>jq2@a@@", "1.\n2.\n3.\n4|."),
+        // The letter without a single capital stays, so that the keys can be used twice.
+        ("maßς", "g~$", "|MAßΣ"),
+        ("maß", "gU$", "|MASS"),
     ] {
         assert_eq!(run(text, keys).trim_end(), expected, "{keys}");
+    }
+}
+
+#[test]
+fn a_word_ends_at_another_script() {
+    for (text, keys, expected) in [
+        ("end漢字かなテスト x", "w", "end|漢字かなテスト x"),
+        ("end漢字かなテスト x", "3w", "end漢字かな|テスト x"),
+        ("end漢字かなテスト x", "daw", "|漢字かなテスト x"),
+        ("end漢字かなテスト x", "4wb", "end漢字かな|テスト x"),
+        ("end漢字かなテスト x", "dW", "|x"),
+        ("end漢字 weekend end漢字", "*", "end漢字 weekend |end漢字"),
+        ("漢字 end漢字", "*", "漢字 end|漢字"),
+    ] {
+        assert_eq!(run(text, keys), expected, "{text:?} {keys}");
     }
 }
 

@@ -76,6 +76,27 @@ fn a_word_holds_the_marks_of_its_letters() {
     assert_eq!(text.previous_word(text.len()), 8);
 }
 
+/// In Japanese, the ending of a word follows its Chinese characters.
+#[test]
+fn a_word_ends_at_another_script() {
+    for (text, ends) in [
+        ("end漢字 end", vec![3, 5, 9]),
+        ("日本語を話す人", vec![4, 6, 7]),
+        ("漢字テストです", vec![5, 7]),
+        ("PC방 a1я_é", vec![2, 3, 9]),
+    ] {
+        let text = Text::from(text);
+        let next = |at: &usize| Some(text.next_word(*at)).filter(|next| next > at);
+        let found: Vec<_> = std::iter::successors(next(&0), next).collect();
+        assert_eq!(found, ends, "{text}");
+        let previous = |at: &usize| Some(text.previous_word(*at)).filter(|next| next < at);
+        let starts: Vec<_> = std::iter::successors(previous(&text.len()), previous).collect();
+        // A space is between two words, or nothing.
+        let after: Vec<_> = starts.iter().rev().map(|start| text.next_word(*start)).collect();
+        assert_eq!(after, ends, "{text} {starts:?}");
+    }
+}
+
 #[test]
 fn a_position_has_its_bytes() {
     let text = Text::from("a\u{e9}\nb");

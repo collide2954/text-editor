@@ -713,11 +713,16 @@ impl Editor {
             }
             Operator::Lower | Operator::Upper | Operator::SwapCase => {
                 let effects = self.map(areas, |own| {
-                    let is_upper = match operator {
-                        Operator::SwapCase => !own.starts_with(char::is_uppercase),
-                        _ => operator == Operator::Upper,
+                    let swaps = operator == Operator::SwapCase;
+                    let is_upper = if swaps {
+                        !own.starts_with(char::is_uppercase)
+                    } else {
+                        operator == Operator::Upper
                     };
-                    if is_upper { own.to_uppercase() } else { own.to_lowercase() }
+                    let new = if is_upper { own.to_uppercase() } else { own.to_lowercase() };
+                    // A second swap would not change `SS` back to `ß`.
+                    let is_lost = swaps && new.chars().count() != own.chars().count();
+                    if is_lost { own.to_owned() } else { new }
                 });
                 self.set_cursors(starts.to_vec());
                 effects
@@ -865,14 +870,14 @@ impl Editor {
             // A prompt has one line.
             piece = Piece::new(piece.text.lines().next().unwrap_or_default().to_owned());
         }
+        if piece.shape == Shape::Block && self.moves() == Moves::Lines {
+            piece = piece.into_lines();
+        }
         // Only a piece of one line goes to each line of a block.
         let is_block = piece.shape == Shape::Block;
         let is_single = is_block || self.moves() == Moves::Block && piece.text.contains('\n');
         let (places, column) = self.with_document(|document| {
             let (text, own) = (document.text(), document.selections());
-        if piece.shape == Shape::Block && self.moves() == Moves::Lines {
-            piece = piece.into_lines();
-        }
             let columns = own.iter().map(|own| text.place(own.head).column);
             (if is_single { 1 } else { own.iter().count() }, columns.max().unwrap_or(0))
         });

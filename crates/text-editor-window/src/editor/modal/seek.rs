@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use text_editor_plugin::keys::{Goal, Step, Target};
-use text_editor_text::{Query, is_in_word, word_at};
+use text_editor_text::{Query, has_spaces, is_in_word, word_at};
 
 use crate::editor::search::{LastSearch, NO_SEARCH, next_match};
 use crate::editor::{Editor, Effect};
@@ -101,12 +101,24 @@ impl Editor {
         let mut word = None;
         if let Goal::WordMatch { is_forward } = goal {
             let head = self.heads().last().copied()?;
-            let (range, own) = self.with_document(|document| {
-                let range = word_at(document.text(), head)?;
-                Some((range.clone(), document.text().slice(range)))
+            let (range, own, edges) = self.with_document(|document| {
+                let text = document.text();
+                let range = word_at(text, head)?;
+                let own = text.slice(range.clone());
+                // For a regular expression, a word continues in another script.
+                let has_ends = own.chars().all(has_spaces);
+                let beside = [
+                    range.start.saturating_sub(1)..range.start,
+                    range.end..text.len().min(range.end + 1),
+                ];
+                let edges = beside.map(|beside| {
+                    let is_end = has_ends && !text.slice(beside).contains(is_in_word);
+                    if is_end { r"\b" } else { "" }
+                });
+                Some((range, own, edges))
             })?;
-            let edge = if own.chars().all(is_in_word) { r"\b" } else { "" };
-            let input = format!("(?-i){edge}{}{edge}", Query::escape(&own));
+            let [start, end] = edges;
+            let input = format!("(?-i){start}{}{end}", Query::escape(&own));
             self.last_search = Some(LastSearch { input, is_regex: true, is_forward });
             word = Some(range.start);
         }

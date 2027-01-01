@@ -6,6 +6,8 @@ use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::movement::Script;
+
 /// A zero-based line and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -214,7 +216,7 @@ impl Text {
         let first = self.slice(position..self.line_start(line + 1));
         let others = (line + 1..self.line_count()).map(|line| self.whole_line(line));
         let parts = std::iter::once(first).chain(others).flat_map(|line| parts(&line));
-        position + word_length(parts)
+        position + word_length(parts, Script::continues)
     }
 
     pub fn previous_word(&self, position: usize) -> usize {
@@ -224,7 +226,7 @@ impl Text {
         let others = (0..line).rev().map(|line| self.whole_line(line));
         let parts =
             std::iter::once(first).chain(others).flat_map(|line| parts(&line).into_iter().rev());
-        position - word_length(parts)
+        position - word_length(parts, |last, own| own.continues(last))
     }
 
     /// Returns the characters before a position, with the last one first.
@@ -251,19 +253,23 @@ impl Text {
     }
 }
 
-/// Returns the number of `char` values in each grapheme cluster, and whether it belongs to a word.
-fn parts(line: &str) -> Vec<(usize, bool)> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+/// Returns the number of `char` values in each grapheme cluster, and its script if it is in a word.
+fn parts(line: &str) -> Vec<(usize, Option<Script>)> {
     let parts = line.graphemes(true);
-    parts.map(|part| (part.chars().count(), part.chars().any(is_word))).collect()
+    parts.map(|part| (part.chars().count(), part.chars().find_map(Script::of))).collect()
 }
 
-fn word_length(parts: impl Iterator<Item = (usize, bool)>) -> usize {
-    let mut inside = false;
-    let word = parts.take_while(|&(_, is_word)| {
-        let goes_on = is_word || !inside;
-        inside |= is_word;
-        goes_on
+/// Returns the number of `char` values up to the end of the first word. `continues` compares the script of
+/// a part with that of the next one.
+fn word_length(
+    parts: impl Iterator<Item = (usize, Option<Script>)>,
+    continues: impl Fn(Script, Script) -> bool,
+) -> usize {
+    let mut last = None;
+    let word = parts.take_while(|&(_, own)| {
+        let is_same = last.is_none_or(|last| own.is_some_and(|own| continues(last, own)));
+        last = own.or(last);
+        is_same
     });
     word.map(|(length, _)| length).sum()
 }
