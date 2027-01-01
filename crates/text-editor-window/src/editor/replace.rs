@@ -105,7 +105,8 @@ impl Editor {
             self.message = SWITCH.into();
             return;
         }
-        if !self.can_replace(&(end..end), &[]) {
+        // In the results of a search, the last line can be one that its file no longer has.
+        if self.file().results.is_none() && !self.can_replace(&(end..end), &[]) {
             let is_listing = self.file().listing.is_some();
             let help = "Press C-x C-q to edit the names first";
             self.message = if is_listing { help } else { "This text cannot be changed" }.into();

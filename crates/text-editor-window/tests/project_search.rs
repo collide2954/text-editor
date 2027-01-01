@@ -742,6 +742,25 @@ fn a_line_that_the_file_no_longer_has_cannot_be_changed() {
 }
 
 #[test]
+fn a_replacement_in_the_results_works_when_the_last_line_is_gone() {
+    let mut session = results_of("apple", "apple\nfour\napple\nfive\n");
+    session.press("C-x o M-< C-n C-n C-k C-k C-x o");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "1 apple", ""]);
+    session.press("M-< M-%");
+    session.write("apple");
+    session.press("RET");
+    session.write("pear");
+    session.press("C-RET");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "1 pear", ""]);
+    assert_eq!(other(&mut session), "pear\nfour\nfive\n");
+    // All lines are gone.
+    session.press("C-x o M-< C-k C-k C-x o M-< M-%");
+    session.write("apple");
+    assert_eq!(rows(&mut session), ["src/lib.rs", "", ""]);
+    assert_eq!(note(&mut session), "No match");
+}
+
+#[test]
 fn an_undo_in_the_results_always_goes_on_to_older_changes() {
     let text = "one needle\ntwo\nthree needle\nfour\n";
     let mut session = results_of("needle", text);
