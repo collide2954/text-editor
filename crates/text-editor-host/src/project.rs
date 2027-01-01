@@ -57,13 +57,10 @@ fn is_file(entry: &DirEntry) -> bool {
         .is_some_and(|kind| kind.is_file() || kind.is_symlink() && entry.path().is_file())
 }
 
-/// Returns the path of a file relative to a folder, with `/` as the separator. A path that is not
-/// UTF-8 or contains a line break does not fit in a list.
+/// Returns the path of a file relative to a folder, with `/` as the separator, or `None` if it is not
+/// UTF-8. The editor cannot open such a file.
 pub fn inside(root: &Path, path: &Path) -> Option<String> {
     let path = path.strip_prefix(root).ok()?.to_str()?;
-    if path.contains(char::is_control) {
-        return None;
-    }
     Some(if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() })
 }
 

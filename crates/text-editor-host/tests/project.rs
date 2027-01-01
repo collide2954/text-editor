@@ -231,6 +231,18 @@ fn an_invalid_regular_expression_is_reported() {
     assert_eq!(problem, Problem::System("Unclosed group".into()));
 }
 
+/// Without them, a replacement in the project would leave out a file, and the user would not know.
+#[cfg(unix)]
+#[test]
+fn a_file_with_a_tab_or_a_line_break_in_its_name_is_found() {
+    let place = tempfile::tempdir().unwrap();
+    create(place.path(), &[(".git/HEAD", ""), ("a\tb.txt", "foo"), ("c\nd.txt", "foo")]);
+    assert_eq!(files(place.path(), false).1, ["a\tb.txt", "c\nd.txt"]);
+    let found = found(vec![search(place.path(), "foo", false)]).0;
+    let paths: Vec<_> = found.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["a\tb.txt", "c\nd.txt"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_search_reads_a_linked_file_once() {

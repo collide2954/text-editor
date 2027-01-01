@@ -8,13 +8,13 @@ mod rows;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use text_editor_interface::text::plain_name;
 use text_editor_protocol::FoundFile;
 use text_editor_text::{Change, Edit, Lock, Parts, Side, Text, is_in_word, matches};
 
 use self::rows::Rows;
 use crate::listing::{Piece, Tone};
 use crate::path;
+use crate::question::shown;
 use crate::screen::{Number, Part, Row, View, cut};
 
 /// A search in the project.
@@ -149,7 +149,7 @@ impl Results {
             start..end
         };
         for (entry, file) in files.into_iter().enumerate() {
-            add(&plain_name(&file.path));
+            add(&shown(&file.path));
             let first = parts.len();
             let (mut ranges, mut lines, mut is_piece) = (Vec::new(), Vec::new(), Vec::new());
             for part in file.parts {
