@@ -23,7 +23,7 @@ use crate::path;
 use crate::plugin_view::{AllPictures, PluginView};
 use crate::prose;
 use crate::results::Results;
-use crate::screen::{Covered, Row, View, found_in};
+use crate::screen::{Covered, DIGITS, Row, View, found_in};
 use crate::wrapping::Wrap;
 
 mod sights;
@@ -565,6 +565,17 @@ impl File {
     /// Returns the number of cells for the text of a row. A listing has its columns there too.
     pub fn room(&self) -> usize {
         if self.is_listing() { self.width } else { self.view.cells }
+    }
+
+    /// Returns the cells that the largest line number needs beyond the usual ones.
+    pub fn more_digits(&self) -> usize {
+        if self.is_listing() {
+            return 0;
+        }
+        let count = || self.document.text().line_count();
+        let last = self.results.as_ref().map_or_else(count, |results| results.last_number());
+        let digits = last.checked_ilog10().map_or(1, |digits| digits as usize + 1);
+        digits.saturating_sub(DIGITS)
     }
 
     /// Sets the size of the view. `width` is the full width of the pane, and `cells` is the width

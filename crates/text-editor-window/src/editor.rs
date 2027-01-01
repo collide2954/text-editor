@@ -742,6 +742,7 @@ impl Editor {
             below: rows(shown.end..shown.end + around),
             rows: rows(shown),
             is_listing: file.is_listing(),
+            more_digits: file.more_digits(),
             mode,
             bottom_cursor,
             bottom,
@@ -846,7 +847,7 @@ impl Editor {
     }
 
     /// Returns the text of the minibuffer, with the range of its strong part. `line` is a question, or
-    /// the last line of a text that is too long for the minibuffer.
+    /// the last line of a message that is too long for the minibuffer.
     fn bottom_line(&self, line: Option<String>) -> (String, Range<usize>) {
         match (&self.prompt, line) {
             (_, Some(line)) if !self.is_delayed() => (line, 0..0),

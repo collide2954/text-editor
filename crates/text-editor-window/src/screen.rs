@@ -74,6 +74,9 @@ pub struct Fringe {
     pub is_cut: [bool; 2],
 }
 
+/// The cells for the line numbers. A file with more lines gets more cells.
+pub const DIGITS: usize = 5;
+
 /// The number beside a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Number {
@@ -308,6 +311,8 @@ pub struct FilePane {
     pub top: usize,
     /// Whether the rows are a listing, which is drawn without line numbers and fringes.
     pub is_listing: bool,
+    /// The cells that the largest line number needs beyond the [`DIGITS`] usual ones.
+    pub more_digits: usize,
     pub mode: ModeLine,
 }
 
@@ -341,6 +346,8 @@ pub struct Screen {
     pub below: Vec<Row>,
     /// Whether the rows are a listing, which is drawn without line numbers and fringes.
     pub is_listing: bool,
+    /// The cells that the largest line number needs beyond the [`DIGITS`] usual ones.
+    pub more_digits: usize,
     pub mode: ModeLine,
     /// The other panes with a file.
     pub others: Vec<FilePane>,

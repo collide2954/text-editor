@@ -258,6 +258,12 @@ impl Results {
         Some(entry.lines[part - entry.first] + line - first + 1)
     }
 
+    /// Returns the largest line number of a match in its file. Lines that an edit has added count only
+    /// after the next search.
+    pub fn last_number(&self) -> usize {
+        self.entries.iter().flat_map(|entry| &entry.lines).max().map_or(1, |line| line + 1)
+    }
+
     /// Returns the file at a position of the results, and the position there. The line with a path
     /// belongs to the first part below it. The position is `None` if the file no longer has the line.
     pub fn place_of(&self, position: usize) -> Option<(usize, Option<usize>)> {

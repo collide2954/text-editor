@@ -64,7 +64,9 @@ pub use plugins::{
 };
 pub use recent::Recent;
 pub use releases::Release;
-pub use screen::{FilePane, Found, Fringe, Hint, Label, Mark, Number, Pane, Part, Row, Screen};
+pub use screen::{
+    DIGITS, FilePane, Found, Fringe, Hint, Label, Mark, Number, Pane, Part, Row, Screen,
+};
 pub use screen::{cut, cut_start, length as cells};
 pub use settings::Settings;
 pub use swatch::Swatch;

@@ -4,7 +4,7 @@ use iced::{Point, Rectangle};
 use text_editor_interface::ButtonIcon;
 use text_editor_window::RowButton;
 
-use super::{Brush, Draw, ICONS, Page, Sheet, float, row_start, whole};
+use super::{Brush, Draw, ICONS, Page, Sheet, float, whole};
 
 /// The space above and below a button in its row.
 const INSET: f32 = 1.0;
@@ -50,7 +50,7 @@ impl Page<'_> {
         y: f32,
     ) -> Rectangle {
         Rectangle {
-            x: row_start(sheet.is_listing, advance) + float(button.cell) * advance,
+            x: sheet.start(advance) + float(button.cell) * advance,
             y: y + INSET,
             width: float(button.cells()) * advance,
             height: self.look.space.line - 2.0 * INSET,

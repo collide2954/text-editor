@@ -970,3 +970,11 @@ fn a_new_host_opens_the_files_for_a_replacement() {
     assert_eq!(session.editor.message(), REASON);
     assert!(session.text().starts_with("notes.txt\none\nsomeone\nsrc/lib.rs\n    let two"));
 }
+
+#[test]
+fn a_match_far_below_has_room_for_its_line_number() {
+    let text = "\n".repeat(999_999) + "one";
+    let mut session = results_of("one", &text);
+    assert_eq!(session.editor.screen(30, 80).more_digits, 2);
+    assert!(rows(&mut session).iter().any(|row| row.starts_with("1000000")));
+}

@@ -316,6 +316,7 @@ impl Editor {
                 top: shown.start,
                 rows: self.plain_rows(file, shown.start..shown.end + extra),
                 is_listing: file.is_listing(),
+                more_digits: file.more_digits(),
                 mode,
             });
             self.files[index].bring(front);
@@ -333,6 +334,6 @@ impl Editor {
 fn fit(file: &mut File, extent: Extent, (window, text): (usize, usize), has_icons: bool) {
     let Extent { rows, shown, cells: width } = extent;
     let cells = if width == window { text } else { width.saturating_sub(BESIDE_TEXT) };
-    file.fit(rows, cells, width, has_icons);
+    file.fit(rows, cells.saturating_sub(file.more_digits()), width, has_icons);
     file.cover(rows - shown);
 }

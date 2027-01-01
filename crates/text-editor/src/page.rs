@@ -21,10 +21,11 @@ use iced::{
     Theme, Vector, color, keyboard, window,
 };
 use text_editor_window::{
-    Cursor, DiffKind, DiffLine, Direction, DocumentationPane, Field, Fringe, Gap, Hint, Hue, Icon,
-    Key, Kind, ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin, Novelty, Number, Pane,
-    PaneId, Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback, Slot, Swatch, TerminalPane,
-    Theme as WindowTheme, ThemeColors, ThemeEdge, ThemeSpace, Tone, Version, cells, cut, cut_start,
+    Cursor, DIGITS, DiffKind, DiffLine, Direction, DocumentationPane, Field, FilePane, Fringe, Gap,
+    Hint, Hue, Icon, Key, Kind, ListPane, ModeField, ModeLine, ModeLineFile, ModeLinePlugin,
+    Novelty, Number, Pane, PaneId, Picture, PictureRow, Rgb, Row, RowIcon, Screen, Scrollback,
+    Slot, Swatch, TerminalPane, Theme as WindowTheme, ThemeColors, ThemeEdge, ThemeSpace, Tone,
+    Version, cells, cut, cut_start,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -48,8 +49,6 @@ const SIZE: f32 = 14.0;
 const EDGE: f32 = 8.0;
 /// Width of the fringes, the strips with marks on the left and the right of the text.
 const FRINGE: f32 = 12.0;
-/// Width of the line numbers, in cells.
-const NUMBER: usize = 5;
 /// Space between the line numbers and the text, in cells.
 const GAP: usize = 2;
 
@@ -443,9 +442,23 @@ struct Sheet<'a> {
     pane: PaneId,
     rows: &'a [Row],
     is_listing: bool,
+    /// The cells that the line numbers need beyond the usual ones.
+    more_digits: usize,
     mode: &'a ModeLine,
     /// Whether the pane has the keyboard focus.
     is_active: bool,
+}
+
+impl Sheet<'_> {
+    /// Returns the x position of the first cell of a row.
+    fn start(&self, advance: f32) -> f32 {
+        row_start(self.is_listing, self.more_digits, advance)
+    }
+}
+
+/// Returns the x position of the first cell of a row. A listing does not have line numbers or fringes.
+fn row_start(is_listing: bool, more_digits: usize, advance: f32) -> f32 {
+    if is_listing { EDGE } else { gutter(advance) + float(more_digits) * advance }
 }
 
 /// A renderer for the text and the pictures of the window.
@@ -485,16 +498,23 @@ impl<'a> Page<'a> {
         (place * self.scale).round() / self.scale
     }
 
+    /// Returns the x position of the first cell of a row in the pane with the last keyboard focus.
+    fn row_start(&self, advance: f32) -> f32 {
+        row_start(self.screen.is_listing, self.screen.more_digits, advance)
+    }
+
     /// Returns the file in a pane.
     fn sheet(&self, pane: PaneId) -> Option<Sheet<'a>> {
-        let Screen { rows, is_listing, mode, others, .. } = self.screen;
+        let Screen { rows, is_listing, more_digits, mode, others, .. } = self.screen;
         if pane == self.screen.pane {
             let is_active = !self.is_in_tool();
-            return Some(Sheet { pane, rows, is_listing: *is_listing, mode, is_active });
+            let (is_listing, more_digits) = (*is_listing, *more_digits);
+            return Some(Sheet { pane, rows, is_listing, more_digits, mode, is_active });
         }
         let own = others.iter().find(|own| own.pane == pane)?;
-        let (rows, mode) = (&own.rows, &own.mode);
-        Some(Sheet { pane, rows, is_listing: own.is_listing, mode, is_active: false })
+        let FilePane { rows, is_listing, more_digits, mode, .. } = own;
+        let (is_listing, more_digits) = (*is_listing, *more_digits);
+        Some(Sheet { pane, rows, is_listing, more_digits, mode, is_active: false })
     }
 
     fn documentation(&self) -> Option<&'a DocumentationPane> {
@@ -667,7 +687,7 @@ impl<'a> Page<'a> {
         let ListPane { row, is_above, cell, width, entries, .. } = self.screen.list.as_ref()?;
         let (line, rim) = (self.look.space.line, self.look.space.rim());
         let (pad, height) = (PAD + rim, float(entries.len()) * line + 2.0 * rim);
-        let x = gutter(advance) + float(*cell) * advance - pad;
+        let x = self.row_start(advance) + float(*cell) * advance - pad;
         let y = float(*row) * line - if *is_above { 2.0 * rim } else { 0.0 };
         Some(Rectangle { x, y, width: float(*width) * advance + 2.0 * pad, height })
     }
@@ -752,7 +772,7 @@ impl<'a> Page<'a> {
                 {
                     Input::ClickButton(row)
                 } else {
-                    let start = row_start(sheet.is_listing, state.advance);
+                    let start = sheet.start(state.advance);
                     let (row, cell) = state.cell_at(in_rows, start, line);
                     Input::Click { row, cell, extend: state.shift }
                 };
@@ -791,7 +811,7 @@ impl<'a> Page<'a> {
             // A prompt can keep the focus away from the pane.
             Slot::File(pane) if pane != self.screen.pane => None,
             Slot::File(_) => {
-                let start = row_start(self.screen.is_listing, state.advance);
+                let start = self.row_start(state.advance);
                 let (row, cell) = state.cell_at(within(at, rows), start, space.line);
                 Some(Input::Click { row: row.min(last), cell, extend: true })
             }
@@ -806,7 +826,7 @@ impl<'a> Page<'a> {
     fn click_middle(&self, state: &State, at: Point, areas: &Areas) -> Option<Input> {
         match areas.at(at) {
             Some(PaneArea { slot: Slot::File(pane), rows, mode }) if at.y <= mode.y => {
-                let start = row_start(self.sheet(*pane)?.is_listing, state.advance);
+                let start = self.sheet(*pane)?.start(state.advance);
                 let cell = state.cell_at(within(at, *rows), start, self.look.space.line);
                 Some(Input::ClickMiddle(Some(cell)).in_pane(*pane, self.screen.pane))
             }
@@ -833,7 +853,7 @@ impl<'a> Page<'a> {
             let row = screen.rows.iter().position(|row| row.is_current).unwrap_or_default();
             let cell = screen.rows.get(row).and_then(|row| row.cursors.first());
             let cell = cell.copied().unwrap_or_default();
-            let start = row_start(screen.is_listing, advance);
+            let start = self.row_start(advance);
             let area = rows(Slot::File(screen.pane));
             (area, start + float(cell) * advance, float(row) * space.line)
         };
@@ -937,11 +957,6 @@ fn rest(rows: usize, pane: usize) -> usize {
     rows.saturating_sub(pane + 2).max(1)
 }
 
-/// Returns the x position of the first cell of a row. A listing does not have line numbers or fringes.
-fn row_start(is_listing: bool, advance: f32) -> f32 {
-    if is_listing { EDGE } else { gutter(advance) }
-}
-
 /// Returns the number of cells in an area without line numbers.
 fn text_cells(width: f32, advance: f32) -> usize {
     whole((width - 2.0 * EDGE) / advance)
@@ -949,7 +964,7 @@ fn text_cells(width: f32, advance: f32) -> usize {
 
 /// Returns the width of the left fringe, the line numbers and the gap before the text.
 fn gutter(advance: f32) -> f32 {
-    FRINGE + float(NUMBER + GAP) * advance
+    FRINGE + float(DIGITS + GAP) * advance
 }
 
 pub fn float(count: usize) -> f32 {
@@ -1428,7 +1443,7 @@ impl Page<'_> {
             let touch = over.filter(|(at, _)| *at == index).map_or(Touch::None, |(_, touch)| touch);
             self.draw_row(brush, sheet, row, float(index) * line, touch);
         }
-        let start = row_start(sheet.is_listing, brush.advance);
+        let start = sheet.start(brush.advance);
         self.draw_pictures(brush, &rows.iter(), start, 0.0, float(count) * line);
     }
 
@@ -1455,7 +1470,7 @@ impl Page<'_> {
         }
         brush.renderer.end_layer();
         let rows = above.iter().chain(rows).chain(below);
-        let start = row_start(sheet.is_listing, brush.advance);
+        let start = sheet.start(brush.advance);
         self.draw_pictures(brush, &rows, start, first, end);
     }
 
@@ -1516,7 +1531,7 @@ impl Page<'_> {
     ) where
         Renderer: Draw,
     {
-        let start = row_start(sheet.is_listing, brush.advance);
+        let start = sheet.start(brush.advance);
         if row.is_block {
             // A block has a gray background and no line number, because it is not part of the text.
             let x = start - EDGE;
@@ -1529,7 +1544,7 @@ impl Page<'_> {
             self.draw_button(brush, button, area, touch, row.is_dimmed);
         }
         if row.is_block {
-            self.draw_fringe(brush, row.fringe, y);
+            self.draw_fringe(brush, row.fringe, start, y);
         } else if !sheet.is_listing {
             // Only the first row of a wrapped line has a number.
             let number = match row.number {
@@ -1538,10 +1553,11 @@ impl Page<'_> {
                 Number::Hidden => None,
             };
             if let Some(number) = number.filter(|_| row.start == 0) {
-                let number = format!("{number:>NUMBER$}");
+                let digits = DIGITS + sheet.more_digits;
+                let number = format!("{number:>digits$}");
                 brush.write(&number, FRINGE, y, self.look.grays.quiet);
             }
-            self.draw_fringe(brush, row.fringe, y);
+            self.draw_fringe(brush, row.fringe, start, y);
         }
     }
 
@@ -1778,8 +1794,13 @@ impl Page<'_> {
 
     /// Draws the mark of an error or a warning on the left, the Git changes on the right, and the
     /// marks of a cut line next to the text.
-    fn draw_fringe<Renderer>(&self, brush: &mut Brush<'_, Renderer>, fringe: Fringe, y: f32)
-    where
+    fn draw_fringe<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        fringe: Fringe,
+        start: f32,
+        y: f32,
+    ) where
         Renderer: Draw,
     {
         let Look { grays, space, .. } = self.look;
@@ -1790,7 +1811,7 @@ impl Page<'_> {
         }
         let [left, right] = fringe.is_cut;
         if left {
-            brush.write("\u{2039}", gutter(advance) - advance, y, grays.quiet);
+            brush.write("\u{2039}", start - advance, y, grays.quiet);
         }
         if right {
             brush.write("\u{203a}", width - FRINGE, y, grays.quiet);
@@ -2435,7 +2456,13 @@ pub mod tests {
         file.rows[4].parts[0].text.truncate(38);
         let others = vec![
             FilePane { pane: 0, rows: file.rows, mode: mode("a.rs"), ..FilePane::default() },
-            FilePane { pane: 2, rows: listing.rows, is_listing: true, mode: mode("work"), top: 0 },
+            FilePane {
+                pane: 2,
+                rows: listing.rows,
+                is_listing: true,
+                mode: mode("work"),
+                ..FilePane::default()
+            },
         ];
         let right = [pane(Slot::File(1), 7, 37), pane(Slot::File(2), 5, 37)];
         let parts = [pane(Slot::File(0), 14, 47), split(Direction::Below, 1, right)];
@@ -3708,8 +3735,22 @@ pub mod tests {
         assert_at(&screen(), EDGE + 6.0 * advance, 200.0 - BAR + PLAIN.inset(), Purpose::Normal);
         let in_text = Screen { bottom_cursor: None, ..screen() };
         assert_at(&in_text, gutter(advance) + 8.0 * advance, LINE, Purpose::Normal);
+        let wide = Screen { more_digits: 2, ..in_text };
+        assert_at(&wide, gutter(advance) + 10.0 * advance, LINE, Purpose::Normal);
         let top = 200.0 - 2.0 * BAR - 3.0 * LINE;
         assert_at(&with_terminal(), EDGE, top + 2.0 * LINE, Purpose::Terminal);
+    }
+
+    #[test]
+    fn a_click_counts_the_cells_after_wide_line_numbers() {
+        let screen = Screen { bottom_cursor: None, more_digits: 2, ..screen() };
+        let press = |cell: f32| {
+            let at = Point::new(gutter(8.4) + cell * 8.4 + 1.0, 1.5 * LINE);
+            let inputs = reported(&screen, at, click(mouse::Button::Left));
+            let Some(Input::Click { row, cell, .. }) = inputs.first() else { panic!("{inputs:?}") };
+            (*row, *cell)
+        };
+        assert_eq!([press(1.0), press(2.0), press(5.0)], [(1, 0), (1, 0), (1, 3)]);
     }
 
     #[test]

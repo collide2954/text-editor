@@ -394,3 +394,19 @@ fn a_question_that_is_too_long_has_its_cursor_on_the_last_row() {
     assert_eq!(wide.guide, []);
     assert_eq!(wide.bottom_cursor, Some(71));
 }
+
+#[test]
+fn long_line_numbers_have_more_cells_and_the_text_has_fewer() {
+    let lines = |count: usize| "\n".repeat(count - 1) + &"a".repeat(60);
+    let shown = |text: &str| {
+        let mut editor = editor(text);
+        press(&mut editor, "M->");
+        let screen = sized(&mut editor, 10, 40);
+        let row = screen.rows.last().unwrap();
+        (screen.more_digits, *row.cursors.last().unwrap(), row.line)
+    };
+    let (none, cell, _) = shown(&lines(99_999));
+    assert_eq!(none, 0);
+    assert_eq!(shown(&lines(100_000)), (1, cell - 1, 100_000));
+    assert_eq!(shown(&lines(1_000_000)), (2, cell - 2, 1_000_000));
+}
