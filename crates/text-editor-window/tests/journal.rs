@@ -69,6 +69,8 @@ fn recovered_prose_has_its_rows_and_its_place() {
     window.press("C-c y");
     window.answer_open(ID, "/notes.md", &disk);
     assert_eq!(window.text(), text);
+    // The message about the recovery covers a row of the text until the next key.
+    window.press("C-g");
     let rows = |window: &mut Window| -> Vec<_> {
         let rows = window.session.editor.screen(6, 21).rows;
         rows.iter().map(|row| (row.line, row.start, !row.cursors.is_empty())).collect()

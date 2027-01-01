@@ -286,7 +286,7 @@ impl Telegram {
 
     /// Returns the text of the minibuffer.
     fn bottom(&mut self) -> String {
-        self.session.editor.screen(12, 54).bottom
+        self.session.editor.screen(12, 54).minibuffer()
     }
 
     fn name(&self) -> &str {

@@ -206,7 +206,12 @@ impl Window {
             if is_done(&screen) {
                 return screen;
             }
-            self.hear(&format!("{} {:?} {:?}", screen.bottom, results(&screen), pane(&screen)));
+            self.hear(&format!(
+                "{} {:?} {:?}",
+                screen.minibuffer(),
+                results(&screen),
+                pane(&screen)
+            ));
         }
     }
 
@@ -355,7 +360,7 @@ fn a_project_without_python_is_named() {
     let mut window = Window::new(project.path(), "```{python}\nvalue 1\n```\n");
     window.run();
     window.wait(|screen| {
-        screen.bottom.starts_with("This project does not have an environment with Python")
+        screen.minibuffer().starts_with("This project does not have an environment with Python")
     });
     window.wait_for(&["This cell did not run"]);
 }

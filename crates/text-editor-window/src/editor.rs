@@ -686,8 +686,11 @@ impl Editor {
     pub fn screen(&mut self, rows: usize, cells: usize) -> Screen {
         self.settle_panes();
         let is_active = self.in_pane;
-        let (above, question) = self.shown_question(guide::most_lines(rows)).unzip();
-        // A long question has its first lines in the place of the list of keys.
+        let most = guide::most_lines(rows);
+        let question = self.shown_question(most);
+        let is_asked = question.is_some();
+        // A long question or message has its first lines in the place of the list of keys.
+        let (above, line) = question.or_else(|| self.long_line(most)).unzip();
         let guide = above.unwrap_or_else(|| self.guide_rows(rows).to_vec());
         let shown = rows.saturating_sub(guide.len()).max(1);
         let extent = Extent { rows, shown, cells: self.size.1 };
@@ -698,7 +701,7 @@ impl Editor {
         self.renew_labels_in(false);
         let list = self.list_pane();
         let is_asking = self.prompt.as_ref().is_some_and(Prompt::is_question);
-        let has_question = question.is_some() || is_asking;
+        let has_question = is_asked || is_asking;
         let hint = self.hint();
         let moves = self.tracker.compare(Still {
             file: self.file().id(),
@@ -720,7 +723,8 @@ impl Editor {
         let file = self.file();
         let shown = file.view.shown();
         let around = moves.text.map_or(0, |_| extent.rows);
-        let (bottom, bottom_strong) = self.bottom_line(question);
+        let (bottom_label, bottom_cursor) = self.ends_of_prompt(line.as_deref()).unzip();
+        let (bottom, bottom_strong) = self.bottom_line(line);
         let (servers, counts) = (self.server_marks(file), self.code.counts());
         let (mode, cursor) = self.shown_mode();
         let mode = ModeLine {
@@ -739,11 +743,9 @@ impl Editor {
             rows: rows(shown),
             is_listing: file.is_listing(),
             mode,
-            bottom_cursor: self.prompt.as_ref().map(|prompt| {
-                length(&prompt.label) + length(&spaced(&prompt.visible(prompt.before())))
-            }),
+            bottom_cursor,
             bottom,
-            bottom_label: self.prompt.as_ref().map_or(0, |prompt| prompt.label.len()),
+            bottom_label: bottom_label.unwrap_or(0),
             bottom_strong,
             has_question,
             note,
@@ -830,19 +832,31 @@ impl Editor {
         (layout, documentation, terminal)
     }
 
-    /// Returns the text of the minibuffer, with the range of its strong part.
-    fn bottom_line(&self, question: Option<String>) -> (String, Range<usize>) {
-        match (&self.prompt, question) {
+    /// Returns the length of the prompt's label in bytes, and the cell of its cursor. `line` is the last
+    /// line of a label that is too long for the minibuffer.
+    fn ends_of_prompt(&self, line: Option<&str>) -> Option<(usize, usize)> {
+        let prompt = self.prompt.as_ref()?;
+        let label = line.unwrap_or(&prompt.label);
+        Some((label.len(), length(label) + length(&spaced(&prompt.visible(prompt.before())))))
+    }
+
+    /// Whether the keys wait for a file that is opening.
+    fn is_delayed(&self) -> bool {
+        !self.queue.is_empty() && self.is_opening()
+    }
+
+    /// Returns the text of the minibuffer, with the range of its strong part. `line` is a question, or
+    /// the last line of a text that is too long for the minibuffer.
+    fn bottom_line(&self, line: Option<String>) -> (String, Range<usize>) {
+        match (&self.prompt, line) {
+            (_, Some(line)) if !self.is_delayed() => (line, 0..0),
             (Some(prompt), _) => {
                 (format!("{}{}", prompt.label, spaced(&prompt.visible(&prompt.input))), 0..0)
             }
             _ if self.is_waiting() => (format!("{}-", self.pending()), 0..0),
-            _ if !self.queue.is_empty() && self.is_opening() => {
-                ("Opening the file. C-g cancels".into(), 0..0)
-            }
+            _ if self.is_delayed() => ("Opening the file. C-g cancels".into(), 0..0),
             _ if !self.message.is_empty() => (self.message.clone(), 0..0),
-            (None, Some(question)) => (question, 0..0),
-            (None, None) => match self.macros.text() {
+            (None, _) => match self.macros.text() {
                 Some(text) => (text, 0..0),
                 None => self.idle_line(),
             },

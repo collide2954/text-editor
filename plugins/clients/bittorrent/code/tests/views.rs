@@ -212,7 +212,8 @@ impl Window<'_> {
                 let lines = self.lines();
                 let screen = self.session.editor.screen(self.size.0, self.size.1);
                 let mode = screen.mode.to_string();
-                if lines.iter().chain([&screen.bottom, &mode]).any(|line| line.contains(text)) {
+                if lines.iter().chain([&screen.minibuffer(), &mode]).any(|line| line.contains(text))
+                {
                     return lines;
                 }
                 sleep(Duration::from_millis(5)).await;

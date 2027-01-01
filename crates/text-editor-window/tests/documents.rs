@@ -104,7 +104,7 @@ impl Notes {
     }
 
     fn bottom(&mut self) -> String {
-        self.draw().bottom
+        self.draw().minibuffer()
     }
 
     /// The plugin after its first command.

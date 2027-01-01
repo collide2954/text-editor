@@ -360,7 +360,8 @@ pub struct Screen {
     /// The text at the right end of the minibuffer, such as the number of matches of a search.
     pub note: String,
     /// The rows above the minibuffer, with the keys that can follow or the first lines of a long
-    /// question. The rows of the pane above them, or else those of the file, leave out as many rows.
+    /// question or message. The rows of the pane above them, or else those of the file, leave out as
+    /// many rows.
     pub guide: Vec<Row>,
     pub terminal: Option<TerminalPane>,
     /// The read-only document that covers the terminal.
@@ -378,8 +379,8 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Returns the text of the minibuffer and of the rows above it on one line, such as a question
-    /// that is too long for one row.
+    /// Returns the text of the minibuffer and of the rows above it on one line, such as a question or a
+    /// message that is too long for one row.
     pub fn minibuffer(&self) -> String {
         let above = self.guide.iter().map(Row::text);
         above.chain([self.bottom.clone()]).collect::<Vec<_>>().join(" ")

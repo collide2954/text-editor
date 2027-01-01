@@ -169,7 +169,7 @@ impl Plugin {
     }
 
     fn bottom(&mut self) -> String {
-        self.session.editor.screen(12, 40).bottom
+        self.session.editor.screen(12, 40).minibuffer()
     }
 
     fn name(&self) -> &str {

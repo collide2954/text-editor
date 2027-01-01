@@ -568,6 +568,9 @@ M-x git-commit   C-x v c   Commits the staged changes.          1 of 2, TAB show
 the common prefix. When there is nothing to complete, it opens `*Completions*`, which lists every match
 with its keys and its description. A click selects a row there, and a second click runs it.
 
+A message or a question that is too long for the minibuffer also uses the rows above it. The rows cover the
+text until the next key or the answer, and a low window shows the message shortened.
+
 In a prompt for a path, such as `C-x C-f` or `C-x d`, `TAB` completes the name of a file or a folder, and
 continues in the folder. Here `RET` uses exactly the path in the minibuffer, so `main` can be a new file
 beside `main.rs`. `C-n` and `C-p` write the next or the previous name into the path. A name with a dot at its

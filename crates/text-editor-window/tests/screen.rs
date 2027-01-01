@@ -6,7 +6,7 @@ use text_editor_protocol::{
     Answer, Call, Difference, Event, Fault, FileId, Kind, Language, Reply, Request, ServerId,
     ServerState, Service, Span,
 };
-use text_editor_window::{Editor, Effect, Fringe, Novelty, Rgb, Screen, Swatch};
+use text_editor_window::{Editor, Effect, Fringe, Novelty, Rgb, Row, Screen, Swatch};
 
 fn editor(text: &str) -> Editor {
     let mut editor = Editor::default();
@@ -348,4 +348,49 @@ fn the_bottom_line_shows_the_prompt_the_chord_or_the_message() {
     assert_eq!(screen.bottom, "M-x save");
     assert_eq!((screen.bottom_cursor, screen.bottom_label), (Some(8), 4));
     assert_eq!(editor.offers()[0].0, "save");
+}
+
+/// Returns the rows above the minibuffer, and the minibuffer itself.
+fn lowest(screen: &Screen) -> Vec<String> {
+    screen.guide.iter().map(Row::text).chain([screen.bottom.clone()]).collect()
+}
+
+/// Resizes the window, and returns its content.
+fn sized(editor: &mut Editor, rows: usize, cells: usize) -> Screen {
+    editor.set_size(rows, cells);
+    editor.screen(rows, cells)
+}
+
+#[test]
+fn a_message_that_is_too_long_has_more_rows_until_the_next_key() {
+    let mut editor = editor("one");
+    editor.report("Saved /work/with/a/very/long/path/to/the/file.rs".into());
+    let screen = sized(&mut editor, 20, 24);
+    assert_eq!(lowest(&screen), ["Saved", "/work/with/a/very/long/p", "ath/to/the/file.rs"]);
+    assert!(!screen.has_question);
+    assert_eq!(lowest(&sized(&mut editor, 20, 60)).len(), 1, "the line fits into a wide window");
+    // A low window has room for one row above the minibuffer, which gets the rest.
+    assert_eq!(
+        lowest(&sized(&mut editor, 7, 24)),
+        ["Saved", "/work/with/a/very/long/path/to/the/file.rs"]
+    );
+    assert_eq!(lowest(&sized(&mut editor, 3, 24)).len(), 1);
+    press(&mut editor, "C-x");
+    assert_eq!(lowest(&sized(&mut editor, 20, 24)), ["C-x-"]);
+    press(&mut editor, "C-g");
+    assert_eq!(sized(&mut editor, 20, 24).guide, []);
+}
+
+#[test]
+fn a_question_that_is_too_long_has_its_cursor_on_the_last_row() {
+    let mut editor = editor("one");
+    press(&mut editor, "a C-x k");
+    let screen = sized(&mut editor, 20, 40);
+    let rows = ["a.rs is not saved. Save it (s),", "discard the changes (d) or cancel (n)? "];
+    assert_eq!(lowest(&screen), rows);
+    assert_eq!((screen.bottom_cursor, screen.bottom_label), (Some(39), 39));
+    assert!(screen.has_question && screen.wants_key);
+    let wide = sized(&mut editor, 20, 80);
+    assert_eq!(wide.guide, []);
+    assert_eq!(wide.bottom_cursor, Some(71));
 }

@@ -104,6 +104,32 @@ impl Editor {
         Some((lines.iter().map(|line| Row::plain(line)).collect(), keys))
     }
 
+    /// Returns the message or the question of a prompt in lines that fit into the window, if it is too
+    /// long for the minibuffer. At most `most` lines are above the minibuffer, which has the rest.
+    pub(super) fn long_line(&self, most: usize) -> Option<(Vec<Row>, String)> {
+        /// The cells for the space and the cursor after a question.
+        const CURSOR: usize = 2;
+        let (text, width) = match &self.prompt {
+            Some(prompt) if prompt.is_question() => {
+                (&prompt.label, self.size.1.saturating_sub(CURSOR))
+            }
+            Some(_) => return None,
+            None if self.is_waiting() || self.is_delayed() => return None,
+            None => (&self.message, self.size.1),
+        };
+        if most == 0 || cells(text.trim_end()) <= width {
+            return None;
+        }
+        let mut lines = wrap(text, width);
+        lines.truncate(most.min(lines.len() - 1));
+        // The rest is a part of the text itself, because a long path is split without a space.
+        let rest = lines.iter().fold(text.as_str(), |rest, line| {
+            rest.trim_start().strip_prefix(line.as_str()).unwrap_or(rest)
+        });
+        let rest = rest.trim_start().replace('\n', " ");
+        Some((lines.iter().map(|line| Row::plain(line)).collect(), rest))
+    }
+
     /// Removes and returns the first question, if the minibuffer has shown it. A question that was
     /// hidden until now is shown instead, and waits for another answer.
     fn take_question(&mut self) -> Option<Question> {
