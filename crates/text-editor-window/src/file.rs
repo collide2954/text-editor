@@ -615,6 +615,11 @@ impl File {
         }
     }
 
+    /// Keeps the text in its place after a click.
+    pub fn keep_place(&mut self) {
+        self.view.keep(&mut self.covered);
+    }
+
     /// Returns the number of rows, which is larger than that of the lines if some are wrapped.
     pub fn row_count(&self) -> usize {
         self.view.row_count(self.document.text())

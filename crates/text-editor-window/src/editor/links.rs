@@ -61,6 +61,7 @@ impl Editor {
         let Some(covering) = self.covering_mut() else { return };
         let head = covering.position(row, cell);
         let anchor = if extend { covering.document.selections().primary().anchor } else { head };
+        covering.keep_place();
         covering.document.select(&Selections::new(vec![Selection { anchor, head }]));
         covering.marking = false;
         self.pressed = covering.link_in_pane(row, cell).filter(|_| anchor == head);

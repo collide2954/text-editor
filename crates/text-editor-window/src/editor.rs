@@ -890,7 +890,9 @@ impl Editor {
         self.marking = false;
         self.in_pane = false;
         self.close_list();
-        self.file_mut().document.select(&Selections::new(vec![selection]));
+        let file = self.file_mut();
+        file.keep_place();
+        file.document.select(&Selections::new(vec![selection]));
         self.end_once();
         self.leave_places();
         self.look_after_panes()

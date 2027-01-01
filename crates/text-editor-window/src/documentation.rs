@@ -53,6 +53,8 @@ pub struct Documentation {
     pub document: Document,
     pub view: View,
     covered: Option<Covered>,
+    /// The first visible line after a click, which can be below the start of the last page.
+    kept: usize,
     /// Whether the next frame scrolls to the cursor.
     pub follows: bool,
     /// Whether the mark is active, so that movements extend the selection.
@@ -274,9 +276,21 @@ impl Documentation {
         self.view.cover(count, &self.document, &mut self.covered);
     }
 
-    /// Scrolls the view, up to the last page.
+    /// Keeps the text in its place after a click.
+    pub fn keep_place(&mut self) {
+        if self.covered.is_some() {
+            self.view.keep(&mut self.covered);
+            self.kept = self.view.top;
+        }
+    }
+
+    /// Scrolls the view, up to the last page or to the place after a click.
     pub fn scroll(&mut self, lines: isize) {
-        let last = self.document.text().line_count().saturating_sub(self.view.rows);
+        if lines != 0 {
+            self.kept = 0;
+        }
+        let count = self.document.text().line_count();
+        let last = count.saturating_sub(self.view.rows).max(self.kept.min(count - 1));
         self.view.top = self.view.top.saturating_add_signed(lines).min(last);
     }
 

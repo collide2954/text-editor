@@ -318,6 +318,27 @@ fn the_mouse_selects_in_the_documentation() {
     assert_eq!(session.text(), "one();");
 }
 
+/// A click ends a long message, and the document stays under the mouse.
+#[test]
+fn the_documentation_stays_in_its_place_after_a_click() {
+    let text: Vec<_> = (1..=60).map(|line| format!("- line {line}")).collect();
+    let mut session = reading(&text.join("\n"));
+    session.press("M->");
+    let first = lines(&mut session).remove(0);
+    session.editor.report("Saved /work/with/a/very/long/path/to/the/file.rs".into());
+    let moved = lines(&mut session);
+    assert_ne!(moved[0], first);
+    session.take_click(1, 2);
+    assert_eq!(lines(&mut session)[..moved.len()], moved);
+    session.editor.select_in_pane(1, 2);
+    session.editor.release();
+    assert_eq!(cursors(&mut session), [(1, 2)]);
+    session.press("M-<");
+    assert_eq!(lines(&mut session)[0], "fn one() -> u8");
+    session.press("M->");
+    assert_eq!(lines(&mut session)[0], first);
+}
+
 #[test]
 fn a_prompt_keeps_the_mouse_out_of_the_documentation() {
     let mut session = reading("Gives one.");

@@ -504,6 +504,15 @@ impl View {
         *self = whole.clone();
     }
 
+    /// Keeps the text in its place after the list above the minibuffer closes. After a click, it would
+    /// otherwise move away under the mouse.
+    pub fn keep(&self, covered: &mut Option<Covered>) {
+        if let Some(Covered { whole, rest }) = covered {
+            *whole = Self { rows: whole.rows, ..self.clone() };
+            *rest = self.clone();
+        }
+    }
+
     /// Returns the number of rows above the visible ones.
     pub fn first(&self) -> usize {
         self.heights.row(self.top) + self.skip

@@ -410,3 +410,25 @@ fn long_line_numbers_have_more_cells_and_the_text_has_fewer() {
     assert_eq!(shown(&lines(100_000)), (1, cell - 1, 100_000));
     assert_eq!(shown(&lines(1_000_000)), (2, cell - 2, 1_000_000));
 }
+
+/// The message of a save moves the text up, because the cursor is in the last row. A click ends the message,
+/// and the text stays under the mouse, so that a small movement selects nothing.
+#[test]
+fn a_click_during_a_long_message_keeps_the_text_in_its_place() {
+    let lines: Vec<_> = (1..=60).map(|line| format!("line {line}")).collect();
+    let mut editor = editor(&lines.join("\n"));
+    press(&mut editor, "M->");
+    let top = sized(&mut editor, 20, 24).top;
+    editor.report("Saved /work/with/a/very/long/path/to/the/file.rs".into());
+    let screen = sized(&mut editor, 20, 24);
+    assert_eq!((screen.top, screen.guide.len()), (top + 2, 2));
+    let line = screen.rows[5].line;
+    editor.click(5, 3, false);
+    let screen = sized(&mut editor, 20, 24);
+    assert_eq!((screen.top, screen.guide.len()), (top + 2, 0));
+    assert_eq!((screen.rows[5].line, screen.rows[5].cursors.len()), (line, 1));
+    editor.click(5, 3, true);
+    editor.release();
+    press(&mut editor, "Q");
+    assert_eq!(editor.document().text().line(line - 1).unwrap(), format!("linQe {line}"));
+}
