@@ -1,6 +1,6 @@
 //! Text in cells. The editor counts the cells in the same way, so the pieces of a line fit together.
 
-use std::mem;
+use std::str::Chars;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -12,44 +12,48 @@ fn width(character: char) -> usize {
 }
 
 /// The characters of a string without tabs, each with its width in cells. An emoji of several
-/// characters, such as a family or a hand with a skin color, is as wide as any other emoji. Its first
-/// character has the whole width.
+/// characters, such as a family, a flag or a hand with a skin color, is as wide as any other emoji.
+/// Its first character has the whole width.
 #[derive(Clone, Debug)]
 pub struct Widths<'a> {
-    rest: &'a str,
-    /// The number of characters at the start of `rest` that belong to the emoji before them.
+    rest: Chars<'a>,
+    /// The number of next characters that belong to the emoji before them.
     joined: usize,
 }
 
 /// Returns the characters of a string without tabs, each with its width in cells.
-pub const fn widths(text: &str) -> Widths<'_> {
-    Widths { rest: text, joined: 0 }
+pub fn widths(text: &str) -> Widths<'_> {
+    Widths { rest: text.chars(), joined: 0 }
 }
 
 impl Iterator for Widths<'_> {
     type Item = (char, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut characters = self.rest.chars();
-        let character = characters.next()?;
-        let whole = mem::replace(&mut self.rest, characters.as_str());
+        let text = self.rest.as_str();
+        let character = self.rest.next()?;
         if let Some(joined) = self.joined.checked_sub(1) {
             self.joined = joined;
             return Some((character, 0));
         }
-        if !characters.next().is_some_and(joins) {
+        if !starts_with_joined(self.rest.as_str()) {
             return Some((character, width(character)));
         }
-        let letter = whole.graphemes(true).next().unwrap_or_default();
+        let letter = text.graphemes(true).next().unwrap_or_default();
         self.joined = letter.chars().count().saturating_sub(1);
         Some((character, letter.width()))
     }
 }
 
-/// Whether a character can change the width of the one before it. This is a joiner, a skin color, or
-/// the choice between an emoji and a plain sign.
-const fn joins(character: char) -> bool {
-    matches!(character, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}')
+/// Whether the first character of a string can change the width of the one before it. This is a joiner, a
+/// skin color, the second half of a flag, or the choice between an emoji and a plain sign.
+fn starts_with_joined(text: &str) -> bool {
+    let joins = |character| {
+        matches!(character,
+            '\u{200d}' | '\u{fe0e}' | '\u{fe0f}' | '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3fb}'..='\u{1f3ff}')
+    };
+    // A long line is read at each key, and few characters start with one of these bytes.
+    matches!(text.as_bytes().first(), Some(0xe2 | 0xef | 0xf0)) && text.starts_with(joins)
 }
 
 /// Returns the width of a string without tabs, in cells.
@@ -191,6 +195,12 @@ mod tests {
             ("  indented text", 8, &["  indent", "ed text"]),
             ("\u{6f22}\u{5b57}\u{6f22}", 4, &["\u{6f22}\u{5b57}", "\u{6f22}"]),
             ("ab\u{1f469}\u{200d}\u{1f680}c", 3, &["ab", "\u{1f469}\u{200d}\u{1f680}c"]),
+            // Two flags and a single half of one.
+            (
+                "\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}\u{1f1e9}",
+                3,
+                &["\u{1f1e9}\u{1f1ea}", "\u{1f1eb}\u{1f1f7}\u{1f1e9}"],
+            ),
             ("", 4, &[""]),
         ];
         for (text, cells, lines) in cases {
@@ -229,6 +239,9 @@ mod tests {
         let [woman, rocket] = ['\u{1f469}', '\u{1f680}'];
         let all: Vec<_> = widths("\u{1f469}\u{200d}\u{1f680}\u{1f680}").collect();
         assert_eq!(all, [(woman, 2), ('\u{200d}', 0), (rocket, 0), (rocket, 2)]);
+        let [d, e] = ['\u{1f1e9}', '\u{1f1ea}'];
+        let all: Vec<_> = widths("a\u{1f1e9}\u{1f1ea}\u{1f1e9}\u{1f1ea}\u{1f1e9}").collect();
+        assert_eq!(all, [('a', 1), (d, 2), (e, 0), (d, 2), (e, 0), (d, 1)]);
     }
 
     #[test]
