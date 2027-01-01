@@ -75,8 +75,7 @@ impl Highlights {
     /// Makes a row bold if its line is a heading.
     pub fn mark_heading(&self, row: &mut Row, line: usize) {
         if self.headings.binary_search(&line).is_ok() {
-            row.pieces = vec![Piece { cell: 0, text: row.text(), tone: Tone::Head }];
-            row.parts.clear();
+            row.show_pieces(vec![Piece { cell: 0, text: row.text(), tone: Tone::Head }]);
         }
     }
 }

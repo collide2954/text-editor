@@ -162,6 +162,17 @@ impl Row {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
 
+    /// Shows pieces in place of the parts. Each color value is a piece of its own, as with parts.
+    pub fn show_pieces(&mut self, pieces: Vec<Piece>) {
+        self.parts.clear();
+        self.pieces = pieces;
+        for at in 0..self.swatches.len() {
+            let Range { start, end } = self.swatches[at].cells;
+            self.divide(start);
+            self.divide(end);
+        }
+    }
+
     /// Divides the part or the piece around a cell, so that another one starts there.
     fn divide(&mut self, cell: usize) {
         let parts = self.parts.iter_mut().enumerate();

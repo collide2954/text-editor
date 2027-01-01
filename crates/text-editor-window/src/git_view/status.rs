@@ -167,8 +167,7 @@ impl Status {
         for row in rows {
             row.fringe = Fringe { is_cut: row.fringe.is_cut, ..Fringe::default() };
             if let Some((_, words)) = self.lines.get(row.line - 1) {
-                row.pieces = pieces(words, &(view.left..view.left + view.cells));
-                row.parts.clear();
+                row.show_pieces(pieces(words, &(view.left..view.left + view.cells)));
             }
         }
     }

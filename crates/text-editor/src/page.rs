@@ -1680,8 +1680,10 @@ impl Page<'_> {
             }
             let is_bold = matches!(piece.tone, Tone::Folder | Tone::Head | Tone::Differs);
             let font = if is_bold { BOLD } else { FONT };
+            let swatch = swatches.iter().find(|swatch| swatch.cells.contains(&piece.cell));
             let color = match piece.tone {
                 _ if is_struck(piece.cell) => grays.error,
+                _ if let Some(swatch) = swatch => ink(swatch.color),
                 _ if row.is_dimmed => grays.quiet,
                 tone => grays.tone(tone),
             };
@@ -3007,6 +3009,10 @@ pub mod tests {
             row(4, "#e5a50a", Rgb(0xe5, 0xa5, 0x0a)),
         ];
         rows[3].selected.push(11..18);
+        // The lines of a view consist of pieces.
+        let parts = std::mem::take(&mut rows[2].parts).into_iter();
+        let piece = |part: Part| Piece { cell: part.cell, text: part.text, tone: Tone::Plain };
+        rows[2].pieces = parts.map(piece).collect();
         Screen { rows, bottom: String::new(), bottom_cursor: None, hint: None, ..screen() }
     }
 

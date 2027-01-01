@@ -52,6 +52,14 @@ fn the_cursor_starts_on_the_first_file_and_moves_by_line() {
 }
 
 #[test]
+fn a_name_in_the_form_of_a_color_is_no_swatch() {
+    let mut session = Session::new();
+    show(&mut session, "/home/work", vec![file("#101820.txt", 1, 1)]);
+    let rows = session.editor.screen(20, 60).rows;
+    assert!(rows.iter().all(|row| row.swatches.is_empty()));
+}
+
+#[test]
 fn a_letter_changes_no_name() {
     let mut session = listing();
     let before = session.text();

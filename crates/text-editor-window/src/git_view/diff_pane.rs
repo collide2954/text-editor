@@ -129,8 +129,7 @@ impl DiffPane {
         let view = &self.text.view;
         for row in &mut pane.rows {
             if let Some((_, words)) = self.lines.get(row.line - 1) {
-                row.pieces = pieces(words, &(view.left..view.left + view.cells));
-                row.parts.clear();
+                row.show_pieces(pieces(words, &(view.left..view.left + view.cells)));
             }
         }
         pane.mode = ModeLine { language: "Git".into(), ..pane.mode };

@@ -161,6 +161,16 @@ fn the_log_lists_the_commits_with_their_authors_and_dates() {
     assert_eq!(session.editor.screen(40, 80).mode.branch.as_deref(), Some("main"));
 }
 
+#[test]
+fn the_number_of_an_issue_in_a_title_is_no_color() {
+    let mut session = status();
+    session.press("l l");
+    answer(&mut session, Answer::Log(Box::new(log(vec![commit('a', "Fix #123456", &[])], false))));
+    let rows = session.editor.screen(20, 72).rows;
+    assert!(line(&rows[1]).contains("Fix #123456"));
+    assert!(rows.iter().all(|row| row.swatches.is_empty()));
+}
+
 /// The mark is at the end of the title, before the author and the date.
 #[test]
 fn a_title_that_is_cut_off_has_a_mark() {

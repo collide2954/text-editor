@@ -204,6 +204,16 @@ fn text(row: &Row) -> String {
 }
 
 #[test]
+fn a_color_value_after_the_prompt_is_a_swatch_at_its_place() {
+    let mut plugin = Plugin::with(room(0..2));
+    plugin.session.write("a #3584e4");
+    let rows = plugin.session.editor.screen(12, 40).rows;
+    let row = rows.iter().find(|row| !row.swatches.is_empty()).unwrap();
+    assert_eq!(row.swatches[0].cells, 4..11);
+    assert!(row.parts.iter().any(|part| part.cell == 4 && part.text == "#3584e4"));
+}
+
+#[test]
 fn the_first_command_asks_for_the_rights_and_then_starts_the_plugin() {
     let mut plugin = Plugin::installed();
     plugin.command("chat");

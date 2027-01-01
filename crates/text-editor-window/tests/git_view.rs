@@ -130,6 +130,25 @@ fn part(lines: &[usize]) -> ChosenPart {
 }
 
 #[test]
+fn a_color_value_in_a_diff_is_a_piece_of_its_own() {
+    let mut session = opened();
+    let mut files = files();
+    let hunks = vec![hunk(1, "-old #101820;\n+new #ffffaa;")];
+    files[1].diff = Some(Diff { notes: Vec::new(), hunks, is_divisible: true });
+    session.press("g");
+    tell(&mut session, files);
+    let rows = session.editor.screen(40, 80).rows;
+    let colored: Vec<_> = rows.iter().filter(|row| !row.swatches.is_empty()).collect();
+    assert_eq!(colored.len(), 2);
+    for (row, expected) in colored.into_iter().zip(["#101820", "#ffffaa"]) {
+        let cells = &row.swatches[0].cells;
+        let piece = row.pieces.iter().find(|piece| piece.cell == cells.start).unwrap();
+        assert_eq!((piece.text.as_str(), cells.len()), (expected, 7));
+        assert!(row.pieces.iter().any(|piece| piece.cell == cells.end && piece.text == ";"));
+    }
+}
+
+#[test]
 fn the_buffer_shows_the_branch_and_the_files() {
     let mut session = status(files());
     assert_eq!(

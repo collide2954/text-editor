@@ -129,14 +129,15 @@ impl Listing {
             let (view, start) = self.view_in(&layout, view, number, width);
             let rows = view.rows(number..number + 1, document, &colors, &[], &differences);
             let mut row = rows.into_iter().next()?;
-            row.pieces = if let Some(line) = self.line(number) {
+            row.swatches.clear();
+            let pieces = if let Some(line) = self.line(number) {
                 row.icon = self.icon(line, &layout, width);
                 self.pieces(line, &row.text(), &layout, width)
             } else {
                 let text = cut_start(&self.first_line(), width.saturating_sub(NAME));
                 vec![Piece { cell: NAME, text, tone: Tone::Plain }]
             };
-            row.parts.clear();
+            row.show_pieces(pieces);
             row.fringe.is_cut = [false; 2];
             let last = width.saturating_sub(1);
             row.cursors = row.cursors.iter().map(|cell| (cell + start).min(last)).collect();

@@ -98,8 +98,9 @@ impl Commits {
         for row in rows {
             row.fringe = Fringe { is_cut: row.fringe.is_cut, ..Fringe::default() };
             let Some(words) = self.lines.get(row.line - 1) else { continue };
-            row.pieces = pieces(words, &(view.left..view.left + view.cells));
-            row.parts.clear();
+            // In a title, `#123456` is the number of an issue.
+            row.swatches.clear();
+            row.show_pieces(pieces(words, &(view.left..view.left + view.cells)));
             let Some(commit) = self.commit(row.line - 1) else { continue };
             let start = self.room(width) + SPACE;
             // The mark at the edge of the window would be next to the date.

@@ -169,6 +169,9 @@ impl PluginView {
                 for part in &mut row.parts {
                     part.cell += start;
                 }
+                for swatch in &mut row.swatches {
+                    swatch.cells = moved(&swatch.cells);
+                }
             }
             let is_first = line == self.lines.len() && row.start == 0;
             if let Some(prompt) = self.prompt.as_ref().filter(|_| is_first) {
@@ -339,7 +342,7 @@ fn draw(
         let (cell, text) = shown(piece.cell, &piece.text)?;
         Some(Piece { cell, text, tone: if is_old { Tone::Quiet } else { piece.tone } })
     });
-    row.pieces = pieces.collect();
+    row.show_pieces(pieces.collect());
 }
 
 /// Writes the visible cells of a line into a row, and marks a line that is cut off. A picture does not

@@ -224,7 +224,8 @@ impl Results {
                 row.fringe.is_cut = [false; 2];
             }
             let piece = |part: Part| Piece { cell: part.cell, text: part.text, tone: Tone::Folder };
-            row.pieces = parts.into_iter().map(piece).collect();
+            row.swatches.clear();
+            row.show_pieces(parts.into_iter().map(piece).collect());
         }
         view.mark_found(rows, &self.shown.text, &self.matches, self.current);
     }
