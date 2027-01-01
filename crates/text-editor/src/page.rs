@@ -1558,6 +1558,8 @@ impl Page<'_> {
                 brush.write(&number, FRINGE, y, self.look.grays.quiet);
             }
             self.draw_fringe(brush, row.fringe, start, y);
+        } else {
+            self.draw_cuts(brush, row.fringe, [0.0, brush.area.width - brush.advance], y);
         }
     }
 
@@ -1792,6 +1794,22 @@ impl Page<'_> {
         }
     }
 
+    /// Draws the marks of a line that continues on the left or the right, at these x positions.
+    fn draw_cuts<Renderer>(
+        &self,
+        brush: &mut Brush<'_, Renderer>,
+        fringe: Fringe,
+        places: [f32; 2],
+        y: f32,
+    ) where
+        Renderer: Draw,
+    {
+        let marks = ["\u{2039}", "\u{203a}"].into_iter().zip(places).zip(fringe.is_cut);
+        for ((mark, x), _) in marks.filter(|(_, is_cut)| *is_cut) {
+            brush.write(mark, x, y, self.look.grays.quiet);
+        }
+    }
+
     /// Draws the mark of an error or a warning on the left, the Git changes on the right, and the
     /// marks of a cut line next to the text.
     fn draw_fringe<Renderer>(
@@ -1809,13 +1827,7 @@ impl Page<'_> {
             let color = if is_error { grays.error } else { grays.warning };
             brush.write_in(BOLD, "!", (FRINGE - advance) / 2.0, y, color);
         }
-        let [left, right] = fringe.is_cut;
-        if left {
-            brush.write("\u{2039}", start - advance, y, grays.quiet);
-        }
-        if right {
-            brush.write("\u{203a}", width - FRINGE, y, grays.quiet);
-        }
+        self.draw_cuts(brush, fringe, [start - advance, width - FRINGE], y);
         if let Some(novelty) = fringe.novelty {
             let color = match novelty {
                 Novelty::New => grays.string,

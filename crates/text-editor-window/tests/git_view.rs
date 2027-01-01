@@ -988,3 +988,22 @@ fn the_changes_stay_below_the_message_alone() {
     session.press("q");
     assert_eq!((below(&mut session), session.editor.name()), (None, "*commit*"));
 }
+
+#[test]
+fn a_line_that_is_cut_off_has_a_mark_on_that_side() {
+    let mut session = opened();
+    session.editor.set_size(40, 12);
+    let cuts = |session: &mut Session| -> Vec<_> {
+        let rows = session.editor.screen(40, 12).rows;
+        rows.iter().map(|row| (line(row).is_empty(), row.fringe.is_cut)).collect()
+    };
+    let start = cuts(&mut session);
+    assert!(start.contains(&(false, [false, true])) && start.contains(&(true, [false, false])));
+    session.press("C-e");
+    let end = cuts(&mut session);
+    // The short lines have nothing visible except the mark.
+    assert!(
+        end.contains(&(false, [true, false])) && end.contains(&(true, [true, false])),
+        "{end:?}"
+    );
+}

@@ -165,7 +165,7 @@ impl Status {
     /// Replaces the parts of the rows with colored pieces.
     pub fn fill_rows(&self, rows: &mut [Row], view: &View) {
         for row in rows {
-            row.fringe = Fringe::default();
+            row.fringe = Fringe { is_cut: row.fringe.is_cut, ..Fringe::default() };
             if let Some((_, words)) = self.lines.get(row.line - 1) {
                 row.pieces = pieces(words, &(view.left..view.left + view.cells));
                 row.parts.clear();
