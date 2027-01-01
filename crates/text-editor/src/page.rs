@@ -1993,8 +1993,11 @@ impl Page<'_> {
                 let area = Rectangle { x: 0.0, y, width: brush.area.width, height: line };
                 brush.fill_round(area, self.look.space.round, grays.selection);
             }
+            let ends = [0.0, brush.area.width - advance];
             for (index, row) in rows.iter().enumerate() {
-                self.draw_text(brush, row, EDGE, float(index) * line, mode.is_active);
+                let y = float(index) * line;
+                self.draw_text(brush, row, EDGE, y, mode.is_active);
+                self.draw_cuts(brush, row.fringe, ends, y);
             }
             self.draw_pictures(brush, &rows.iter(), EDGE, 0.0, float(pane.height) * line);
             let details = EDGE + float(pane.detail_cell) * advance;

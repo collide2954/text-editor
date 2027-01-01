@@ -161,6 +161,26 @@ fn the_log_lists_the_commits_with_their_authors_and_dates() {
     assert_eq!(session.editor.screen(40, 80).mode.branch.as_deref(), Some("main"));
 }
 
+/// The mark is at the end of the title, before the author and the date.
+#[test]
+fn a_title_that_is_cut_off_has_a_mark() {
+    let mut session = status();
+    session.press("l l");
+    let mut own = commits();
+    own[2].title = "Start with everything that the first version needs".into();
+    answer(&mut session, Answer::Log(Box::new(log(own, false))));
+    let row = "aaaaaaa  Start with everything that the first versi\u{203a} Zoë Ä  Jan  2  2024";
+    assert_eq!(lines(&mut session, 72)[3], row);
+    let cut = |session: &mut Session, width: usize| {
+        session.editor.set_size(40, width);
+        session.editor.screen(40, width).rows[3].fringe.is_cut
+    };
+    assert_eq!(cut(&mut session, 72), [false; 2]);
+    // Without the columns, the mark is at the edge of the window.
+    assert_eq!(cut(&mut session, 40), [false, true]);
+    assert_eq!(cut(&mut session, 200), [false; 2]);
+}
+
 #[test]
 fn n_and_p_go_to_the_next_commit() {
     let mut session = opened();

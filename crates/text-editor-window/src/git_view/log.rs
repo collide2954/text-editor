@@ -96,12 +96,17 @@ impl Commits {
         let (author, date_width) = self.columns(width);
         let zone = TimeZone::system();
         for row in rows {
-            row.fringe = Fringe::default();
+            row.fringe = Fringe { is_cut: row.fringe.is_cut, ..Fringe::default() };
             let Some(words) = self.lines.get(row.line - 1) else { continue };
             row.pieces = pieces(words, &(view.left..view.left + view.cells));
             row.parts.clear();
             let Some(commit) = self.commit(row.line - 1) else { continue };
             let start = self.room(width) + SPACE;
+            // The mark at the edge of the window would be next to the date.
+            if author + date_width > 0 && std::mem::take(&mut row.fringe.is_cut[1]) {
+                let text = "\u{203a}".into();
+                row.pieces.push(Piece { cell: self.room(width), text, tone: Tone::Quiet });
+            }
             if author > 0 {
                 let text = cut(&plain_name(&commit.author), self.author);
                 row.pieces.push(Piece { cell: start, text, tone: Tone::Quiet });
