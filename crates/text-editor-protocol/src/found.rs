@@ -22,4 +22,6 @@ pub struct FoundPart {
     pub text: String,
     /// The matches as positions in `text`.
     pub matches: Vec<Range<usize>>,
+    /// Whether the line continues before and after `text`.
+    pub is_piece: [bool; 2],
 }

@@ -19,6 +19,7 @@ fn found(input: &str, files: &[(&str, &str)]) -> Answer {
         start,
         text: text.into(),
         matches: text.match_indices(input).map(|(at, _)| at..at + input.len()).collect(),
+        is_piece: [false; 2],
     };
     let file = |(path, text): &(&str, &str)| {
         let mut parts: Vec<FoundPart> = Vec::new();
@@ -739,6 +740,24 @@ fn a_line_that_the_file_no_longer_has_cannot_be_changed() {
     session.press("C-x o C-/ C-/ C-x o");
     assert_eq!(rows(&mut session), ["src/lib.rs", "1 apple", "4 apple"]);
     assert_eq!(other(&mut session), text);
+}
+
+#[test]
+fn a_piece_of_a_long_line_has_a_sign_at_both_ends() {
+    let mut session = session();
+    session.press("C-x p g");
+    session.write("one");
+    let Answer::Found { root, mut files, is_cut } = found("one", &[("notes.txt", NOTES)]) else {
+        unreachable!();
+    };
+    files[0].parts[0].is_piece = [true, true];
+    session.answer(Ok(Answer::Found { root, files, is_cut }));
+    session.press("RET");
+    let signs = |session: &mut Session| {
+        let rows = session.editor.screen(20, 80).rows;
+        rows.iter().map(|row| row.fringe.is_cut).collect::<Vec<_>>()
+    };
+    assert_eq!(signs(&mut session), [[false; 2], [true; 2], [false; 2]]);
 }
 
 #[test]

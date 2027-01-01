@@ -184,7 +184,11 @@ fn parts(query: &Query, text: &str) -> Vec<FoundPart> {
         let matches = matches.into_iter().map(|found| {
             position_in(found.start - range.start)..position_in(found.end - range.start)
         });
-        FoundPart { line, start, matches: matches.collect(), text: own.to_owned() }
+        let is_piece = [
+            !text[..range.start].is_empty() && !text[..range.start].ends_with('\n'),
+            !text[range.end..].is_empty() && !text[range.end..].starts_with('\n'),
+        ];
+        FoundPart { line, start, text: own.to_owned(), matches: matches.collect(), is_piece }
     });
     parts.collect()
 }
@@ -201,6 +205,16 @@ fn around(text: &str, found: &Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_shows_whether_its_line_continues() {
+        let query = Query::new("foo", false).unwrap_or_else(|text| panic!("{text}"));
+        let long = "x".repeat(3 * AROUND);
+        let text = format!("foo\n{long}foo{long}foo\nfoo{long}\n\nfoo");
+        let ends: Vec<_> = parts(&query, &text).into_iter().map(|part| part.is_piece).collect();
+        let expected = [[false, false], [true, true], [true, true], [false, false]];
+        assert_eq!(ends, expected);
+    }
 
     #[test]
     fn the_next_search_stops_the_one_before_it() {

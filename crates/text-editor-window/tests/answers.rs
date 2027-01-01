@@ -248,7 +248,7 @@ fn found(text_of: impl Fn(&str) -> Text) -> Answer {
         let mut start = 0;
         let mut part = |(line, text): (usize, &str)| {
             let matches = text.match_indices('a').map(|(at, _)| at..at + 1).collect();
-            let part = FoundPart { line, start, text: text.into(), matches };
+            let part = FoundPart { line, start, text: text.into(), matches, is_piece: [false; 2] };
             start += text.len() + 1;
             (!part.matches.is_empty()).then_some(part)
         };

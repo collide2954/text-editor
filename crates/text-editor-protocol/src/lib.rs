@@ -27,7 +27,7 @@ pub use repository::{
 pub use stash::{Stash, StashStep, Stashed};
 pub use stopped::{Resumed, StepKind, StopAct, Stopped};
 
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 pub const LONGEST_FRAME: u32 = 256 * 1024 * 1024;
 /// The maximum size of a file in bytes. The file and its path must fit into one message.
 pub const LONGEST_FILE: u32 = LONGEST_FRAME - 64 * 1024;

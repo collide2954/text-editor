@@ -151,7 +151,7 @@ impl Results {
         for (entry, file) in files.into_iter().enumerate() {
             add(&plain_name(&file.path));
             let first = parts.len();
-            let (mut ranges, mut lines) = (Vec::new(), Vec::new());
+            let (mut ranges, mut lines, mut is_piece) = (Vec::new(), Vec::new(), Vec::new());
             for part in file.parts {
                 let range = add(&part.text);
                 let place =
@@ -159,10 +159,10 @@ impl Results {
                 own.matches.extend(part.matches.into_iter().map(place));
                 ranges.push(part.start..part.start + range.len());
                 lines.push(part.line);
+                is_piece.push(part.is_piece);
                 parts.push(range);
                 own.owners.push(entry);
             }
-            let is_piece = vec![[false; 2]; ranges.len()];
             let name = file.path.replace('/', path::separator(root));
             own.entries.push(Entry {
                 path: path::join(root, &name),
@@ -211,6 +211,8 @@ impl Results {
         for row in rows.iter_mut() {
             if let Some(number) = self.number_of(row.line - 1) {
                 row.number = Number::Other(number);
+                let cut = self.cut_ends(&row.range(&self.shown.text));
+                row.fringe.is_cut = [0, 1].map(|end| row.fringe.is_cut[end] || cut[end]);
                 continue;
             }
             row.number = Number::Hidden;
@@ -256,6 +258,14 @@ impl Results {
         let entry = &self.entries[self.owners[part]];
         let first = text.place(parts.ranges()[part].start).line;
         Some(entry.lines[part - entry.first] + line - first + 1)
+    }
+
+    /// Whether the line in the file continues before and after the text in this range.
+    fn cut_ends(&self, range: &Range<usize>) -> [bool; 2] {
+        let Some(part) = self.shown.parts.find(range) else { return [false; 2] };
+        let (entry, own) = (&self.entries[self.owners[part]], &self.shown.parts.ranges()[part]);
+        let [before, after] = entry.is_piece[part - entry.first];
+        [before && range.start == own.start, after && range.end == own.end]
     }
 
     /// Returns the largest line number of a match in its file. Lines that an edit has added count only
