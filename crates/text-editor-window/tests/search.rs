@@ -418,11 +418,18 @@ fn the_help_is_searched_and_the_shell_gets_its_keys() {
     let typed = |byte| Call::Type { terminal: TerminalId(0), bytes: vec![byte] };
     let calls: Vec<_> = session.calls.iter().map(|request| request.call.clone()).collect();
     assert_eq!(calls, [typed(0x13), typed(0x12)]);
-    for command in ["search", "go-to-line"] {
+    let (text, cursors) = (session.text(), session.editor.document().selections().clone());
+    for command in
+        ["search", "go-to-line", "end-of-file", "select-all", "cut-to-end-of-line", "undo"]
+    {
         session.press("M-x");
         session.write(command);
         session.press("RET");
         assert_eq!(session.editor.message(), "Press C-x o to switch to the file first");
+        assert_eq!(
+            (session.text(), session.editor.document().selections()),
+            (text.clone(), &cursors)
+        );
     }
     session.press("C-x o C-s t");
     session.editor.click_pane(None);

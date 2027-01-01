@@ -107,7 +107,7 @@ use questions::Blocked;
 use reading::{Cover, Covers, Focused};
 use rename::{Rewrite, Rewriting};
 use save::{LateSave, Together};
-use search::LastSearch;
+use search::{LastSearch, SWITCH};
 use signature::Argument;
 use themes::{ModeLines, Themes};
 use work::{Past, Task};
@@ -1716,6 +1716,10 @@ impl Editor {
         }
         if let Some(effects) = self.run_in_list(command, extend) {
             return effects;
+        if self.in_terminal() && self.cover.is_none() && command.needs_cursor() {
+            self.message = SWITCH.into();
+            return Vec::new();
+        }
         }
         if !command.is_deletion() {
             self.close_list();

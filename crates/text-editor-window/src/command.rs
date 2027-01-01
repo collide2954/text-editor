@@ -379,6 +379,26 @@ impl Command {
         )
     }
 
+    /// Whether the command works at the cursors of the text with the keyboard focus, which the terminal
+    /// lacks.
+    pub const fn needs_cursor(self) -> bool {
+        self.only_reads()
+            || self.is_deletion()
+            || matches!(
+                self,
+                Self::GrowSelection
+                    | Self::ShrinkSelection
+                    | Self::Cut
+                    | Self::CutToEndOfLine
+                    | Self::NewLine
+                    | Self::Indent
+                    | Self::Outdent
+                    | Self::Comment
+                    | Self::Undo
+                    | Self::Redo
+            )
+    }
+
     /// Whether the command opens, closes or selects a pane.
     pub const fn is_for_panes(self) -> bool {
         matches!(
