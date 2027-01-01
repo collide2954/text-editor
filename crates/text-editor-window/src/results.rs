@@ -301,15 +301,17 @@ impl Results {
         };
         if fits {
             let own = &mut self.entries[entry];
-            own.step = step;
-            own.base = None;
-            own.earlier.clear();
-            own.text = text.clone();
-            for (number, range) in own.own.iter() {
+            // The text does not have the pending changes yet.
+            let rows = self.pending.get(&entry).map_or(&own.own, |pending| &pending.own);
+            for (number, range) in rows.iter() {
                 let [start, end] = [range.start, range.end].map(|end| text.place(end).line);
                 own.is_piece[number] =
                     [text.line_start(start) < range.start, range.end < text.line_end(end)];
             }
+            own.step = step;
+            own.base = None;
+            own.earlier.clear();
+            own.text = text.clone();
             for link in self.links.values_mut() {
                 link.files.retain(|(other, _)| *other != entry);
             }

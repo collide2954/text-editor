@@ -742,6 +742,12 @@ fn a_line_that_the_file_no_longer_has_cannot_be_changed() {
     assert_eq!(other(&mut session), text);
 }
 
+/// The signs for the cut ends of each row.
+fn signs(session: &mut Session) -> Vec<[bool; 2]> {
+    let rows = session.editor.screen(20, 80).rows;
+    rows.iter().map(|row| row.fringe.is_cut).collect()
+}
+
 #[test]
 fn a_piece_of_a_long_line_has_a_sign_at_both_ends() {
     let mut session = session();
@@ -753,11 +759,23 @@ fn a_piece_of_a_long_line_has_a_sign_at_both_ends() {
     files[0].parts[0].is_piece = [true, true];
     session.answer(Ok(Answer::Found { root, files, is_cut }));
     session.press("RET");
-    let signs = |session: &mut Session| {
-        let rows = session.editor.screen(20, 80).rows;
-        rows.iter().map(|row| row.fringe.is_cut).collect::<Vec<_>>()
-    };
     assert_eq!(signs(&mut session), [[false; 2], [true; 2], [false; 2]]);
+}
+
+/// The host sends the text of the file without the first edit in the results.
+#[test]
+fn a_complete_line_has_no_sign_after_an_edit_opens_its_file() {
+    let mut session = results();
+    session.press("M-< C-n");
+    session.write("more than ");
+    open_notes(&mut session, NOTES);
+    assert_eq!(rows(&mut session)[..3], ["notes.txt", "1 more than one", "4 someone"]);
+    assert!(signs(&mut session).iter().all(|signs| *signs == [false; 2]));
+    // A found line that the file joins with the one before it is complete.
+    session.press("C-x o C-x b");
+    session.write("notes.txt");
+    session.press("RET M-< C-n C-n C-n C-a DEL C-x o");
+    assert_eq!(rows(&mut session)[..3], ["notes.txt", "1 more than one", "3 threesomeone"]);
 }
 
 #[test]
